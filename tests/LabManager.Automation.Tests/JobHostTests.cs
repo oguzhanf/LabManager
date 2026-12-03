@@ -1,0 +1,284 @@
+using System.Diagnostics;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text.Json;
+using LabManager.Automation.Protocol;
+
+namespace LabManager.Automation.Tests;
+
+/// <summary>Marks a test that needs an elevated token (it sets Administrators-only ACLs).</summary>
+public sealed class ElevatedFactAttribute : FactAttribute
+{
+    public static bool IsElevated =>
+        OperatingSystem.IsWindows() &&
+        new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
+
+    public ElevatedFactAttribute()
+    {
+        if (!IsElevated) Skip = "Needs an elevated Windows session.";
+    }
+}
+
+/// <summary>
+/// The real job machinery: a detached powershell.exe per job, its log, cancel and
+/// interruption. Jobs run RunScript with importAutomatedLab=false, so nothing here
+/// imports AutomatedLab or touches Hyper-V or any lab; state lives in a temp directory.
+/// </summary>
+public class JobHostTests : IDisposable
+{
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(60);
+
+    private readonly string _stateDirectory =
+        Path.Combine(Path.GetTempPath(), "labman-job-tests", Guid.NewGuid().ToString("N"));
+
+    private readonly WorkerHost _host;
+    private readonly JobHost _jobs;
+
+    public JobHostTests()
+    {
+        if (ElevatedFactAttribute.IsElevated) SecureStateRoot.Ensure(_stateDirectory);
+        _host = new WorkerHost(_stateDirectory, Path.Combine(AppContext.BaseDirectory, "Worker", "worker.ps1"));
+        _jobs = new JobHost(_host);
+    }
+
+    public void Dispose()
+    {
+        foreach (var job in _jobs.ListSnapshots().Where(j => j.IsRunning))
+            try { Process.GetProcessById(job.Pid).Kill(true); } catch (Exception) { }
+
+        try { Directory.Delete(_stateDirectory, recursive: true); } catch (Exception) { }
+    }
+
+    private static Dictionary<string, object?> Script(string script, string description = "test") => new()
+    {
+        ["script"] = script, ["description"] = description, ["importAutomatedLab"] = false,
+    };
+
+    private static async Task<List<WorkerRecord>> FollowAllAsync(IAsyncEnumerable<WorkerRecord> follow)
+    {
+        var records = new List<WorkerRecord>();
+        using var cts = new CancellationTokenSource(Limit);
+        await foreach (var record in follow.WithCancellation(cts.Token)) records.Add(record);
+        return records;
+    }
+
+    [ElevatedFact]
+    public async Task ARunScriptJob_StreamsLevelsAndReturnsItsOutputAsJson()
+    {
+        var jobId = await _jobs.StartJobAsync("RunScript", Script(
+            "Write-Warning 'careful'; Write-Host 'hello'; [pscustomobject]@{ a = 1; b = 'x' }; 42"));
+
+        var records = await FollowAllAsync(_jobs.FollowAsync(jobId));
+
+        Assert.Equal(WorkerRecordType.JobStarted, records[0].Type);
+        Assert.Contains(records, r => r.Type == WorkerRecordType.Log && r.Level == "Warning" && r.Message == "careful");
+        Assert.Contains(records, r => r.Type == WorkerRecordType.Log && r.Level == "Info" && r.Message == "hello");
+
+        var result = records[^1];
+        Assert.Equal(WorkerRecordType.Result, result.Type);
+
+        var data = result.Data!.Value;
+        Assert.Equal(2, data.GetProperty("objectCount").GetInt32());
+        Assert.False(data.GetProperty("truncated").GetBoolean());
+
+        using var output = JsonDocument.Parse(data.GetProperty("outputJson").GetString()!);
+        Assert.Equal(1, output.RootElement[0].GetProperty("a").GetInt32());
+        Assert.Equal(42, output.RootElement[1].GetInt32());
+
+        Assert.Equal(JobStatus.Succeeded, _jobs.GetSnapshot(jobId).Status);
+    }
+
+    [ElevatedFact]
+    public async Task TheFirstRecord_CarriesPidProcessStartAndOnlyTheDescriptionAndScript()
+    {
+        var jobId = await _jobs.StartJobAsync("RunScript", Script("'x'", "list things"));
+        var records = await FollowAllAsync(_jobs.FollowAsync(jobId));
+
+        var started = records[0];
+        Assert.Equal("RunScript", started.Command);
+        Assert.True(started.Pid > 0);
+        Assert.NotNull(started.ProcessStart);
+
+        var parameters = started.Parameters!.Value;
+        Assert.Equal("list things", parameters.GetProperty("description").GetString());
+        Assert.Equal("'x'", parameters.GetProperty("script").GetString());
+        Assert.False(parameters.TryGetProperty("importAutomatedLab", out _));
+    }
+
+    [ElevatedFact]
+    public async Task AFailingScript_EndsAsFailedWithItsMessage()
+    {
+        var jobId = await _jobs.StartJobAsync("RunScript", Script("throw 'boom'"));
+        var records = await FollowAllAsync(_jobs.FollowAsync(jobId));
+
+        Assert.Equal(WorkerRecordType.Error, records[^1].Type);
+        Assert.Contains("boom", records[^1].Message);
+
+        var snapshot = _jobs.GetSnapshot(jobId);
+        Assert.Equal(JobStatus.Failed, snapshot.Status);
+        Assert.Contains("boom", snapshot.ErrorMessage);
+    }
+
+    [ElevatedFact]
+    public async Task TheRequestFile_IsDeletedOnceRead_AndTheDirectoryIsAdministratorsAndSystemOnly()
+    {
+        var jobId = await _jobs.StartJobAsync("RunScript", Script("'x'"));
+        await FollowAllAsync(_jobs.FollowAsync(jobId));
+
+        Assert.Empty(Directory.GetFiles(_jobs.RequestDirectory));
+
+        var security = new DirectoryInfo(_jobs.RequestDirectory).GetAccessControl();
+        Assert.True(security.AreAccessRulesProtected, "The request directory must not inherit permissions.");
+
+        var allowed = new[]
+        {
+            new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+            new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+        };
+
+        var principals = security.GetAccessRules(true, true, typeof(SecurityIdentifier))
+            .Cast<FileSystemAccessRule>()
+            .Select(r => (SecurityIdentifier)r.IdentityReference)
+            .Distinct()
+            .ToList();
+
+        Assert.NotEmpty(principals);
+        Assert.All(principals, p => Assert.Contains(p, allowed));
+    }
+
+    [ElevatedFact]
+    public async Task ASecretInTheRequest_NeverReachesTheJobLog()
+    {
+        const string secret = "S3cret-Pa55-word!";
+
+        // An invalid lab name makes the job fail at once, after logging its start.
+        var jobId = await _jobs.StartJobAsync("StartLab", new Dictionary<string, object?>
+        {
+            ["labName"] = "not a valid name!",
+            ["installationPassword"] = secret,
+        });
+
+        var records = await FollowAllAsync(_jobs.FollowAsync(jobId));
+
+        var log = await File.ReadAllTextAsync(_host.GetJobLogPath(jobId));
+        Assert.DoesNotContain(secret, log);
+        Assert.False(records[0].Parameters!.Value.TryGetProperty("installationPassword", out _));
+        Assert.Equal(WorkerRecordType.Error, records[^1].Type);
+        Assert.True(records[^1].Message.Contains("not a valid lab name"), records[^1].Message + records[^1].Details);
+    }
+
+    [ElevatedFact]
+    public async Task CancellingARunningJob_StopsItsProcessAndRecordsCancelled()
+    {
+        var jobId = await _jobs.StartJobAsync("RunScript", Script("Start-Sleep -Seconds 120"));
+
+        var running = _jobs.GetSnapshot(jobId);
+        Assert.Equal(JobStatus.Running, running.Status);
+        var pid = running.Pid;
+
+        await _jobs.CancelAsync(jobId);
+
+        Assert.Equal(JobStatus.Cancelled, _jobs.GetSnapshot(jobId).Status);
+        Assert.False(ProcessIdentity.IsSame(pid, running.ProcessStart, "powershell"), "The job process is still alive.");
+
+        var records = await FollowAllAsync(_jobs.FollowAsync(jobId));
+        Assert.Equal(WorkerRecordType.Cancelled, records[^1].Type);
+    }
+
+    [ElevatedFact]
+    public async Task AJobProcessKilledFromOutside_IsReportedInterrupted()
+    {
+        var jobId = await _jobs.StartJobAsync("RunScript", Script("Start-Sleep -Seconds 120"));
+        var running = _jobs.GetSnapshot(jobId);
+
+        using (var process = Process.GetProcessById(running.Pid))
+        {
+            process.Kill(true);
+            await process.WaitForExitAsync().WaitAsync(Limit);
+        }
+
+        Assert.Equal(JobStatus.Interrupted, _jobs.GetSnapshot(jobId).Status);
+
+        // Following it ends instead of waiting forever.
+        var records = await FollowAllAsync(_jobs.FollowAsync(jobId));
+        Assert.DoesNotContain(records, r => r.IsTerminal);
+
+        // Cancelling something that is already gone changes nothing.
+        await _jobs.CancelAsync(jobId);
+        Assert.Equal(JobStatus.Interrupted, _jobs.GetSnapshot(jobId).Status);
+    }
+
+    [ElevatedFact]
+    public async Task AnUpdate_IsRefusedWhileAnyJobIsRunning()
+    {
+        var sleeper = await _jobs.StartJobAsync("RunScript", Script("Start-Sleep -Seconds 120"));
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => _jobs.StartJobAsync("UpdateAutomatedLab", new Dictionary<string, object?>()));
+
+        Assert.Contains("running", ex.Message);
+        Assert.Equal(1, _jobs.CountRunningJobs());
+
+        await _jobs.CancelAsync(sleeper);
+        Assert.Equal(0, _jobs.CountRunningJobs());
+    }
+
+    [Fact]
+    public async Task JobsAndTheWorker_RefuseUntilTheStateRootHasPassedTheFullCheck()
+    {
+        var unvetted = Path.Combine(Path.GetTempPath(), "labman-unvetted", Guid.NewGuid().ToString("N"));
+        var host = new WorkerHost(unvetted, Path.Combine(AppContext.BaseDirectory, "Worker", "worker.ps1"));
+        var jobs = new JobHost(host);
+
+        Assert.False(SecureStateRoot.IsVetted(unvetted));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => jobs.StartJobAsync("RunScript", Script("1")));
+        Assert.Throws<InvalidOperationException>(() => host.StartWorker());
+        Assert.False(Directory.Exists(unvetted), "A refused start must not create anything.");
+    }
+
+    [Fact]
+    public async Task OnlyJobCommands_CanBeStartedAsJobs()
+    {
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => _jobs.StartJobAsync("Ping", new Dictionary<string, object?>()));
+    }
+
+    [Fact]
+    public void InterruptedJobs_DoNotCountAsRunning()
+    {
+        // An old log from before the job model has no pid: it must not block updates.
+        Directory.CreateDirectory(_host.JobDirectory);
+        File.WriteAllText(_host.GetJobLogPath(Guid.NewGuid().ToString()),
+            """{"type":"jobStarted","command":"InstallLab"}""" + "\n");
+
+        Assert.Equal(0, _jobs.CountRunningJobs());
+        Assert.Equal(JobStatus.Interrupted, _jobs.ListSnapshots().Single().Status);
+    }
+
+    [Theory]
+    [InlineData("DeployLab")]
+    [InlineData("InstallLab")]
+    [InlineData("StartLab")]
+    [InlineData("StopLab")]
+    [InlineData("StartLabVM")]
+    [InlineData("StopLabVM")]
+    [InlineData("RemoveLab")]
+    [InlineData("CheckpointLab")]
+    [InlineData("RestoreLabCheckpoint")]
+    [InlineData("RemoveLabCheckpoint")]
+    [InlineData("ExportLab")]
+    [InlineData("UpdateAutomatedLab")]
+    [InlineData("RunScript")]
+    [InlineData("ModifyLab")]
+    public void EveryContractCommand_IsAJobCommand(string command) =>
+        Assert.Contains(command, JobHost.LongCommands);
+
+    [Fact]
+    public void JobIds_MustBeGuids()
+    {
+        Assert.True(JobHost.IsValidJobId(Guid.NewGuid().ToString()));
+        Assert.False(JobHost.IsValidJobId("..\\..\\evil"));
+        Assert.False(JobHost.IsValidJobId(""));
+        Assert.False(JobHost.IsValidJobId(null));
+    }
+}

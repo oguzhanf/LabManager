@@ -1,0 +1,301 @@
+using LabManager.Core.Builder;
+
+namespace LabManager.Core.Tests;
+
+public class LabDraftValidatorTests
+{
+    private const string Os = "Windows Server 2019 Datacenter (Desktop Experience)";
+    private const string Password = "Passw0rd!x";
+
+    private static readonly HostCapacity Roomy = new()
+    {
+        TotalMemoryBytes = 192L << 30,
+        AvailableMemoryBytes = 100L << 30,
+        LogicalProcessors = 32,
+        FreeBytesByVolume = new Dictionary<string, long> { ["C:"] = 500L << 30, ["D:"] = 200L << 30 },
+        DefaultVmPath = "C:\\VMs",
+    };
+
+    private static LabDraft GoodDraft()
+    {
+        var draft = new LabDraft { Name = "demo" };
+        draft.AddNetwork("demo-net", "192.168.90.0/24");
+        draft.Domains.Add("contoso.com");
+        var dc = draft.AddMachine(Os, "RootDC");
+        dc.DomainName = "contoso.com";
+        var srv = draft.AddMachine(Os);
+        srv.DomainName = "contoso.com";
+        return draft;
+    }
+
+    private static IEnumerable<string> ErrorsOf(LabDraft draft, HostCapacity? host = null, string? password = Password) =>
+        LabDraftValidator.Validate(draft, host ?? Roomy, password).Errors.Select(e => e.Message);
+
+    [Fact]
+    public void A_sound_draft_can_deploy()
+    {
+        var result = LabDraftValidator.Validate(GoodDraft(), Roomy, Password);
+
+        Assert.True(result.CanDeploy, string.Join("; ", result.Errors.Select(e => e.Message)));
+        Assert.Equal(2, result.MachineCount);
+    }
+
+    [Theory]
+    [InlineData("", "needs a name")]
+    [InlineData("bad name", "must start with")]
+    [InlineData("x'; drop", "must start with")]
+    public void Lab_names_are_checked(string name, string expected)
+    {
+        var draft = GoodDraft();
+        draft.Name = name;
+        Assert.Contains(ErrorsOf(draft), e => e.Contains(expected));
+    }
+
+    [Fact]
+    public void Lab_name_may_not_collide_with_an_existing_lab()
+    {
+        var host = Roomy with { ExistingLabNames = ["Demo"] };
+        Assert.Contains(ErrorsOf(GoodDraft(), host), e => e.Contains("already exists"));
+    }
+
+    [Theory]
+    [InlineData("ABCDEFGHIJKLMNOP")]
+    [InlineData("has space")]
+    [InlineData("12345")]
+    [InlineData("-lead")]
+    [InlineData("bad_name")]
+    [InlineData("q'uote")]
+    public void Machine_names_follow_NetBIOS_rules(string name)
+    {
+        var draft = GoodDraft();
+        draft.Machines[1].Name = name;
+        Assert.Contains(ErrorsOf(draft), e => e.Contains("not a valid machine name"));
+    }
+
+    [Fact]
+    public void Machine_names_must_be_unique_ignoring_case_and_not_clash_with_host_vms()
+    {
+        var draft = GoodDraft();
+        draft.Machines[1].Name = draft.Machines[0].Name.ToUpperInvariant();
+        Assert.Contains(ErrorsOf(draft), e => e.Contains("Two machines are named"));
+
+        var clash = GoodDraft();
+        var host = Roomy with { ExistingVmNames = [clash.Machines[0].Name.ToLowerInvariant()] };
+        Assert.Contains(ErrorsOf(clash, host), e => e.Contains("already exists on this host"));
+    }
+
+    [Fact]
+    public void A_new_network_cannot_reuse_a_host_switch_name_but_an_existing_one_must_exist()
+    {
+        var host = Roomy with { ExistingSwitchNames = ["Default Switch", "demo-net"] };
+        Assert.Contains(ErrorsOf(GoodDraft(), host), e => e.Contains("already exists"));
+
+        var draft = GoodDraft();
+        draft.AddExistingNetwork("ghost", DraftSwitchType.Internal);
+        Assert.Contains(ErrorsOf(draft, Roomy with { ExistingSwitchNames = ["Default Switch"] }),
+            e => e.Contains("no virtual switch named 'ghost'"));
+    }
+
+    [Theory]
+    [InlineData("192.168.90.0")]
+    [InlineData("192.168.90.0/33")]
+    [InlineData("300.1.1.0/24")]
+    [InlineData("192.168.90.5/24")]
+    [InlineData("a.b.c.d/24")]
+    public void Address_spaces_must_be_valid_network_addresses(string space)
+    {
+        var draft = GoodDraft();
+        draft.Networks[0].AddressSpace = space;
+        Assert.Contains(ErrorsOf(draft), e => e.Contains("address space"));
+    }
+
+    [Fact]
+    public void Overlapping_networks_are_rejected()
+    {
+        var draft = GoodDraft();
+        draft.AddNetwork("other", "192.168.90.128/25");
+        Assert.Contains(ErrorsOf(draft), e => e.Contains("overlapping"));
+    }
+
+    [Fact]
+    public void Static_addresses_must_be_inside_the_subnet_and_unique()
+    {
+        var draft = GoodDraft();
+        foreach (var m in draft.Machines)
+        {
+            m.Nics[0].Addressing = NicAddressing.Static;
+            m.Nics[0].Ipv4 = "192.168.90.10/24";
+        }
+        Assert.Contains(ErrorsOf(draft), e => e.Contains("already used by"));
+
+        draft.Machines[1].Nics[0].Ipv4 = "192.168.91.10/24";
+        Assert.Contains(ErrorsOf(draft), e => e.Contains("outside network"));
+
+        draft.Machines[1].Nics[0].Ipv4 = "192.168.90.255/24";
+        Assert.Contains(ErrorsOf(draft), e => e.Contains("broadcast"));
+
+        draft.Machines[1].Nics[0].Ipv4 = "192.168.90.11/16";
+        Assert.Contains(ErrorsOf(draft), e => e.Contains("different prefix"));
+
+        draft.Machines[1].Nics[0].Ipv4 = "192.168.90.11";
+        Assert.Contains(ErrorsOf(draft), e => e.Contains("not a valid address with prefix"));
+
+        draft.Machines[1].Nics[0].Ipv4 = "192.168.90.11/24";
+        Assert.DoesNotContain(ErrorsOf(draft), e => e.Contains("192.168.90.11"));
+    }
+
+    [Fact]
+    public void Gateway_and_dns_must_be_ipv4_addresses()
+    {
+        var draft = GoodDraft();
+        draft.Machines[0].Nics[0].Gateway = "gw";
+        draft.Machines[0].Nics[0].Dns = "1.1.1.1, nope";
+
+        var errors = ErrorsOf(draft).ToList();
+        Assert.Contains(errors, e => e.Contains("gateway 'gw'"));
+        Assert.Contains(errors, e => e.Contains("DNS server 'nope'"));
+    }
+
+    [Fact]
+    public void Auto_addressing_on_a_network_without_an_address_space_is_an_error()
+    {
+        var draft = GoodDraft();
+        var existing = draft.AddExistingNetwork("Host", DraftSwitchType.Internal);
+        draft.AttachToNetwork(draft.Machines[1], existing.Name);
+
+        Assert.Contains(ErrorsOf(draft, Roomy with { ExistingSwitchNames = ["Host"] }), e => e.Contains("has no address space"));
+
+        draft.Machines[1].Nics[0].Addressing = NicAddressing.Dhcp;
+        Assert.DoesNotContain(ErrorsOf(draft, Roomy with { ExistingSwitchNames = ["Host"] }), e => e.Contains("has no address space"));
+    }
+
+    [Fact]
+    public void A_domain_in_use_needs_a_domain_controller()
+    {
+        var draft = GoodDraft();
+        draft.RemoveRole(draft.Machines[0], "RootDC");
+        Assert.Contains(ErrorsOf(draft), e => e.Contains("has no domain controller"));
+    }
+
+    [Fact]
+    public void A_machine_in_an_undefined_domain_is_an_error()
+    {
+        var draft = GoodDraft();
+        draft.Machines[1].DomainName = "other.local";
+        Assert.Contains(ErrorsOf(draft), e => e.Contains("does not define"));
+    }
+
+    [Fact]
+    public void There_is_exactly_one_root_dc_and_child_dcs_need_their_properties()
+    {
+        var draft = GoodDraft();
+        draft.AddRole(draft.Machines[1], "RootDC");
+        Assert.Contains(ErrorsOf(draft), e => e.Contains("exactly one root"));
+
+        var child = GoodDraft();
+        child.AddRole(child.Machines[1], "FirstChildDC");
+        var errors = ErrorsOf(child).ToList();
+        Assert.Contains(errors, e => e.Contains("needs the property ParentDomain"));
+        Assert.Contains(errors, e => e.Contains("needs the property NewDomain"));
+    }
+
+    [Fact]
+    public void Composite_and_unknown_roles_are_rejected()
+    {
+        var draft = GoodDraft();
+        draft.Machines[1].Roles.Add(new RoleDraft { Name = "SQLServer" });
+        draft.Machines[1].Roles.Add(new RoleDraft { Name = "Nonsense" });
+
+        Assert.Equal(2, ErrorsOf(draft).Count(e => e.Contains("not a role a machine can have")));
+    }
+
+    [Fact]
+    public void Roles_that_need_media_warn_when_labsources_lacks_it()
+    {
+        var draft = GoodDraft();
+        draft.AddRole(draft.Machines[1], "SQLServer2019");
+
+        var without = Roomy with { LabSourcesMedia = ["en_windows_server_2019.iso"] };
+        var with = Roomy with { LabSourcesMedia = ["en_sql_server_2019_standard.iso"] };
+
+        Assert.Contains(LabDraftValidator.Validate(draft, without, Password).Warnings, w => w.Message.Contains("SQLServer2019"));
+        Assert.DoesNotContain(LabDraftValidator.Validate(draft, with, Password).Warnings, w => w.Message.Contains("SQLServer2019"));
+        Assert.DoesNotContain(LabDraftValidator.Validate(draft, Roomy, Password).Warnings, w => w.Message.Contains("SQLServer2019"));
+    }
+
+    [Fact]
+    public void Memory_beyond_what_is_free_is_an_error_and_cpu_oversubscription_a_warning()
+    {
+        var draft = GoodDraft();
+        draft.Machines[0].MemoryMb = 90 * 1024;
+        draft.Machines[1].MemoryMb = 20 * 1024;
+        Assert.Contains(ErrorsOf(draft), e => e.Contains("startup memory"));
+
+        var cpu = GoodDraft();
+        cpu.Machines[0].Processors = 40;
+        var result = LabDraftValidator.Validate(cpu, Roomy, Password);
+        Assert.Contains(result.Warnings, w => w.Message.Contains("contend for CPU"));
+        Assert.True(result.CanDeploy);
+    }
+
+    [Fact]
+    public void Disk_is_checked_against_the_volume_the_vms_land_on()
+    {
+        var draft = GoodDraft();
+        draft.VmPath = "D:\\Labs";
+        draft.Machines[0].DiskGb = 800;
+        var tight = Roomy with { FreeBytesByVolume = new Dictionary<string, long> { ["C:"] = 900L << 30, ["D:"] = 30L << 30 } };
+
+        Assert.Contains(ErrorsOf(draft, tight), e => e.Contains("on D:"));
+
+        draft.VmPath = "C:\\Labs";
+        Assert.DoesNotContain(ErrorsOf(draft, tight), e => e.Contains("only") && e.Contains("free"));
+    }
+
+    [Fact]
+    public void Dynamic_memory_bounds_are_ordered()
+    {
+        var draft = GoodDraft();
+        var m = draft.Machines[0];
+        m.DynamicMemory = true;
+        m.MinMemoryMb = 4096;
+        m.MemoryMb = 2048;
+        m.MaxMemoryMb = 8192;
+
+        Assert.Contains(ErrorsOf(draft), e => e.Contains("minimum <= startup <= maximum"));
+    }
+
+    [Fact]
+    public void Password_user_and_vm_path_are_checked()
+    {
+        Assert.Contains(ErrorsOf(GoodDraft(), password: "short"), e => e.Contains("password"));
+        Assert.Contains(ErrorsOf(GoodDraft(), password: null), e => e.Contains("password"));
+
+        var draft = GoodDraft();
+        draft.AdminUser = "a b";
+        draft.VmPath = "relative\\path";
+        var errors = ErrorsOf(draft).ToList();
+        Assert.Contains(errors, e => e.Contains("user name"));
+        Assert.Contains(errors, e => e.Contains("VM path"));
+    }
+
+    [Fact]
+    public void Secret_role_properties_are_refused()
+    {
+        var draft = GoodDraft();
+        draft.Machines[0].Roles[0].Properties["DsrmPassword"] = "x";
+        Assert.Contains(ErrorsOf(draft), e => e.Contains("holds a secret"));
+    }
+
+    [Fact]
+    public void Cidr_math()
+    {
+        Assert.True(Cidr.TryParse("10.0.0.0/8", out var a));
+        Assert.True(Cidr.TryParse("10.1.2.3/24", out var b));
+        Assert.True(a.Overlaps(b));
+        Assert.Equal("10.1.2.255", Cidr.Format(b.Broadcast));
+        Assert.False(Cidr.TryParse("10.0.0.0/", out _));
+        Assert.False(Cidr.TryParse("10.0.0/24", out _));
+        Assert.False(Cidr.TryParse("10.0.0.256/24", out _));
+    }
+}

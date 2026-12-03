@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "LabManager.App (Package)": {
+      "commandName": "MsixPackage"
+    },
+    "LabManager.App (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}

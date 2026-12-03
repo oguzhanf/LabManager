@@ -1,0 +1,32 @@
+# Build output
+bin/
+obj/
+artifacts/
+*.user
+.vs/
+
+# Publish and installer output
+publish/
+out/
+*.msi
+*.wixpdb
+
+# Test output and logs
+testResults*.xml
+TestResults/
+*.trx
+*.binlog
+*.log
+
+# Local state
+publish-graph.json
+
+# Upstream clone used only to vendor files into src/LabManager.App/Assets/morpho.
+# The vendored copies are committed; this working clone is not.
+third_party/morpho/
+
+# Playwright MCP session artifacts
+.playwright-mcp/
+
+# Claude Code local config and agent worktrees
+.claude/

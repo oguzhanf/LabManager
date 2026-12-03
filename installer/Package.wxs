@@ -1,0 +1,52 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <!--
+    UpgradeCode identifies the product across versions. NEVER change it: a new one makes the
+    next release install beside the old one instead of replacing it.
+  -->
+  <Package Name="Lab Manager"
+           Manufacturer="Oguzhan F."
+           Version="$(AppVersion)"
+           UpgradeCode="f1273116-a98b-472f-99a6-02ec70ab98ec"
+           Scope="perMachine"
+           InstallerVersion="500">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Lab Manager is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AppIcon.ico" SourceFile="..\assets\icon\labmanager.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/oguzhanf/LabManager" />
+
+    <!-- MIT licence, shown by the installer. License.rtf is the repo-root LICENSE as RTF. -->
+    <WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
+    <ui:WixUI Id="WixUI_Minimal" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Lab Manager" />
+    </StandardDirectory>
+
+    <!-- The whole self-contained publish folder. -->
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(AppPublishDir)**">
+        <Exclude Files="$(AppPublishDir)**\*.pdb" />
+      </Files>
+    </ComponentGroup>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="{0B8D5B9E-6C1A-4F58-9B8D-2C1E6A4B7D10}">
+        <Shortcut Id="LabManagerShortcut"
+                  Name="Lab Manager"
+                  Description="Lab Manager for AutomatedLab and Hyper-V"
+                  Target="[INSTALLFOLDER]LabManager.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="AppIcon.ico" />
+        <RegistryValue Root="HKLM" Key="Software\LabManager" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Lab Manager" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>

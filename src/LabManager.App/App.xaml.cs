@@ -1,0 +1,120 @@
+using LabManager.App.Services;
+using LabManager.Automation;
+using Microsoft.UI.Xaml;
+
+namespace LabManager.App;
+
+public partial class App : Application
+{
+    private MainWindow? _window;
+
+    /// <summary>Selects a page in the navigation and passes it a parameter. No-op before the window exists.</summary>
+    public static void NavigateTo(string pageTag, object? parameter = null) =>
+        ((App)Current)._window?.NavigateTo(pageTag, parameter);
+
+    /// <summary>Shared across pages; the app is single-window and single-operator.</summary>
+    public static InventoryService Inventory { get; } = new();
+
+    public static AutomationService Automation { get; } = new();
+
+    public static AutoUpdateService AutoUpdate { get; } = new(Automation);
+
+    /// <summary>Updates Lab Manager itself from GitHub Releases.</summary>
+    public static AppUpdateService AppUpdate { get; } = new(Automation);
+
+    /// <summary>Closes the app from any thread (used once an update installer has started).</summary>
+    public static void RequestExit() =>
+        ((App)Current)._window?.DispatcherQueue.TryEnqueue(() => Current.Exit());
+
+    /// <summary>Set when an untrusted state folder was moved aside at start-up.</summary>
+    public static string? StateRootNotice { get; private set; }
+
+    /// <summary>Set when entries inside the state folder were moved to a quarantine folder at start-up.</summary>
+    public static string? StateRootQuarantineNotice { get; private set; }
+
+    /// <summary>The quarantine folder for <see cref="StateRootQuarantineNotice"/>.</summary>
+    public static string? StateRootQuarantineFolder { get; private set; }
+
+    /// <summary>Set when the state folder could not be secured. Jobs and the worker stay off.</summary>
+    public static string? StateRootError { get; private set; }
+
+    /// <summary>Startup failures are written here, since an unpackaged WinUI crash reports nothing useful.</summary>
+    public static string DiagnosticsLogPath { get; } =
+        Path.Combine(AppContext.BaseDirectory, "labmanager-diagnostics.log");
+
+    public App()
+    {
+        UnhandledException += (_, e) =>
+        {
+            Log($"Unhandled XAML exception: {e.Message}{Environment.NewLine}{e.Exception}");
+
+            // Without this an unhandled exception silently kills the process, which
+            // is exactly the failure that is hardest to diagnose in a WinUI app.
+            e.Handled = true;
+        };
+
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            Log($"Unhandled exception: {e.ExceptionObject}");
+
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            Log($"Unobserved task exception: {e.Exception}");
+            e.SetObserved();
+        };
+
+        InitializeComponent();
+    }
+
+    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        // Before anything is written under %ProgramData%\LabManager: that folder must
+        // be owned by Administrators/SYSTEM, or a user could swap what we run.
+        try
+        {
+            var state = SecureStateRoot.Ensure();
+            if (state.QuarantinedPath is not null)
+            {
+                StateRootNotice =
+                    $"The folder {state.Path} was owned by someone else, so it was not used. " +
+                    $"It was moved to {state.QuarantinedPath} (inspect it, then delete it) and a new one was created.";
+                Log(StateRootNotice);
+            }
+
+            StateRootQuarantineNotice = state.ChildQuarantineMessage();
+            if (StateRootQuarantineNotice is not null)
+            {
+                StateRootQuarantineFolder = state.ChildQuarantinePath;
+                Log(StateRootQuarantineNotice);
+            }
+        }
+        catch (Exception ex)
+        {
+            StateRootError = $"Lab Manager cannot secure its state folder, so jobs and the worker are disabled: {ex.Message}";
+            Log(StateRootError);
+        }
+
+        _window = new MainWindow();
+        _window.Activate();
+
+        if (StateRootError is not null) return;
+
+        // Neither blocks the window: the worker import takes 7-8 seconds, and the
+        // first update check waits 30 seconds so it never competes with start-up.
+        Automation.StartWarmWorkerInBackground();
+        AutoUpdate.Start();
+        AppUpdate.Start();
+    }
+
+    public static void Log(string message)
+    {
+        try
+        {
+            File.AppendAllText(DiagnosticsLogPath,
+                $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff}  {message}{Environment.NewLine}");
+        }
+        catch (IOException)
+        {
+            // Diagnostics must never be the reason the app fails.
+        }
+    }
+}

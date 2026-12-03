@@ -1,0 +1,573 @@
+<?xml version="1.0"?>
+<Lab>
+  <Name>lab1</Name>
+  <Domains>
+    <Domain Name="lab1.net">
+      <Administrator>
+        <UserName>labadmin</UserName>
+        <Password>ExamplePassw0rd</Password>
+      </Administrator>
+    </Domain>
+    <Domain Name="corp.lab1.net">
+      <Administrator>
+        <UserName>labadmin</UserName>
+        <Password>ExamplePassw0rd</Password>
+      </Administrator>
+    </Domain>
+  </Domains>
+  <MachineDefinitionFiles>
+    <MachineDefinitionFile Path="C:\ProgramData\AutomatedLab\Labs\lab1\Machines.xml" />
+  </MachineDefinitionFiles>
+  <Sources>
+    <ISOs>
+      <IsoImage>
+        <Name>2ec7c234-21b1-48c8-955f-182bf9f95fc1</Name>
+        <Path>C:\LabSources\ISOs\26100.32230.260111-0550.lt_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso</Path>
+        <Size>8152356864</Size>
+        <OperatingSystems>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows Server 2025 Standard Evaluation</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>26100</Build>
+              <Revision>32230</Revision>
+            </Version>
+            <PublishedDate>2026-01-14T22:43:25.791</PublishedDate>
+            <Size>11314380582</Size>
+            <Edition>ServerStandardEval</Edition>
+            <Installation>Server Core</Installation>
+            <IsoPath>C:\LabSources\ISOs\26100.32230.260111-0550.lt_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows Server 2025 Standard Evaluation</OperatingSystemImageName>
+            <ImageIndex>1</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows Server 2025 Standard Evaluation (Desktop Experience)</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>26100</Build>
+              <Revision>32230</Revision>
+            </Version>
+            <PublishedDate>2026-01-14T22:54:19.954</PublishedDate>
+            <Size>24699866265</Size>
+            <Edition>ServerStandardEval</Edition>
+            <Installation>Server</Installation>
+            <IsoPath>C:\LabSources\ISOs\26100.32230.260111-0550.lt_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows Server 2025 Standard Evaluation (Desktop Experience)</OperatingSystemImageName>
+            <ImageIndex>2</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows Server 2025 Datacenter Evaluation</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>26100</Build>
+              <Revision>32230</Revision>
+            </Version>
+            <PublishedDate>2026-01-14T22:43:45.079</PublishedDate>
+            <Size>11313178689</Size>
+            <Edition>ServerDatacenterEval</Edition>
+            <Installation>Server Core</Installation>
+            <IsoPath>C:\LabSources\ISOs\26100.32230.260111-0550.lt_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows Server 2025 Datacenter Evaluation</OperatingSystemImageName>
+            <ImageIndex>3</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows Server 2025 Datacenter Evaluation (Desktop Experience)</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>26100</Build>
+              <Revision>32230</Revision>
+            </Version>
+            <PublishedDate>2026-01-11T10:40:18.02</PublishedDate>
+            <Size>24713557217</Size>
+            <Edition>ServerDatacenterEval</Edition>
+            <Installation>Server</Installation>
+            <IsoPath>C:\LabSources\ISOs\26100.32230.260111-0550.lt_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows Server 2025 Datacenter Evaluation (Desktop Experience)</OperatingSystemImageName>
+            <ImageIndex>4</ImageIndex>
+          </OperatingSystem>
+        </OperatingSystems>
+      </IsoImage>
+      <IsoImage>
+        <Name>32afee91-b7d3-4513-a9e2-ce5e7761596f</Name>
+        <Path>C:\LabSources\ISOs\Windows 11 Business Edition server-a.iso</Path>
+        <Size>5372110848</Size>
+        <OperatingSystems>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows 11 Education</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>22000</Build>
+              <Revision>194</Revision>
+            </Version>
+            <PublishedDate>2021-09-28T01:33:38.674</PublishedDate>
+            <Size>16136194080</Size>
+            <Edition>Education</Edition>
+            <Installation>Client</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows 11 Business Edition server-a.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows 11 Education</OperatingSystemImageName>
+            <ImageIndex>1</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows 11 Education N</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>22000</Build>
+              <Revision>194</Revision>
+            </Version>
+            <PublishedDate>2021-09-28T01:35:47.291</PublishedDate>
+            <Size>15450278925</Size>
+            <Edition>EducationN</Edition>
+            <Installation>Client</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows 11 Business Edition server-a.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows 11 Education N</OperatingSystemImageName>
+            <ImageIndex>2</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows 11 Enterprise</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>22000</Build>
+              <Revision>194</Revision>
+            </Version>
+            <PublishedDate>2021-09-28T01:45:40.168</PublishedDate>
+            <Size>16136316095</Size>
+            <Edition>Enterprise</Edition>
+            <Installation>Client</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows 11 Business Edition server-a.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows 11 Enterprise</OperatingSystemImageName>
+            <ImageIndex>3</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows 11 Enterprise N</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>22000</Build>
+              <Revision>194</Revision>
+            </Version>
+            <PublishedDate>2021-09-28T01:28:41.347</PublishedDate>
+            <Size>15450204390</Size>
+            <Edition>EnterpriseN</Edition>
+            <Installation>Client</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows 11 Business Edition server-a.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows 11 Enterprise N</OperatingSystemImageName>
+            <ImageIndex>4</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows 11 Pro</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>22000</Build>
+              <Revision>194</Revision>
+            </Version>
+            <PublishedDate>2021-09-28T01:24:04.504</PublishedDate>
+            <Size>16133094132</Size>
+            <Edition>Professional</Edition>
+            <Installation>Client</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows 11 Business Edition server-a.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows 11 Pro</OperatingSystemImageName>
+            <ImageIndex>5</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows 11 Pro N</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>22000</Build>
+              <Revision>194</Revision>
+            </Version>
+            <PublishedDate>2021-09-28T01:23:50.169</PublishedDate>
+            <Size>15447963300</Size>
+            <Edition>ProfessionalN</Edition>
+            <Installation>Client</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows 11 Business Edition server-a.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows 11 Pro N</OperatingSystemImageName>
+            <ImageIndex>6</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows 11 Pro Education</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>22000</Build>
+              <Revision>194</Revision>
+            </Version>
+            <PublishedDate>2021-09-28T01:28:56.409</PublishedDate>
+            <Size>16136145290</Size>
+            <Edition>ProfessionalEducation</Edition>
+            <Installation>Client</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows 11 Business Edition server-a.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows 11 Pro Education</OperatingSystemImageName>
+            <ImageIndex>7</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows 11 Pro Education N</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>22000</Build>
+              <Revision>194</Revision>
+            </Version>
+            <PublishedDate>2021-09-28T01:31:02.715</PublishedDate>
+            <Size>15450229235</Size>
+            <Edition>ProfessionalEducationN</Edition>
+            <Installation>Client</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows 11 Business Edition server-a.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows 11 Pro Education N</OperatingSystemImageName>
+            <ImageIndex>8</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows 11 Pro for Workstations</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>22000</Build>
+              <Revision>194</Revision>
+            </Version>
+            <PublishedDate>2021-09-28T01:31:17.588</PublishedDate>
+            <Size>16136169685</Size>
+            <Edition>ProfessionalWorkstation</Edition>
+            <Installation>Client</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows 11 Business Edition server-a.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows 11 Pro for Workstations</OperatingSystemImageName>
+            <ImageIndex>9</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows 11 Pro N for Workstations</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>22000</Build>
+              <Revision>194</Revision>
+            </Version>
+            <PublishedDate>2021-09-28T01:33:25.244</PublishedDate>
+            <Size>15450254080</Size>
+            <Edition>ProfessionalWorkstationN</Edition>
+            <Installation>Client</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows 11 Business Edition server-a.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows 11 Pro N for Workstations</OperatingSystemImageName>
+            <ImageIndex>10</ImageIndex>
+          </OperatingSystem>
+        </OperatingSystems>
+      </IsoImage>
+      <IsoImage>
+        <Name>b49fbe51-9dfb-468c-93aa-1c3f7742bda7</Name>
+        <Path>C:\LabSources\ISOs\Windows Server 2016.iso</Path>
+        <Size>6006587392</Size>
+        <OperatingSystems>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows Server 2016 Standard</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>14393</Build>
+              <Revision>1198</Revision>
+            </Version>
+            <PublishedDate>2018-02-04T06:57:31.283</PublishedDate>
+            <Size>9474814782</Size>
+            <Edition>ServerStandard</Edition>
+            <Installation>Server Core</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows Server 2016.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows Server 2016 Standard</OperatingSystemImageName>
+            <ImageIndex>1</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows Server 2016 Standard (Desktop Experience)</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>14393</Build>
+              <Revision>1198</Revision>
+            </Version>
+            <PublishedDate>2018-02-04T07:15:17.849</PublishedDate>
+            <Size>15563559083</Size>
+            <Edition>ServerStandard</Edition>
+            <Installation>Server</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows Server 2016.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows Server 2016 Standard (Desktop Experience)</OperatingSystemImageName>
+            <ImageIndex>2</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows Server 2016 Datacenter</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>14393</Build>
+              <Revision>1198</Revision>
+            </Version>
+            <PublishedDate>2018-02-04T07:26:20.316</PublishedDate>
+            <Size>9484098412</Size>
+            <Edition>ServerDatacenter</Edition>
+            <Installation>Server Core</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows Server 2016.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows Server 2016 Datacenter</OperatingSystemImageName>
+            <ImageIndex>3</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows Server 2016 Datacenter (Desktop Experience)</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>14393</Build>
+              <Revision>1198</Revision>
+            </Version>
+            <PublishedDate>2018-02-04T07:43:35.7</PublishedDate>
+            <Size>15563362295</Size>
+            <Edition>ServerDatacenter</Edition>
+            <Installation>Server</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows Server 2016.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows Server 2016 Datacenter (Desktop Experience)</OperatingSystemImageName>
+            <ImageIndex>4</ImageIndex>
+          </OperatingSystem>
+        </OperatingSystems>
+      </IsoImage>
+      <IsoImage>
+        <Name>a488a907-cc20-4711-8cae-42ac3ad51f20</Name>
+        <Path>C:\LabSources\ISOs\Windows Server 2019 server-c.iso</Path>
+        <Size>4843268096</Size>
+        <OperatingSystems>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows Server 2019 Standard</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>17763</Build>
+              <Revision>107</Revision>
+            </Version>
+            <PublishedDate>2018-10-30T02:40:57.417</PublishedDate>
+            <Size>7988658984</Size>
+            <Edition>ServerStandard</Edition>
+            <Installation>Server Core</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows Server 2019 server-c.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows Server 2019 Standard</OperatingSystemImageName>
+            <ImageIndex>1</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows Server 2019 Standard (Desktop Experience)</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>17763</Build>
+              <Revision>107</Revision>
+            </Version>
+            <PublishedDate>2018-10-30T02:44:19.442</PublishedDate>
+            <Size>14175225224</Size>
+            <Edition>ServerStandard</Edition>
+            <Installation>Server</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows Server 2019 server-c.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows Server 2019 Standard (Desktop Experience)</OperatingSystemImageName>
+            <ImageIndex>2</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows Server 2019 Datacenter</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>17763</Build>
+              <Revision>107</Revision>
+            </Version>
+            <PublishedDate>2018-10-30T02:41:00.336</PublishedDate>
+            <Size>7983593326</Size>
+            <Edition>ServerDatacenter</Edition>
+            <Installation>Server Core</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows Server 2019 server-c.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows Server 2019 Datacenter</OperatingSystemImageName>
+            <ImageIndex>3</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows Server 2019 Datacenter (Desktop Experience)</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>17763</Build>
+              <Revision>107</Revision>
+            </Version>
+            <PublishedDate>2018-10-30T02:43:05.433</PublishedDate>
+            <Size>14175533121</Size>
+            <Edition>ServerDatacenter</Edition>
+            <Installation>Server</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows Server 2019 server-c.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows Server 2019 Datacenter (Desktop Experience)</OperatingSystemImageName>
+            <ImageIndex>4</ImageIndex>
+          </OperatingSystem>
+        </OperatingSystems>
+      </IsoImage>
+      <IsoImage>
+        <Name>a1d48da7-96b0-439b-b06c-08c5f067430a</Name>
+        <Path>C:\LabSources\ISOs\Windows Server 2022 server-b.iso</Path>
+        <Size>5550684160</Size>
+        <OperatingSystems>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows Server 2022 Standard</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>20348</Build>
+              <Revision>169</Revision>
+            </Version>
+            <PublishedDate>2021-08-07T04:39:26.557</PublishedDate>
+            <Size>8884640927</Size>
+            <Edition>ServerStandard</Edition>
+            <Installation>Server Core</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows Server 2022 server-b.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows Server 2022 Standard</OperatingSystemImageName>
+            <ImageIndex>1</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows Server 2022 Standard (Desktop Experience)</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>20348</Build>
+              <Revision>169</Revision>
+            </Version>
+            <PublishedDate>2021-08-07T04:44:35.133</PublishedDate>
+            <Size>15716915152</Size>
+            <Edition>ServerStandard</Edition>
+            <Installation>Server</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows Server 2022 server-b.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows Server 2022 Standard (Desktop Experience)</OperatingSystemImageName>
+            <ImageIndex>2</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows Server 2022 Datacenter</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>20348</Build>
+              <Revision>169</Revision>
+            </Version>
+            <PublishedDate>2021-08-07T04:39:19.609</PublishedDate>
+            <Size>8882308629</Size>
+            <Edition>ServerDatacenter</Edition>
+            <Installation>Server Core</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows Server 2022 server-b.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows Server 2022 Datacenter</OperatingSystemImageName>
+            <ImageIndex>3</ImageIndex>
+          </OperatingSystem>
+          <OperatingSystem>
+            <Architecture>x64</Architecture>
+            <OperatingSystemName>Windows Server 2022 Datacenter (Desktop Experience)</OperatingSystemName>
+            <Version>
+              <Major>10</Major>
+              <Minor>0</Minor>
+              <Build>20348</Build>
+              <Revision>169</Revision>
+            </Version>
+            <PublishedDate>2021-08-07T04:43:38.382</PublishedDate>
+            <Size>15715675853</Size>
+            <Edition>ServerDatacenter</Edition>
+            <Installation>Server</Installation>
+            <IsoPath>C:\LabSources\ISOs\Windows Server 2022 server-b.iso</IsoPath>
+            <LinuxPackageGroup />
+            <OperatingSystemImageName>Windows Server 2022 Datacenter (Desktop Experience)</OperatingSystemImageName>
+            <ImageIndex>4</ImageIndex>
+          </OperatingSystem>
+        </OperatingSystems>
+      </IsoImage>
+    </ISOs>
+    <UnattendedXml Path="C:\ProgramData\AutomatedLab/Labs/lab1" />
+  </Sources>
+  <Target Path="D:\AutomatedLab-VMs">
+    <ReferenceDiskSizeInGB>50</ReferenceDiskSizeInGB>
+  </Target>
+  <VirtualNetworks>
+    <VirtualNetwork Name="externalswitch" SwitchType="External" AdapterName="Ethernet" LocationName="" HostType="HyperV" EnableManagementAdapter="true">
+      <UseNat>false</UseNat>
+      <Subnets />
+      <ConnectToVnets />
+      <DnsServers />
+      <IssuedIpAddresses />
+      <ManagementAdapter>
+        <Ipv4Address />
+        <Ipv4Gateway />
+        <Ipv4DnsServers />
+        <Ipv6Address />
+        <Ipv6Gateway />
+        <Ipv6DnsServers />
+        <AppendParentSuffixes>false</AppendParentSuffixes>
+        <AppendDNSSuffixes />
+        <RegisterInDNS>false</RegisterInDNS>
+        <DnsSuffixInDnsRegistration>false</DnsSuffixInDnsRegistration>
+        <NetBIOSOptions>Default</NetBIOSOptions>
+        <EnableLMHostsLookup>false</EnableLMHostsLookup>
+        <UseDhcp>false</UseDhcp>
+        <AccessVLANID>0</AccessVLANID>
+        <Default>false</Default>
+      </ManagementAdapter>
+    </VirtualNetwork>
+  </VirtualNetworks>
+  <LabFilePath>C:\ProgramData\AutomatedLab\Labs\lab1\Lab.xml</LabFilePath>
+  <MaxMemory>0</MaxMemory>
+  <UseStaticMemory>false</UseStaticMemory>
+  <DefaultVirtualizationEngine>HyperV</DefaultVirtualizationEngine>
+  <DefaultInstallationCredential>
+    <UserName>labadmin</UserName>
+    <Password>ExamplePassw0rd</Password>
+  </DefaultInstallationCredential>
+  <DiskDefinitionFiles>
+    <DiskDefinitionFile Path="C:\ProgramData\AutomatedLab\Labs\lab1\Disks.xml" />
+  </DiskDefinitionFiles>
+  <AzureResources>
+    <Services />
+    <ServicePlans />
+  </AzureResources>
+</Lab>

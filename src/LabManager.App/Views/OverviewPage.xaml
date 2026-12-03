@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="LabManager.App.Views.OverviewPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:LabManager.App.Controls">
+
+    <Grid Margin="{StaticResource PageContentMargin}" RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <Grid>
+            <StackPanel Spacing="2">
+                <TextBlock Text="Overview" Style="{StaticResource TitleTextBlockStyle}" />
+                <TextBlock x:Name="SummaryText"
+                           Text="Loading…"
+                           Style="{StaticResource CaptionTextBlockStyle}"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </StackPanel>
+
+            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Top">
+                <ProgressRing x:Name="Busy" IsActive="False" Width="20" Height="20" />
+                <Button x:Name="RefreshButton" Click="OnRefreshClick">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                        <TextBlock Text="Refresh" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <InfoBar x:Name="ErrorBar" Grid.Row="1" Severity="Warning" IsOpen="False" IsClosable="True" />
+
+        <!-- Legend: the graph is the primary interface, so its encoding must be explicit. -->
+        <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="18">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+                <Ellipse Width="9" Height="9" Fill="#2CA05A" VerticalAlignment="Center" />
+                <TextBlock Text="Running" Style="{StaticResource CaptionTextBlockStyle}" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="6">
+                <Ellipse Width="9" Height="9" Fill="#828282" VerticalAlignment="Center" />
+                <TextBlock Text="Off" Style="{StaticResource CaptionTextBlockStyle}" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="6">
+                <Ellipse Width="9" Height="9" Fill="#DCAA28" VerticalAlignment="Center" />
+                <TextBlock Text="Paused or saved" Style="{StaticResource CaptionTextBlockStyle}" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="6">
+                <Ellipse Width="9" Height="9" Fill="OrangeRed" VerticalAlignment="Center" />
+                <TextBlock Text="Defined but not on this host" Style="{StaticResource CaptionTextBlockStyle}" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="6">
+                <Rectangle Width="16" Height="10" RadiusX="3" RadiusY="3" Stroke="#3A6EA5" StrokeThickness="1.5"
+                           VerticalAlignment="Center" />
+                <TextBlock Text="Lab" Style="{StaticResource CaptionTextBlockStyle}" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="6">
+                <Rectangle Width="16" Height="10" RadiusX="3" RadiusY="3" Stroke="#8A5CC2" StrokeThickness="1.5"
+                           StrokeDashArray="3 2" VerticalAlignment="Center" />
+                <TextBlock Text="Network (virtual switch)" Style="{StaticResource CaptionTextBlockStyle}" />
+            </StackPanel>
+        </StackPanel>
+
+        <SplitView Grid.Row="3"
+                   x:Name="DetailSplit"
+                   PanePlacement="Right"
+                   OpenPaneLength="360"
+                   DisplayMode="Inline"
+                   IsPaneOpen="False">
+
+            <SplitView.Pane>
+                <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="{StaticResource CardCornerRadius}"
+                        Margin="12,0,0,0"
+                        Padding="16">
+                    <ScrollViewer>
+                        <StackPanel x:Name="DetailPanel" Spacing="10" />
+                    </ScrollViewer>
+                </Border>
+            </SplitView.Pane>
+
+            <Border Background="{ThemeResource LayerFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="{StaticResource CardCornerRadius}">
+                <Grid>
+                    <!-- Preferred: morpho's WebAssembly layout engine. -->
+                    <controls:MorphoGraphView x:Name="MorphoView" />
+
+                    <!-- Fallback when the WebView2 runtime or the WASM engine is
+                         unavailable, so the graph still renders. -->
+                    <controls:LabGraphView x:Name="GraphView" Visibility="Collapsed" />
+                </Grid>
+            </Border>
+        </SplitView>
+    </Grid>
+</Page>

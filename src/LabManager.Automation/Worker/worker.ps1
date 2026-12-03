@@ -1,0 +1,1553 @@
+<#
+.SYNOPSIS
+    Lab Manager's AutomatedLab worker and job runner.
+
+.DESCRIPTION
+    AutomatedLab is a Windows PowerShell 5.1 module, so it cannot be hosted inside
+    the .NET 10 UI process. This script is that host. It runs in two modes:
+
+    Serve (-PipeName)
+        The warm worker. Imports AutomatedLab once and serves QUICK commands over a
+        named pipe as newline-delimited JSON. Import-Module AutomatedLab costs 7-8
+        seconds, so one worker is started at app launch and kept warm.
+
+    Job (-RunJob <jobId> -RequestFile <path>)
+        A detached, single-purpose process for one LONG command (deploying a lab,
+        removing one, updating AutomatedLab ...). It reads its request, writes
+        %ProgramData%\LabManager\Jobs\<jobId>.ndjson, and exits. The job log is the
+        source of truth: the app follows it, and finds it again after a restart.
+        Long commands never run in the warm worker, so they cannot block it and a
+        worker restart cannot kill them.
+
+    Secrets (the installation password) travel only in the request file, which lives
+    in an Administrators/SYSTEM-only directory and is deleted as soon as it is read.
+    They are never written to the job log or placed on a command line.
+
+.PARAMETER PipeName
+    Named pipe to listen on (serve mode).
+
+.PARAMETER RunJob
+    Job id (a GUID) to run (job mode).
+
+.PARAMETER RequestFile
+    Path to the job's request file (job mode).
+
+.PARAMETER StateDirectory
+    Where the lock file, job logs and request files live.
+
+.NOTES
+    Must run under Windows PowerShell 5.1, elevated.
+#>
+[CmdletBinding(DefaultParameterSetName = 'Serve')]
+param(
+    [Parameter(Mandatory, ParameterSetName = 'Serve')]
+    [string]$PipeName,
+
+    [Parameter(Mandatory, ParameterSetName = 'Job')]
+    [string]$RunJob,
+
+    [Parameter(Mandatory, ParameterSetName = 'Job')]
+    [string]$RequestFile,
+
+    [string]$StateDirectory = (Join-Path $env:ProgramData 'LabManager')
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+function Assert-SecureStateRoot {
+    <#
+    .SYNOPSIS
+        Refuses to run unless the state directory is safe to trust.
+    .DESCRIPTION
+        An ordinary user can pre-create a folder under %ProgramData% and own it, then
+        swap its subfolders under an elevated process. The app secures the directory
+        before starting this script; this is the same check from the other side. It is
+        never "fixed" here by taking over a directory someone else owns.
+    #>
+    $trusted = @('S-1-5-32-544', 'S-1-5-18')   # Administrators, SYSTEM
+
+    if (-not (Test-Path -LiteralPath $StateDirectory)) {
+        $security = New-StateSecurity -Directory
+        $null = New-Item -ItemType Directory -Path (Split-Path -Parent $StateDirectory) -Force
+        $info = New-Object System.IO.DirectoryInfo($StateDirectory)
+        $info.Create($security)
+    }
+
+    $item = Get-Item -LiteralPath $StateDirectory -Force
+    if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        throw "Refusing to use '$StateDirectory': it is a junction or symbolic link."
+    }
+
+    # .NET directly: Get-Acl needs the Security module, which may not autoload.
+    $owner = $item.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Owner).GetOwner(
+        [System.Security.Principal.SecurityIdentifier]).Value
+    if ($trusted -notcontains $owner) {
+        throw "Refusing to use '$StateDirectory': it is owned by $owner, not Administrators or SYSTEM."
+    }
+}
+
+function New-StateSecurity {
+    <#
+    .SYNOPSIS
+        Owner Administrators and a protected SYSTEM + Administrators DACL. Passed at creation, so an
+        object is never owned by the elevated user's own SID (a non-elevated process of that user
+        could re-secure it).
+    #>
+    param([switch]$Directory)
+
+    $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+    $security = if ($Directory) { New-Object System.Security.AccessControl.DirectorySecurity }
+                else { New-Object System.Security.AccessControl.FileSecurity }
+    $security.SetOwner($admins)
+    $security.SetAccessRuleProtection($true, $false)
+    $inherit = if ($Directory) { 'ContainerInherit, ObjectInherit' } else { 'None' }
+    foreach ($sid in @($admins, $system)) {
+        $security.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $sid, 'FullControl', $inherit, 'None', 'Allow')))
+    }
+    $security
+}
+
+function New-StateFileStream {
+    <#
+    .SYNOPSIS
+        Creates a new file (CreateNew) owned by Administrators and returns its write stream.
+    #>
+    param([string]$Path)
+
+    New-Object System.IO.FileStream($Path, [System.IO.FileMode]::CreateNew,
+        [System.Security.AccessControl.FileSystemRights]'WriteData, AppendData',
+        [System.IO.FileShare]::None, 4096, [System.IO.FileOptions]::None, (New-StateSecurity))
+}
+
+function Assert-TrustedPath {
+    <#
+    .SYNOPSIS
+        Refuses a path that is a link or is not owned by Administrators or SYSTEM.
+    #>
+    param([string]$Path, [switch]$Directory)
+
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        throw "Refusing to use '$Path': it is a junction or symbolic link."
+    }
+    $owner = $item.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Owner).GetOwner(
+        [System.Security.Principal.SecurityIdentifier]).Value
+    if (@('S-1-5-32-544', 'S-1-5-18') -notcontains $owner) {
+        throw "Refusing to use '$Path': it is owned by $owner, not Administrators or SYSTEM."
+    }
+}
+
+function Use-StateSubdirectory {
+    <#
+    .SYNOPSIS
+        Returns a state subfolder (Jobs, Requests, Scripts) after checking it is a real,
+        trusted folder. Created folders inherit the secured root's ACL.
+    #>
+    param([string]$Name)
+
+    $path = Join-Path $StateDirectory $Name
+    if (-not (Test-Path -LiteralPath $path)) { (New-Object System.IO.DirectoryInfo($path)).Create((New-StateSecurity -Directory)) }
+    Assert-TrustedPath -Path $path -Directory
+    $path
+}
+
+function Write-NewFile {
+    <#
+    .SYNOPSIS
+        Writes a file with CreateNew semantics, so a pre-planted file or link is never
+        written through. An existing trusted regular file is deleted first.
+    #>
+    param([string]$Path, [string]$Text)
+
+    if (Test-Path -LiteralPath $Path) {
+        Assert-TrustedPath -Path $Path
+        Remove-Item -LiteralPath $Path -Force
+    }
+    $stream = New-StateFileStream -Path $Path
+    try {
+        $writer = New-Object System.IO.StreamWriter($stream, (New-Object System.Text.UTF8Encoding $false))
+        $writer.Write($Text)
+        $writer.Dispose()
+    }
+    finally { $stream.Dispose() }
+}
+
+Assert-SecureStateRoot
+
+$script:JobDirectory = Use-StateSubdirectory -Name 'Jobs'
+
+$script:Pipe = $null
+$script:Writer = $null
+
+# Context for the request or job being served. Records are stamped with these.
+$script:CurrentRequestId = ''
+$script:CurrentJobId = $null
+
+# The one value a command hands back. Anything else a command writes to the
+# pipeline is discarded, so cmdlets that return objects cannot pollute results.
+$script:CommandResult = $null
+$script:CollectOutput = $false
+$script:CollectedOutput = $null
+
+# Last gallery lookup, so opening Settings never has to hit the network.
+$script:GalleryCache = @{ version = $null; error = $null; checkedAt = $null }
+
+# Commands that run as jobs. The warm worker refuses them.
+$script:LongCommands = @(
+    'DeployLab', 'InstallLab', 'StartLab', 'StopLab', 'StartLabVM', 'StopLabVM', 'RemoveLab',
+    'CheckpointLab', 'RestoreLabCheckpoint', 'RemoveLabCheckpoint', 'ExportLab',
+    'UpdateAutomatedLab', 'RunScript', 'ModifyLab'
+)
+
+# --- record emission ---------------------------------------------------------
+
+function ConvertTo-Record {
+    param([hashtable]$Record)
+
+    $Record['timestamp'] = (Get-Date).ToUniversalTime().ToString('o')
+    # Depth matters: AutomatedLab objects nest several levels deep.
+    ConvertTo-Json -InputObject $Record -Depth 12 -Compress
+}
+
+function Write-JobLog {
+    <#
+    .SYNOPSIS
+        Appends a record to the job's durable log. Always happens first.
+    #>
+    param([string]$JobId, [string]$Line)
+
+    if (-not $JobId) { return }
+
+    $path = Join-Path $script:JobDirectory "$JobId.ndjson"
+    if (Test-Path -LiteralPath $path) { Assert-TrustedPath -Path $path }
+    else { (New-StateFileStream -Path $path).Dispose() }
+    # UTF8 without BOM, append, readable by the app while we hold it open.
+    $stream = [System.IO.File]::Open($path, 'Append', 'Write', 'ReadWrite')
+    try {
+        $writer = New-Object System.IO.StreamWriter($stream, (New-Object System.Text.UTF8Encoding $false))
+        $writer.WriteLine($Line)
+        $writer.Flush()
+        $writer.Dispose()
+    }
+    finally {
+        $stream.Dispose()
+    }
+}
+
+function Send-Record {
+    <#
+    .SYNOPSIS
+        Persists a record (jobs only), then tries to push it to the connected client.
+    .DESCRIPTION
+        The pipe write is deliberately best-effort. If the UI has gone away the
+        record is already durable in the job log and the job continues unaffected.
+    #>
+    param([hashtable]$Record)
+
+    $line = ConvertTo-Record -Record $Record
+
+    if ($script:CurrentJobId) { Write-JobLog -JobId $script:CurrentJobId -Line $line }
+
+    if ($null -ne $script:Writer) {
+        try {
+            $script:Writer.WriteLine($line)
+            $script:Writer.Flush()
+        }
+        catch {
+            # Client vanished mid-write. Drop the notification and keep going.
+            $script:Writer = $null
+        }
+    }
+}
+
+function Send-Result {
+    param($Data)
+    Send-Record -Record @{ type = 'result'; id = $script:CurrentRequestId; data = $Data }
+}
+
+function Send-Error {
+    param([string]$Message, [string]$Details)
+    Send-Record -Record @{
+        type = 'error'; id = $script:CurrentRequestId; message = $Message; details = $Details
+    }
+}
+
+function Send-Log {
+    param([string]$Message, [string]$Level = 'Info')
+    Send-Record -Record @{
+        type = 'log'; id = $script:CurrentRequestId; level = $Level; message = $Message
+    }
+}
+
+function Send-Progress {
+    param([string]$Stage, [string]$Message, [int]$StageIndex, [int]$StageCount)
+    Send-Record -Record @{
+        type = 'progress'; id = $script:CurrentRequestId; stage = $Stage; message = $Message
+        stageIndex = $StageIndex; stageCount = $StageCount
+    }
+}
+
+function Set-CommandResult {
+    param($Value)
+    $script:CommandResult = $Value
+}
+
+function Invoke-Streamed {
+    <#
+    .SYNOPSIS
+        Runs a command body, republishing its streams as log records.
+    .DESCRIPTION
+        AutomatedLab writes through Write-Host, which is the information stream in
+        5.1. Everything is merged and classified by record type, so warnings and
+        errors keep their level. Plain pipeline output is discarded (or collected,
+        for RunScript); a command reports its result with Set-CommandResult.
+    #>
+    param([scriptblock]$Body)
+
+    $script:CommandResult = $null
+
+    & $Body *>&1 | ForEach-Object {
+        $item = $_
+
+        if ($item -is [System.Management.Automation.WarningRecord]) {
+            Send-Log -Level 'Warning' -Message $item.Message
+        }
+        elseif ($item -is [System.Management.Automation.ErrorRecord]) {
+            Send-Log -Level 'Error' -Message ($item.ToString())
+        }
+        elseif ($item -is [System.Management.Automation.InformationRecord]) {
+            $text = "$item"
+            if ($text.Trim()) { Send-Log -Message $text }
+        }
+        elseif ($item -is [System.Management.Automation.VerboseRecord] -or
+                $item -is [System.Management.Automation.DebugRecord]) {
+            Send-Log -Level 'Verbose' -Message $item.Message
+        }
+        elseif ($script:CollectOutput) {
+            [void]$script:CollectedOutput.Add($item)
+        }
+    }
+
+    # Unary comma: hand the value back as ONE object, so a one-element array stays
+    # an array instead of unrolling into its element.
+    , $script:CommandResult
+}
+
+# --- helpers -----------------------------------------------------------------
+
+function Assert-LabName {
+    param([string]$Name)
+
+    if (-not $Name) { throw 'labName is required.' }
+    # The name becomes part of file and directory paths.
+    if ($Name -notmatch '^[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}$') {
+        throw "'$Name' is not a valid lab name. Use letters, digits, '-', '_' and '.' only."
+    }
+}
+
+function Get-InstalledAutomatedLab {
+    Get-Module -ListAvailable -Name AutomatedLab |
+        Sort-Object Version -Descending |
+        Select-Object -First 1
+}
+
+function Get-GalleryProblem {
+    <#
+    .SYNOPSIS
+        Returns a clear message when PSGallery cannot be used, else $null.
+    #>
+    if (-not (Get-Command Find-Module -ErrorAction SilentlyContinue)) {
+        return 'PowerShellGet is not available in Windows PowerShell, so PSGallery cannot be queried. Install the PowerShellGet module.'
+    }
+    $nuget = Get-PackageProvider -ListAvailable -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -eq 'NuGet' }
+    if (-not $nuget) {
+        return "The NuGet package provider is not installed, so PSGallery cannot be queried. Run 'Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force' in an elevated Windows PowerShell."
+    }
+    $null
+}
+
+function Get-ChildDirectoryNames {
+    param([string]$Path)
+    if (-not (Test-Path $Path)) { return @() }
+    @(Get-ChildItem -Path $Path -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
+}
+
+function Get-ChildFileNames {
+    param([string]$Path)
+    if (-not (Test-Path $Path)) { return @() }
+    @(Get-ChildItem -Path $Path -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
+}
+
+function Get-ChildNames {
+    param([string]$Path)
+    if (-not (Test-Path $Path)) { return @() }
+    @(Get-ChildItem -Path $Path -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
+}
+
+function Get-LabSourcesLocationInternal {
+    try { return Get-LabSourcesLocation -ErrorAction Stop }
+    catch { return $null }
+}
+
+function Get-DriveReport {
+    <#
+    .SYNOPSIS
+        Free and total bytes of every fixed drive, plus the drives holding the
+        given paths (LabSources can live on a mapped drive).
+    #>
+    param([hashtable]$Holds)
+
+    $drives = @{}
+    foreach ($drive in [System.IO.DriveInfo]::GetDrives()) {
+        if ($drive.DriveType -eq 'Fixed' -and $drive.IsReady) { $drives[$drive.Name] = $drive }
+    }
+
+    $labelsByRoot = @{}
+    foreach ($label in $Holds.Keys) {
+        $path = $Holds[$label]
+        if (-not $path) { continue }
+        $root = [System.IO.Path]::GetPathRoot($path)
+        if (-not $root) { continue }
+        if (-not $labelsByRoot.ContainsKey($root)) { $labelsByRoot[$root] = @() }
+        $labelsByRoot[$root] += $label
+
+        if (-not $drives.ContainsKey($root)) {
+            try {
+                $extra = New-Object System.IO.DriveInfo($root)
+                if ($extra.IsReady) { $drives[$root] = $extra }
+            }
+            catch { }  # UNC roots and the like have no DriveInfo.
+        }
+    }
+
+    @($drives.Keys | Sort-Object | ForEach-Object {
+        $d = $drives[$_]
+        @{
+            name       = $d.Name
+            freeBytes  = [int64]$d.AvailableFreeSpace
+            totalBytes = [int64]$d.TotalSize
+            holds      = @(if ($labelsByRoot.ContainsKey($_)) { $labelsByRoot[$_] })
+        }
+    })
+}
+
+# --- quick commands ----------------------------------------------------------
+
+function Invoke-PingCommand {
+    Set-CommandResult @{
+        pid                 = $PID
+        powerShellVersion   = $PSVersionTable.PSVersion.ToString()
+        automatedLabVersion = (Get-Module AutomatedLab).Version.ToString()
+        isElevated          = ([Security.Principal.WindowsPrincipal] `
+                [Security.Principal.WindowsIdentity]::GetCurrent()
+        ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    }
+}
+
+function Invoke-GetModuleInfoCommand {
+    $installed = Get-InstalledAutomatedLab
+    $installedText = if ($installed) { $installed.Version.ToString() } else { $null }
+
+    # Never calls the gallery: that is CheckAutomatedLabUpdate's job. A lookup here
+    # could stall the single-threaded worker whenever the host is offline.
+    $gallery = $script:GalleryCache.version
+
+    Set-CommandResult @{
+        installedVersion = $installedText
+        loadedVersion    = (Get-Module AutomatedLab).Version.ToString()
+        galleryVersion   = $gallery
+        latestVersion    = $gallery
+        updateAvailable  = ($null -ne $gallery -and $null -ne $installed -and
+                            [version]$gallery -gt $installed.Version)
+        checkedAt        = $script:GalleryCache.checkedAt
+        checkError       = $script:GalleryCache.error
+        labSourcesPath   = (Get-LabSourcesLocationInternal)
+    }
+}
+
+function Invoke-CheckAutomatedLabUpdateCommand {
+    $installed = Get-InstalledAutomatedLab
+    $gallery = $null
+    $problem = Get-GalleryProblem
+
+    if (-not $problem) {
+        try {
+            $gallery = (Find-Module -Name AutomatedLab -Repository PSGallery -ErrorAction Stop).Version.ToString()
+        }
+        catch {
+            # No gallery access is a normal offline condition, not a failure.
+            $problem = "Could not reach PSGallery: $($_.Exception.Message)"
+        }
+    }
+
+    $script:GalleryCache = @{
+        version   = $gallery
+        error     = $problem
+        checkedAt = (Get-Date).ToUniversalTime().ToString('o')
+    }
+
+    Set-CommandResult @{
+        installedVersion = if ($installed) { $installed.Version.ToString() } else { $null }
+        galleryVersion   = $gallery
+        updateAvailable  = ($null -ne $gallery -and $null -ne $installed -and
+                            [version]$gallery -gt $installed.Version)
+        checkedAt        = $script:GalleryCache.checkedAt
+        error            = $problem
+    }
+}
+
+function Invoke-GetLabSourcesCommand {
+    $root = Get-LabSourcesLocationInternal
+
+    $vmPath = $null
+    try { $vmPath = (Get-VMHost -ErrorAction Stop).VirtualMachinePath } catch { }
+
+    $drives = Get-DriveReport -Holds @{ 'LabSources' = $root; 'VM path' = $vmPath }
+
+    if (-not $root -or -not (Test-Path $root)) {
+        Set-CommandResult @{
+            path = $root; exists = $false; isos = @(); customRoles = @(); postInstallActivities = @()
+            softwarePackages = @(); tools = @(); drives = $drives; vmPath = $vmPath
+        }
+        return
+    }
+
+    $isoDir = Join-Path $root 'ISOs'
+    $isos = @()
+    if (Test-Path $isoDir) {
+        $isos = @(Get-ChildItem -Path $isoDir -Filter *.iso -File -ErrorAction SilentlyContinue |
+            ForEach-Object {
+                @{
+                    name         = $_.Name
+                    path         = $_.FullName
+                    sizeBytes    = $_.Length
+                    lastModified = $_.LastWriteTimeUtc.ToString('o')
+                }
+            })
+    }
+
+    Set-CommandResult @{
+        path                  = $root
+        exists                = $true
+        isos                  = $isos
+        customRoles           = @(Get-ChildDirectoryNames (Join-Path $root 'CustomRoles'))
+        postInstallActivities = @(Get-ChildDirectoryNames (Join-Path $root 'PostInstallationActivities'))
+        softwarePackages      = @(Get-ChildFileNames (Join-Path $root 'SoftwarePackages'))
+        tools                 = @(Get-ChildNames (Join-Path $root 'Tools'))
+        drives                = $drives
+        vmPath                = $vmPath
+    }
+}
+
+function Invoke-GetAvailableOperatingSystemsCommand {
+    <#
+    .SYNOPSIS
+        Enumerates the operating systems installable from the ISOs present.
+    .DESCRIPTION
+        Slow: AutomatedLab mounts each ISO and reads its image index. The caller
+        caches the result; this always does the real work.
+    #>
+    Send-Log -Message 'Scanning ISO images. This mounts each ISO and can take a while.'
+
+    $operatingSystems = @(Get-LabAvailableOperatingSystem -NoDisplay -ErrorAction Stop)
+
+    Set-CommandResult @($operatingSystems | ForEach-Object {
+        @{
+            operatingSystemName = $_.OperatingSystemName
+            version             = if ($_.Version) { $_.Version.ToString() } else { '' }
+            architecture        = "$($_.Architecture)"
+            edition             = $_.Edition
+            installation        = "$($_.Installation)"
+            isoPath             = $_.IsoPath
+            imageIndex          = $_.ImageIndex
+            sizeBytes           = $_.Size
+        }
+    })
+}
+
+function Invoke-GetHostVirtualSwitchesCommand {
+    Set-CommandResult @(Get-VMSwitch -ErrorAction Stop | ForEach-Object {
+        @{
+            name               = $_.Name
+            switchType         = "$($_.SwitchType)"
+            adapterDescription = $_.NetAdapterInterfaceDescription
+            allowManagementOs  = [bool]$_.AllowManagementOS
+        }
+    })
+}
+
+# --- job commands ------------------------------------------------------------
+
+# Install-Lab exposes no percentage, but it does expose explicit phase switches.
+# Driving it one phase at a time is what lets us report honest progress.
+#
+# Derived from the Install-Lab parameters of AutomatedLab 5.61, in the order
+# Install-Lab runs its own blocks. Not phases: NoValidation and
+# DelayBetweenComputers (modifiers) and CreateCheckPoints (only modifies the
+# domain stage).
+#
+# Domains, Routing, DHCP and AdTrusts are ONE stage on purpose: inside Install-Lab
+# the order is root DC, routing, DHCP, child DCs, other DCs, trusts. Run alone,
+# -Domains would install the child DCs before routing exists.
+#
+# Roles lets a stage be skipped when the lab has no machine for it (each
+# Install-Lab call has fixed overhead). A stage without Roles always runs.
+$script:InstallPhases = @(
+    @{ Name = 'NetworkSwitches'; Switches = @('NetworkSwitches'); Label = 'Creating virtual switches' }
+    @{ Name = 'BaseImages'; Switches = @('BaseImages'); Label = 'Preparing base images' }
+    @{ Name = 'VMs'; Switches = @('VMs'); Label = 'Creating virtual machines' }
+    @{ Name = 'Domains'; Switches = @('Domains', 'Routing', 'DHCP', 'AdTrusts'); Label = 'Installing domains, routing and DHCP' }
+    @{ Name = 'FileServer'; Switches = @('FileServer'); Label = 'Installing file servers'; Roles = @('FileServer') }
+    @{ Name = 'CA'; Switches = @('CA'); Label = 'Installing certificate authorities'; Roles = @('CaRoot', 'CaSubordinate') }
+    @{ Name = 'HyperV'; Switches = @('HyperV'); Label = 'Installing Hyper-V hosts'; Roles = @('HyperV') }
+    @{ Name = 'FailoverStorage'; Switches = @('FailoverStorage'); Label = 'Installing failover storage'; Roles = @('FailoverStorage') }
+    @{ Name = 'FailoverCluster'; Switches = @('FailoverCluster'); Label = 'Installing failover clusters'; Roles = @('FailoverNode', 'FailoverStorage') }
+    @{ Name = 'SQLServers'; Switches = @('SQLServers'); Label = 'Installing SQL Server'; Roles = @('SQLServer') }
+    @{ Name = 'ConfigurationManager'; Switches = @('ConfigurationManager'); Label = 'Installing Configuration Manager'; Roles = @('ConfigurationManager') }
+    @{ Name = 'RemoteDesktop'; Switches = @('RemoteDesktop'); Label = 'Installing Remote Desktop Services'; Roles = @('RDS') }
+    @{ Name = 'Dynamics'; Switches = @('Dynamics'); Label = 'Installing Dynamics'; Roles = @('Dynamics') }
+    @{ Name = 'DSCPullServer'; Switches = @('DSCPullServer'); Label = 'Installing DSC pull servers'; Roles = @('DSCPullServer') }
+    @{ Name = 'ADFS'; Switches = @('ADFS'); Label = 'Installing AD FS'; Roles = @('ADFS') }
+    @{ Name = 'WebServers'; Switches = @('WebServers'); Label = 'Installing web servers'; Roles = @('WebServer') }
+    @{ Name = 'WindowsAdminCenter'; Switches = @('WindowsAdminCenter'); Label = 'Installing Windows Admin Center'; Roles = @('WindowsAdminCenter') }
+    @{ Name = 'Orchestrator2012'; Switches = @('Orchestrator2012'); Label = 'Installing Orchestrator'; Roles = @('Orchestrator2012') }
+    @{ Name = 'SharepointServer'; Switches = @('SharepointServer'); Label = 'Installing SharePoint'; Roles = @('SharePoint') }
+    @{ Name = 'VisualStudio'; Switches = @('VisualStudio'); Label = 'Installing Visual Studio'; Roles = @('VisualStudio2013', 'VisualStudio2015') }
+    @{ Name = 'Office2013'; Switches = @('Office2013'); Label = 'Installing Office 2013'; Roles = @('Office2013') }
+    @{ Name = 'Office2016'; Switches = @('Office2016'); Label = 'Installing Office 2016'; Roles = @('Office2016') }
+    @{ Name = 'TeamFoundation'; Switches = @('TeamFoundation'); Label = 'Installing Team Foundation Server'; Roles = @('Tfs2015', 'Tfs2017', 'Tfs2018', 'TfsBuildWorker', 'AzDevOps') }
+    @{ Name = 'Scvmm'; Switches = @('Scvmm'); Label = 'Installing System Center VMM'; Roles = @('SCVMM') }
+    @{ Name = 'Scom'; Switches = @('Scom'); Label = 'Installing System Center Operations Manager'; Roles = @('SCOM') }
+    @{ Name = 'StartRemainingMachines'; Switches = @('StartRemainingMachines'); Label = 'Starting remaining machines' }
+    @{ Name = 'PostInstallations'; Switches = @('PostInstallations'); Label = 'Running post-installation activities' }
+    @{ Name = 'AzureServices'; Switches = @('AzureServices'); Label = 'Configuring Azure services' }
+    @{ Name = 'InstallRdsCertificates'; Switches = @('InstallRdsCertificates'); Label = 'Installing RDS certificates' }
+    @{ Name = 'InstallSshKnownHosts'; Switches = @('InstallSshKnownHosts'); Label = 'Registering SSH known hosts' }
+    @{ Name = 'PostDeploymentTests'; Switches = @('PostDeploymentTests'); Label = 'Running post-deployment tests' }
+)
+
+function Get-RequestedPhases {
+    param($Wanted)
+
+    $all = $script:InstallPhases
+    if (-not $Wanted) { return @($all) }
+
+    $names = @($Wanted)
+    foreach ($name in $names) {
+        $known = $all | Where-Object { $_.Name -eq $name -or $_.Switches -contains $name }
+        if (-not $known) { throw "Unknown install phase '$name'." }
+    }
+
+    @($all | Where-Object {
+        $phase = $_
+        $names | Where-Object { $_ -eq $phase.Name -or $phase.Switches -contains $_ }
+    })
+}
+
+function Test-PhaseNeeded {
+    param($Phase)
+
+    if (-not $Phase.ContainsKey('Roles')) { return $true }
+    try { return [bool](@(Get-LabVM -Role $Phase.Roles -ErrorAction Stop).Count) }
+    catch { return $true }  # Cannot tell: run the stage, Install-Lab decides.
+}
+
+function Invoke-InstallPhases {
+    <#
+    .SYNOPSIS
+        Runs Install-Lab one stage at a time, reporting the stage that is running.
+    #>
+    param($Wanted, [int]$StageOffset = 0, [int]$ExtraStages = 0)
+
+    $phases = @(Get-RequestedPhases -Wanted $Wanted | Where-Object { Test-PhaseNeeded -Phase $_ })
+    $total = $phases.Count + $ExtraStages
+    $index = $StageOffset
+
+    foreach ($phase in $phases) {
+        $index++
+        Send-Progress -Stage $phase.Name -Message $phase.Label -StageIndex $index -StageCount $total
+
+        $splat = @{}
+        foreach ($switch in $phase.Switches) { $splat[$switch] = $true }
+
+        # Write-Host lands on the information stream in 5.1, which is how
+        # AutomatedLab's own progress output gets captured and republished.
+        $null = Install-Lab @splat
+    }
+
+    @($phases | ForEach-Object { $_.Name })
+}
+
+function Invoke-DeployLabCommand {
+    <#
+    .SYNOPSIS
+        Defines, exports and installs a lab.
+    .DESCRIPTION
+        Runs the generated definition script (New-LabDefinition, Add-LabMachineDefinition
+        ...), which only builds the definition in memory. It must then be exported with
+        Export-LabDefinition: nothing is written to the lab store until it is, so
+        Import-Lab -Name would not find the lab. Installation then runs phase by phase.
+
+        The script is run from memory, not from disk: a script file in a directory
+        ordinary users can write to would be code execution as administrator.
+    #>
+    param([hashtable]$Parameters)
+
+    $labName = $Parameters['labName']
+    $scriptText = $Parameters['script']
+    $password = $Parameters['installationPassword']
+
+    Assert-LabName -Name $labName
+    if (-not $scriptText) { throw 'script is required.' }
+    if (-not $password) { throw 'installationPassword is required.' }
+
+    # A copy for the record, so what ran is recoverable. It holds no password.
+    $scriptDirectory = Use-StateSubdirectory -Name 'Scripts'
+    $scriptPath = Join-Path $scriptDirectory "$labName.ps1"
+    Write-NewFile -Path $scriptPath -Text $scriptText
+    Send-Log -Message "Saved a copy of the lab definition to $scriptPath."
+
+    # StageCount 0: the number of install stages is only known once the lab exists.
+    Send-Progress -Stage 'Define' -Message 'Defining the lab' -StageIndex 1 -StageCount 0
+
+    $script:LabManagerInstallationPassword = $password
+    try {
+        # Dot-sourced so the definition runs in this session, where AutomatedLab
+        # holds the definition state that Export-LabDefinition and Install-Lab use.
+        . ([scriptblock]::Create($scriptText))
+    }
+    finally {
+        Remove-Variable -Name LabManagerInstallationPassword -Scope Script -ErrorAction SilentlyContinue
+        $password = $null
+    }
+
+    $definition = Get-LabDefinition -ErrorAction SilentlyContinue
+    if (-not $definition) { throw 'The definition script did not create a lab (no New-LabDefinition call).' }
+    if ($definition.Name -ne $labName) {
+        throw "The definition script created lab '$($definition.Name)', not '$labName'."
+    }
+
+    Send-Progress -Stage 'Export' -Message 'Saving the lab definition' -StageIndex 2 -StageCount 0
+    $null = Export-LabDefinition -Force -ExportDefaultUnattendedXml
+
+    # Import what was just exported, exactly as Install-Lab would, so the lab is
+    # registered before the stages are chosen from its machines.
+    $null = Import-Lab -Path (Get-LabDefinition).LabFilePath -NoDisplay
+
+    $run = Invoke-InstallPhases -Wanted $Parameters['phases'] -StageOffset 2 -ExtraStages 2
+
+    Set-CommandResult @{ labName = $labName; scriptPath = $scriptPath; phasesRun = @($run) }
+}
+
+function Invoke-InstallLabCommand {
+    param([hashtable]$Parameters)
+
+    $labName = $Parameters['labName']
+    Assert-LabName -Name $labName
+
+    $null = Import-Lab -Name $labName -NoValidation -NoDisplay -ErrorAction Stop
+
+    $run = Invoke-InstallPhases -Wanted $Parameters['phases']
+
+    Set-CommandResult @{ labName = $labName; phasesRun = @($run) }
+}
+
+function Get-MachineNamesFromLabDirectory {
+    <#
+    .SYNOPSIS
+        Hyper-V VM names defined by a lab directory's Machines.xml.
+    #>
+    param([string]$Directory)
+
+    $file = Join-Path $Directory 'Machines.xml'
+    if (-not (Test-Path -LiteralPath $file)) { return @() }
+
+    $xml = New-Object System.Xml.XmlDocument
+    $xml.Load($file)
+
+    @($xml.DocumentElement.SelectNodes('Machine') | ForEach-Object {
+        $resource = $_.SelectSingleNode('ResourceName')
+        $name = $_.SelectSingleNode('Name')
+        if ($resource -and $resource.InnerText) { $resource.InnerText }
+        elseif ($name -and $name.InnerText) { $name.InnerText }
+    })
+}
+
+function Assert-LabCanBeRemoved {
+    <#
+    .SYNOPSIS
+        Refuses to remove a lab whose VMs another lab also defines.
+    .DESCRIPTION
+        Remove-Lab deletes VMs by name. A lab directory that was copied (for example
+        lab1-backup-*) defines the same VM names, so removing either one would
+        delete the other's virtual machines.
+    #>
+    param([string]$LabName)
+
+    $labsRoot = Join-Path $env:ProgramData 'AutomatedLab\Labs'
+    if (-not (Test-Path -LiteralPath $labsRoot)) { return }
+
+    $own = @(Get-MachineNamesFromLabDirectory -Directory (Join-Path $labsRoot $LabName))
+    if ($own.Count -eq 0) { return }
+
+    $conflicts = @()
+    foreach ($other in Get-ChildItem -LiteralPath $labsRoot -Directory) {
+        if ($other.Name -ieq $LabName) { continue }
+
+        $shared = @(Get-MachineNamesFromLabDirectory -Directory $other.FullName |
+            Where-Object { $own -contains $_ })   # -contains is case-insensitive
+
+        if ($shared.Count -gt 0) {
+            $conflicts += "'$($other.Name)' (shares $($shared.Count) machine(s), e.g. $($shared[0]))"
+        }
+    }
+
+    if ($conflicts.Count -gt 0) {
+        throw ("Refusing to remove '$LabName': its virtual machines are also defined by " +
+            ($conflicts -join ', ') +
+            ". Removing it would delete those machines. Delete the duplicate lab definition first.")
+    }
+}
+
+function Get-LabMachineOrThrow {
+    param([string]$MachineName)
+
+    if (-not $MachineName) { throw 'machineName is required.' }
+    $machine = Get-LabVM -ComputerName $MachineName -ErrorAction SilentlyContinue
+    if (-not $machine) { throw "Machine '$MachineName' is not part of this lab." }
+    $machine
+}
+
+function Assert-CheckpointName {
+    param([string]$Name)
+
+    if (-not $Name -or $Name -match '[\x00-\x1f]') { throw 'checkpointName is required.' }
+}
+
+function Invoke-LabLifecycleCommand {
+    param([string]$Command, [hashtable]$Parameters)
+
+    $labName = $Parameters['labName']
+    Assert-LabName -Name $labName
+
+    if ($Command -eq 'RemoveLab') { Assert-LabCanBeRemoved -LabName $labName }
+
+    $null = Import-Lab -Name $labName -NoValidation -NoDisplay -ErrorAction Stop
+
+    switch ($Command) {
+        'StartLab' { $null = Start-LabVM -All -Wait }
+        'StopLab' { $null = Stop-LabVM -All -Wait }
+        'StartLabVM' {
+            $machine = Get-LabMachineOrThrow -MachineName $Parameters['machineName']
+            $null = Start-LabVM -ComputerName $machine.Name -Wait
+        }
+        'StopLabVM' {
+            $machine = Get-LabMachineOrThrow -MachineName $Parameters['machineName']
+            $null = Stop-LabVM -ComputerName $machine.Name -Wait
+        }
+        'RemoveLab' { $null = Remove-Lab -Name $labName -Confirm:$false }
+        'CheckpointLab' {
+            Assert-CheckpointName -Name $Parameters['checkpointName']
+            $null = Checkpoint-LabVM -All -SnapshotName $Parameters['checkpointName']
+        }
+        'RestoreLabCheckpoint' {
+            Assert-CheckpointName -Name $Parameters['checkpointName']
+            $null = Restore-LabVMSnapshot -All -SnapshotName $Parameters['checkpointName']
+        }
+        'RemoveLabCheckpoint' {
+            Assert-CheckpointName -Name $Parameters['checkpointName']
+            # Remove-LabVMSnapshot has no -All; -AllMachines is the equivalent.
+            $null = Remove-LabVMSnapshot -AllMachines -SnapshotName $Parameters['checkpointName']
+        }
+        default { throw "Unknown lifecycle command '$Command'." }
+    }
+
+    $result = @{ labName = $labName; command = $Command }
+    if ($Parameters.ContainsKey('machineName')) { $result['machineName'] = $Parameters['machineName'] }
+    if ($Parameters.ContainsKey('checkpointName')) { $result['checkpointName'] = $Parameters['checkpointName'] }
+    Set-CommandResult $result
+}
+
+function Invoke-ExportLabCommand {
+    param([hashtable]$Parameters)
+
+    $labName = $Parameters['labName']
+    $destination = $Parameters['destinationPath']
+
+    Assert-LabName -Name $labName
+    if (-not $destination -or -not [System.IO.Path]::IsPathRooted($destination)) {
+        throw 'destinationPath must be an absolute path.'
+    }
+
+    $null = Import-Lab -Name $labName -NoValidation -NoDisplay -ErrorAction Stop
+
+    $target = Join-Path $destination $labName
+    $null = New-Item -ItemType Directory -Path $target -Force
+
+    $exported = @()
+    foreach ($machine in @(Get-LabVM -All)) {
+        $vmName = if ($machine.ResourceName) { $machine.ResourceName } else { $machine.Name }
+        Send-Log -Message "Exporting $vmName to $target."
+        $null = Export-VM -Name $vmName -Path $target -ErrorAction Stop
+        $exported += $vmName
+    }
+
+    Set-CommandResult @{ labName = $labName; destinationPath = $target; machines = @($exported) }
+}
+
+# --- ModifyLab ---------------------------------------------------------------
+#
+# Adds machines to, removes machines from and resizes machines of an existing lab.
+#
+# AutomatedLab 5.61 cmdlets this command uses. Each was confirmed to exist, and its
+# parameters read, with Get-Command and the function source in the installed module.
+# Nothing was run against a lab or a VM while writing this.
+#   AutomatedLabCore       Import-Lab (-Name | -Path, -NoValidation, -NoDisplay), Get-LabVM,
+#                          Remove-LabVM (-ComputerName), Start-LabVM, Install-Lab (phase switches)
+#   AutomatedLabDefinition Import-LabDefinition (-Name), Get-LabDefinition,
+#                          Get-LabMachineDefinition (-ComputerName | -All),
+#                          Add-LabMachineDefinition, Remove-LabMachineDefinition (-Name),
+#                          Export-LabDefinition (-Force)
+#   Hyper-V                Get-VM, Set-VM (-ProcessorCount, -MemoryStartupBytes)
+#
+# Two module states are involved and they are separate:
+#   Import-Lab            fills the state Get-Lab, Remove-LabVM and Install-Lab read.
+#   Import-LabDefinition  fills the state Get-LabMachineDefinition, Add-/Remove-LabMachineDefinition
+#                         and Export-LabDefinition read and write.
+# Import-LabDefinition and Import-Lab both call Clear-Lab, which is in AutomatedLabCore and sets
+# the $Script:data that Get-Lab returns to $null (verified in the module source). So
+# Import-LabDefinition after Import-Lab leaves Remove-LabVM without a lab. The order below
+# therefore loads the definition first (validate), then Import-Lab (host steps), then the
+# definition again (write).
+#
+# Order, chosen so everything that can fail cheaply fails before anything is deleted:
+#   1  refuse unsafe requests, back up Lab.xml, Machines.xml and Disks.xml
+#   A  Import-LabDefinition, run the add script, check the removals and resizes are defined,
+#      all in memory (an unknown OS, a bad network or a duplicate name stops here)
+#   B  Import-Lab; check every removal can be done safely (the VM folder is the VM's own);
+#      Remove-LabVM for each removed machine; Set-VM for each resize on a VM that is off
+#   C  Import-LabDefinition again, drop what was removed, set the new sizes, run the add script
+#      again, Export-LabDefinition -Force, so the lab store lists exactly what exists now
+#   D  Import-Lab on the exported file, then the Install-Lab phases the new machines need
+# If a step in B fails, C still records what was removed, no machine is added, and the job fails
+# with a message and the path of the definition backup.
+#
+# Install-Lab does not touch existing machines destructively. New-LabVM -> New-LWHypervVM
+# returns with the warning "The machine '...' does already exist" for a VM that is there, and
+# Install-LabRootDcs skips a machine for which Test-LabADReady is true. Install-Lab is still not
+# run whole: StartRemainingMachines and PostInstallations would start every stopped VM of the
+# lab and rerun post-installation activities, so only the phases the new machines need run.
+
+function Assert-MachineName {
+    param([string]$Name)
+
+    if ($Name -notmatch '^[A-Za-z0-9][A-Za-z0-9-]{0,14}$') { throw "'$Name' is not a valid machine name." }
+}
+
+function Assert-ModifiableLab {
+    <#
+    .SYNOPSIS
+        Refuses to modify a lab that is a copy of another, and to remove a machine another lab also defines.
+    .DESCRIPTION
+        Remove-LabVM deletes by VM name, so a backup copy of a lab (mylab-backup-*) or an
+        extension lab that redefines machines would delete the other lab's VMs.
+    #>
+    param([string]$LabName, [string[]]$Remove)
+
+    $labsRoot = Join-Path $env:ProgramData 'AutomatedLab\Labs'
+    $own = @(Get-MachineNamesFromLabDirectory -Directory (Join-Path $labsRoot $LabName))
+    if ($own.Count -eq 0) { throw "Lab '$LabName' defines no machines, so there is nothing to modify." }
+
+    $sharedWith = @{}
+    foreach ($other in Get-ChildItem -LiteralPath $labsRoot -Directory) {
+        if ($other.Name -ieq $LabName) { continue }
+        foreach ($name in @(Get-MachineNamesFromLabDirectory -Directory $other.FullName)) {
+            if ($own -contains $name) { $sharedWith["$name"] = $other.Name }
+        }
+    }
+
+    if ($sharedWith.Count -ge $own.Count) {
+        throw "Refusing to modify '$LabName': every machine in it is also defined by another lab, so it is a copy. Modify the original lab."
+    }
+
+    foreach ($name in $Remove) {
+        if ($sharedWith.ContainsKey($name)) {
+            throw "Refusing to remove '$name': lab '$($sharedWith[$name])' also defines it, so its VM would be deleted from under that lab."
+        }
+    }
+}
+
+function Backup-LabDefinitionFiles {
+    <#
+    .SYNOPSIS
+        Copies the lab's definition files into the state folder (not the lab store, where a copy would show up as another lab).
+    #>
+    param([string]$LabName)
+
+    $source = Join-Path (Join-Path $env:ProgramData 'AutomatedLab\Labs') $LabName
+    $root = Use-StateSubdirectory -Name 'LabBackups'
+    $target = Join-Path $root ('{0}-{1}' -f $LabName, (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    (New-Object System.IO.DirectoryInfo($target)).Create((New-StateSecurity -Directory))
+
+    foreach ($file in 'Lab.xml', 'Machines.xml', 'Disks.xml') {
+        $path = Join-Path $source $file
+        if (-not (Test-Path -LiteralPath $path)) { continue }
+        Write-NewFile -Path (Join-Path $target $file) -Text ([System.IO.File]::ReadAllText($path))
+    }
+
+    $target
+}
+
+function Invoke-ModifyAddScript {
+    <#
+    .SYNOPSIS
+        Runs the add script and returns the names of the machine definitions it added.
+    .DESCRIPTION
+        Dot-sourced so the definitions land in this session's AutomatedLab definition state.
+    #>
+    param([string]$Text)
+
+    $before = @(Get-LabMachineDefinition -All | ForEach-Object { $_.Name })
+    . ([scriptblock]::Create($Text))
+    @(Get-LabMachineDefinition -All | Where-Object { $before -notcontains $_.Name } | ForEach-Object { $_.Name })
+}
+
+function Get-ModifyPhaseNames {
+    <#
+    .SYNOPSIS
+        The Install-Lab phases new machines need: the infrastructure phases, domains when a new
+        machine is a domain controller, and the role phases for the new machines' roles.
+    #>
+    param([string[]]$AddedNames)
+
+    $roles = @()
+    foreach ($machine in @(Get-LabMachineDefinition -ComputerName $AddedNames)) {
+        $roles += @($machine.Roles | ForEach-Object { "$($_.Name)" })
+    }
+
+    $names = New-Object System.Collections.ArrayList
+    $null = $names.AddRange(@('NetworkSwitches', 'BaseImages', 'VMs'))
+    if ($roles | Where-Object { $_ -in 'RootDC', 'FirstChildDC', 'DC' }) { $null = $names.Add('Domains') }
+
+    foreach ($phase in $script:InstallPhases) {
+        if (-not $phase.ContainsKey('Roles')) { continue }
+        if (@($phase.Roles | Where-Object { $roles -contains $_ }).Count -gt 0) { $null = $names.Add($phase.Name) }
+    }
+
+    , @($names)
+}
+
+function Invoke-ModifyLabCommand {
+    param([hashtable]$Parameters)
+
+    $labName = $Parameters['labName']
+    Assert-LabName -Name $labName
+
+    $addScript = "$($Parameters['addScript'])"
+    $remove = @($Parameters['removeMachines'] | Where-Object { $_ } | ForEach-Object { "$_" })
+    $resize = @($Parameters['resize'] | Where-Object { $_ })
+
+    foreach ($name in $remove) { Assert-MachineName -Name $name }
+    foreach ($item in $resize) {
+        Assert-MachineName -Name "$($item.name)"
+        $cpu = [int]$item.processors
+        $memory = [int]$item.memoryMb
+        if ($cpu -lt 1 -or $cpu -gt 64) { throw "processors for '$($item.name)' must be between 1 and 64." }
+        if ($memory -lt 128 -or $memory -gt 131072) { throw "memoryMb for '$($item.name)' must be between 128 and 131072." }
+    }
+
+    if (-not $addScript.Trim() -and $remove.Count -eq 0 -and $resize.Count -eq 0) { throw 'ModifyLab has nothing to do.' }
+
+    # The add script comes from the app and only defines machines. Anything else is refused.
+    if ($addScript -match '(?i)New-LabDefinition|Install-Lab\b|Remove-Lab\b|Remove-LabVM|Stop-LabVM|Set-LabInstallationCredential|Invoke-Expression|\biex\b') {
+        throw 'addScript may only add machine definitions.'
+    }
+
+    Assert-ModifiableLab -LabName $labName -Remove $remove
+
+    $backup = Backup-LabDefinitionFiles -LabName $labName
+    Send-Log -Message "Saved a copy of the lab definition to $backup."
+
+    # ---- A: validate in memory. Nothing is deleted or written yet. ----
+    # Import-LabDefinition runs Clear-Lab, which clears the state Get-Lab reads (Clear-Lab lives in
+    # AutomatedLabCore and sets its $Script:data to $null), so Import-Lab has to come AFTER this
+    # phase for Remove-LabVM to work. That is why the definition is loaded twice.
+    Send-Progress -Stage 'Check' -Message 'Checking the change' -StageIndex 1 -StageCount 0
+    $null = Import-LabDefinition -Name $labName
+
+    $added = @()
+    if ($addScript.Trim()) {
+        $added = @(Invoke-ModifyAddScript -Text $addScript)
+        if ($added.Count -eq 0) { throw 'The add script did not define a machine.' }
+    }
+
+    foreach ($name in $remove) {
+        if (-not (Get-LabMachineDefinition -ComputerName $name)) { throw "'$name' is not defined in lab '$labName'." }
+    }
+
+    foreach ($item in $resize) {
+        if (-not (Get-LabMachineDefinition -ComputerName "$($item.name)")) { throw "'$($item.name)' is not defined in lab '$labName'." }
+    }
+
+    # ---- B: the host. Import-Lab fills the state Remove-LabVM and Get-LabVM read. ----
+    Send-Progress -Stage 'Load' -Message 'Loading the lab' -StageIndex 2 -StageCount 0
+    $null = Import-Lab -Name $labName -NoValidation -NoDisplay -ErrorAction Stop
+
+    # Pre-flight for removals: nothing is deleted until every one passes.
+    $doomed = @()
+    foreach ($name in $remove) {
+        $labVm = Get-LabVM -ComputerName $name -ErrorAction SilentlyContinue
+        $resource = if ($labVm -and $labVm.ResourceName) { $labVm.ResourceName } else { $name }
+        $hvVm = @(Get-VM -Name $resource -ErrorAction SilentlyContinue)
+
+        if ($hvVm.Count -gt 1) {
+            throw "More than one VM is named '$resource'. Rename one in Hyper-V Manager before removing it."
+        }
+
+        if ($hvVm.Count -eq 1) {
+            # Remove-LabVM deletes the whole folder that holds the VM's first disk. It must be this VM's own folder.
+            $disk = @(Get-VMHardDiskDrive -VM $hvVm[0] | Select-Object -First 1)
+            if ($disk.Count -gt 0) {
+                $folder = Split-Path -Path $disk[0].Path -Parent
+                if ((Split-Path -Path $folder -Leaf) -ine $resource) {
+                    throw "Refusing to remove '$name': its disk is in '$folder', which is not a folder named after the VM, so deleting it could delete other files."
+                }
+            }
+        }
+
+        $doomed += @{ Name = $name; Resource = $resource; HasVm = ($hvVm.Count -eq 1) }
+    }
+
+    $removed = @()
+    $problems = @()
+    $step = 2
+    foreach ($item in $doomed) {
+        $step++
+        try {
+            if ($item.HasVm) {
+                Send-Progress -Stage 'Remove' -Message "Removing $($item.Name) and its disks" -StageIndex $step -StageCount 0
+                Remove-LabVM -ComputerName $item.Name -ErrorAction Stop
+                if (Get-VM -Name $item.Resource -ErrorAction SilentlyContinue) {
+                    throw "The VM '$($item.Resource)' still exists after Remove-LabVM."
+                }
+            }
+            else {
+                Send-Log -Message "'$($item.Name)' has no virtual machine; only its definition is removed."
+            }
+
+            $removed += $item.Name
+        }
+        catch {
+            # Stop at the first failure. What was removed so far is still taken out of the definition below.
+            $problems += "Could not remove '$($item.Name)': $($_.Exception.Message)"
+            break
+        }
+    }
+
+    # Resize. Hyper-V refuses a processor or memory change on a VM that is not off, so such a VM is skipped.
+    $resized = @()
+    $pending = @()
+    if ($problems.Count -eq 0) {
+        foreach ($item in $resize) {
+            $name = "$($item.name)"
+            $labVm = Get-LabVM -ComputerName $name -ErrorAction SilentlyContinue
+            $resource = if ($labVm -and $labVm.ResourceName) { $labVm.ResourceName } else { $name }
+            $hvVm = @(Get-VM -Name $resource -ErrorAction SilentlyContinue)
+            $step++
+
+            if ($hvVm.Count -gt 1) { $problems += "More than one VM is named '$resource'; not resized."; continue }
+
+            if ($hvVm.Count -eq 1) {
+                if ($hvVm[0].State -ne 'Off') {
+                    $pending += $name
+                    Send-Log -Message "'$name' is $($hvVm[0].State), not Off. The new size is not applied; turn it off and apply again." -Level 'Warning'
+                    continue
+                }
+
+                Send-Progress -Stage 'Resize' -Message "Resizing $name" -StageIndex $step -StageCount 0
+                try {
+                    Set-VM -VM $hvVm[0] -ProcessorCount ([int]$item.processors) -MemoryStartupBytes ([int64]$item.memoryMb * 1MB) -ErrorAction Stop
+                }
+                catch {
+                    $problems += "Could not resize '$name': $($_.Exception.Message)"
+                    continue
+                }
+            }
+
+            # Applied to the VM, or the machine is not deployed and only the definition changes.
+            $resized += $item
+        }
+    }
+
+    # ---- C: write the definition. Adds are defined only when nothing above failed. ----
+    $phases = @()
+    $changedDefinition = ($removed.Count -gt 0) -or ($resized.Count -gt 0) -or (($added.Count -gt 0) -and ($problems.Count -eq 0))
+    if ($changedDefinition) {
+        Send-Progress -Stage 'Export' -Message 'Saving the lab definition' -StageIndex ($step + 1) -StageCount 0
+
+        $null = Import-LabDefinition -Name $labName
+        foreach ($name in $removed) { Remove-LabMachineDefinition -Name $name }
+
+        foreach ($item in $resized) {
+            $definition = Get-LabMachineDefinition -ComputerName "$($item.name)"
+            $definition.Processors = [int]$item.processors
+            $definition.Memory = [int64]$item.memoryMb * 1MB
+        }
+
+        if ($problems.Count -eq 0 -and $added.Count -gt 0) { $null = Invoke-ModifyAddScript -Text $addScript }
+
+        $null = Export-LabDefinition -Force
+    }
+
+    # ---- D: install what the new machines need ----
+    # Note: the VMs phase also creates any OTHER machine the lab defines but has not deployed.
+    if ($problems.Count -eq 0 -and $added.Count -gt 0) {
+        $null = Import-Lab -Path (Get-LabDefinition).LabFilePath -NoValidation -NoDisplay -ErrorAction Stop
+
+        $wanted = Get-ModifyPhaseNames -AddedNames $added
+        $phases = Invoke-InstallPhases -Wanted $wanted -StageOffset ($step + 1) -ExtraStages 1
+
+        Send-Progress -Stage 'Start' -Message 'Starting the new machines' -StageIndex ($step + 2 + @($phases).Count) -StageCount ($step + 2 + @($phases).Count)
+        $null = Start-LabVM -ComputerName $added -Wait
+    }
+
+    if ($problems.Count -gt 0) {
+        throw ("Some steps failed. " + ($problems -join ' ') + " Backup of the definition: $backup")
+    }
+
+    $resizedNames = @($resized | ForEach-Object { "$($_.name)" })
+
+    Set-CommandResult @{
+        labName       = $labName
+        added         = @($added)
+        removed       = @($removed)
+        resized       = @($resizedNames)
+        pendingResize = @($pending)
+        phasesRun     = @($phases)
+        backupPath    = $backup
+    }
+}
+
+function Invoke-UpdateAutomatedLabCommand {
+    <#
+    .SYNOPSIS
+        Installs the newest AutomatedLab from PSGallery.
+    .DESCRIPTION
+        Runs in a job that has NOT imported AutomatedLab, because the module files
+        being replaced would otherwise be locked. The AutomatedLab documentation
+        installs and upgrades with Install-Module -SkipPublisherCheck -AllowClobber.
+    #>
+    $before = Get-InstalledAutomatedLab
+    $problem = Get-GalleryProblem
+    if ($problem) { throw $problem }
+
+    Send-Log -Message 'Installing the newest AutomatedLab from PSGallery.'
+    Install-Module -Name AutomatedLab -Repository PSGallery -Scope AllUsers `
+        -Force -AllowClobber -SkipPublisherCheck -ErrorAction Stop
+
+    $after = Get-InstalledAutomatedLab
+    Set-CommandResult @{
+        previousVersion  = if ($before) { $before.Version.ToString() } else { $null }
+        installedVersion = if ($after) { $after.Version.ToString() } else { $null }
+    }
+}
+
+function Invoke-RunScriptCommand {
+    <#
+    .SYNOPSIS
+        Runs an arbitrary script the user approved in the UI.
+    .DESCRIPTION
+        Output objects become the result, as JSON (depth 4, truncated to about
+        200 KB). Streams become log records with their level.
+    #>
+    param([hashtable]$Parameters)
+
+    $scriptText = $Parameters['script']
+    if (-not $scriptText) { throw 'script is required.' }
+
+    $limit = 200KB
+    $userScript = [scriptblock]::Create($scriptText)
+
+    $script:CollectedOutput = New-Object System.Collections.ArrayList
+    $script:CollectOutput = $true
+    try {
+        # Run in a child scope of this one; its output flows into Invoke-Streamed's
+        # pipeline, which collects it.
+        $null = Invoke-Streamed -Body { & $userScript }
+    }
+    finally {
+        $script:CollectOutput = $false
+    }
+
+    $objects = @($script:CollectedOutput)
+    $script:CollectedOutput = $null
+
+    $json = '[]'
+    if ($objects.Count -gt 0) {
+        try { $json = ConvertTo-Json -InputObject $objects -Depth 4 -Compress }
+        catch { $json = ConvertTo-Json -InputObject @($objects | ForEach-Object { "$_" }) -Compress }
+    }
+
+    $truncated = $false
+    if ($json.Length -gt $limit) {
+        $json = $json.Substring(0, $limit)
+        $truncated = $true
+    }
+
+    Set-CommandResult @{ outputJson = $json; truncated = $truncated; objectCount = $objects.Count }
+}
+
+function Invoke-QuickCommand {
+    param([string]$Command, [hashtable]$Parameters)
+
+    switch ($Command) {
+        'Ping' { Invoke-PingCommand }
+        'GetModuleInfo' { Invoke-GetModuleInfoCommand }
+        'CheckAutomatedLabUpdate' { Invoke-CheckAutomatedLabUpdateCommand }
+        'GetLabSources' { Invoke-GetLabSourcesCommand }
+        'GetHostVirtualSwitches' { Invoke-GetHostVirtualSwitchesCommand }
+        'GetAvailableOperatingSystems' { Invoke-GetAvailableOperatingSystemsCommand }
+        default { throw "Unknown command '$Command'." }
+    }
+}
+
+function Invoke-LongCommand {
+    param([string]$Command, [hashtable]$Parameters)
+
+    switch ($Command) {
+        'DeployLab' { Invoke-DeployLabCommand -Parameters $Parameters }
+        'InstallLab' { Invoke-InstallLabCommand -Parameters $Parameters }
+        'ExportLab' { Invoke-ExportLabCommand -Parameters $Parameters }
+        'ModifyLab' { Invoke-ModifyLabCommand -Parameters $Parameters }
+        'UpdateAutomatedLab' { Invoke-UpdateAutomatedLabCommand }
+        'RunScript' { Invoke-RunScriptCommand -Parameters $Parameters }
+        { $_ -in 'StartLab', 'StopLab', 'StartLabVM', 'StopLabVM', 'RemoveLab',
+                 'CheckpointLab', 'RestoreLabCheckpoint', 'RemoveLabCheckpoint' } {
+            Invoke-LabLifecycleCommand -Command $Command -Parameters $Parameters
+        }
+        default { throw "Unknown command '$Command'." }
+    }
+}
+
+function ConvertTo-Hashtable {
+    param($Object)
+
+    $result = @{}
+    if ($null -eq $Object) { return $result }
+
+    foreach ($property in $Object.PSObject.Properties) {
+        $result[$property.Name] = $property.Value
+    }
+    $result
+}
+
+# --- serve mode --------------------------------------------------------------
+
+function Invoke-Request {
+    param([string]$Json)
+
+    $request = $null
+    try { $request = ConvertFrom-Json -InputObject $Json -ErrorAction Stop }
+    catch {
+        $script:CurrentRequestId = ''
+        Send-Error -Message 'Malformed request JSON.' -Details $_.Exception.Message
+        return
+    }
+
+    $script:CurrentRequestId = if ($request.PSObject.Properties['id']) { $request.id } else { '' }
+    $command = if ($request.PSObject.Properties['command']) { $request.command } else { '' }
+
+    $parameters = @{}
+    if ($request.PSObject.Properties['parameters']) {
+        $parameters = ConvertTo-Hashtable -Object $request.parameters
+    }
+
+    try {
+        if ($script:LongCommands -contains $command) {
+            throw "'$command' runs as a job. Start it with StartJobAsync; the warm worker only serves quick commands."
+        }
+
+        $data = Invoke-Streamed -Body { Invoke-QuickCommand -Command $command -Parameters $parameters }
+        Send-Result -Data $data
+    }
+    catch {
+        Send-Error -Message $_.Exception.Message -Details ($_ | Out-String)
+    }
+}
+
+function Start-WorkerServer {
+    Import-Module AutomatedLab -ErrorAction Stop
+
+    $lockFile = Join-Path $StateDirectory 'worker.lock'
+    # Created owned by Administrators; Set-Content below then overwrites it in place.
+    if (Test-Path -LiteralPath $lockFile) { Assert-TrustedPath -Path $lockFile; Remove-Item -LiteralPath $lockFile -Force }
+    (New-StateFileStream -Path $lockFile).Dispose()
+    # processStart identifies this exact process: pids are reused, so the app
+    # checks pid + start time before trusting a lock file.
+    @{
+        pid          = $PID
+        pipeName     = $PipeName
+        startedAt    = (Get-Date).ToUniversalTime().ToString('o')
+        processStart = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o')
+    } | ConvertTo-Json | Set-Content -Path $lockFile -Encoding UTF8
+
+    try {
+        while ($true) {
+            $script:Pipe = New-Object System.IO.Pipes.NamedPipeServerStream(
+                $PipeName, [System.IO.Pipes.PipeDirection]::InOut, 1,
+                [System.IO.Pipes.PipeTransmissionMode]::Byte,
+                [System.IO.Pipes.PipeOptions]::None)
+
+            $script:Pipe.WaitForConnection()
+
+            $encoding = New-Object System.Text.UTF8Encoding $false
+            $reader = New-Object System.IO.StreamReader($script:Pipe, $encoding)
+            $script:Writer = New-Object System.IO.StreamWriter($script:Pipe, $encoding)
+
+            $script:CurrentRequestId = ''
+            Send-Record -Record @{
+                type                = 'ready'
+                pid                 = $PID
+                automatedLabVersion = (Get-Module AutomatedLab).Version.ToString()
+            }
+
+            try {
+                while ($null -ne ($line = $reader.ReadLine())) {
+                    if (-not $line.Trim()) { continue }
+                    Invoke-Request -Json $line
+                }
+            }
+            catch {
+                # Client disconnected mid-request. Fall through and wait for the next.
+            }
+            finally {
+                $script:Writer = $null
+                $script:Pipe.Dispose()
+                $script:Pipe = $null
+            }
+        }
+    }
+    finally {
+        Remove-Item -Path $lockFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# --- job mode ----------------------------------------------------------------
+
+function Get-SafeJobParameters {
+    <#
+    .SYNOPSIS
+        The request parameters as they may appear in the job log: no secrets.
+    #>
+    param([string]$Command, [hashtable]$Parameters)
+
+    if ($Command -eq 'RunScript') {
+        # The user approved exactly this text, so it is the record of what ran.
+        return @{ description = "$($Parameters['description'])"; script = "$($Parameters['script'])" }
+    }
+
+    $safe = @{}
+    foreach ($key in $Parameters.Keys) {
+        if ($key -match 'password|secret|credential|token|apikey|key$') { continue }
+        if ($key -match 'script$') { $safe[$key] = "<$("$($Parameters[$key])".Length) characters>"; continue }
+        $safe[$key] = $Parameters[$key]
+    }
+    $safe
+}
+
+function Read-JobRequest {
+    <#
+    .SYNOPSIS
+        Reads the request file, then deletes it, whether or not reading worked.
+    #>
+    $requestRoot = [System.IO.Path]::GetFullPath((Use-StateSubdirectory -Name 'Requests')).TrimEnd('\') + '\'
+    $full = [System.IO.Path]::GetFullPath($RequestFile)
+    if (-not $full.StartsWith($requestRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The request file is not in the request directory.'
+    }
+
+    try {
+        Assert-TrustedPath -Path $full
+        $raw = [System.IO.File]::ReadAllText($full, (New-Object System.Text.UTF8Encoding $false))
+        ConvertFrom-Json -InputObject $raw -ErrorAction Stop
+    }
+    finally {
+        Remove-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Invoke-JobMain {
+    if ($RunJob -notmatch '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') {
+        [Console]::Error.WriteLine("'$RunJob' is not a job id.")
+        $script:ExitCode = 2
+        return
+    }
+
+    $script:CurrentJobId = $RunJob
+    $script:CurrentRequestId = $RunJob
+
+    $command = 'Unknown'
+    $parameters = @{}
+    $request = $null
+    $readError = $null
+
+    try {
+        $request = Read-JobRequest
+        $command = "$($request.command)"
+        $parameters = ConvertTo-Hashtable -Object $request.parameters
+    }
+    catch { $readError = $_ }
+
+    # First record, before the slow module import, so the app sees the job at once.
+    Send-Record -Record @{
+        type         = 'jobStarted'
+        id           = $RunJob
+        jobId        = $RunJob
+        command      = $command
+        pid          = $PID
+        processStart = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o')
+        parameters   = (Get-SafeJobParameters -Command $command -Parameters $parameters)
+    }
+
+    try {
+        if ($readError) { throw $readError }
+        if ($script:LongCommands -notcontains $command) {
+            throw "'$command' is not a job command."
+        }
+
+        # UpdateAutomatedLab must not hold the module it replaces; RunScript imports
+        # it only when asked.
+        $needsModule = $true
+        if ($command -eq 'UpdateAutomatedLab') { $needsModule = $false }
+        if ($command -eq 'RunScript') {
+            $needsModule = $parameters.ContainsKey('importAutomatedLab') -and [bool]$parameters['importAutomatedLab']
+        }
+
+        if ($needsModule) {
+            $null = Invoke-Streamed -Body { Import-Module AutomatedLab -ErrorAction Stop }
+        }
+
+        $data = Invoke-Streamed -Body { Invoke-LongCommand -Command $command -Parameters $parameters }
+        Send-Result -Data $data
+        $script:ExitCode = 0
+    }
+    catch {
+        Send-Error -Message $_.Exception.Message -Details ($_ | Out-String)
+        $script:ExitCode = 1
+    }
+}
+
+# --- entry point -------------------------------------------------------------
+
+if ($PSCmdlet.ParameterSetName -eq 'Job') {
+    $script:ExitCode = 1
+    Invoke-JobMain
+    exit $script:ExitCode
+}
+else {
+    Start-WorkerServer
+}

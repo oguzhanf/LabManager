@@ -1,0 +1,31 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <!--
+    Per-machine MSI for Lab Manager. Build it with tools/build-installer.ps1, which publishes
+    the app first. The version is the <Version> in the repo-root Directory.Build.props.
+  -->
+  <PropertyGroup>
+    <OutputName>LabManager-$(Version)</OutputName>
+    <InstallerPlatform>x64</InstallerPlatform>
+
+    <!-- Self-contained win-x64 publish output of LabManager.App to harvest. -->
+    <AppPublishDir Condition="'$(AppPublishDir)' == ''">$(MSBuildThisFileDirectory)..\artifacts\publish\</AppPublishDir>
+
+    <!--
+      ICE03: some bundled DLLs carry odd language strings in their version resource.
+      ICE38/43/57: a per-machine shortcut in the all-users Start menu with an HKLM key path is
+      correct, but the validator expects a per-user (HKCU) key path for any shortcut.
+    -->
+    <SuppressIces>ICE03;ICE38;ICE43;ICE57</SuppressIces>
+
+    <DefineConstants>$(DefineConstants);AppVersion=$(Version);AppPublishDir=$(AppPublishDir)</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="WixToolset.UI.wixext" Version="5.0.2" />
+  </ItemGroup>
+
+  <Target Name="RequirePublishOutput" BeforeTargets="BeforeBuild">
+    <Error Condition="!Exists('$(AppPublishDir)LabManager.exe')"
+           Text="No published app in $(AppPublishDir). Run tools/build-installer.ps1, which publishes it first." />
+  </Target>
+</Project>

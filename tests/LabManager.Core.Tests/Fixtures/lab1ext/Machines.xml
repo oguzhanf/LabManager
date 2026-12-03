@@ -1,0 +1,379 @@
+<?xml version="1.0"?>
+<ListXmlStoreOfMachine>
+  <Timestamp>
+    <dateTime>0001-01-01T00:00:00</dateTime>
+  </Timestamp>
+  <ID>
+    <guid>00000000-0000-0000-0000-000000000000</guid>
+  </ID>
+  <Metadata>
+    <ArrayOfString />
+  </Metadata>
+  <Machine>
+    <FriendlyName />
+    <VmGeneration>2</VmGeneration>
+    <LoadBalancerRdpPort>0</LoadBalancerRdpPort>
+    <LoadBalancerWinRmHttpPort>0</LoadBalancerWinRmHttpPort>
+    <LoadBalancerWinrmHttpsPort>0</LoadBalancerWinrmHttpsPort>
+    <LoadBalancerSshPort>0</LoadBalancerSshPort>
+    <LinuxPackageGroup />
+    <OrganizationalUnit />
+    <Processors>2</Processors>
+    <Name>lab1-DC01</Name>
+    <Memory>1</Memory>
+    <PreInstallationActivity />
+    <MinMemory>0</MinMemory>
+    <MaxMemory>0</MaxMemory>
+    <DiskSize>0</DiskSize>
+    <NetworkAdapters>
+      <NetworkAdapter>
+        <VirtualSwitch Name="externalswitch" SwitchType="External" AdapterName="Ethernet" LocationName="" HostType="HyperV" EnableManagementAdapter="true">
+          <UseNat>false</UseNat>
+          <Subnets />
+          <ConnectToVnets />
+          <PeeringVnetResourceIds />
+          <DnsServers />
+          <IssuedIpAddresses />
+          <ManagementAdapter>
+            <Ipv4Address />
+            <Ipv4Gateway />
+            <Ipv4DnsServers />
+            <Ipv6Address />
+            <Ipv6Gateway />
+            <Ipv6DnsServers />
+            <AppendParentSuffixes>false</AppendParentSuffixes>
+            <AppendDNSSuffixes />
+            <RegisterInDNS>false</RegisterInDNS>
+            <DnsSuffixInDnsRegistration>false</DnsSuffixInDnsRegistration>
+            <NetBIOSOptions>Default</NetBIOSOptions>
+            <EnableLMHostsLookup>false</EnableLMHostsLookup>
+            <UseDhcp>false</UseDhcp>
+            <AccessVLANID>0</AccessVLANID>
+            <Default>false</Default>
+          </ManagementAdapter>
+        </VirtualSwitch>
+        <MacAddress>0017FB00001F</MacAddress>
+        <Ipv4Address>
+          <IPNetwork SerializationNetworkAddress="184443649" SerializationAddressFamily="InterNetwork" SerializationCidr="0">
+            <IpAddress AddressAsString="10.10.99.1" />
+          </IPNetwork>
+        </Ipv4Address>
+        <Ipv4Gateway />
+        <Ipv4DnsServers />
+        <Ipv6Address />
+        <Ipv6Gateway />
+        <Ipv6DnsServers />
+        <ConnectionSpecificDNSSuffix />
+        <AppendParentSuffixes>false</AppendParentSuffixes>
+        <AppendDNSSuffixes />
+        <RegisterInDNS>true</RegisterInDNS>
+        <DnsSuffixInDnsRegistration>false</DnsSuffixInDnsRegistration>
+        <NetBIOSOptions>Default</NetBIOSOptions>
+        <EnableLMHostsLookup>false</EnableLMHostsLookup>
+        <UseDhcp>false</UseDhcp>
+        <AccessVLANID>0</AccessVLANID>
+        <Default>false</Default>
+      </NetworkAdapter>
+    </NetworkAdapters>
+    <Roles>
+      <Role Name="RootDC">
+        <Properties>
+          <Timestamp>
+            <dateTime>0001-01-01T00:00:00</dateTime>
+          </Timestamp>
+          <ID>
+            <guid>00000000-0000-0000-0000-000000000000</guid>
+          </ID>
+          <Metadata>
+            <ArrayOfString />
+          </Metadata>
+          <item>
+            <key>
+              <string>ForestFunctionalLevel</string>
+            </key>
+            <value>
+              <string>WinThreshold</string>
+            </value>
+          </item>
+          <item>
+            <key>
+              <string>DomainFunctionalLevel</string>
+            </key>
+            <value>
+              <string>WinThreshold</string>
+            </value>
+          </item>
+        </Properties>
+      </Role>
+    </Roles>
+    <DomainName>lab1.net</DomainName>
+    <IsDomainJoined>true</IsDomainJoined>
+    <HasDomainJoined>false</HasDomainJoined>
+    <InstallationUser>
+      <UserName>labadmin</UserName>
+      <Password>ExamplePassw0rd</Password>
+    </InstallationUser>
+    <ToolsPath Path="C:\LabSources\Tools" />
+    <ToolsPathDestination />
+    <UserLocale>en-US</UserLocale>
+    <TimeZone>Arabian Standard Time</TimeZone>
+    <OperatingSystem>
+      <Architecture>x64</Architecture>
+      <OperatingSystemName>Windows Server 2022 Datacenter (Desktop Experience)</OperatingSystemName>
+      <Version>
+        <Major>10</Major>
+        <Minor>0</Minor>
+        <Build>20348</Build>
+        <Revision>169</Revision>
+      </Version>
+      <PublishedDate>2021-08-07T04:43:38.382</PublishedDate>
+      <Size>15715675853</Size>
+      <Edition>ServerDatacenter</Edition>
+      <Installation>Server</Installation>
+      <IsoPath>C:\LabSources\ISOs\Windows Server 2022 server-b.iso</IsoPath>
+      <BaseDiskPath>D:\AutomatedLab-VMs\BASE_WindowsServer2022Datacenter(DesktopExperience)_10.0.20348.169_50.vhdx</BaseDiskPath>
+      <LinuxPackageGroup />
+      <OperatingSystemImageName>Windows Server 2022 Datacenter (Desktop Experience)</OperatingSystemImageName>
+      <ImageIndex>4</ImageIndex>
+    </OperatingSystem>
+    <Disks />
+    <HostType>HyperV</HostType>
+    <EnableWindowsFirewall>false</EnableWindowsFirewall>
+    <AutoLogonDomainName />
+    <AutoLogonUserName />
+    <AutoLogonPassword />
+    <AzureProperties>
+      <Timestamp>
+        <dateTime>0001-01-01T00:00:00</dateTime>
+      </Timestamp>
+      <ID>
+        <guid>00000000-0000-0000-0000-000000000000</guid>
+      </ID>
+      <Metadata>
+        <ArrayOfString />
+      </Metadata>
+    </AzureProperties>
+    <HypervProperties>
+      <Timestamp>
+        <dateTime>0001-01-01T00:00:00</dateTime>
+      </Timestamp>
+      <ID>
+        <guid>00000000-0000-0000-0000-000000000000</guid>
+      </ID>
+      <Metadata>
+        <ArrayOfString />
+      </Metadata>
+    </HypervProperties>
+    <Notes>
+      <Timestamp>
+        <dateTime>0001-01-01T00:00:00</dateTime>
+      </Timestamp>
+      <ID>
+        <guid>00000000-0000-0000-0000-000000000000</guid>
+      </ID>
+      <Metadata>
+        <ArrayOfString />
+      </Metadata>
+    </Notes>
+    <InternalNotes>
+      <Timestamp>
+        <dateTime>0001-01-01T00:00:00</dateTime>
+      </Timestamp>
+      <ID>
+        <guid>00000000-0000-0000-0000-000000000000</guid>
+      </ID>
+      <Metadata>
+        <ArrayOfString />
+      </Metadata>
+    </InternalNotes>
+    <SkipDeployment>true</SkipDeployment>
+  </Machine>
+  <Machine>
+    <FriendlyName />
+    <VmGeneration>2</VmGeneration>
+    <LoadBalancerRdpPort>0</LoadBalancerRdpPort>
+    <LoadBalancerWinRmHttpPort>0</LoadBalancerWinRmHttpPort>
+    <LoadBalancerWinrmHttpsPort>0</LoadBalancerWinrmHttpsPort>
+    <LoadBalancerSshPort>0</LoadBalancerSshPort>
+    <LinuxPackageGroup />
+    <OrganizationalUnit />
+    <Processors>2</Processors>
+    <Name>lab1-CDC01</Name>
+    <Memory>4294967296</Memory>
+    <PreInstallationActivity />
+    <MinMemory>0</MinMemory>
+    <MaxMemory>0</MaxMemory>
+    <DiskSize>0</DiskSize>
+    <NetworkAdapters>
+      <NetworkAdapter>
+        <VirtualSwitch Name="externalswitch" SwitchType="External" AdapterName="Ethernet" LocationName="" HostType="HyperV" EnableManagementAdapter="true">
+          <UseNat>false</UseNat>
+          <Subnets />
+          <ConnectToVnets />
+          <PeeringVnetResourceIds />
+          <DnsServers />
+          <IssuedIpAddresses />
+          <ManagementAdapter>
+            <Ipv4Address />
+            <Ipv4Gateway />
+            <Ipv4DnsServers />
+            <Ipv6Address />
+            <Ipv6Gateway />
+            <Ipv6DnsServers />
+            <AppendParentSuffixes>false</AppendParentSuffixes>
+            <AppendDNSSuffixes />
+            <RegisterInDNS>false</RegisterInDNS>
+            <DnsSuffixInDnsRegistration>false</DnsSuffixInDnsRegistration>
+            <NetBIOSOptions>Default</NetBIOSOptions>
+            <EnableLMHostsLookup>false</EnableLMHostsLookup>
+            <UseDhcp>false</UseDhcp>
+            <AccessVLANID>0</AccessVLANID>
+            <Default>false</Default>
+          </ManagementAdapter>
+        </VirtualSwitch>
+        <MacAddress>0017FB000020</MacAddress>
+        <Ipv4Address>
+          <IPNetwork SerializationNetworkAddress="184443650" SerializationAddressFamily="InterNetwork" SerializationCidr="0">
+            <IpAddress AddressAsString="10.10.99.2" />
+          </IPNetwork>
+        </Ipv4Address>
+        <Ipv4Gateway />
+        <Ipv4DnsServers />
+        <Ipv6Address />
+        <Ipv6Gateway />
+        <Ipv6DnsServers />
+        <ConnectionSpecificDNSSuffix />
+        <AppendParentSuffixes>true</AppendParentSuffixes>
+        <AppendDNSSuffixes />
+        <RegisterInDNS>true</RegisterInDNS>
+        <DnsSuffixInDnsRegistration>false</DnsSuffixInDnsRegistration>
+        <NetBIOSOptions>Default</NetBIOSOptions>
+        <EnableLMHostsLookup>false</EnableLMHostsLookup>
+        <UseDhcp>false</UseDhcp>
+        <AccessVLANID>0</AccessVLANID>
+        <Default>false</Default>
+      </NetworkAdapter>
+    </NetworkAdapters>
+    <Roles>
+      <Role Name="FirstChildDC">
+        <Properties>
+          <Timestamp>
+            <dateTime>0001-01-01T00:00:00</dateTime>
+          </Timestamp>
+          <ID>
+            <guid>00000000-0000-0000-0000-000000000000</guid>
+          </ID>
+          <Metadata>
+            <ArrayOfString />
+          </Metadata>
+          <item>
+            <key>
+              <string>NewDomain</string>
+            </key>
+            <value>
+              <string>corp</string>
+            </value>
+          </item>
+          <item>
+            <key>
+              <string>ParentDomain</string>
+            </key>
+            <value>
+              <string>lab1.net</string>
+            </value>
+          </item>
+          <item>
+            <key>
+              <string>DomainFunctionalLevel</string>
+            </key>
+            <value>
+              <string>WinThreshold</string>
+            </value>
+          </item>
+        </Properties>
+      </Role>
+    </Roles>
+    <DomainName>corp.lab1.net</DomainName>
+    <IsDomainJoined>true</IsDomainJoined>
+    <HasDomainJoined>false</HasDomainJoined>
+    <InstallationUser>
+      <UserName>labadmin</UserName>
+      <Password>ExamplePassw0rd</Password>
+    </InstallationUser>
+    <ToolsPath Path="C:\LabSources\Tools" />
+    <ToolsPathDestination />
+    <UserLocale>en-US</UserLocale>
+    <TimeZone>Arabian Standard Time</TimeZone>
+    <ProductKey>XXXXX-XXXXX-XXXXX-XXXXX-XXXXX</ProductKey>
+    <OperatingSystem>
+      <Architecture>x64</Architecture>
+      <OperatingSystemName>Windows Server 2022 Datacenter (Desktop Experience)</OperatingSystemName>
+      <Version>
+        <Major>10</Major>
+        <Minor>0</Minor>
+        <Build>20348</Build>
+        <Revision>169</Revision>
+      </Version>
+      <PublishedDate>2021-08-07T04:43:38.382</PublishedDate>
+      <Size>15715675853</Size>
+      <Edition>ServerDatacenter</Edition>
+      <Installation>Server</Installation>
+      <IsoPath>C:\LabSources\ISOs\Windows Server 2022 server-b.iso</IsoPath>
+      <BaseDiskPath>D:\AutomatedLab-VMs\BASE_WindowsServer2022Datacenter(DesktopExperience)_10.0.20348.169_50.vhdx</BaseDiskPath>
+      <LinuxPackageGroup />
+      <OperatingSystemImageName>Windows Server 2022 Datacenter (Desktop Experience)</OperatingSystemImageName>
+      <ImageIndex>4</ImageIndex>
+    </OperatingSystem>
+    <Disks />
+    <HostType>HyperV</HostType>
+    <EnableWindowsFirewall>false</EnableWindowsFirewall>
+    <AutoLogonDomainName />
+    <AutoLogonUserName />
+    <AutoLogonPassword />
+    <AzureProperties>
+      <Timestamp>
+        <dateTime>0001-01-01T00:00:00</dateTime>
+      </Timestamp>
+      <ID>
+        <guid>00000000-0000-0000-0000-000000000000</guid>
+      </ID>
+      <Metadata>
+        <ArrayOfString />
+      </Metadata>
+    </AzureProperties>
+    <HypervProperties>
+      <Timestamp>
+        <dateTime>0001-01-01T00:00:00</dateTime>
+      </Timestamp>
+      <ID>
+        <guid>00000000-0000-0000-0000-000000000000</guid>
+      </ID>
+      <Metadata>
+        <ArrayOfString />
+      </Metadata>
+    </HypervProperties>
+    <Notes>
+      <Timestamp>
+        <dateTime>0001-01-01T00:00:00</dateTime>
+      </Timestamp>
+      <ID>
+        <guid>00000000-0000-0000-0000-000000000000</guid>
+      </ID>
+      <Metadata>
+        <ArrayOfString />
+      </Metadata>
+    </Notes>
+    <InternalNotes>
+      <Timestamp>
+        <dateTime>0001-01-01T00:00:00</dateTime>
+      </Timestamp>
+      <ID>
+        <guid>00000000-0000-0000-0000-000000000000</guid>
+      </ID>
+      <Metadata>
+        <ArrayOfString />
+      </Metadata>
+    </InternalNotes>
+    <SkipDeployment>false</SkipDeployment>
+  </Machine>
+</ListXmlStoreOfMachine>

@@ -1,0 +1,36 @@
+<?xml version="1.0"?>
+<DictionaryXmlStoreOfStringString>
+  <Timestamp>
+    <dateTime>0001-01-01T00:00:00</dateTime>
+  </Timestamp>
+  <ID>
+    <guid>00000000-0000-0000-0000-000000000000</guid>
+  </ID>
+  <Metadata>
+    <ArrayOfString />
+  </Metadata>
+  <item>
+    <key>
+      <string>CreatedBy</string>
+    </key>
+    <value>
+      <string>AutomatedLabWorker (5.60.0)</string>
+    </value>
+  </item>
+  <item>
+    <key>
+      <string>LabName</string>
+    </key>
+    <value>
+      <string>lab3</string>
+    </value>
+  </item>
+  <item>
+    <key>
+      <string>CreationTime</string>
+    </key>
+    <value>
+      <string>03/18/2026 08:30:28</string>
+    </value>
+  </item>
+</DictionaryXmlStoreOfStringString>

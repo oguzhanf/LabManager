@@ -1,0 +1,332 @@
+using LabManager.Core.Inventory;
+using LabManager.Core.Models;
+
+namespace LabManager.Core.Graph;
+
+/// <summary>What a graph node represents.</summary>
+public enum GraphNodeKind
+{
+    Lab,
+    Machine,
+    Switch,
+}
+
+/// <summary>A node in the overview graph.</summary>
+public sealed record GraphNode
+{
+    public required string Id { get; init; }
+    public required GraphNodeKind Kind { get; init; }
+    public required string Label { get; init; }
+
+    /// <summary>Groups nodes so a lab's machines stay together. Empty for switches.</summary>
+    public string Cluster { get; init; } = "";
+
+    public string? IpAddress { get; init; }
+    public IReadOnlyList<string> Roles { get; init; } = [];
+    public VmState State { get; init; } = VmState.Unknown;
+
+    /// <summary>Set for machines a lab defines but the host does not have.</summary>
+    public bool IsMissing { get; init; }
+
+    /// <summary>Set for VMs that belong to no lab.</summary>
+    public bool IsUnmanaged { get; init; }
+
+    /// <summary>The underlying machine, for the detail pane. Null for lab and switch nodes.</summary>
+    public MachineOverview? Machine { get; init; }
+
+    /// <summary>
+    /// For a machine: every lab that defines it, primary lab first. The primary lab
+    /// (equal to <see cref="Cluster"/>) owns the node's position; the others are
+    /// drawn as tethers. Empty for unmanaged machines and for lab and switch nodes.
+    /// </summary>
+    public IReadOnlyList<string> Labs { get; init; } = [];
+
+    /// <summary>For a machine: the switches it attaches to, with their subnets.</summary>
+    public IReadOnlyList<GraphSwitchRef> Switches { get; init; } = [];
+
+    /// <summary>For a switch: its subnets (from lab network definitions and machine addresses).</summary>
+    public IReadOnlyList<string> Subnets { get; init; } = [];
+
+    /// <summary>For a lab: its health, so the boundary can show a backup copy or unknown state.</summary>
+    public LabHealth? Health { get; init; }
+
+    /// <summary>For a machine: the AD domain it is in. Empty for a workgroup machine.</summary>
+    public string Domain { get; init; } = "";
+
+    /// <summary>For a machine: true when it is a domain controller (RootDC, FirstChildDC or DC role).</summary>
+    public bool IsDomainController { get; init; }
+}
+
+/// <summary>A switch a machine attaches to, as the machine node carries it.</summary>
+public sealed record GraphSwitchRef(string Name, IReadOnlyList<string> Subnets);
+
+/// <summary>What a graph edge means.</summary>
+public enum GraphEdgeKind
+{
+    /// <summary>Structure: a lab owns a machine, a machine attaches to a switch.</summary>
+    Link,
+
+    /// <summary>A domain controller to a machine in its domain (domain membership).</summary>
+    DomainMember,
+
+    /// <summary>A parent domain's root controller to a child domain's first controller.</summary>
+    DomainParent,
+}
+
+/// <summary>A link between two nodes.</summary>
+public sealed record GraphEdge
+{
+    public required string FromId { get; init; }
+    public required string ToId { get; init; }
+    public GraphEdgeKind Kind { get; init; } = GraphEdgeKind.Link;
+
+    /// <summary>For domain edges: the domain, so the renderer can colour and label by it.</summary>
+    public string Label { get; init; } = "";
+}
+
+/// <summary>The overview graph: labs, their machines, and the switches they use.</summary>
+public sealed record LabGraph
+{
+    public IReadOnlyList<GraphNode> Nodes { get; init; } = [];
+    public IReadOnlyList<GraphEdge> Edges { get; init; } = [];
+}
+
+/// <summary>Turns the joined host view into a graph.</summary>
+public static class LabGraphBuilder
+{
+    public const string SwitchIdPrefix = "switch:";
+    public const string LabIdPrefix = "lab:";
+    public const string MachineIdPrefix = "machine:";
+    public const string UnmanagedCluster = "(unmanaged)";
+
+    private static readonly string[] DomainControllerRoles = ["RootDC", "FirstChildDC", "DC"];
+
+    /// <summary>
+    /// The graph of one lab: its machines, the switches they attach to, and the relationships
+    /// between machines. The overview graph leaves out the domain edges added here.
+    ///
+    /// Every machine is drawn in this lab even when another lab also defines it (the
+    /// overview picks one primary lab; here the lab being looked at is the primary one).
+    /// Unmanaged VMs and switches no machine of this lab uses are left out.
+    /// </summary>
+    public static LabGraph BuildForLab(HostOverview overview, string labName)
+    {
+        var lab = overview.Labs.FirstOrDefault(l => l.Name.Equals(labName, StringComparison.OrdinalIgnoreCase));
+        if (lab is null) return new LabGraph();
+
+        var machines = lab.Machines
+            .Select(m => m with { LabName = lab.Name, SharedWithLabs = [] })
+            .ToList();
+
+        var used = machines.SelectMany(m => m.SwitchNames).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var scoped = new HostOverview
+        {
+            Labs = [new LabOverview
+            {
+                Definition = lab.Definition,
+                Machines = machines,
+                Health = lab.Health,
+                HealthDetail = lab.HealthDetail,
+            }],
+            Switches = overview.Switches.Where(s => used.Contains(s.Name)).ToList(),
+            Host = overview.Host,
+            HostStateKnown = overview.HostStateKnown,
+        };
+
+        var graph = Build(scoped);
+        return graph with { Edges = [.. graph.Edges, .. DomainEdges(graph.Nodes)] };
+    }
+
+    /// <summary>
+    /// Domain membership: each domain controller to the other machines in its domain, and a
+    /// parent domain's root controller to a child domain's first controller (the child
+    /// domain is created under it).
+    /// </summary>
+    public static IReadOnlyList<GraphEdge> DomainEdges(IReadOnlyList<GraphNode> nodes)
+    {
+        var edges = new List<GraphEdge>();
+        var machines = nodes.Where(n => n.Kind == GraphNodeKind.Machine && n.Domain.Length > 0).ToList();
+
+        // One controller represents a domain: the root, else the first child, else the first DC.
+        GraphNode? Representative(string domain) =>
+            machines.Where(m => m.IsDomainController && m.Domain.Equals(domain, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(m => m.Roles.Contains("RootDC") ? 0 : m.Roles.Contains("FirstChildDC") ? 1 : 2)
+                .ThenBy(m => m.Label, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault();
+
+        foreach (var domain in machines.Select(m => m.Domain).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var controller = Representative(domain);
+            if (controller is null) continue;
+
+            foreach (var member in machines.Where(m => m != controller && m.Domain.Equals(domain, StringComparison.OrdinalIgnoreCase)))
+                edges.Add(new GraphEdge
+                {
+                    FromId = controller.Id, ToId = member.Id, Kind = GraphEdgeKind.DomainMember, Label = domain,
+                });
+        }
+
+        // A child domain's controller (name "child.parent") hangs under its parent domain's controller.
+        foreach (var child in machines.Where(m => m.Roles.Contains("FirstChildDC")))
+        {
+            var dot = child.Domain.IndexOf('.');
+            if (dot < 0) continue;
+
+            var parent = Representative(child.Domain[(dot + 1)..]);
+            if (parent is not null && parent != child)
+                edges.Add(new GraphEdge
+                {
+                    FromId = parent.Id, ToId = child.Id, Kind = GraphEdgeKind.DomainParent, Label = child.Domain[(dot + 1)..],
+                });
+        }
+
+        return edges;
+    }
+
+    /// <summary>
+    /// Builds nodes and edges. A machine claimed by several labs is drawn once and
+    /// linked to each lab that claims it, so one VM never appears twice.
+    /// </summary>
+    public static LabGraph Build(HostOverview overview)
+    {
+        var nodes = new List<GraphNode>();
+        var edges = new List<GraphEdge>();
+        var switchIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var subnets = SubnetsBySwitch(overview);
+
+        foreach (var hostSwitch in overview.Switches)
+        {
+            var id = SwitchIdPrefix + hostSwitch.Name;
+            if (!switchIds.Add(id)) continue;
+
+            nodes.Add(new GraphNode
+            {
+                Id = id,
+                Kind = GraphNodeKind.Switch,
+                Label = hostSwitch.Name,
+                Subnets = SubnetsOf(subnets, hostSwitch.Name),
+            });
+        }
+
+        foreach (var lab in overview.Labs)
+        {
+            nodes.Add(new GraphNode
+            {
+                Id = LabIdPrefix + lab.Name,
+                Kind = GraphNodeKind.Lab,
+                Label = lab.Name,
+                Cluster = lab.Name,
+                Health = lab.Health,
+            });
+        }
+
+        foreach (var machine in overview.DistinctMachines)
+        {
+            var id = MachineIdPrefix + machine.IdentityKey;
+
+            nodes.Add(new GraphNode
+            {
+                Id = id,
+                Kind = GraphNodeKind.Machine,
+                Label = machine.Name,
+                Cluster = machine.LabName.Length > 0 ? machine.LabName : UnmanagedCluster,
+                IpAddress = machine.DisplayIpAddress,
+                Roles = machine.RoleNames,
+                Domain = machine.Definition?.DomainName ?? "",
+                IsDomainController = machine.RoleNames.Any(r => DomainControllerRoles.Contains(r)),
+                State = machine.State,
+                IsMissing = machine.IsMissing,
+                IsUnmanaged = machine.IsUnmanaged,
+                Machine = machine,
+                Labs = machine.LabName.Length == 0
+                    ? []
+                    : new[] { machine.LabName }.Concat(machine.SharedWithLabs).ToList(),
+                Switches = machine.SwitchNames
+                    .Select(n => new GraphSwitchRef(n, SubnetsOf(subnets, n)))
+                    .ToList(),
+            });
+
+            // Link to every lab that claims this machine, not just its own.
+            foreach (var labName in new[] { machine.LabName }.Concat(machine.SharedWithLabs))
+            {
+                if (labName.Length == 0) continue;
+                edges.Add(new GraphEdge { FromId = LabIdPrefix + labName, ToId = id });
+            }
+
+            foreach (var switchName in machine.SwitchNames)
+            {
+                var switchId = SwitchIdPrefix + switchName;
+
+                // A lab can reference a switch the host no longer has.
+                if (switchIds.Add(switchId))
+                {
+                    nodes.Add(new GraphNode
+                    {
+                        Id = switchId,
+                        Kind = GraphNodeKind.Switch,
+                        Label = switchName,
+                        Subnets = SubnetsOf(subnets, switchName),
+                    });
+                }
+
+                edges.Add(new GraphEdge { FromId = id, ToId = switchId });
+            }
+        }
+
+        return new LabGraph { Nodes = nodes, Edges = edges };
+    }
+
+    private static IReadOnlyList<string> SubnetsOf(
+        Dictionary<string, SortedSet<string>> map, string switchName) =>
+        map.TryGetValue(switchName, out var set) ? [.. set] : [];
+
+    /// <summary>
+    /// Subnets per switch: those a lab's network definition names, plus the networks
+    /// implied by its machines' planned addresses (a lab can omit the subnet from
+    /// the network definition yet still give every machine an address on it).
+    /// </summary>
+    private static Dictionary<string, SortedSet<string>> SubnetsBySwitch(HostOverview overview)
+    {
+        var map = new Dictionary<string, SortedSet<string>>(StringComparer.OrdinalIgnoreCase);
+
+        void Add(string switchName, string subnet)
+        {
+            if (switchName.Length == 0 || subnet.Length == 0) return;
+
+            if (!map.TryGetValue(switchName, out var set))
+                map[switchName] = set = new SortedSet<string>(StringComparer.Ordinal);
+
+            set.Add(subnet);
+        }
+
+        foreach (var lab in overview.Labs)
+        {
+            foreach (var network in lab.Definition.Networks)
+                foreach (var subnet in network.Subnets) Add(network.Name, subnet);
+
+            foreach (var machine in lab.Machines)
+            {
+                foreach (var adapter in machine.Definition?.NetworkAdapters ?? [])
+                    Add(adapter.SwitchName, NetworkOf(adapter.Ipv4Address, adapter.Ipv4PrefixLength));
+            }
+        }
+
+        return map;
+    }
+
+    /// <summary>The CIDR network containing <paramref name="address"/>, or empty when it is not usable IPv4.</summary>
+    public static string NetworkOf(string address, int prefixLength)
+    {
+        if (prefixLength is < 1 or > 32) return "";
+        if (!System.Net.IPAddress.TryParse(address, out var ip)) return "";
+        if (ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) return "";
+
+        var bytes = ip.GetAddressBytes();
+        var value = (uint)(bytes[0] << 24 | bytes[1] << 16 | bytes[2] << 8 | bytes[3]);
+        var mask = prefixLength == 32 ? uint.MaxValue : ~(uint.MaxValue >> prefixLength);
+        var network = value & mask;
+
+        return $"{network >> 24}.{(network >> 16) & 255}.{(network >> 8) & 255}.{network & 255}/{prefixLength}";
+    }
+}

@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lab topology</title>
+<style>
+  :root { color-scheme: light dark; }
+
+  html, body {
+    margin: 0; padding: 0; height: 100%; overflow: hidden;
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    background: transparent;
+  }
+
+  #surface { display: block; width: 100%; height: 100%; cursor: grab; }
+  #surface.dragging { cursor: grabbing; }
+
+  #hud {
+    position: fixed; left: 12px; bottom: 12px;
+    display: flex; gap: 8px; align-items: center;
+    font-size: 12px; pointer-events: none;
+  }
+
+  .chip {
+    background: color-mix(in srgb, Canvas 78%, transparent);
+    border: 1px solid color-mix(in srgb, CanvasText 18%, transparent);
+    border-radius: 999px; padding: 4px 10px; color: CanvasText;
+    backdrop-filter: blur(8px); pointer-events: auto;
+  }
+
+  button.chip { cursor: pointer; font: inherit; }
+  button.chip:hover { background: color-mix(in srgb, CanvasText 12%, Canvas); }
+
+  #status {
+    position: fixed; inset: 0; display: grid; place-items: center;
+    font-size: 13px; color: color-mix(in srgb, CanvasText 60%, transparent);
+  }
+  #status[hidden] { display: none; }
+</style>
+</head>
+<body>
+  <canvas id="surface"></canvas>
+
+  <div id="hud">
+    <span class="chip" id="stats">no graph</span>
+    <span class="chip" id="domains" hidden></span>
+    <button class="chip" id="settle" type="button">Settle</button>
+    <button class="chip" id="fit" type="button">Fit</button>
+  </div>
+
+  <div id="status">Loading morpho layout engine…</div>
+
+<script type="module">
+import { start, setGraph, inspect } from './lab-renderer.js';
+
+try {
+  await start();
+  document.getElementById('status').hidden = true;
+
+  // The host pushes graphs in; announce readiness so it knows when to send.
+  window.chrome?.webview?.postMessage(JSON.stringify({ type: 'ready' }));
+} catch (error) {
+  document.getElementById('status').textContent =
+    'Could not start the morpho layout engine: ' + error;
+
+  window.chrome?.webview?.postMessage(JSON.stringify({
+    type: 'error', message: String(error),
+  }));
+}
+
+window.chrome?.webview?.addEventListener('message', event => {
+  try {
+    const payload = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+    if (payload?.type === 'graph') setGraph(payload.graph);
+  } catch (error) {
+    console.error('Bad message from host', error);
+  }
+});
+
+// Also reachable directly from the host via ExecuteScriptAsync.
+window.setLabGraph = graph => setGraph(graph);
+
+// Read-only, for verifying pointer behaviour with real events.
+window.labGraphInspect = inspect;
+</script>
+</body>
+</html>

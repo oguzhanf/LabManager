@@ -1,0 +1,15 @@
+<Project>
+  <!--
+    The one place the version is set. The app (assembly and file version) and the MSI
+    (installer/LabManager.Installer.wixproj) both read it. A release tag is vX.Y.Z of this value.
+  -->
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+
+  <!-- Release builds (tools/build-installer.ps1): reproducible, and no local paths in the binaries. -->
+  <PropertyGroup Condition="'$(ContinuousIntegrationBuild)' == 'true'">
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>
+  </PropertyGroup>
+</Project>

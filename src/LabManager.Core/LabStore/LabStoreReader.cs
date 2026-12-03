@@ -1,0 +1,320 @@
+using System.Globalization;
+using System.Xml.Linq;
+using LabManager.Core.Models;
+
+namespace LabManager.Core.LabStore;
+
+/// <summary>
+/// Reads lab definitions straight from AutomatedLab's on-disk store.
+///
+/// AutomatedLab serialises its object graph to XML under
+/// %ProgramData%\AutomatedLab\Labs\&lt;lab&gt;\. Reading those files directly is far
+/// faster than invoking AutomatedLab, and gives us structure, roles, planned
+/// addresses and switch bindings without starting a PowerShell process.
+/// </summary>
+public sealed class LabStoreReader
+{
+    /// <summary>AutomatedLab's default lab store location.</summary>
+    public static string DefaultStorePath { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "AutomatedLab", "Labs");
+
+    private readonly string _storePath;
+
+    private readonly LabFileOpener? _opener;
+
+    /// <param name="storePath">Lab store folder; defaults to AutomatedLab's.</param>
+    /// <param name="opener">
+    /// Optional file-trust gate. When set, every file the reader consumes is opened once
+    /// through it and parsed from that same stream; untrusted files are skipped and the
+    /// lab gets <see cref="Lab.TrustProblem"/>. Absent: files are read as-is.
+    /// </param>
+    public LabStoreReader(string? storePath = null, LabFileOpener? opener = null)
+    {
+        _storePath = storePath ?? DefaultStorePath;
+        _opener = opener;
+    }
+
+    public string StorePath => _storePath;
+
+    /// <summary>
+    /// Reads every lab in the store. A lab that fails to parse is returned with
+    /// <see cref="Lab.ParseError"/> set rather than being dropped, so broken labs
+    /// stay visible to the user.
+    /// </summary>
+    public IReadOnlyList<Lab> ReadAllLabs()
+    {
+        if (!Directory.Exists(_storePath)) return [];
+
+        return Directory.EnumerateDirectories(_storePath)
+            .Select(ReadLab)
+            .OrderBy(l => l.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>Reads a single lab from its directory.</summary>
+    public Lab ReadLab(string labDirectory)
+    {
+        var name = Path.GetFileName(labDirectory.TrimEnd(Path.DirectorySeparatorChar));
+
+        try
+        {
+            var problems = new List<string>();
+            var labDoc = TryLoad(Path.Combine(labDirectory, "Lab.xml"), problems);
+            var machines = ReadMachines(labDirectory, problems);
+            var switches = ReadCreatedSwitches(labDirectory, problems);
+
+            return new Lab
+            {
+                Name = name,
+                DirectoryPath = labDirectory,
+                Machines = machines,
+                Networks = ReadNetworks(labDoc),
+                CreatedSwitches = switches,
+                TrustProblem = problems.Count == 0 ? null : string.Join("; ", problems),
+                VmPath = labDoc?.Root?.Element("Target")?.Attribute("Path")?.Value ?? "",
+                DefaultVirtualizationEngine =
+                    labDoc?.Root?.Element("DefaultVirtualizationEngine")?.Value ?? "",
+            };
+        }
+        catch (Exception ex)
+        {
+            return new Lab { Name = name, DirectoryPath = labDirectory, ParseError = ex.Message };
+        }
+    }
+
+    /// <summary>Reads the lab's virtual networks from Lab.xml.</summary>
+    private static List<VirtualNetworkDefinition> ReadNetworks(XDocument? labDoc) =>
+        labDoc?.Root?.Element("VirtualNetworks")?.Elements("VirtualNetwork")
+            .Select(ParseNetwork).ToList() ?? [];
+
+    /// <summary>
+    /// Reads the Network_&lt;switch&gt;.xml marker files AutomatedLab drops when it
+    /// creates a virtual switch for a lab.
+    ///
+    /// Despite the name these hold no network definition — they are string
+    /// dictionaries recording CreatedBy, LabName and CreationTime. Their value is
+    /// diagnostic: a lab directory holding only these files is a creation that
+    /// made its switch and then never finished, which is what we surface as a
+    /// health warning.
+    /// </summary>
+    private List<CreatedSwitchRecord> ReadCreatedSwitches(string labDirectory, List<string> problems)
+    {
+        var records = new List<CreatedSwitchRecord>();
+        var files = Directory.EnumerateFiles(labDirectory, "Network_*.xml").ToList();
+
+        foreach (var file in files)
+        {
+            var doc = TryLoad(file, problems, mustExist: true);
+            if (doc?.Root is null) continue;
+
+            var values = doc.Root.Elements("item")
+                .Select(i => (
+                    Key: i.Element("key")?.Element("string")?.Value ?? "",
+                    Value: i.Element("value")?.Element("string")?.Value ?? ""))
+                .Where(p => p.Key.Length > 0)
+                .GroupBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Last().Value, StringComparer.OrdinalIgnoreCase);
+
+            // "Network_external.xml" -> switch name "external"
+            var switchName = Path.GetFileNameWithoutExtension(file);
+            switchName = switchName["Network_".Length..];
+
+            records.Add(new CreatedSwitchRecord
+            {
+                SwitchName = switchName,
+                CreatedBy = values.GetValueOrDefault("CreatedBy", ""),
+                CreationTime = values.GetValueOrDefault("CreationTime", ""),
+            });
+        }
+
+        // A marker file that appeared while reading was never checked: do not trust the lab.
+        if (_opener is not null)
+        {
+            var extra = Directory.EnumerateFiles(labDirectory, "Network_*.xml")
+                .Except(files, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+            if (extra is not null)
+                problems.Add($"{Path.GetFileName(extra)}: appeared while the lab was being read");
+        }
+
+        return records;
+    }
+
+    private static VirtualNetworkDefinition ParseNetwork(XElement e) => new()
+    {
+        Name = e.Attribute("Name")?.Value ?? "",
+        SwitchType = e.Attribute("SwitchType")?.Value ?? "",
+        AdapterName = e.Attribute("AdapterName")?.Value ?? "",
+        HostType = e.Attribute("HostType")?.Value ?? "",
+        UseNat = ParseBool(e.Element("UseNat")?.Value),
+        AddressSpace = ParseAddressSpace(e.Element("AddressSpace")),
+        Subnets = e.Element("Subnets")?.Descendants()
+                   .Where(d => d.Name.LocalName is "IpAddress" or "IPNetwork")
+                   .Select(d => d.Attribute("AddressAsString")?.Value ?? d.Value)
+                   .Where(v => !string.IsNullOrWhiteSpace(v))
+                   .ToList() ?? [],
+    };
+
+    /// <summary>
+    /// AutomatedLab writes a network's address space as
+    /// &lt;AddressSpace SerializationCidr="24"&gt;&lt;IpAddress AddressAsString="10.10.251.0"/&gt;&lt;/AddressSpace&gt;.
+    /// </summary>
+    private static string ParseAddressSpace(XElement? space)
+    {
+        var address = space?.Element("IpAddress")?.Attribute("AddressAsString")?.Value;
+        var cidr = space?.Attribute("SerializationCidr")?.Value;
+
+        return string.IsNullOrWhiteSpace(address) || string.IsNullOrWhiteSpace(cidr) ? "" : $"{address}/{cidr}";
+    }
+
+    private List<LabMachine> ReadMachines(string labDirectory, List<string> problems)
+    {
+        var doc = TryLoad(Path.Combine(labDirectory, "Machines.xml"), problems);
+        if (doc?.Root is null) return [];
+
+        return doc.Root.Elements()
+            .Where(e => e.Name.LocalName == "Machine")
+            .Select(ParseMachine)
+            .OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static LabMachine ParseMachine(XElement e) => new()
+    {
+        Name = e.Element("Name")?.Value ?? "",
+        FriendlyName = e.Element("FriendlyName")?.Value ?? "",
+        DomainName = e.Element("DomainName")?.Value ?? "",
+        IsDomainJoined = ParseBool(e.Element("IsDomainJoined")?.Value),
+        MemoryBytes = ParseLong(e.Element("Memory")?.Value),
+        MinMemoryBytes = ParseLong(e.Element("MinMemory")?.Value),
+        MaxMemoryBytes = ParseLong(e.Element("MaxMemory")?.Value),
+        ProcessorCount = (int)ParseLong(e.Element("Processors")?.Value),
+        VmGeneration = (int)ParseLong(e.Element("VmGeneration")?.Value),
+        InstallationUserName = e.Element("InstallationUser")?.Element("UserName")?.Value
+                               ?? e.Element("InstallationUser")?.Value ?? "",
+        InstallationPassword = e.Element("InstallationUser")?.Element("Password")?.Value ?? "",
+        ProductKey = e.Element("ProductKey")?.Value ?? "",
+        TimeZone = e.Element("TimeZone")?.Value ?? "",
+        UserLocale = e.Element("UserLocale")?.Value ?? "",
+        SkipDeployment = ParseBool(e.Element("SkipDeployment")?.Value),
+        Roles = ParseRoles(e),
+        NetworkAdapters = ParseAdapters(e),
+        OperatingSystem = ParseOperatingSystem(e.Element("OperatingSystem")),
+    };
+
+    private static List<MachineRole> ParseRoles(XElement machine)
+    {
+        var roles = machine.Element("Roles")?.Elements("Role");
+        if (roles is null) return [];
+
+        return roles.Select(r => new MachineRole
+        {
+            Name = r.Attribute("Name")?.Value ?? "",
+            Properties = r.Element("Properties")?.Elements("item")
+                .Select(i => (
+                    Key: i.Element("key")?.Element("string")?.Value ?? "",
+                    Value: i.Element("value")?.Element("string")?.Value ?? ""))
+                .Where(p => p.Key.Length > 0)
+                // AutomatedLab can emit a duplicate key; last write wins.
+                .GroupBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Last().Value, StringComparer.OrdinalIgnoreCase)
+                ?? new Dictionary<string, string>(),
+        })
+        .Where(r => r.Name.Length > 0)
+        .ToList();
+    }
+
+    private static List<LabNetworkAdapter> ParseAdapters(XElement machine)
+    {
+        var adapters = machine.Element("NetworkAdapters")?.Elements("NetworkAdapter");
+        if (adapters is null) return [];
+
+        return adapters.Select(a =>
+        {
+            var vswitch = a.Element("VirtualSwitch");
+            var network = a.Element("Ipv4Address")?.Element("IPNetwork");
+
+            return new LabNetworkAdapter
+            {
+                SwitchName = vswitch?.Attribute("Name")?.Value ?? "",
+                SwitchType = vswitch?.Attribute("SwitchType")?.Value ?? "",
+                MacAddress = a.Element("MacAddress")?.Value ?? "",
+                Ipv4Address = network?.Element("IpAddress")?.Attribute("AddressAsString")?.Value ?? "",
+                Ipv4PrefixLength = (int)ParseLong(network?.Attribute("SerializationCidr")?.Value),
+                Ipv4Gateway = a.Element("Ipv4Gateway")?.Element("IPAddress")
+                               ?.Attribute("AddressAsString")?.Value ?? "",
+                Ipv4DnsServers = a.Element("Ipv4DnsServers")?.Elements("IPAddress")
+                                  .Select(d => d.Attribute("AddressAsString")?.Value ?? "")
+                                  .Where(v => v.Length > 0).ToList() ?? [],
+                UseDhcp = ParseBool(a.Element("UseDhcp")?.Value),
+                AccessVlanId = (int)ParseLong(a.Element("AccessVLANID")?.Value),
+            };
+        }).ToList();
+    }
+
+    private static OperatingSystemInfo? ParseOperatingSystem(XElement? os)
+    {
+        if (os is null) return null;
+
+        var name = os.Element("OperatingSystemName")?.Value ?? "";
+        if (string.IsNullOrWhiteSpace(name)) return null;
+
+        return new OperatingSystemInfo
+        {
+            OperatingSystemName = name,
+            Architecture = os.Element("Architecture")?.Value ?? "",
+            Edition = os.Element("Edition")?.Value ?? "",
+            IsoPath = os.Element("IsoPath")?.Value ?? "",
+            BaseDiskPath = os.Element("BaseDiskPath")?.Value ?? "",
+            ImageIndex = (int)ParseLong(os.Element("ImageIndex")?.Value),
+            Version = ParseVersion(os.Element("Version")),
+        };
+    }
+
+    /// <summary>
+    /// Version is serialised as separate Major/Minor/Build elements, so the node's
+    /// InnerText runs them together ("10020348169"). Read the parts instead.
+    /// </summary>
+    private static string ParseVersion(XElement? version)
+    {
+        if (version is null) return "";
+
+        var parts = new[] { "Major", "Minor", "Build" }
+            .Select(p => version.Element(p)?.Value)
+            .TakeWhile(v => !string.IsNullOrWhiteSpace(v))
+            .ToList();
+
+        return parts.Count > 0 ? string.Join('.', parts) : version.Value;
+    }
+
+    /// <param name="mustExist">True for enumerated files: vanishing before open is a trust failure.</param>
+    private XDocument? TryLoad(string path, List<string> problems, bool mustExist = false)
+    {
+        if (_opener is null)
+        {
+            if (!File.Exists(path)) return null;
+            try { return XDocument.Load(path); }
+            catch (System.Xml.XmlException) { return null; }
+        }
+
+        var opened = _opener(path);
+        using var stream = opened.Stream;
+        var file = Path.GetFileName(path);
+
+        if (opened.Problem is not null) { problems.Add($"{file}: {opened.Problem}"); return null; }
+        if (stream is null)
+        {
+            if (mustExist) problems.Add($"{file}: disappeared while the lab was being read");
+            return null;
+        }
+
+        try { return XDocument.Load(stream); }
+        catch (System.Xml.XmlException) { return null; }
+    }
+
+    private static bool ParseBool(string? v) =>
+        bool.TryParse(v, out var b) && b;
+
+    private static long ParseLong(string? v) =>
+        long.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var l) ? l : 0;
+}

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0F6CBD"/>
+      <stop offset="1" stop-color="#14B8A6"/>
+    </linearGradient>
+    <clipPath id="flask">
+      <path d="M106 52H150V108L205 188Q210 200 200 210Q196 214 188 214H68Q60 214 56 210Q46 200 51 188L106 108Z"/>
+    </clipPath>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
+  <rect x="94" y="34" width="68" height="20" rx="8" fill="#FFFFFF"/>
+  <path d="M106 52H150V108L205 188Q210 200 200 210Q196 214 188 214H68Q60 214 56 210Q46 200 51 188L106 108Z" fill="#FFFFFF"/>
+  <g clip-path="url(#flask)">
+    <rect x="40" y="150" width="176" height="70" fill="url(#bg)"/>
+    <path d="M106 52H150V108L205 188Q210 200 200 210Q196 214 188 214H68Q60 214 56 210Q46 200 51 188L106 108Z" fill="none" stroke="#FFFFFF" stroke-width="16"/>
+    <circle cx="112" cy="182" r="9" fill="#FFFFFF"/>
+    <circle cx="146" cy="170" r="6" fill="#FFFFFF"/>
+    <circle cx="160" cy="194" r="5" fill="#FFFFFF"/>
+  </g>
+</svg>

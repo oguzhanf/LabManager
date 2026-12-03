@@ -1,0 +1,157 @@
+using System.Diagnostics;
+
+namespace LabManager.Automation.Tests;
+
+/// <summary>Static checks on worker.ps1 that need no AutomatedLab and touch nothing.</summary>
+public class WorkerScriptTests
+{
+    private static string ScriptPath => Path.Combine(AppContext.BaseDirectory, "Worker", "worker.ps1");
+
+    private static string RunPowerShell(string command)
+    {
+        using var process = Process.Start(new ProcessStartInfo
+        {
+            FileName = WorkerHost.WindowsPowerShellPath,
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+            ArgumentList = { "-NoProfile", "-NonInteractive", "-Command", command },
+        })!;
+
+        var output = process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        return output;
+    }
+
+    [Fact]
+    public void TheScript_ParsesUnderWindowsPowerShell51_WithoutErrors()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var output = RunPowerShell(
+            "$e=$null;$t=$null;[void][System.Management.Automation.Language.Parser]::ParseFile(" +
+            $"'{ScriptPath}',[ref]$t,[ref]$e); $e | ForEach-Object {{ $_.Message + ' (line ' + $_.Extent.StartLineNumber + ')' }}");
+
+        Assert.True(string.IsNullOrWhiteSpace(output), $"worker.ps1 has parse errors:{Environment.NewLine}{output}");
+    }
+
+    [Fact]
+    public void EveryInstallLab51Switch_ThatIsAPhase_AppearsInThePhaseList()
+    {
+        // The switches of Install-Lab in AutomatedLab 5.61. NoValidation,
+        // DelayBetweenComputers and CreateCheckPoints are modifiers, not phases.
+        string[] phases =
+        [
+            "NetworkSwitches", "BaseImages", "VMs", "Domains", "AdTrusts", "DHCP", "Routing", "PostInstallations",
+            "SQLServers", "Orchestrator2012", "WebServers", "SharepointServer", "CA", "ADFS", "DSCPullServer",
+            "VisualStudio", "Office2013", "Office2016", "AzureServices", "TeamFoundation", "FailoverStorage",
+            "FailoverCluster", "FileServer", "HyperV", "WindowsAdminCenter", "Scvmm", "Scom", "Dynamics",
+            "RemoteDesktop", "ConfigurationManager", "StartRemainingMachines", "InstallRdsCertificates",
+            "InstallSshKnownHosts", "PostDeploymentTests",
+        ];
+
+        var script = File.ReadAllText(ScriptPath);
+
+        foreach (var phase in phases)
+            Assert.Contains($"'{phase}'", script);
+    }
+
+    [Fact]
+    public void StartRemainingMachines_RunsBeforePostInstallations()
+    {
+        var script = File.ReadAllText(ScriptPath);
+
+        Assert.True(
+            script.IndexOf("Name = 'StartRemainingMachines'", StringComparison.Ordinal) <
+            script.IndexOf("Name = 'PostInstallations'", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void DomainsRoutingDhcpAndTrusts_AreOneStage()
+    {
+        var script = File.ReadAllText(ScriptPath);
+
+        Assert.Contains("Switches = @('Domains', 'Routing', 'DHCP', 'AdTrusts')", script);
+    }
+
+    private static string ModifyLabBody()
+    {
+        var script = File.ReadAllText(ScriptPath);
+        var start = script.IndexOf("function Invoke-ModifyLabCommand", StringComparison.Ordinal);
+        Assert.True(start >= 0, "Invoke-ModifyLabCommand is missing.");
+
+        var end = script.IndexOf("\nfunction ", start + 10, StringComparison.Ordinal);
+        return end < 0 ? script[start..] : script[start..end];
+    }
+
+    [Fact]
+    public void ModifyLab_IsAJobCommand_AndIsDispatched()
+    {
+        var script = File.ReadAllText(ScriptPath);
+
+        Assert.Contains("'RunScript', 'ModifyLab'", script);
+        Assert.Contains("'ModifyLab' { Invoke-ModifyLabCommand", script);
+    }
+
+    [Fact]
+    public void ModifyLab_LoadsTheLabBeforeRemovingAndExportsOnlyAfterTheRemovals()
+    {
+        var body = ModifyLabBody();
+
+        int At(string text) => body.IndexOf(text, StringComparison.Ordinal);
+
+        // Import-LabDefinition calls Clear-Lab, which wipes the state Get-Lab reads. So the first
+        // Import-LabDefinition (validate, in memory) comes before Import-Lab, and no Import-LabDefinition
+        // sits between Import-Lab and Remove-LabVM.
+        var firstDefinition = At("Import-LabDefinition -Name");
+        var importLab = At("Import-Lab -Name");
+        var remove = At("Remove-LabVM -ComputerName");
+        var secondDefinition = body.IndexOf("Import-LabDefinition -Name", firstDefinition + 5, StringComparison.Ordinal);
+
+        Assert.True(firstDefinition >= 0 && importLab > firstDefinition, "validate the definition before Import-Lab");
+        Assert.True(remove > importLab, "Import-Lab before Remove-LabVM");
+        Assert.True(secondDefinition > remove, "the definition is imported again only after the removals");
+
+        // The add script runs (in memory) before anything is deleted, and again when the definition is written.
+        Assert.True(At("Invoke-ModifyAddScript -Text $addScript") < remove);
+
+        Assert.True(secondDefinition < At("Export-LabDefinition -Force"));
+        Assert.True(At("Export-LabDefinition -Force") < At("Import-Lab -Path"));
+        Assert.True(At("Import-Lab -Path") < At("Invoke-InstallPhases"));
+    }
+
+    [Fact]
+    public void ModifyLab_NeverRunsAWholeInstallLabAndSkipsTheStagesThatTouchEveryMachine()
+    {
+        var body = ModifyLabBody();
+
+        // Only the phases the new machines need; StartRemainingMachines and PostInstallations would
+        // start every stopped VM of the lab and rerun post-installation activities.
+        Assert.DoesNotContain("Install-Lab ", body.Replace("Invoke-InstallPhases", ""));
+        Assert.DoesNotContain("'StartRemainingMachines'", body);
+        Assert.DoesNotContain("'PostInstallations'", body);
+    }
+
+    [Fact]
+    public void ModifyLab_RefusesCopiesSharedMachinesAndForeignVmFolders()
+    {
+        var script = File.ReadAllText(ScriptPath);
+        var body = ModifyLabBody();
+
+        Assert.Contains("Assert-ModifiableLab", body);
+        Assert.Contains("is a copy", script);
+        Assert.Contains("also defines it", script);
+        Assert.Contains("not a folder named after the VM", body);
+        Assert.Contains("More than one VM is named", body);
+    }
+
+    [Fact]
+    public void TheScript_NeverPutsASecretOnALogLine()
+    {
+        var script = File.ReadAllText(ScriptPath);
+
+        // The password is read from the request and set as a variable; it must not
+        // be interpolated into any message.
+        Assert.DoesNotContain("$password\"", script);
+        Assert.DoesNotContain("$($Parameters['installationPassword'])", script);
+    }
+}

@@ -1,0 +1,169 @@
+using LabManager.Automation.Protocol;
+
+namespace LabManager.Automation.Tests;
+
+/// <summary>
+/// WorkerClient framing and failure handling against a fake pipe server. No
+/// PowerShell, no AutomatedLab: nothing here touches the host.
+/// </summary>
+public class WorkerClientFakePipeTests
+{
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
+
+    [Fact]
+    public async Task ARecordSplitAcrossTwoWrites_IsReassembled()
+    {
+        await using var server = new FakePipeServer();
+        await using var client = await server.ConnectClientAsync();
+
+        var send = client.SendAsync("Ping");
+        var (id, command) = await server.ReadRequestAsync();
+        Assert.Equal("Ping", command);
+
+        await server.WriteRawAsync($$"""{"type":"res""");
+        await Task.Delay(50);
+        await server.WriteRawAsync($$$"""ult","id":"{{{id}}}","data":{"x":1}}""" + "\n");
+
+        var record = await send.WaitAsync(Limit);
+
+        Assert.Equal(WorkerRecordType.Result, record.Type);
+        Assert.Equal(1, record.Data!.Value.GetProperty("x").GetInt32());
+    }
+
+    [Fact]
+    public async Task SeveralRecordsInOneWrite_AreAllDelivered()
+    {
+        await using var server = new FakePipeServer();
+        await using var client = await server.ConnectClientAsync();
+
+        var send = client.SendAsync("Ping");
+        var (id, _) = await server.ReadRequestAsync();
+
+        await server.WriteRawAsync(
+            $$"""{"type":"log","id":"{{id}}","message":"one"}""" + "\n" +
+            $$"""{"type":"log","id":"{{id}}","message":"two"}""" + "\n" +
+            $$"""{"type":"result","id":"{{id}}","data":null}""" + "\n");
+
+        await send.WaitAsync(Limit);
+
+        var seen = new List<string>();
+        while (seen.Count < 3)
+        {
+            var record = await client.Records.ReadAsync().AsTask().WaitAsync(Limit);
+            seen.Add(record.Type == WorkerRecordType.Log ? record.Message : record.Type.ToString());
+        }
+
+        Assert.Equal(["one", "two", "Result"], seen);
+    }
+
+    [Fact]
+    public async Task JunkLinesBetweenRecords_AreSkipped()
+    {
+        await using var server = new FakePipeServer();
+        await using var client = await server.ConnectClientAsync();
+
+        var send = client.SendAsync("Ping");
+        var (id, _) = await server.ReadRequestAsync();
+
+        await server.WriteLineAsync("WARNING: something that is not JSON");
+        await server.WriteLineAsync("");
+        await server.WriteLineAsync("[1,2,3]");
+        await server.WriteLineAsync($$$"""{"type":"result","id":"{{{id}}}","data":{"ok":true}}""");
+
+        var record = await send.WaitAsync(Limit);
+
+        Assert.Equal(WorkerRecordType.Result, record.Type);
+    }
+
+    [Fact]
+    public async Task ARecordForAnotherRequest_DoesNotCompleteThisOne()
+    {
+        await using var server = new FakePipeServer();
+        await using var client = await server.ConnectClientAsync();
+
+        var send = client.SendAsync("Ping");
+        var (id, _) = await server.ReadRequestAsync();
+
+        await server.WriteLineAsync("""{"type":"result","id":"someone-else","data":1}""");
+        await Task.Delay(100);
+        Assert.False(send.IsCompleted);
+
+        await server.WriteLineAsync($$"""{"type":"result","id":"{{id}}","data":2}""");
+        var record = await send.WaitAsync(Limit);
+
+        Assert.Equal(2, record.Data!.Value.GetInt32());
+    }
+
+    [Fact]
+    public async Task AnErrorRecord_ThrowsWithTheWorkersMessageAndDetails()
+    {
+        await using var server = new FakePipeServer();
+        await using var client = await server.ConnectClientAsync();
+
+        var send = client.SendAsync<object>("StartLab");
+        var (id, _) = await server.ReadRequestAsync();
+
+        await server.WriteLineAsync(
+            $$"""{"type":"error","id":"{{id}}","message":"no such lab","details":"stack"}""");
+
+        var ex = await Assert.ThrowsAsync<WorkerCommandException>(() => send.WaitAsync(Limit));
+
+        Assert.Contains("no such lab", ex.Message);
+        Assert.Equal("stack", ex.Details);
+    }
+
+    [Fact]
+    public async Task WorkerDisconnectingMidRequest_FailsThePendingRequestInsteadOfHanging()
+    {
+        await using var server = new FakePipeServer();
+        await using var client = await server.ConnectClientAsync();
+
+        var send = client.SendAsync("Ping");
+        await server.ReadRequestAsync();
+
+        server.Disconnect();
+
+        await Assert.ThrowsAsync<WorkerConnectionException>(() => send.WaitAsync(Limit));
+    }
+
+    [Fact]
+    public async Task AfterTheWorkerIsGone_TheClientReportsDisconnectedAndFailsFast()
+    {
+        await using var server = new FakePipeServer();
+        await using var client = await server.ConnectClientAsync();
+        Assert.True(client.IsConnected);
+
+        server.Disconnect();
+
+        await WaitUntilAsync(() => !client.IsConnected);
+
+        // A request on a dead client must fail at once, not wait for a reply that
+        // can never come.
+        await Assert.ThrowsAsync<WorkerConnectionException>(() => client.SendAsync("Ping").WaitAsync(Limit));
+    }
+
+    [Fact]
+    public async Task CancellingARequest_ThrowsOperationCanceled()
+    {
+        await using var server = new FakePipeServer();
+        await using var client = await server.ConnectClientAsync();
+
+        using var cts = new CancellationTokenSource();
+        var send = client.SendAsync("Ping", cancellationToken: cts.Token);
+        await server.ReadRequestAsync();
+
+        await cts.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send.WaitAsync(Limit));
+    }
+
+    internal static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + Limit;
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline) throw new TimeoutException("Condition was never met.");
+            await Task.Delay(20);
+        }
+    }
+}
