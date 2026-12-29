@@ -19,7 +19,7 @@ internal interface IMachineTab
 
 /// <summary>
 /// Everything about one machine, and everything that can be done to it: the same pane beside the machine list, in a
-/// lab and on the map. The page calls <see cref="Show"/> again after every refresh.
+/// lab and on the map. The page calls <see cref="Show"/> again after every refresh, also when nothing changed.
 /// </summary>
 public sealed partial class MachinePane : UserControl
 {
@@ -60,6 +60,13 @@ public sealed partial class MachinePane : UserControl
 
     internal void Show(MachineOverview machine)
     {
+        // Nothing was read since. New rows would take the focus, and what the user is selecting in them.
+        if (ReferenceEquals(machine, _machine))
+        {
+            RenderState();
+            return;
+        }
+
         var isOther = machine.IdentityKey != _machine?.IdentityKey;
         var stateChanged = machine.State != _machine?.State;
         _machine = machine;

@@ -7,13 +7,21 @@ using LabManager.Core.Inventory;
 
 namespace LabManager.App.ViewModels;
 
-/// <summary>An entry of the list at the top of Home.</summary>
-public sealed class AttentionRow(AttentionItem item)
+/// <summary>An entry of the list at the top of Home. Updated in place, so its button keeps the focus.</summary>
+public sealed class AttentionRow : ObservableItem
 {
-    public string Title { get; } = item.Title;
-    public string Message { get; } = item.Message;
+    private AttentionItem _item;
 
-    public StatusLook Look { get; } = item.Level switch
+    public AttentionRow(AttentionItem item)
+    {
+        _item = item;
+        Actions = ActionsOf(item);
+    }
+
+    public string Title => _item.Title;
+    public string Message => _item.Message;
+
+    public StatusLook Look => _item.Level switch
     {
         AttentionLevel.Problem => new(StatusKind.Critical, ""),
         AttentionLevel.Warning => new(StatusKind.Caution, ""),
@@ -21,9 +29,24 @@ public sealed class AttentionRow(AttentionItem item)
     };
 
     /// <summary>What a screen reader says for the sign in front of the title.</summary>
-    public string Level { get; } = item.Level.ToString();
+    public string Level => _item.Level.ToString();
 
-    public ResourceActions Actions { get; } =
+    public ResourceActions Actions { get; private set; }
+
+    /// <summary>Whether an item says the same as this row, perhaps with other details.</summary>
+    public static bool IsSame(AttentionRow row, AttentionItem item) =>
+        row._item.Title == item.Title && row._item.PageTag == item.PageTag && Equals(row._item.PageParameter, item.PageParameter);
+
+    public void Update(AttentionItem item)
+    {
+        if (item == _item) return;
+
+        _item = item;
+        Actions = ActionsOf(item);
+        RaiseAll();
+    }
+
+    private static ResourceActions ActionsOf(AttentionItem item) =>
         new(ResourceAction.OpenPage(item.ActionText, "", item.PageTag, item.PageParameter), []);
 }
 
