@@ -49,6 +49,17 @@ internal sealed class AzureReader(ArmClient client)
         return connections.OfType<ConnectionFacts>().ToList();
     }
 
+    /// <summary>The ids of everything in a subscription that has a type a link creates, so a new one gets a free name.</summary>
+    public async Task<IReadOnlyList<string>> ListLinkResourcesAsync(string subscriptionId, CancellationToken ct)
+    {
+        string[] types = ["virtualNetworkGateways", "publicIPAddresses", "localNetworkGateways", "connections"];
+        var filter = string.Join(" or ", types.Select(t => $"resourceType eq 'Microsoft.Network/{t}'"));
+
+        var ids = new List<string>();
+        await foreach (var resource in Subscription(subscriptionId).GetGenericResourcesAsync(filter, cancellationToken: ct)) ids.Add(resource.Id.ToString());
+        return ids;
+    }
+
     /// <summary>A site-to-site connection. Null as well for a connection of another type, which is no link.</summary>
     public async Task<ConnectionFacts?> GetConnectionAsync(string id, CancellationToken ct, bool withKey = false)
     {

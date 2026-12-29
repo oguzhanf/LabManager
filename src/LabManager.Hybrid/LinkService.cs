@@ -1,0 +1,335 @@
+using LabManager.Azure;
+using LabManager.Core.Capabilities;
+using LabManager.Core.Models;
+using LabManager.Core.Networking;
+using LabManager.Core.Plans;
+using LabManager.Hybrid.Cloud;
+using LabManager.Hybrid.Diagnosis;
+using LabManager.Hybrid.Machines;
+using LabManager.Hybrid.Model;
+using LabManager.Hybrid.Plans;
+using LabManager.Hybrid.Storage;
+
+namespace LabManager.Hybrid;
+
+/// <summary>One link, looked at from both ends.</summary>
+/// <param name="Link">The link with what only the gateway machine could tell, such as the name of its interface.</param>
+public sealed record LinkReport(LinkEntry Entry, LinkDefinition Link, LinkFacts Facts, LinkDiagnosis Diagnosis);
+
+/// <summary>
+/// What pages, capability checks and assistant tools do with links. It reads and plans. Only a plan job changes something,
+/// and <see cref="PlanGuard"/> decides whether it may.
+/// </summary>
+public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILinkPrices>? prices = null)
+{
+    private readonly LinkReader _reader = new(sources);
+    private readonly LinkMachines _machines = new(sources.Guests);
+
+    /// <summary>The list as it was read last, for the overview map and the search box, which must not wait.</summary>
+    public LinkList Latest { get; private set; } = LinkList.Empty;
+
+    /// <summary>Raised when <see cref="Latest"/> changed, on any thread.</summary>
+    public event EventHandler? Updated;
+
+    // --- Listing -----------------------------------------------------------------------------
+
+    /// <summary>Every link that Lab Manager knows, and every site-to-site connection in Azure that it can see.</summary>
+    public async Task<LinkList> ListAsync(CancellationToken ct)
+    {
+        sources.Access.RequireView(CapabilityArea.Hybrid, "Listing links");
+
+        var stored = store.Load();
+        var problems = stored.Problems.ToList();
+        var (reader, azureProblem) = OpenAzure();
+        var connections = new List<ConnectionFacts>();
+        var unread = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        if (reader is null)
+        {
+            problems.Add($"Links in Azure could not be read. {azureProblem}");
+        }
+        else
+        {
+            var subscriptions = stored.Records.Select(r => ResourceIds.SubscriptionOf(r.Link.Azure.ConnectionId))
+                .Append(sources.Azure.Current.Subscription?.SubscriptionId ?? "").Where(s => s.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var subscription in subscriptions)
+            {
+                var read = await Reading.TryAsync(async () => (Found?)new(await reader.ListConnectionsAsync(subscription, ct)));
+                connections.AddRange(read.Value?.Connections ?? []);
+                if (read.Problem is not { } problem) continue;
+                unread[subscription] = problem;
+                problems.Add($"Links in the subscription {subscription} could not be read. {problem}");
+            }
+        }
+
+        var entries = stored.Records.Select(record => new LinkEntry
+        {
+            Link = record.Link, Record = record, Origin = LinkOrigin.LabManager,
+            Connection = connections.FirstOrDefault(c => ResourceIds.Same(c.Id, record.Link.Azure.ConnectionId)),
+            Problem = azureProblem ?? unread.GetValueOrDefault(ResourceIds.SubscriptionOf(record.Link.Azure.ConnectionId)),
+        }).ToList();
+
+        var strangers = connections.Where(c => !stored.Records.Any(r => ResourceIds.Same(r.Link.Azure.ConnectionId, c.Id))).ToList();
+        if (strangers.Count > 0)
+        {
+            var labs = LabDefinitions.Read(sources.Labs);
+            var machines = await Task.Run(() => ReadMachines(problems), ct);
+            entries.AddRange(await Task.WhenAll(strangers.Select(c => DescribeAsync(reader!, c, labs, machines, ct))));
+        }
+
+        Latest = new LinkList { ReadAt = DateTimeOffset.Now, Links = [.. entries.OrderBy(e => !e.IsOurs).ThenBy(e => e.Link.Name, StringComparer.CurrentCultureIgnoreCase)], Problems = problems };
+        Updated?.Invoke(this, EventArgs.Empty);
+        return Latest;
+    }
+
+    private sealed record Found(IReadOnlyList<ConnectionFacts> Connections);
+
+    private static async Task<LinkEntry> DescribeAsync(
+        AzureReader reader, ConnectionFacts connection, IReadOnlyList<Lab> labs, IReadOnlyList<HostVirtualMachine> machines, CancellationToken ct)
+    {
+        var gateway = await Reading.TryAsync(() => reader.GetGatewayAsync(connection.GatewayId, ct));
+        var localGateway = await Reading.TryAsync(() => reader.GetLocalGatewayAsync(connection.LocalGatewayId, ct));
+
+        return new LinkEntry
+        {
+            Link = ForeignLinks.Define(connection, gateway.Value, localGateway.Value, labs, machines),
+            Origin = ForeignLinks.OriginOf(connection), Connection = connection, Problem = gateway.Problem ?? localGateway.Problem,
+        };
+    }
+
+    private IReadOnlyList<HostVirtualMachine> ReadMachines(List<string> problems)
+    {
+        try
+        {
+            return sources.Machines.GetVirtualMachines();
+        }
+        catch (Exception ex)
+        {
+            problems.Add($"The machines of this host could not be read. {ex.Message}");
+            return [];
+        }
+    }
+
+    private (AzureReader? Reader, string? Problem) OpenAzure()
+    {
+        try
+        {
+            sources.Access.RequireView(CapabilityArea.Azure, "Reading links in Azure");
+            return (new AzureReader(sources.Azure.GetArmClient()), null);
+        }
+        catch (Exception ex) when (ex is AccessDeniedException or AzureNotSignedInException)
+        {
+            return (null, ex.Message);
+        }
+    }
+
+    private AzureReader RequireAzure()
+    {
+        sources.Access.RequireView(CapabilityArea.Azure, "Reading Azure");
+        return new AzureReader(sources.Azure.GetArmClient());
+    }
+
+    // --- Looking at one link --------------------------------------------------------------------
+
+    /// <summary>
+    /// The tunnel as the gateway machine sees it. Absent when no machine on this host ends it, or it has no such interface.
+    /// </summary>
+    public Task<Reading<VpnInterfaceFacts>> ReadTunnelAsync(LinkEntry entry, CancellationToken ct) => Reading.TryAsync(async () =>
+    {
+        sources.Access.RequireView(CapabilityArea.Hybrid, "Reading a link");
+        if (entry.Link.HyperV.Gateway is not { } gateway) return null;
+
+        var machine = await _machines.ReadGatewayAsync(gateway, null, ct);
+        return machine.FindInterface(entry.Link.HyperV.InterfaceName)
+            ?? (entry.Record is null ? machine.Interfaces.FirstOrDefault(i => AutomatedLabLinks.InterfaceNames.Contains(i.Name, StringComparer.OrdinalIgnoreCase)) : null);
+    });
+
+    public async Task<LinkReport> DiagnoseAsync(LinkEntry entry, Action<string>? report, CancellationToken ct)
+    {
+        var facts = await _reader.ReadAsync(entry.Link, LinkParts.Everything, report, ct);
+        var link = entry.Record is null ? ForeignLinks.WithInterface(entry.Link, facts) : entry.Link;
+        return new LinkReport(entry, link, facts, LinkDiagnoser.Diagnose(link, facts));
+    }
+
+    /// <summary>
+    /// The shared key, for a router that the user sets up. Never show it unasked, and never log it.
+    /// </summary>
+    public async Task<string> GetSharedKeyAsync(LinkDefinition link, CancellationToken ct)
+    {
+        sources.Access.RequireManage(CapabilityArea.Hybrid, "Copying the shared key of a link");
+        return await RequireAzure().GetSharedKeyAsync(link.Azure.ConnectionId, ct) ?? throw new InvalidOperationException("The connection has no shared key.");
+    }
+
+    /// <summary>The settings for the user's own router, as Markdown.</summary>
+    public async Task<string> ExportAsync(LinkEntry entry, CancellationToken ct) =>
+        LinkExport.Write(entry.Link, await _reader.ReadAsync(entry.Link, LinkParts.Basics, null, ct), DateTimeOffset.Now);
+
+    // --- Choices for a new link --------------------------------------------------------------------
+
+    /// <summary>The labs on this host with what they offer: networks, machines that can end a tunnel, DNS servers.</summary>
+    public async Task<IReadOnlyList<LabChoice>> ReadLabsAsync(CancellationToken ct)
+    {
+        sources.Access.RequireView(CapabilityArea.Hybrid, "Reading labs for a link");
+        var machines = await Task.Run(sources.Machines.GetVirtualMachines, ct);
+
+        return LabDefinitions.Read(sources.Labs).Where(l => !LabDefinitions.IsInAzure(l)).Select(lab =>
+        {
+            var known = lab.Machines
+                .Select(m => (Definition: m, Host: machines.FirstOrDefault(h => h.Name.Equals(m.Name, StringComparison.OrdinalIgnoreCase))))
+                .Where(x => x.Host is not null && Guid.TryParse(x.Host.Id, out _))
+                .Select(x => (x.Definition, x.Host, Ref: new MachineRef(Guid.Parse(x.Host!.Id), x.Host.Name, lab.Name))).ToList();
+
+            return new LabChoice
+            {
+                Name = lab.Name,
+                Networks = LabDefinitions.NetworksOf([lab]),
+                Machines = [.. known.Select(x => ToChoice(x.Definition, x.Host!, x.Ref))
+                    // A domain controller can do it, but it should not have to.
+                    .OrderBy(m => m.Problem is not null).ThenBy(m => !m.IsRouter).ThenBy(m => known.Any(k => k.Ref == m.Machine && LabDefinitions.IsDnsServer(k.Definition))).ThenBy(m => m.Machine.Name)],
+                DnsServers = [.. known.Where(x => LabDefinitions.IsDnsServer(x.Definition) && Ipv4Address.TryParse(x.Definition.PlannedIpv4Address, out _))
+                    .Select(x => new DnsServerChoice(x.Ref.Name, x.Definition.DomainName, Ipv4Address.Parse(x.Definition.PlannedIpv4Address), Machine: x.Ref))],
+            };
+        }).Where(l => l.Networks.Count > 0).ToList();
+    }
+
+    private static MachineChoice ToChoice(LabMachine definition, HostVirtualMachine host, MachineRef machine)
+    {
+        var os = host.GuestOperatingSystem.Length > 0 ? host.GuestOperatingSystem : definition.OperatingSystem?.OperatingSystemName ?? "";
+        var problem = os.Length > 0 && !os.Contains("Windows Server", StringComparison.OrdinalIgnoreCase) ? "It does not run Windows Server."
+            : !host.IsRunning ? "It is not running." : null;
+        return new MachineChoice(machine, os, host.IsRunning, LabDefinitions.IsRouter(definition), problem);
+    }
+
+    /// <summary>The virtual networks of the selected subscription.</summary>
+    public async Task<IReadOnlyList<NetworkFacts>> ListNetworksAsync(CancellationToken ct)
+    {
+        var reader = RequireAzure();
+        return [.. (await reader.ListNetworksAsync(sources.Azure.Current.Subscription!.SubscriptionId, ct)).OrderBy(n => n.Name, StringComparer.CurrentCultureIgnoreCase)];
+    }
+
+    /// <summary>A virtual network with its gateway, machines and DNS servers.</summary>
+    public async Task<NetworkChoice> ReadNetworkAsync(NetworkFacts network, CancellationToken ct)
+    {
+        var reader = RequireAzure();
+        var gateway = reader.FindGatewayAsync(network, ct);
+        var access = reader.GetAccessAsync(network, ct);
+        var adapters = (await access).Adapters.Where(a => a.MachineId is not null).ToList();
+
+        // AutomatedLab names the virtual network after the network of the lab, and its machines after those of the lab.
+        var lab = LabDefinitions.Read(sources.Labs).FirstOrDefault(l => LabDefinitions.IsInAzure(l)
+            && l.Networks.Any(n => n.Name.Equals(network.Name, StringComparison.OrdinalIgnoreCase)));
+        var servers = (lab?.Machines ?? []).Where(LabDefinitions.IsDnsServer)
+            .SelectMany(m => adapters.Where(a => m.Name.Equals(a.MachineName, StringComparison.OrdinalIgnoreCase) && a.Addresses.Count > 0),
+                (m, a) => new DnsServerChoice(m.Name, m.DomainName, a.Addresses[0], AzureId: a.MachineId));
+
+        return new NetworkChoice { Network = network, Gateway = await gateway, Adapters = adapters, DnsServers = [.. servers.Where(s => s.Domain.Length > 0)] };
+    }
+
+    /// <summary>
+    /// The address Azure will see. The gateway machine asks if it can, and this host otherwise. Null when neither gets out.
+    /// </summary>
+    public async Task<PublicAddressFacts?> FindPublicAddressAsync(MachineRef? gateway, CancellationToken ct)
+    {
+        sources.Access.RequireView(CapabilityArea.Hybrid, "Finding out the public address");
+
+        if (gateway is not null)
+        {
+            try
+            {
+                if (await _machines.FindPublicAddressAsync(gateway, sources.PublicAddress, ct) is { } seen) return seen;
+            }
+            catch (Exception ex) when (ex is GuestException or AccessDeniedException)
+            {
+                // The plan looks from the machine again, and says why that failed.
+            }
+        }
+
+        return await sources.PublicAddress.AskFromHostAsync(ct);
+    }
+
+    public Task<LinkPrices> GetPricesAsync(string region, CancellationToken ct) => ReadPricesAsync(region, ct);
+
+    // --- Plans ----------------------------------------------------------------------------------------
+
+    /// <summary>Completes the choices with free names and plans the link.</summary>
+    public async Task<ChangePlan> PlanCreateAsync(LinkChoices choices, KeySource key, Action<string>? report, CancellationToken ct)
+    {
+        var existing = await RequireAzure().ListLinkResourcesAsync(ResourceIds.SubscriptionOf(choices.Network.Network.Id), ct);
+        var records = store.Load().Records;
+        var wanted = LinkDrafter.Draft(choices, existing, [.. records.Select(r => r.Link.Name)]);
+
+        var facts = await _reader.ReadAsync(wanted, LinkParts.Everything, report, ct);
+        return LinkPlanner.Plan(await RequestAsync(wanted, facts, null, records, ct) with
+        {
+            Key = key, Title = $"Create the link '{wanted.Name}'", Summary = $"Connects {Quote(wanted.Labs)} with the virtual network '{ResourceIds.NameOf(wanted.Azure.VirtualNetworkId)}' over a site-to-site VPN.",
+        });
+    }
+
+    /// <summary>Plans what makes a link as the user now wants it.</summary>
+    public async Task<ChangePlan> PlanChangeAsync(LinkEntry entry, LinkDefinition wanted, Action<string>? report, CancellationToken ct)
+    {
+        EnsureOurs(entry);
+        var facts = await _reader.ReadAsync(wanted, LinkParts.Everything, report, ct, before: entry.Link);
+        return LinkPlanner.Plan(await RequestAsync(wanted, facts, entry.Record, store.Load().Records, ct) with { Title = $"Change the link '{wanted.Name}'" });
+    }
+
+    /// <summary>Looks at the link again and plans the repair of what is wrong.</summary>
+    /// <param name="aspects">What to repair, or null for every problem that is found.</param>
+    public async Task<ChangePlan> PlanRepairAsync(LinkEntry entry, LinkAspects? aspects, KeySource key, Action<string>? report, CancellationToken ct)
+    {
+        EnsureOurs(entry);
+        var now = await DiagnoseAsync(entry, report, ct);
+        var repair = aspects ?? now.Diagnosis.Repair;
+
+        // Azure refuses every other change while the gateway has a retired size.
+        if (now.Facts.Gateway.Value is { IsRetired: true } && (repair & (LinkAspects.LocalGateway | LinkAspects.Connection | LinkAspects.Key)) != 0)
+            repair |= LinkAspects.Gateway;
+
+        var solved = now.Diagnosis.Checks.Where(c => c.Result is CheckResult.Problem or CheckResult.Warning && (c.Repair & repair) != 0).Select(c => c.Text);
+        return LinkPlanner.Plan(await RequestAsync(now.Diagnosis.Wanted, now.Facts, entry.Record, store.Load().Records, ct) with
+        {
+            Aspects = repair, Key = key, Title = $"Repair the link '{entry.Link.Name}'", Summary = string.Join(" ", solved.Distinct().Take(3)),
+        });
+    }
+
+    public async Task<ChangePlan> PlanRemovalAsync(LinkEntry entry, Action<string>? report, CancellationToken ct)
+    {
+        EnsureOurs(entry);
+        var facts = await _reader.ReadAsync(entry.Link, LinkParts.Machine | LinkParts.LabMachines | LinkParts.AzureAccess, report, ct);
+        var link = entry.Record is null ? ForeignLinks.WithInterface(entry.Link, facts) : entry.Link;
+
+        return RemovalPlanner.Plan(new RemovalRequest
+        {
+            Known = entry.Record ?? new LinkRecord { Link = link, Owned = Ownership.Find(link, facts), CreatedAt = DateTimeOffset.Now, ChangedAt = DateTimeOffset.Now },
+            IsSaved = entry.Record is not null, Facts = facts, OtherLinks = [.. store.Load().Records.Where(r => r.Link.Id != link.Id)],
+            Prices = await ReadPricesAsync(link.Azure.Location, ct),
+        });
+    }
+
+    private async Task<LinkPlanRequest> RequestAsync(LinkDefinition wanted, LinkFacts facts, LinkRecord? known, IReadOnlyList<LinkRecord> records, CancellationToken ct) => new()
+    {
+        Wanted = wanted, Facts = facts, Known = known, OtherLinks = [.. records.Where(r => r.Link.Id != wanted.Id)], Title = "",
+        Prices = await ReadPricesAsync(wanted.Azure.Location, ct),
+    };
+
+    /// <summary>A plan is still useful with the prices of another day, and its text says which they are.</summary>
+    private async Task<LinkPrices> ReadPricesAsync(string region, CancellationToken ct)
+    {
+        try
+        {
+            return prices is null ? ListPrices.WestEurope : await prices().GetAsync(region, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return ListPrices.WestEurope;
+        }
+    }
+
+    private static void EnsureOurs(LinkEntry entry)
+    {
+        if (!entry.IsOurs) throw new InvalidOperationException($"'{entry.Link.Name}' does not end at this host, so it is not changed here.");
+    }
+
+    private static string Quote(IEnumerable<string> names) => string.Join(", ", names.Select(n => $"'{n}'"));
+}

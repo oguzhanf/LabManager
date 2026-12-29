@@ -93,9 +93,11 @@ public sealed partial class LinkPlanner
     /// <summary>From the end of the range, because labs number their machines from the start.</summary>
     private Ipv4Address? FindFreeAddress(Ipv4Prefix range)
     {
-        var used = _request.UsedAddresses
+        var host = _facts.Host.Value?.Network;
+        var used = _facts.LabNetworks.SelectMany(n => n.UsedAddresses)
             .Concat(_facts.LabMachines.SelectMany(m => m.Addresses).Select(a => a.Address))
-            .Concat(_facts.Host.Value?.Network.Interfaces.SelectMany(i => i.Addresses).Select(a => a.Address.Address) ?? [])
+            .Concat(host?.Interfaces.SelectMany(i => i.Addresses).Select(a => a.Address.Address) ?? [])
+            .Concat(host?.Machines.SelectMany(m => m.GuestIpAddresses).Select(a => Ipv4Address.TryParse(a, out var known) ? known : default) ?? [])
             .ToHashSet();
 
         for (var value = range.LastUsable.Value - 1; value > range.FirstUsable.Value; value--)

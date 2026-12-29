@@ -71,7 +71,8 @@ public sealed class LinkReader(LinkSources sources)
         report?.Invoke("Reading Azure and the network of this host");
         var azureTask = ReadAzureAsync(link, parts, [.. link.Names.Azure, .. before?.Names.Azure ?? []], ct);
         var hostTask = Reading.TryAsync(async () => (HostNetwork?)await ReadHostNetworkAsync(ct));
-        var labs = ReadLabs();
+        // An Azure lab has its machines and networks in Azure.
+        var labs = LabDefinitions.Read(sources.Labs).Where(l => !LabDefinitions.IsInAzure(l)).ToList();
 
         var facts = await azureTask;
         var network = await hostTask;
@@ -79,7 +80,7 @@ public sealed class LinkReader(LinkSources sources)
 
         facts = facts with
         {
-            LabNetworks = FindLabNetworks(labs),
+            LabNetworks = LabDefinitions.NetworksOf(labs),
             Host = network.Value is null
                 ? Reading.Unknown<HostFacts>(network.Problem ?? "The network of this host could not be read.")
                 : await Reading.TryAsync(async () => (HostFacts?)await ReadHostAsync(network.Value, gatewayAddress, ct)),
@@ -257,30 +258,6 @@ public sealed class LinkReader(LinkSources sources)
         }
     }
 
-    private IReadOnlyList<Lab> ReadLabs()
-    {
-        try
-        {
-            // An Azure lab has its machines and networks in Azure.
-            return sources.Labs.ReadAllLabs()
-                .Where(l => !l.DefaultVirtualizationEngine.Equals("Azure", StringComparison.OrdinalIgnoreCase)).ToList();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            return [];
-        }
-    }
-
-    internal static IReadOnlyList<LabNetworkFacts> FindLabNetworks(IEnumerable<Lab> labs) =>
-        labs.SelectMany(lab => lab.Networks, (lab, network) => (lab, network))
-            // The definition can have the address of the host instead of that of the network: 192.168.100.1/24.
-            .Where(x => Ipv4Prefix.TryParseHost(x.network.AddressSpace, out _, out _))
-            .Select(x =>
-            {
-                Ipv4Prefix.TryParseHost(x.network.AddressSpace, out _, out var range);
-                return new LabNetworkFacts { Lab = x.lab.Name, Name = x.network.Name, Range = range };
-            })
-            .ToList();
 
     // --- Machines --------------------------------------------------------------------------
 

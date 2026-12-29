@@ -68,8 +68,6 @@ public sealed record LinkPlanRequest
 
     public LinkPrices Prices { get; init; } = ListPrices.WestEurope;
 
-    /// <summary>Addresses that machines in lab networks have, so that a new one is not taken twice.</summary>
-    public IReadOnlyList<Ipv4Address> UsedAddresses { get; init; } = [];
 
     public DateTimeOffset Now { get; init; } = DateTimeOffset.Now;
 }

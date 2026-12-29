@@ -353,9 +353,13 @@ public class LinkPlannerTests
             Machine = new MachineRef(Guid.Parse("6f1c8a52-0c1b-4b6e-9f1e-0a5d6c1f0020"), "lab2-DC1", "lab2"), Addresses = [Ipv4HostAddress.Parse("192.168.110.10/24")],
             DefaultGateway = A("192.168.110.1"), Paths = new Dictionary<Ipv4Prefix, Ipv4Address?> { [AzureRange] = A("192.168.110.1") },
         };
-        var facts = Healthy.WithHost(HostWithNat.WithSwitch("lab2", "192.168.110.1/24")) with { LabMachines = [DcFacts, second] };
+        // The highest address belongs to a machine that is off, which only the definition of the lab tells.
+        var facts = Healthy.WithHost(HostWithNat.WithSwitch("lab2", "192.168.110.1/24")) with
+        {
+            LabMachines = [DcFacts, second], LabNetworks = [Healthy.LabNetworks[0], Healthy.LabNetworks[1] with { UsedAddresses = [A("192.168.110.253")] }],
+        };
 
-        var plan = LinkPlanner.Plan(Request(facts, KnownLink, wanted) with { UsedAddresses = [A("192.168.110.253")] });
+        var plan = Plan(facts, KnownLink, wanted);
 
         Assert.Empty(plan.Blockers);
         Assert.Equal(["link", "machine:adapter:lab2", "azure:local-gateway", $"routes:{second.Machine.Id:N}", "machine:connect"], plan.Changing());

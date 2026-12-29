@@ -43,6 +43,9 @@ internal sealed class SimulatedMachine(MachineRef machine, string? switchId, str
     public bool IsServiceStopped { get; set; }
     public bool IsDnsServer { get; init; }
 
+    /// <summary>Its role in the definition of the lab: "RootDC", "Routing".</summary>
+    public string? Role { get; init; }
+
     /// <summary>Why no script can run in it, or null.</summary>
     public string? Unreachable { get; set; }
 
@@ -65,7 +68,7 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
     public List<SimulatedMachine> Machines { get; } =
     [
         new(ScriptSandbox.Machine, IdOf("switch lab1"), "192.168.100.4/24"),
-        new(SampleLink.Dc, IdOf("switch lab1"), "192.168.100.10/24") { IsDnsServer = true },
+        new(SampleLink.Dc, IdOf("switch lab1"), "192.168.100.10/24") { IsDnsServer = true, Role = "RootDC" },
     ];
 
     public string PublicAddress { get; set; } = "198.51.100.7";
@@ -106,6 +109,8 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
     {
         Azure = Azure, Access = this, Labs = this, Machines = this, HostNetwork = this, Host = this, Guests = this, PublicAddress = new SimulatedAddressService(this),
     };
+
+    public LinkService Service => new(Sources, this);
 
     public Task<LinkFacts> ReadAsync(LinkDefinition link, LinkParts parts = LinkParts.Everything, LinkDefinition? before = null) =>
         new LinkReader(Sources).ReadAsync(link, parts, null, default, before);
@@ -430,19 +435,24 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
     /// <summary>The network in the definition of 'lab1'.</summary>
     public string LabRange { get; set; } = "192.168.100.0/24";
 
-    public IReadOnlyList<Lab> ReadAllLabs() =>
-    [
-        new Lab
-        {
-            Name = "lab1", DirectoryPath = "", Networks = [new VirtualNetworkDefinition { Name = "lab1", AddressSpace = LabRange }],
-            Machines = [.. Machines.Where(m => m.Ref.Lab == "lab1").Select(m => new LabMachine { Name = m.Ref.Name })],
-        },
-        new Lab
-        {
-            Name = "lab2", DirectoryPath = "", Networks = [new VirtualNetworkDefinition { Name = "lab2", AddressSpace = "192.168.110.0/24" }],
-            Machines = [.. Machines.Where(m => m.Ref.Lab == "lab2").Select(m => new LabMachine { Name = m.Ref.Name })],
-        },
-    ];
+    /// <summary>Labs that AutomatedLab made in Azure.</summary>
+    public List<Lab> AzureLabs { get; } = [];
+
+    public IReadOnlyList<Lab> ReadAllLabs() => [Define("lab1", LabRange), Define("lab2", "192.168.110.0/24"), .. AzureLabs];
+
+    private Lab Define(string name, string range) => new()
+    {
+        Name = name, DirectoryPath = "", DefaultVirtualizationEngine = "HyperV", Networks = [new VirtualNetworkDefinition { Name = name, AddressSpace = range }],
+        Machines =
+        [
+            .. Machines.Where(m => m.Ref.Lab == name).Select(m => new LabMachine
+            {
+                Name = m.Ref.Name, DomainName = m.Role == "RootDC" ? $"{name}.contoso.com" : "", Roles = m.Role is null ? [] : [new MachineRole { Name = m.Role }],
+                OperatingSystem = new OperatingSystemInfo { OperatingSystemName = "Windows Server 2022 Datacenter" },
+                NetworkAdapters = [new LabNetworkAdapter { Ipv4Address = m.Adapters[0].Addresses[0].Split('/')[0] }],
+            }),
+        ],
+    };
 
     public StoredLinks Load() => new([.. Links.Values], []);
     public void Save(LinkRecord record) => Links[record.Link.Id] = record;

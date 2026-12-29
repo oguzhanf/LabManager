@@ -192,6 +192,9 @@ public sealed record LabNetworkFacts
     public required string Name { get; init; }
 
     public required Ipv4Prefix Range { get; init; }
+
+    /// <summary>The addresses that the lab's definition gives to its machines and routers, also to those that are off.</summary>
+    public IReadOnlyList<Ipv4Address> UsedAddresses { get; init; } = [];
 }
 
 /// <summary>This host, as far as a link depends on it.</summary>
