@@ -205,22 +205,29 @@ function Set-AzureGuards {
         [CmdletBinding()]
         param([hashtable]$TemplateObject, [string]$ResourceGroupName, [switch]$Force, [switch]$AsJob)
 
-        if ($ResourceGroupName -ne $script:AzureJob.resourceGroup) {
-            throw "AutomatedLab wanted to deploy to the resource group '$ResourceGroupName', which was not in the review."
+        try {
+            if ($ResourceGroupName -ne $script:AzureJob.resourceGroup) {
+                throw "AutomatedLab wanted to deploy to the resource group '$ResourceGroupName', which was not in the review."
+            }
+
+            $template = Resolve-AzureTemplate -Template $TemplateObject
+            $parameters = Protect-AzureTemplate -Template $template
+            Save-AzureTemplate -Template $template
+
+            if ($template.resources.Count -gt 0) {
+                Send-Log -Message "Creating $($template.resources.Count) resources in '$ResourceGroupName'."
+                $null = Az.Resources\New-AzResourceGroupDeployment -Name ('lab-manager-{0:yyyyMMddHHmmss}' -f (Get-Date)) -ResourceGroupName $ResourceGroupName `
+                    -TemplateObject $template -TemplateParameterObject $parameters -Force -ErrorAction Stop
+            }
+            else { Send-Log -Message 'Everything is there already.' }
+
+            Assert-MachinesReachable
         }
-
-        $template = Resolve-AzureTemplate -Template $TemplateObject
-        $parameters = Protect-AzureTemplate -Template $template
-        Save-AzureTemplate -Template $template
-
-        if ($template.resources.Count -gt 0) {
-            Send-Log -Message "Creating $($template.resources.Count) resources in '$ResourceGroupName'."
-            $null = Az.Resources\New-AzResourceGroupDeployment -Name ('lab-manager-{0:yyyyMMddHHmmss}' -f (Get-Date)) -ResourceGroupName $ResourceGroupName `
-                -TemplateObject $template -TemplateParameterObject $parameters -Force -ErrorAction Stop
+        catch {
+            # AutomatedLab reports it with its own words around it, and many times over.
+            $script:AzureJob.refusal = "$($_.Exception.Message)"
+            throw
         }
-        else { Send-Log -Message 'Everything is there already.' }
-
-        Assert-MachinesReachable
         [pscustomobject]@{ ProvisioningState = 'Succeeded'; ResourceGroupName = $ResourceGroupName }
     }
 
@@ -281,13 +288,17 @@ function Resolve-AzureTemplate {
 
         # What failed earlier is created again. A network is not: sent again, it would lose what is not in the template.
         $isThere = $existing.ContainsKey($key) -and ("$($existing[$key].provisioningState)" -ne 'Failed' -or $key -like 'microsoft.network/virtualnetworks/*')
-        if (-not $isThere) { $null = $kept.Add($resource); continue }
+        if (-not $isThere) {
+            if (Test-OtherMachine -Type $resource.type -Name $resource.name) { Send-Log -Message "'$($resource.name)' is not in Azure. The review did not include it, so it is not created." }
+            else { $null = $kept.Add($resource) }
+            continue
+        }
 
         if ($resource.type -eq 'Microsoft.Network/loadBalancers') {
             $live = Invoke-Azure -Method GET -Path "$($existing[$key].id)?api-version=$($resource.apiVersion)"
             $names = @($live.properties.inboundNatRules | ForEach-Object { "$($_.name)" })
             $previous = $null
-            foreach ($rule in @($resource.properties.inboundNatRules | Where-Object { $_ -and $names -notcontains $_.name })) {
+            foreach ($rule in @($resource.properties.inboundNatRules | Where-Object { $_ -and $names -notcontains $_.name -and -not (Test-OtherMachine -Type $rulesType -Name $_.name) })) {
                 # One after the other: Azure refuses two changes of a load balancer at the same time.
                 $null = $kept.Add(@{
                     type = $rulesType; apiVersion = $resource.apiVersion; name = "$($resource.name)/$($rule.name)"
@@ -308,7 +319,7 @@ function Resolve-AzureTemplate {
         }
 
         switch ($resource.type) {
-            'Microsoft.Network/networkSecurityGroups' { Assert-AzureRules -Group $resource }
+            'Microsoft.Network/networkSecurityGroups' { Set-AzureRuleSources -Group $resource }
             'Microsoft.Compute/virtualMachines' { Set-AzureMachineImage -Resource $resource }
         }
 
@@ -323,24 +334,47 @@ function Resolve-AzureTemplate {
     $Template
 }
 
-function Assert-AzureRules {
+function Test-OtherMachine {
     <#
     .SYNOPSIS
-        Refuses a security group that lets anyone in whom the user did not confirm.
+        Whether a resource belongs to a machine that the lab defines and the review does not name.
+    #>
+    param([string]$Type, [string]$Name)
+
+    $reviewed = @($script:AzureJob.machines | ForEach-Object { "$($_.name)" })
+    foreach ($machine in @((Get-Lab).Machines | Where-Object { $reviewed -notcontains $_.Name })) {
+        $own = [regex]::Escape("$($machine.ResourceName)")
+        $isIts = switch ($Type) {
+            'Microsoft.Compute/virtualMachines' { $Name -match "^$own$" }
+            'Microsoft.Network/networkInterfaces' { $Name -match "^$($own)nic\d+$" }
+            'Microsoft.Network/loadBalancers/inboundNatRules' { $Name -match "^$own(rdpin|winrmin|winrmhttpsin|sshin)$" }
+            'Microsoft.Compute/disks' { @($machine.Disks | Where-Object { $_ } | ForEach-Object { "$($_.Name)" }) -contains $Name }
+        }
+        if ($isIts) { return $true }
+    }
+    $false
+}
+
+function Set-AzureRuleSources {
+    <#
+    .SYNOPSIS
+        Lets only the addresses in that the user confirmed.
+    .DESCRIPTION
+        AutomatedLab 5.60 finds these addresses only in a lab with a single machine. With more machines it opens
+        Remote Desktop, PowerShell remoting and SSH to the whole internet.
     #>
     param([hashtable]$Group)
 
-    foreach ($rule in $Group.properties.securityRules) {
-        $p = $rule.properties
-        if ($p.direction -ne 'Inbound' -or $p.access -ne 'Allow') { continue }
+    $allowed = @($script:AzureJob.allowedAddresses | Select-Object -Unique)
+    $tooMuch = @($allowed | Where-Object { $_ -notmatch '^\d{1,3}(\.\d{1,3}){3}(/(1[6-9]|2\d|3[0-2]))?$' })
+    if ($allowed.Count -eq 0 -or $tooMuch.Count -gt 0) {
+        throw "The review does not say which addresses may reach the machines$(if ($tooMuch.Count -gt 0) { ": '$($tooMuch -join "', '")' is too much" }). Nothing was created."
+    }
 
-        $sources = @(@($p.sourceAddressPrefix) + @($p.sourceAddressPrefixes) | Where-Object { $_ } | Select-Object -Unique)
-        $open = @($sources | Where-Object { @($script:AzureJob.allowedAddresses) -notcontains $_ })
-        if ($sources.Count -eq 0 -or $open.Count -gt 0) {
-            throw "The rule '$($rule.name)' would let $(if ($open.Count -gt 0) { "'$($open -join ', ')'" } else { 'everyone' }) reach the machines. Nothing was created."
-        }
-        # Each machine brings the same addresses, and Azure refuses a list with duplicates.
-        if (@($p.sourceAddressPrefixes).Count -gt 0) { $p.sourceAddressPrefixes = @($p.sourceAddressPrefixes | Select-Object -Unique) }
+    foreach ($rule in $Group.properties.securityRules) {
+        if ($rule.properties.direction -ne 'Inbound' -or $rule.properties.access -ne 'Allow') { continue }
+        $rule.properties.Remove('sourceAddressPrefix')
+        $rule.properties.sourceAddressPrefixes = $allowed
     }
 }
 
@@ -348,9 +382,6 @@ function Set-AzureMachineImage {
     <#
     .SYNOPSIS
         Gives a machine the image and size of the review.
-    .DESCRIPTION
-        AutomatedLab cannot tell SQL Server images for different Windows versions apart, and takes the newest edition,
-        paid ones included.
     #>
     param([hashtable]$Resource)
 
@@ -360,8 +391,7 @@ function Set-AzureMachineImage {
     $Resource.properties.storageProfile.imageReference = @{
         publisher = "$($reviewed.publisher)"; offer = "$($reviewed.offer)"; sku = "$($reviewed.sku)"; version = "$($reviewed.version)"
     }
-    $size = "$($Resource.properties.hardwareProfile.vmSize)"
-    if ($size -ne "$($reviewed.size)") { throw "AutomatedLab chose the size $size for '$($Resource.name)', and the review says $($reviewed.size). Nothing was created." }
+    $Resource.properties.hardwareProfile.vmSize = "$($reviewed.size)"
 }
 
 function Protect-AzureTemplate {
@@ -451,7 +481,7 @@ function Start-AzureJob {
     Assert-LabName -Name $Parameters['labName']
     foreach ($name in 'tenantId', 'subscriptionId', 'resourceGroup', 'signIn') { if (-not $Parameters[$name]) { throw "$name is required." } }
 
-    $script:AzureJob = @{ connected = $false; stage = 0; createdGroup = $false; phasesRun = @(); problems = (New-Object System.Collections.ArrayList) }
+    $script:AzureJob = @{ connected = $false; stage = 0; createdGroup = $false; refusal = ''; phasesRun = @(); problems = (New-Object System.Collections.ArrayList) }
     foreach ($name in 'labName', 'labId', 'hostId', 'tenantId', 'subscriptionId', 'subscriptionName', 'resourceGroup', 'region', 'signIn') { $script:AzureJob[$name] = $Parameters[$name] }
     foreach ($name in 'machines', 'expected', 'allowedAddresses', 'media', 'groups', 'resources') { $script:AzureJob[$name] = @($Parameters[$name] | Where-Object { $_ }) }
 
@@ -465,11 +495,13 @@ function Start-AzureJob {
     Set-PSFConfig -Module AutomatedLab -Name DoNotPrompt -Value $true
     # The template was written for the versions AutomatedLab names. The newest ones can mean something else.
     Set-PSFConfig -Module AutomatedLab -Name UseLatestAzureProviderApi -Value $false
+    # AutomatedLab gives this computer another power plan when it loads a lab, which does nothing for one in Azure.
+    Set-PSFConfig -Module AutomatedLab -Name OverridePowerPlan -Value $false
 
     # With prompts off, AutomatedLab would change how this computer hands out credentials without asking.
     if (-not (Test-LabHostRemoting)) {
         throw ("PowerShell remoting to lab machines is not set up on this computer. AutomatedLab needs it, and it lets this computer send credentials to any host. " +
-            "If you want that, run Enable-LabHostRemoting in Windows PowerShell as administrator, then try again. Nothing was changed.")
+            "If you want that, run Enable-LabHostRemoting in Windows PowerShell as administrator, then try again. Nothing was created.")
     }
 }
 
@@ -589,6 +621,23 @@ function Set-LabImageQuery {
     & (Get-Module -Name AutomatedLabCore | Select-Object -First 1) { Set-Item -Path function:script:Get-LabAzureAvailableSku -Value { New-LabImages } }
 }
 
+function Set-LabLookups {
+    <#
+    .SYNOPSIS
+        Stops AutomatedLab from looking for images and sizes. The review has both, see Set-AzureMachineImage.
+    .DESCRIPTION
+        AutomatedLab looks for them for every machine of the lab, also for those that are there already, and stops when
+        it finds none. It does not know newer systems and sizes, cannot tell SQL Server images for different Windows
+        versions apart, and takes the newest edition, paid ones included.
+    #>
+    $module = Get-Module -Name AutomatedLabWorker | Select-Object -First 1
+    if (-not $module) { throw 'AutomatedLab is not loaded completely.' }
+    & $module {
+        Set-Item -Path function:script:Get-LWAzureSku -Value { @{ publisher = ''; offer = ''; sku = ''; version = '' } }
+        Set-Item -Path function:script:Get-LWAzureVmSize -Value { [pscustomobject]@{ Name = 'See the review' } }
+    }
+}
+
 function Reset-LabImageCache {
     <#
     .SYNOPSIS
@@ -610,22 +659,11 @@ function Get-LabImageCache {
 function Import-AzureLab {
     <#
     .SYNOPSIS
-        Loads the lab and hands AutomatedLab the reviewed images and the media its roles are installed from.
+        Loads the lab and tells AutomatedLab where the media are that its roles are installed from.
     #>
     $null = Import-Lab -Name $script:AzureJob.labName -NoValidation -NoDisplay -ErrorAction Stop
     $lab = Get-Lab
-
-    $images = New-Object (Get-Type -GenericType AutomatedLab.ListXmlStore -T AutomatedLab.Azure.AzureOSImage)
-    foreach ($image in New-LabImages) { $images.Add($image) }
-    $lab.AzureSettings.VmImages = $images
-
-    # The sizes are the ones Azure had when the lab was defined. A machine added later can have a newer one.
-    foreach ($name in @($script:AzureJob.machines | ForEach-Object { "$($_.size)" } | Select-Object -Unique)) {
-        if (@($lab.AzureSettings.RoleSizes | Where-Object { $_.Name -eq $name }).Count -gt 0) { continue }
-        $size = New-Object AutomatedLab.Azure.AzureRmVmSize
-        $size.Name = $name
-        $lab.AzureSettings.RoleSizes.Add($size)
-    }
+    Set-LabLookups
 
     $credentials = @($lab.DefaultInstallationCredential) + @($lab.Machines | ForEach-Object { $_.InstallationUser })
     foreach ($credential in $credentials) { if ($credential) { Add-Secret -Value "$($credential.Password)" } }
@@ -653,7 +691,8 @@ function New-AzureMachines {
     param([string[]]$Names)
 
     if ($Names.Count -eq 0) { return }
-    Invoke-AzureStage -Name 'VMs' -Message "Creating $($Names.Count) virtual machines and their network" -Body { $null = New-LabVM -Name $Names }
+    try { Invoke-AzureStage -Name 'VMs' -Message "Creating $($Names.Count) virtual machines and their network" -Body { $null = New-LabVM -Name $Names } }
+    catch { if ($script:AzureJob.refusal) { throw $script:AzureJob.refusal } else { throw } }
 
     $existing = Get-AzureGroupResources
     $missing = @($Names | Where-Object { -not $existing.ContainsKey("microsoft.compute/virtualmachines/$_".ToLowerInvariant()) })
@@ -866,7 +905,7 @@ function Invoke-ModifyAzureLabCommand {
     Assert-Outcome -Condition ($added.Count -gt 0 -and @(Compare-Object -ReferenceObject $names -DifferenceObject $added).Count -eq 0) `
         -Message "The review says that $($names -join ', ') is added, and $(if ($added.Count) { $added -join ', ' } else { 'nothing' }) was defined. Nothing was changed."
     Assert-AzureMachines -Machines @(Get-LabMachineDefinition -ComputerName $added)
-    $phases = @(Get-ModifyPhaseNames -AddedNames $added)
+    $phases = Get-ModifyPhaseNames -AddedNames $added
 
     Invoke-AzureStage -Name 'Export' -Message 'Saving the lab definition' -Body {
         $null = Export-LabDefinition -Force

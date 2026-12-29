@@ -104,17 +104,18 @@ public sealed class AzureJobTests : IClassFixture<WorkerFunctions>, IDisposable
             "Install-Lab AdTrusts, DHCP, Domains, Routing", "Install-Lab StartRemainingMachines", "Install-Lab PostInstallations", "Install-Lab InstallRdsCertificates",
             "Install-Lab InstallSshKnownHosts", "Install-Lab PostDeploymentTests",
             "PUT /resourceGroups/azlab1/providers/Microsoft.DevTestLab/schedules/shutdown-computevm-azlab1-DC1",
-        ], outcome.Calls.Where(c => !c.StartsWith("connect", StringComparison.Ordinal)).Skip(4));
+        ], outcome.Calls.SkipWhile(c => c != "PUT /resourceGroups/azlab1").Skip(1).Where(c => !c.StartsWith("connect", StringComparison.Ordinal)));
 
         // Before that: nothing of the sign-in is kept, nothing asks, and the group carries the proof of whose it is.
         Assert.Equal("autosave off for Process", outcome.Calls[0]);
         Assert.Equal("connect admin@contoso.com for Process", outcome.Calls[1]);
         Assert.Contains("setting DoNotPrompt = True", outcome.Calls);
-        Assert.Contains("PUT /resourceGroups/azlab1", outcome.Calls);
+        Assert.Contains("setting OverridePowerPlan = False", outcome.Calls); // this computer keeps its power plan
 
         var machine = Resources(outcome)["Microsoft.Compute/virtualMachines/azlab1-DC1"].GetProperty("properties");
         var image = machine.GetProperty("storageProfile").GetProperty("imageReference");
         Assert.Equal("2025-datacenter-core-g2 26100.1", $"{image.GetProperty("sku")} {image.GetProperty("version")}");
+        Assert.Equal("Standard_D2s_v5", machine.GetProperty("hardwareProfile").GetProperty("vmSize").GetString());
         Assert.Equal("[parameters('adminPassword1')]", machine.GetProperty("osProfile").GetProperty("adminPassword").GetString());
         Assert.Equal("secureString", outcome.Shown.GetProperty("template").GetProperty("parameters").GetProperty("adminPassword1").GetProperty("type").GetString());
         Assert.Equal("adminPassword1", outcome.Shown.GetProperty("parameters")[0].GetString());
@@ -141,9 +142,9 @@ public sealed class AzureJobTests : IClassFixture<WorkerFunctions>, IDisposable
 
     [Theory]
     [InlineData("$global:Fail['extra'] = $true", "'surprise' (Microsoft.Storage/storageAccounts), which was not in the review")]
-    [InlineData("$global:Fail['open'] = $true", "'NecessaryPorts' would let '*' reach the machines")]
-    [InlineData("$deploy.allowedAddresses = @('203.0.113.99')", "'NecessaryPorts' would let '203.0.113.10' reach the machines")]
-    [InlineData("$deploy.script = $deploy.script.Replace('Standard_D2s_v5', 'Standard_E64s_v5')", "chose the size Standard_E64s_v5 for 'azlab1-DC1'")]
+    [InlineData("$deploy.allowedAddresses = @()", "does not say which addresses may reach the machines")]
+    [InlineData("$deploy.allowedAddresses = @('203.0.113.10', '0.0.0.0/0')", "'0.0.0.0/0' is too much")]
+    [InlineData("$deploy.allowedAddresses = @('*')", "'*' is too much")]
     [InlineData("$deploy.script = $deploy.script.Replace('azlab1-DC1', 'azlab1-DC9')", "did not define every machine")]
     [InlineData("$deploy.script += \"`nAdd-LabMachineDefinition -Name 'local1' -HostType HyperV\"", "places 'local1' on HyperV")]
     [InlineData("$global:Fail['remoting'] = $true", "PowerShell remoting to lab machines is not set up")]
@@ -157,6 +158,27 @@ public sealed class AzureJobTests : IClassFixture<WorkerFunctions>, IDisposable
 
         outcome.Failed(because);
         outcome.CreatedNothing();
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)] // Here AutomatedLab itself would let everyone in.
+    public async Task OnlyConfirmedAddresses_ReachTheMachines_WhateverAutomatedLabPutsIn(int machines)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var outcome = await RunAsync($$"""
+            {{Define}}
+            $names = @('azlab1-DC1', 'azlab1-WEB1')[0..{{machines - 1}}]
+            if ({{machines}} -eq 2) { $deploy.script += "`nAdd-LabMachineDefinition -Name 'azlab1-WEB1' -Size 'Standard_D2s_v5'" }
+            $deploy.allowedAddresses = @('203.0.113.10', '203.0.113.64/28', '203.0.113.10')
+            Invoke-Job 'DeployAzureLab' (New-Request -Machines $names -More $deploy)
+            """ + ShowTemplate);
+
+        Assert.StartsWith("DONE ", outcome.End);
+        var rule = Resources(outcome)["Microsoft.Network/networkSecurityGroups/nsg"].GetProperty("properties").GetProperty("securityRules")[0].GetProperty("properties");
+        Assert.Equal(["203.0.113.10", "203.0.113.64/28"], rule.GetProperty("sourceAddressPrefixes").EnumerateArray().Select(a => a.GetString()));
+        Assert.False(rule.TryGetProperty("sourceAddressPrefix", out _));
     }
 
     [Fact]
@@ -200,7 +222,7 @@ public sealed class AzureJobTests : IClassFixture<WorkerFunctions>, IDisposable
             Invoke-Job 'DeployAzureLab' (New-Request -More $deploy)
             """);
 
-        outcome.Failed("SkuNotAvailable");
+        Assert.Equal("FAILED SkuNotAvailable", outcome.End);
         Assert.DoesNotContain(outcome.Calls, c => c.StartsWith("Install-Lab", StringComparison.Ordinal) || c.StartsWith("delete", StringComparison.Ordinal));
         Assert.True(File.Exists(Path.Combine(LabFolder, "Lab.xml")));
     }
@@ -213,6 +235,9 @@ public sealed class AzureJobTests : IClassFixture<WorkerFunctions>, IDisposable
         var outcome = await RunAsync(Deployed + """
             Invoke-Job 'ModifyAzureLab' (New-Request -Machines 'azlab1-WEB1' -More @{ addScript = "Add-LabMachineDefinition -Name 'azlab1-WEB1' -Size 'Standard_D2s_v5' -Role 'WebServer'" })
             """ + ShowTemplate);
+
+        Assert.StartsWith("DONE ", outcome.End);
+        Assert.Contains("Install-Lab WebServers", outcome.Calls);
 
         var resources = Resources(outcome);
         Assert.Equal(
@@ -232,6 +257,21 @@ public sealed class AzureJobTests : IClassFixture<WorkerFunctions>, IDisposable
         Assert.Contains("Start-LabVM azlab1-WEB1", outcome.Calls);
         Assert.DoesNotContain(outcome.Calls, c => c.Contains("virtualNetworks", StringComparison.Ordinal) || c.Contains("Domains", StringComparison.Ordinal));
         Assert.Single(Directory.GetDirectories(Path.Combine(_programData, "LabManager", "LabBackups")));
+    }
+
+    [Fact]
+    public async Task AMachineThatSomebodyDeleted_IsNotCreatedAgain_WhenAnotherOneIsAdded()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var outcome = await RunAsync(Deployed + """
+            Add-LabMachineDefinition -Name 'azlab1-OLD1' -Size 'Standard_D2s_v5'
+            Invoke-Job 'ModifyAzureLab' (New-Request -Machines 'azlab1-WEB1' -More @{ addScript = "Add-LabMachineDefinition -Name 'azlab1-WEB1' -Size 'Standard_D2s_v5'" })
+            """ + ShowTemplate);
+
+        Assert.StartsWith("DONE ", outcome.End);
+        Assert.Equal(4, Resources(outcome).Count);
+        Assert.DoesNotContain(Resources(outcome).Keys, k => k.Contains("OLD1", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

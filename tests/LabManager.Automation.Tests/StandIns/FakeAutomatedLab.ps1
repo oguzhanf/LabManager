@@ -93,7 +93,6 @@ namespace AutomatedLab {
 }
 namespace AutomatedLab.Azure {
     public class AzureOSImage { public string PublisherName { get; set; } public string Offer { get; set; } public string Skus { get; set; } public string Version { get; set; } public string HyperVGeneration { get; set; } public string AutomatedLabOperatingSystemName { get { return ""; } } }
-    public class AzureRmVmSize { public string Name { get; set; } }
 }
 "@ }
 [AutomatedLab.ListXmlStore[AutomatedLab.Azure.AzureOSImage]]::Stored = $null
@@ -112,11 +111,47 @@ function global:New-FakeLab {
         DefaultInstallationCredential = [pscustomobject]@{ UserName = 'labadmin'; Password = 'Example "Passw0rd' }
         Sources = [pscustomobject]@{ ISOs = (New-Object System.Collections.ArrayList) }
         AzureSettings = [pscustomobject]@{
-            VmImages = $null; RoleSizes = (New-Object System.Collections.ArrayList); ResourceGroups = $Groups
+            ResourceGroups = $Groups
             DefaultSubscription = [pscustomobject]@{ SubscriptionId = '22222222-2222-2222-2222-222222222222' }; DefaultResourceGroup = [pscustomobject]@{ ResourceGroupName = $Name }
         }
     }
 }
+
+$null = New-Module -Name AutomatedLabWorker -ScriptBlock {
+    function Get-LWAzureSku { param($Machine) throw "There is no Azure VM image for the operating system of '$($Machine.Name)'. The machine cannot be created. Cancelling lab setup." }
+    function Get-LWAzureVmSize { param($Machine) }
+
+    # The shape of AutomatedLab's template: always the whole lab, whatever machine is asked for.
+    function New-LabAzureResourceGroupDeployment {
+        [CmdletBinding()] param($Lab)
+        $tags = @{ AutomatedLab = $Lab.Name }
+        $allowed = @(if ($global:Machines.Count -eq 1) { '203.0.113.99' })   # with more machines it finds no address, and lets everyone in
+        $resources = @(@{ type = 'Microsoft.Network/networkSecurityGroups'; apiVersion = '2022-01-01'; name = 'nsg'; tags = $tags; properties = @{ securityRules = @(
+            @{ name = 'NecessaryPorts'; properties = @{ direction = 'Inbound'; access = 'Allow'; sourceAddressPrefix = $(if ($allowed) { $null } else { '*' }); sourceAddressPrefixes = $allowed; destinationPortRanges = @('22', '3389', '5985', '5986') } }
+            @{ name = 'BastionMgmtOut'; properties = @{ direction = 'Outbound'; access = 'Allow'; sourceAddressPrefix = '*'; sourceAddressPrefixes = @() } }) } })
+        $resources += @{ type = 'Microsoft.Network/virtualNetworks'; apiVersion = '2022-01-01'; name = $Lab.Name; tags = $tags; dependsOn = @("[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg')]"); properties = @{ subnets = @(@{ name = 'servers' }) } }
+        $resources += @{ type = 'Microsoft.Network/publicIPAddresses'; apiVersion = '2022-01-01'; name = 'lbip0'; tags = $tags; properties = @{} }
+        $resources += @{ type = 'Microsoft.Network/loadBalancers'; apiVersion = '2022-01-01'; name = 'lb0'; tags = $tags; dependsOn = @("[resourceId('Microsoft.Network/publicIPAddresses', 'lbip0')]")
+            properties = @{ inboundNatRules = @($global:Machines | ForEach-Object { @{ name = "$($_.Name.ToLower())rdpin"; properties = @{ frontendPort = $_.LoadBalancerRdpPort } }; @{ name = "$($_.Name.ToLower())winrmin"; properties = @{ frontendPort = $_.LoadBalancerRdpPort + 1 } } }) } }
+        foreach ($m in $global:Machines) {
+            $resources += @{ type = 'Microsoft.Network/networkInterfaces'; apiVersion = '2022-01-01'; name = "$($m.Name)nic0"; tags = $tags; properties = @{}
+                dependsOn = @("[resourceId('Microsoft.Network/virtualNetworks', '$($Lab.Name)')]", "[resourceId('Microsoft.Network/loadBalancers', 'lb0')]") }
+            $image = Get-LWAzureSku -Machine $m
+            $size = Get-LWAzureVmSize -Machine $m
+            if (-not $size) { throw "No valid VM size found for '$($m.Name)'." }
+            $resources += @{ type = 'Microsoft.Compute/virtualMachines'; apiVersion = '2022-03-01'; name = $m.Name; tags = $tags; dependsOn = @("[resourceId('Microsoft.Network/networkInterfaces', '$($m.Name)nic0')]")
+                properties = @{ hardwareProfile = @{ vmSize = $size.Name }; storageProfile = @{ imageReference = $image }; osProfile = @{ adminUsername = 'labadmin'; adminPassword = $Lab.DefaultInstallationCredential.Password } } }
+        }
+        if ($global:Fail['extra']) { $resources += @{ type = 'Microsoft.Storage/storageAccounts'; apiVersion = '2022-01-01'; name = 'surprise'; properties = @{} } }
+
+        $template = @{ '$schema' = 'x'; contentVersion = '1.0.0.0'; parameters = @{}; resources = $resources }
+        $file = Join-Path $env:ProgramData "AutomatedLab\Labs\$($Lab.Name)\armtemplate.json"
+        $null = New-Item -ItemType Directory -Force (Split-Path $file)
+        ConvertTo-Json -InputObject $template -Depth 42 | Set-Content -Path $file
+        New-AzResourceGroupDeployment -TemplateObject $template -ResourceGroupName $Lab.AzureSettings.DefaultResourceGroup.ResourceGroupName -Force -ErrorAction Stop
+    }
+    Export-ModuleMember -Function *
+} | Import-Module
 
 $null = New-Module -Name AutomatedLabCore -ScriptBlock {
     function Get-LabAzureAvailableSku { Note 'asked Azure for every image'; @() }
@@ -134,7 +169,7 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
     }
     function Add-LabMachineDefinition { [CmdletBinding()] param($Name, $Size, $Role, $HostType = 'Azure')
         $port = 5000 + 4 * $global:Machines.Count
-        $null = $global:Machines.Add([pscustomobject]@{ Name = $Name; ResourceName = $Name; HostType = $HostType; Size = $Size; Roles = @([pscustomobject]@{ Name = $Role }); LoadBalancerRdpPort = $port; InstallationUser = [pscustomobject]@{ Password = 'Example "Passw0rd' } }) }
+        $null = $global:Machines.Add([pscustomobject]@{ Name = $Name; ResourceName = $Name; HostType = $HostType; Size = $Size; Disks = @(); Roles = @([pscustomobject]@{ Name = $Role }); LoadBalancerRdpPort = $port; InstallationUser = [pscustomobject]@{ Password = 'Example "Passw0rd' } }) }
     function Get-LabMachineDefinition { [CmdletBinding()] param([string[]]$ComputerName, [switch]$All) $global:Machines | Where-Object { -not $ComputerName -or $ComputerName -contains $_.Name } }
     function Get-LabDefinition { [CmdletBinding()] param() $global:Definition }
     function Export-LabDefinition { [CmdletBinding()] param([switch]$Force, [switch]$ExportDefaultUnattendedXml)
@@ -147,42 +182,19 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
     function Start-LabVM { [CmdletBinding()] param([string[]]$ComputerName, [switch]$Wait) Note "Start-LabVM $($ComputerName -join ', ')" }
     function Sync-LabAzureLabSources { [CmdletBinding()] param($Filter, [switch]$NoDisplay) Note "upload $Filter" }
     function Install-Lab {
-        [CmdletBinding()] param([switch]$Domains, [switch]$Routing, [switch]$DHCP, [switch]$AdTrusts, [switch]$SQLServers, [switch]$StartRemainingMachines, [switch]$PostInstallations, [switch]$InstallRdsCertificates, [switch]$InstallSshKnownHosts, [switch]$PostDeploymentTests)
+        [CmdletBinding()] param([switch]$Domains, [switch]$Routing, [switch]$DHCP, [switch]$AdTrusts, [switch]$SQLServers, [switch]$WebServers, [switch]$StartRemainingMachines, [switch]$PostInstallations, [switch]$InstallRdsCertificates, [switch]$InstallSshKnownHosts, [switch]$PostDeploymentTests)
         Note "Install-Lab $(($PSBoundParameters.Keys | Sort-Object) -join ', ')"
         if ($Domains -and $global:Fail['domain error']) { Write-Error $global:Fail['domain error'] }
         if ($Domains -and $global:Fail['domain stop']) { throw $global:Fail['domain stop'] }
     }
 
-    # The shape of AutomatedLab's template: always the whole lab, whatever machine is asked for.
     function New-LabVM {
         [CmdletBinding()] param([string[]]$Name)
-        $lab = Get-Lab; $tags = @{ AutomatedLab = $lab.Name }
-        $allowed = @($global:Machines | ForEach-Object { '203.0.113.10' }); if ($global:Fail['open']) { $allowed = @() }
-        $resources = @(@{ type = 'Microsoft.Network/networkSecurityGroups'; apiVersion = '2022-01-01'; name = 'nsg'; tags = $tags; properties = @{ securityRules = @(
-            @{ name = 'NecessaryPorts'; properties = @{ direction = 'Inbound'; access = 'Allow'; sourceAddressPrefix = $(if ($allowed) { $null } else { '*' }); sourceAddressPrefixes = $allowed; destinationPortRanges = @('22', '3389', '5985', '5986') } }
-            @{ name = 'BastionMgmtOut'; properties = @{ direction = 'Outbound'; access = 'Allow'; sourceAddressPrefix = '*'; sourceAddressPrefixes = @() } }) } })
-        $resources += @{ type = 'Microsoft.Network/virtualNetworks'; apiVersion = '2022-01-01'; name = $lab.Name; tags = $tags; dependsOn = @("[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg')]"); properties = @{ subnets = @(@{ name = 'servers' }) } }
-        $resources += @{ type = 'Microsoft.Network/publicIPAddresses'; apiVersion = '2022-01-01'; name = 'lbip0'; tags = $tags; properties = @{} }
-        $resources += @{ type = 'Microsoft.Network/loadBalancers'; apiVersion = '2022-01-01'; name = 'lb0'; tags = $tags; dependsOn = @("[resourceId('Microsoft.Network/publicIPAddresses', 'lbip0')]")
-            properties = @{ inboundNatRules = @($global:Machines | ForEach-Object { @{ name = "$($_.Name.ToLower())rdpin"; properties = @{ frontendPort = $_.LoadBalancerRdpPort } }; @{ name = "$($_.Name.ToLower())winrmin"; properties = @{ frontendPort = $_.LoadBalancerRdpPort + 1 } } }) } }
-        foreach ($m in $global:Machines) {
-            $resources += @{ type = 'Microsoft.Network/networkInterfaces'; apiVersion = '2022-01-01'; name = "$($m.Name)nic0"; tags = $tags; properties = @{}
-                dependsOn = @("[resourceId('Microsoft.Network/virtualNetworks', '$($lab.Name)')]", "[resourceId('Microsoft.Network/loadBalancers', 'lb0')]") }
-            $image = $lab.AzureSettings.VmImages | Select-Object -First 1
-            $resources += @{ type = 'Microsoft.Compute/virtualMachines'; apiVersion = '2022-03-01'; name = $m.Name; tags = $tags; dependsOn = @("[resourceId('Microsoft.Network/networkInterfaces', '$($m.Name)nic0')]")
-                properties = @{ hardwareProfile = @{ vmSize = $m.Size }; storageProfile = @{ imageReference = @{ sku = $image.Skus } }; osProfile = @{ adminUsername = 'labadmin'; adminPassword = $lab.DefaultInstallationCredential.Password } } }
-        }
-        if ($global:Fail['extra']) { $resources += @{ type = 'Microsoft.Storage/storageAccounts'; apiVersion = '2022-01-01'; name = 'surprise'; properties = @{} } }
-
-        $template = @{ '$schema' = 'x'; contentVersion = '1.0.0.0'; parameters = @{}; resources = $resources }
-        $file = Join-Path $env:ProgramData "AutomatedLab\Labs\$($lab.Name)\armtemplate.json"
-        $null = New-Item -ItemType Directory -Force (Split-Path $file)
-        ConvertTo-Json -InputObject $template -Depth 42 | Set-Content -Path $file
-        try { $deployment = New-AzResourceGroupDeployment -TemplateObject $template -ResourceGroupName $lab.AzureSettings.DefaultResourceGroup.ResourceGroupName -Force -ErrorAction Stop }
-        catch { throw "Deployment of resource group '$($lab.Name)' failed with '$($_.Exception.Message)'" }
+        $lab = Get-Lab
+        try { $deployment = New-LabAzureResourceGroupDeployment -Lab $lab }
+        catch { throw "Deployment of resource group '$($lab.Name)' failed with '$($_.Exception.Message) $($_.Exception.Message)'" }
         if ($deployment) { Note "New-LabVM went on for $($Name -join ', ')" }
     }
-
     # Remove-Lab: the groups it picks, this host's switches of the same name, and then the definition.
     function Remove-Lab {
         [CmdletBinding(SupportsShouldProcess)] param($Name)
