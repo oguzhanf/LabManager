@@ -18,7 +18,7 @@ public class AzureMachineTests
 {
     private readonly InMemoryArm _azure = SampleAzure.Create();
     private readonly FakeAzureSession _session;
-    private readonly Access _access = new();
+    private readonly FixedAccess _access = new();
     private readonly AzureMachinePlans _plans;
 
     public AzureMachineTests()
@@ -40,12 +40,6 @@ public class AzureMachineTests
     private Task<PlanResult> ApplyAsync(ChangePlan plan, CancellationToken cancel = default) =>
         new PlanRunner(_access).RunAsync(plan, new PlanApproval(plan.Id, plan.ConfirmationName), new ArmPlanExecutor(_session, _ => Api()), cancellationToken: cancel);
 
-    private sealed class Access : IAccessPolicy
-    {
-        public AccessLevel Level { get; set; } = AccessLevel.Manage;
-        public event EventHandler<AccessLevelChangedEventArgs>? Changed { add { } remove { } }
-        public AccessLevel GetLevel(CapabilityArea area) => Level;
-    }
 
     // ---- On and off ----
 

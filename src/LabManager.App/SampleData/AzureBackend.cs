@@ -1,0 +1,93 @@
+using Azure.Core;
+using Azure.Core.Pipeline;
+using Azure.ResourceManager;
+using LabManager.App.SampleData;
+using LabManager.Azure;
+using LabManager.Azure.Prices;
+
+namespace LabManager.App.Services;
+
+/// <summary>A made-up subscription with made-up prices. Compiled instead of Services/AzureBackend.cs.</summary>
+internal static class AzureBackend
+{
+    public static IAzureSignIn CreateSession() => new SampleSession();
+
+    public static AzurePrices CreatePrices() => new(new SamplePrices());
+
+    /// <summary>
+    /// Signed in from the start. <c>--azure out</c>, <c>--azure expired</c> and <c>--azure none</c> show what the pages look like
+    /// before a sign-in, after it has expired, and in a build without an app registration.
+    /// </summary>
+    private sealed class SampleSession : IAzureSignIn
+    {
+        private static readonly AzureSessionInfo SignedIn = new()
+        {
+            State = AzureSessionState.SignedIn,
+            Account = new AzureAccount("admin@contoso.com", "Lab Admin", "33333333-3333-3333-3333-333333333333"),
+            Tenant = new AzureTenant(InMemoryArm.Tenant, "Contoso", "contoso.onmicrosoft.com"),
+            Subscription = new AzureSubscription(InMemoryArm.Subscription, "Contoso labs"),
+        };
+
+        private readonly ArmClient _client = new(new Credential(), InMemoryArm.Subscription,
+            new ArmClientOptions { Transport = new HttpClientTransport(new HttpClient(SampleAzure.Create())) });
+
+        public SampleSession()
+        {
+            var args = Environment.GetCommandLineArgs();
+            var asked = Array.IndexOf(args, "--azure") is var at and >= 0 && at + 1 < args.Length ? args[at + 1] : "";
+
+            IsSetUp = asked != "none";
+            Current = asked switch
+            {
+                "out" => AzureSessionInfo.SignedOut,
+                "none" => AzureSessionInfo.SignedOut with { Detail = AzureApplication.NotSetUp },
+                "expired" => SignedIn with { State = AzureSessionState.Expired, Detail = "The last sign-in has expired." },
+                _ => SignedIn,
+            };
+        }
+
+        public bool IsSetUp { get; }
+
+        public AzureSessionInfo Current { get; private set; }
+
+        public event EventHandler? Changed;
+
+        public ArmClient GetArmClient() => Current.IsSignedIn ? _client : throw new AzureNotSignedInException(Current);
+
+        public Task<bool> TryRestoreAsync(CancellationToken cancellationToken = default) => Task.FromResult(Current.IsSignedIn);
+
+        public Task<bool> VerifyAsync(CancellationToken cancellationToken = default) => Task.FromResult(Current.IsSignedIn);
+
+        public Task SignInAsync(AzureSignInRequest request, CancellationToken cancellationToken = default) => Show(SignedIn);
+
+        public Task SignOutAsync(CancellationToken cancellationToken = default) => Show(AzureSessionInfo.SignedOut);
+
+        public Task SelectTenantAsync(AzureSignInRequest request, CancellationToken cancellationToken = default) => Show(SignedIn);
+
+        public Task SelectSubscriptionAsync(string subscriptionId, CancellationToken cancellationToken = default) => Show(SignedIn);
+
+        public Task<IReadOnlyList<AzureTenant>> GetTenantsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AzureTenant>>([SignedIn.Tenant!, new("55555555-5555-5555-5555-555555555555", "Fabrikam", "fabrikam.onmicrosoft.com")]);
+
+        public Task<IReadOnlyList<AzureSubscription>> GetSubscriptionsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AzureSubscription>>([SignedIn.Subscription!, new("66666666-6666-6666-6666-666666666666", "Contoso production")]);
+
+        public Task<AzureAccessToken> GetAccessTokenAsync(TimeSpan minimumLifetime, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException(Backend.Refusal);
+
+        private Task Show(AzureSessionInfo info)
+        {
+            Current = info;
+            Changed?.Invoke(this, EventArgs.Empty);
+            return Task.CompletedTask;
+        }
+
+        private sealed class Credential : TokenCredential
+        {
+            public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) => new("sample", DateTimeOffset.MaxValue);
+
+            public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken) =>
+                new(GetToken(requestContext, cancellationToken));
+        }
+    }
+}

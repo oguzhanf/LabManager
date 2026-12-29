@@ -32,7 +32,7 @@ public class ArmPlanTests
     private ArmPlanBuilder Plan(string title = "Change the network") => new(_session.Current, title, "azure:hub");
 
     private Task<PlanResult> ApplyAsync(ChangePlan plan, CancellationToken cancel = default, IAzureSession? session = null) =>
-        new PlanRunner(new Allowed()).RunAsync(plan, new PlanApproval(plan.Id, plan.ConfirmationName),
+        new PlanRunner(new FixedAccess()).RunAsync(plan, new PlanApproval(plan.Id, plan.ConfirmationName),
             new ArmPlanExecutor(session ?? _session, _ => Api()), cancellationToken: cancel);
 
     private async Task<ChangePlan> DnsPlanAsync(params string[] servers)
@@ -43,12 +43,6 @@ public class ArmPlanTests
             [new PropertyChange("DNS servers", "10.20.1.10", string.Join(", ", servers))]).Build();
     }
 
-    private sealed class Allowed : IAccessPolicy
-    {
-        public event EventHandler<AccessLevelChangedEventArgs>? Changed { add { } remove { } }
-        public AccessLevel GetLevel(CapabilityArea area) => AccessLevel.Manage;
-        public void Set(CapabilityArea area, AccessLevel level) { }
-    }
 
     // ---- Creating ----
 

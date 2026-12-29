@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using Azure.Core.Pipeline;
+using LabManager.Core.Capabilities;
 
 namespace LabManager.Azure.Tests;
 
@@ -295,6 +296,43 @@ public class AzureSignInTests
         Assert.NotEqual(token.Value, (await session.GetAccessTokenAsync(TimeSpan.FromHours(2))).Value);
         Assert.DoesNotContain(token.Value, token.ToString());
         await Assert.ThrowsAsync<AzureNotSignedInException>(() => NewProcess().GetAccessTokenAsync(TimeSpan.Zero));
+    }
+
+    /// <summary>What the process answers that a lab job starts to get a token.</summary>
+    private async Task<System.Text.Json.JsonElement> AskForTokenAsync(string tenant = FakeAzureSession.TenantId, AccessLevel level = AccessLevel.Manage)
+    {
+        Assert.True(AzureTokenCommand.TryParse([AzureTokenCommand.Switch, tenant, "45"], out var command));
+        return System.Text.Json.JsonDocument.Parse(await command.RunAsync(NewProcess(), new FixedAccess(level))).RootElement;
+    }
+
+    [Fact]
+    public async Task ALabJob_GetsATokenFromTheSavedSignIn_ForItsOwnDirectoryOnly()
+    {
+        Assert.Equal("Sign in to Azure first.", (await AskForTokenAsync()).GetProperty("error").GetString());
+
+        await SignedInAsync();
+        var answer = await AskForTokenAsync();
+        Assert.StartsWith("access-", answer.GetProperty("token").GetString());
+        Assert.Equal(FakeSignInService.UserName, answer.GetProperty("account").GetString());
+
+        var other = await AskForTokenAsync(FakeSignInService.OtherTenantId);
+        Assert.Contains("signed in to the directory Contoso, and the lab is in another one", other.GetProperty("error").GetString());
+        Assert.False(other.TryGetProperty("token", out _));
+
+        var viewOnly = await AskForTokenAsync(level: AccessLevel.View);
+        Assert.Contains("needs Manage access to Azure", viewOnly.GetProperty("error").GetString());
+        Assert.Single(_service.Pages);
+    }
+
+    [Theory]
+    [InlineData("11111111-1111-1111-1111-111111111111")]
+    [InlineData("contoso.com", "45")]
+    [InlineData("11111111-1111-1111-1111-111111111111", "-5")]
+    [InlineData("11111111-1111-1111-1111-111111111111", "600")]
+    public void AMalformedCommandLine_IsRefused_AndAnyOtherIsNotForThisMode(params string[] rest)
+    {
+        Assert.Throws<ArgumentException>(() => AzureTokenCommand.TryParse([AzureTokenCommand.Switch, .. rest], out _));
+        Assert.False(AzureTokenCommand.TryParse(rest, out _));
     }
 
     // ---- The saved sign-in ----

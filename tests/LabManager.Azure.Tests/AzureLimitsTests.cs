@@ -198,17 +198,12 @@ public class AzureLimitsTests
             .Register(InMemoryArm.Subscription, AzureProviders.Shutdown, "automatic shutdown").Build();
         var executor = new ArmPlanExecutor(_session, client => new ArmApi(client, (_, _) => Task.CompletedTask));
 
-        var result = await new PlanRunner(new Allowed()).RunAsync(plan, new PlanApproval(plan.Id), executor);
+        var result = await new PlanRunner(new FixedAccess()).RunAsync(plan, new PlanApproval(plan.Id), executor);
 
         Assert.True(result.Succeeded, result.Error);
         Assert.Single(_azure.Changes);
-        Assert.Equal(StepStatus.AlreadyApplied, Assert.Single((await new PlanRunner(new Allowed()).RunAsync(plan, new PlanApproval(plan.Id),
+        Assert.Equal(StepStatus.AlreadyApplied, Assert.Single((await new PlanRunner(new FixedAccess()).RunAsync(plan, new PlanApproval(plan.Id),
             new ArmPlanExecutor(_session, client => new ArmApi(client)))).Steps).Status);
     }
 
-    private sealed class Allowed : IAccessPolicy
-    {
-        public event EventHandler<AccessLevelChangedEventArgs>? Changed { add { } remove { } }
-        public AccessLevel GetLevel(CapabilityArea area) => AccessLevel.Manage;
-    }
 }
