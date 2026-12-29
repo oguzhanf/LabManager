@@ -117,17 +117,17 @@ public class LinkMapTests : IDisposable
     }
 
     [Fact]
-    public async Task TheMapNeverWaits_AndHasTheListReadInTheBackground()
+    public async Task TheMapNeverWaits_AndIsToldWhenTheListWasReadInTheBackground()
     {
         await _world.LinkedAsync();
-        var service = _world.Service;
-        var read = new TaskCompletionSource();
-        service.Updated += (_, _) => read.TrySetResult();
+        var map = new LinkMap(_world.Service);
+        var changed = new TaskCompletionSource();
+        map.Changed += () => changed.TrySetResult();
 
-        Assert.DoesNotContain((await ComposeAsync(new LinkMap(service))).Graph.Edges, e => e.Kind == GraphEdgeKind.Tunnel);
+        Assert.DoesNotContain((await ComposeAsync(map)).Graph.Edges, e => e.Kind == GraphEdgeKind.Tunnel);
 
-        await read.Task.WaitAsync(TimeSpan.FromSeconds(30));
-        Assert.Contains((await ComposeAsync(new LinkMap(service))).Graph.Edges, e => e.Kind == GraphEdgeKind.Tunnel);
+        await changed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Contains((await ComposeAsync(map)).Graph.Edges, e => e.Kind == GraphEdgeKind.Tunnel);
     }
 }
 

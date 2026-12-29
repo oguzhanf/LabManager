@@ -9,26 +9,34 @@ namespace LabManager.Hybrid;
 /// Shows links on the overview map: the virtual network and its gateway in Azure, and a tunnel to the machine that ends it.
 /// It returns what is known, and has the list read again in the background when it gets old.
 /// </summary>
-/// <param name="networkNode">
-/// The id of the node that another feature has for a virtual network, or null when none has. The network is then drawn
-/// here.
-/// </param>
-public sealed class LinkMap(LinkService service, Func<string, string?>? networkNode = null) : IGraphContributor
+public sealed class LinkMap : IGraphContributor
 {
     /// <summary>The page a gateway opens, with the id of its link.</summary>
     public const string PageTag = "LinkDetail";
 
     private const string Prefix = "hybrid:";
 
-    /// <summary>Azure updates the state of a connection every few minutes, so asking more often shows nothing new.</summary>
-    private static readonly TimeSpan MaxAge = TimeSpan.FromMinutes(2);
+    private readonly LinkService _service;
+    private readonly Func<string, string?>? _networkNode;
+
+    /// <param name="networkNode">
+    /// The id of the node that another feature has for a virtual network, or null when none has. The network is then
+    /// drawn here.
+    /// </param>
+    public LinkMap(LinkService service, Func<string, string?>? networkNode = null)
+    {
+        (_service, _networkNode) = (service, networkNode);
+        service.Updated += (_, _) => Changed?.Invoke();
+    }
 
     public CapabilityArea Area => CapabilityArea.Hybrid;
 
+    public event Action? Changed;
+
     public Task<GraphContribution> ContributeAsync(HostOverview overview, CancellationToken cancellationToken)
     {
-        service.RefreshInBackground(MaxAge);
-        return Task.FromResult(Build(overview, service.Latest.Links.Where(l => l.IsOurs).ToList()));
+        _service.RefreshInBackground();
+        return Task.FromResult(Build(overview, _service.Latest.Links.Where(l => l.IsOurs).ToList()));
     }
 
     internal GraphContribution Build(HostOverview overview, IReadOnlyList<LinkEntry> links)
@@ -57,7 +65,7 @@ public sealed class LinkMap(LinkService service, Func<string, string?>? networkN
                 ],
             });
 
-            var networkId = networkNode?.Invoke(azure.VirtualNetworkId);
+            var networkId = _networkNode?.Invoke(azure.VirtualNetworkId);
             if (networkId is null)
             {
                 networkId = $"{Prefix}network:{azure.VirtualNetworkId.ToLowerInvariant()}";

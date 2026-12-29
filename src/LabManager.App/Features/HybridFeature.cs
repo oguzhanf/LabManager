@@ -53,7 +53,7 @@ public sealed class HybridFeature : FeatureModule, IAddressPlanFeature
     public override IEnumerable<AttentionItem> GetAttentionItems()
     {
         // Home shows what is known. What is read here appears when it draws the next time.
-        if (AppServices.Access.CanView(CapabilityArea.Hybrid)) Links.RefreshInBackground(TimeSpan.FromMinutes(5));
+        if (AppServices.Access.CanView(CapabilityArea.Hybrid)) Links.RefreshInBackground();
         return LinkAttention.Find(Links.Latest, link => LinkActions.RunningOn(link.Link.Id) is not null);
     }
 

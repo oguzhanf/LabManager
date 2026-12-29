@@ -12,14 +12,26 @@ public sealed partial class LabMap : UserControl
     private Task<bool>? _starting;
     private LabGraph? _graph;
 
+    /// <summary>What the picture on screen was drawn from.</summary>
+    private string _drawn = "";
+
     public LabMap()
     {
         InitializeComponent();
-        WebMap.NodeSelected += (_, id) =>
+        WebMap.NodeSelected += (_, id) => OnSelected(id);
+        NativeMap.NodeSelected += (_, node) => OnSelected(node.Id);
+
+        // The simple drawing takes its colours when it is made.
+        ActualThemeChanged += async (_, _) =>
         {
-            if (_graph?.Nodes.FirstOrDefault(n => n.Id == id) is { } node) NodeSelected?.Invoke(this, node);
+            _drawn = "";
+            if (_graph is not null) await RenderAsync(_graph);
         };
-        NativeMap.NodeSelected += (_, node) => NodeSelected?.Invoke(this, node);
+    }
+
+    private void OnSelected(string id)
+    {
+        if (_graph?.Nodes.FirstOrDefault(n => n.Id == id) is { } node) NodeSelected?.Invoke(this, node);
     }
 
     /// <summary>The user clicked a node. The page says with <see cref="Select"/> what is selected now.</summary>
@@ -34,6 +46,7 @@ public sealed partial class LabMap : UserControl
 
     /// <summary>
     /// Shows a graph. Cards keep their place and the user's zoom stays as long as only states and addresses change.
+    /// Nothing is drawn when the picture would be the same.
     /// </summary>
     public async Task RenderAsync(LabGraph graph)
     {
@@ -41,6 +54,11 @@ public sealed partial class LabMap : UserControl
 
         var isWeb = await (_starting ??= StartAsync());
         if (_graph != graph) return;
+
+        // This is what the web map is drawn from. The simple one shows less.
+        var drawing = MorphoGraphAdapter.ToJson(graph);
+        if (drawing == _drawn) return;
+        _drawn = drawing;
 
         if (isWeb) await WebMap.RenderAsync(graph);
         else await NativeMap.RenderAsync(graph);

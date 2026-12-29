@@ -38,16 +38,19 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
     /// </summary>
     private static readonly TimeSpan TunnelLasts = TimeSpan.FromMinutes(3);
 
+    /// <summary>How old <see cref="Latest"/> may be on Home and on the map. Azure itself learns of a change after minutes.</summary>
+    private static readonly TimeSpan ListLasts = TimeSpan.FromMinutes(2);
+
     private readonly object _gate = new();
     private int _isRefreshing;
 
     /// <summary>
-    /// Reads the list again when it is older than this, without making the caller wait. A failure is not reported here:
+    /// Reads the list again when it is some minutes old, without making the caller wait. A failure is not reported here:
     /// the next one who asks for the list hears of it.
     /// </summary>
-    public void RefreshInBackground(TimeSpan olderThan)
+    public void RefreshInBackground()
     {
-        if (DateTimeOffset.Now - Latest.ReadAt < olderThan || Interlocked.Exchange(ref _isRefreshing, 1) == 1) return;
+        if (DateTimeOffset.Now - Latest.ReadAt < ListLasts || Interlocked.Exchange(ref _isRefreshing, 1) == 1) return;
 
         _ = Task.Run(async () =>
         {
