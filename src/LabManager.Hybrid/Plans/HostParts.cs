@@ -13,6 +13,10 @@ internal static class HostParts
 
     public static OwnedItem NameRule(string zone) => new(OwnedKind.Host, $"{NamePrefix}{zone.ToLowerInvariant()}");
 
+    /// <summary>True when a link to these ranges, with these zones, still needs the item.</summary>
+    public static bool IsNeeded(OwnedItem item, IEnumerable<Ipv4Prefix> ranges, IEnumerable<string> zones) =>
+        ranges.Any(r => item.Id == $"{RoutePrefix}{r}") || zones.Any(z => item.Id == $"{NamePrefix}{z.ToLowerInvariant()}");
+
     /// <summary>The change that takes the item away. Empty when it is gone already or was changed by someone else.</summary>
     public static NetworkPlanPart Remove(HostNetwork network, OwnedItem item)
     {

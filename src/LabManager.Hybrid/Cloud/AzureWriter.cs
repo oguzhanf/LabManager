@@ -98,11 +98,15 @@ internal sealed class AzureWriter(ArmClient client, Func<TimeSpan, CancellationT
     }
 
     /// <summary>Sets one tag of a resource and leaves its others alone.</summary>
-    public Task SetTagAsync(string id, string name, string value, CancellationToken ct)
+    public Task SetTagAsync(string id, string name, string value, CancellationToken ct) => ChangeTagAsync(id, "Merge", name, value, ct);
+
+    public Task RemoveTagAsync(string id, string name, string value, CancellationToken ct) => ChangeTagAsync(id, "Delete", name, value, ct);
+
+    private Task ChangeTagAsync(string id, string operation, string name, string value, CancellationToken ct)
     {
         var body = new JsonObject
         {
-            ["operation"] = "Merge",
+            ["operation"] = operation,
             ["properties"] = new JsonObject { ["tags"] = new JsonObject { [name] = value } },
         };
         return SendAsync(RequestMethod.Patch, _arm.UriOf($"{id}/providers/Microsoft.Resources/tags/default", "2021-04-01"), null, ct, BinaryData.FromString(body.ToJsonString()));
@@ -131,6 +135,10 @@ internal sealed class AzureWriter(ArmClient client, Func<TimeSpan, CancellationT
                 $"Azure could not complete the change to '{ResourceIds.NameOf(id)}'. The activity log of its resource group has the reason."),
             var state => state,
         });
+
+    /// <summary>Waits until Azure does nothing with a resource any more, whether that went well or not.</summary>
+    public Task WaitUntilSettledAsync(string id, Action<string>? report, CancellationToken ct, TimeSpan? limit = null) =>
+        WaitAsync(id, report, ct, limit, async () => StateOf(await GetAsync(id, ct)) is var state and not (null or "Succeeded" or "Failed" or "Canceled") ? state : null);
 
     public Task WaitUntilGoneAsync(string id, Action<string>? report, CancellationToken ct, TimeSpan? limit = null) =>
         WaitAsync(id, report, ct, limit, async () =>

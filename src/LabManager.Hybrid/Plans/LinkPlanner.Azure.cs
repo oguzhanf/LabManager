@@ -395,7 +395,8 @@ public sealed partial class LinkPlanner
     /// </summary>
     private void MarkResources()
     {
-        if (_facts.Connection.Value is { } connection && _request.Known is null && !IsNew) TakeOver(connection);
+        if (_request.Known is null && !IsNew)
+            foreach (var item in Ownership.Find(_link, _facts)) Own(item);
 
         var existing = new (string? Id, IReadOnlyDictionary<string, string>? Tags)[]
         {
@@ -403,8 +404,7 @@ public sealed partial class LinkPlanner
             (_createsConnection ? null : _facts.Connection.Value?.Id, _facts.Connection.Value?.Tags),
             (_facts.LocalGateway.Value?.Id, _facts.LocalGateway.Value?.Tags),
             (Gateway?.Id, Gateway?.Tags),
-            // Its own tags are not read. They follow the gateway.
-            (Gateway?.PublicIpId, Gateway?.Tags),
+            (_facts.PublicIp.Value?.Id, _facts.PublicIp.Value?.Tags),
         };
 
         var unmarked = existing
@@ -418,18 +418,6 @@ public sealed partial class LinkPlanner
             new MarkResources(unmarked, _link.Name), [new($"Tag {LinkTags.Name}", null, _link.Name)], TimeSpan.FromSeconds(20), "Delete the tag.");
     }
 
-    /// <summary>The connection and its local network gateway are the link. A gateway only counts when Connect-Lab made it.</summary>
-    private void TakeOver(ConnectionFacts connection)
-    {
-        Own(new OwnedItem(OwnedKind.AzureResource, connection.Id));
-        if (_facts.LocalGateway.Value is { } localGateway && !_facts.OtherLinks.Any(o => ResourceIds.Same(o.LocalGatewayId, localGateway.Id)))
-            Own(new OwnedItem(OwnedKind.AzureResource, localGateway.Id));
-
-        if (Gateway is not { } gateway || !AutomatedLabLinks.IsItsName(gateway.Name)) return;
-        Own(new OwnedItem(OwnedKind.AzureResource, gateway.Id));
-        if (gateway.PublicIpId is { } publicIp) Own(new OwnedItem(OwnedKind.AzureResource, publicIp));
-        if (_facts.Network.Value?.GatewaySubnet is { } subnet) Own(new OwnedItem(OwnedKind.AzureSubnet, subnet.Id));
-    }
 
     // --- Routes and rules that keep machines apart ---
 

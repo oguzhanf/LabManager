@@ -29,18 +29,6 @@ internal sealed class AzureMachines(ArmClient client)
     public Task RemoveForwarderAsync(string machineId, string zone, CancellationToken ct) =>
         RunAsync(machineId, MachineScripts.RemoveForwarder, new { zone }, ct);
 
-    public async Task<bool> ExistsAsync(string machineId, CancellationToken ct)
-    {
-        try
-        {
-            await client.GetVirtualMachineResource(new ResourceIdentifier(machineId)).GetAsync(cancellationToken: ct);
-            return true;
-        }
-        catch (RequestFailedException ex) when (ArmJson.MeansAbsent(ex))
-        {
-            return false;
-        }
-    }
 
     private async Task<JsonElement> RunAsync(string machineId, string script, object parameters, CancellationToken ct)
     {

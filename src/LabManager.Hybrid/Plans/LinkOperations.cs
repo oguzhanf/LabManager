@@ -156,8 +156,8 @@ public sealed record SetConnection : AzureOperation
 
 public sealed record ReplaceKey(string ConnectionId, KeySource Key) : AzureOperation;
 
-/// <summary>Sets the tag that says which link resources belong to.</summary>
-public sealed record MarkResources(IReadOnlyList<string> Ids, string Mark) : AzureOperation;
+/// <summary>Sets the tag that says which link resources belong to. Without a link, it takes the tag away.</summary>
+public sealed record MarkResources(IReadOnlyList<string> Ids, string? Mark) : AzureOperation;
 
 /// <summary>Sends traffic for a lab to the gateway: a new route, or an existing one with another next hop.</summary>
 public sealed record SetAzureRoute(string TableId, string Name, Ipv4Prefix Range) : AzureOperation;

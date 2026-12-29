@@ -106,11 +106,24 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
         Azure = Azure, Access = this, Labs = this, Machines = this, HostNetwork = this, Host = this, Guests = this, PublicAddress = new SimulatedAddressService(this),
     };
 
-    public Task<LinkFacts> ReadAsync(LinkDefinition link, LinkParts parts = LinkParts.Everything) => new LinkReader(Sources).ReadAsync(link, parts, null, default);
+    public Task<LinkFacts> ReadAsync(LinkDefinition link, LinkParts parts = LinkParts.Everything, LinkDefinition? before = null) =>
+        new LinkReader(Sources).ReadAsync(link, parts, null, default, before);
 
     /// <summary>Reads both ends and plans what is left to do.</summary>
-    public async Task<ChangePlan> PlanAsync(LinkDefinition link, LinkAspects aspects = LinkAspects.Link, KeySource key = KeySource.Generated) =>
-        LinkPlanner.Plan(SampleLink.Request(await ReadAsync(link), Links.GetValueOrDefault(link.Id), link) with { Aspects = aspects, Key = key });
+    public async Task<ChangePlan> PlanAsync(LinkDefinition link, LinkAspects aspects = LinkAspects.Link, KeySource key = KeySource.Generated)
+    {
+        var known = Links.GetValueOrDefault(link.Id);
+        return LinkPlanner.Plan(SampleLink.Request(await ReadAsync(link, before: known?.Link), known, link) with { Aspects = aspects, Key = key });
+    }
+
+    public async Task<ChangePlan> PlanRemovalAsync(Guid linkId)
+    {
+        var known = Links[linkId];
+        return RemovalPlanner.Plan(new RemovalRequest
+        {
+            Known = known, Facts = await ReadAsync(known.Link), OtherLinks = [.. Links.Values.Where(l => l.Link.Id != linkId)], Now = SampleLink.Now,
+        });
+    }
 
     public async Task<PlanResult> RunAsync(ChangePlan plan, string? sharedKey = null, Action<PlanEvent>? onEvent = null, CancellationToken ct = default)
     {

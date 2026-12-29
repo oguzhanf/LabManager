@@ -86,7 +86,7 @@ public sealed partial class LinkPlanExecutor
                 return Judge(servers.SequenceEqual(set.Servers.Select(s => s.ToString())));
 
             case RemoveAzureForwarder remove:
-                return Judge(!await AzureGuests.ExistsAsync(remove.MachineId, ct)
+                return Judge(await Reader.GetServerAsync(remove.MachineId, ct) is null
                     || (await AzureGuests.ReadForwarderAsync(remove.MachineId, remove.Zone, ct)).Count == 0);
 
             case DeleteAzureResource delete:
@@ -243,8 +243,8 @@ public sealed partial class LinkPlanExecutor
 
             case MarkResources mark:
                 foreach (var id in mark.Ids)
-                    if (await Writer.GetAsync(id, ct) is { } resource && TagOf(resource) != mark.Mark)
-                        await Writer.SetTagAsync(id, LinkTags.Name, mark.Mark, ct);
+                    if (await Writer.GetAsync(id, ct) is { } resource && TagOf(resource) is var tag && tag != mark.Mark)
+                        await (mark.Mark is null ? Writer.RemoveTagAsync(id, LinkTags.Name, tag!, ct) : Writer.SetTagAsync(id, LinkTags.Name, mark.Mark, ct));
                 break;
 
             case SetAzureRoute set:
@@ -279,6 +279,8 @@ public sealed partial class LinkPlanExecutor
                 break;
 
             case DeleteAzureResource delete:
+                // Azure does not delete a gateway that it is still creating.
+                await Writer.WaitUntilSettledAsync(delete.Id, _report, ct, GatewayLimit);
                 await Writer.DeleteAsync(delete.Id, _report, ct, GatewayLimit);
                 break;
 

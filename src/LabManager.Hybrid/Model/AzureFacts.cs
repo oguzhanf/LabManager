@@ -82,9 +82,34 @@ public sealed record GatewayFacts
 
     public string? MigrationError { get; init; }
 
+    /// <summary>True when single computers also connect to it, with point-to-site VPN.</summary>
+    public bool HasPointToSite { get; init; }
+
     public IReadOnlyDictionary<string, string> Tags { get; init; } = new Dictionary<string, string>();
 
     public bool IsRetired => GatewaySizes.Find(Size)?.IsRetired == true;
+}
+
+public sealed record PublicIpFacts
+{
+    public required string Id { get; init; }
+    public required string Name { get; init; }
+    public string? Address { get; init; }
+
+    /// <summary>True for the retired Basic kind.</summary>
+    public bool IsBasic { get; init; }
+
+    /// <summary>What it belongs to, by the id of the address configuration. Null when nothing uses it.</summary>
+    public string? UsedBy { get; init; }
+
+    public IReadOnlyDictionary<string, string> Tags { get; init; } = new Dictionary<string, string>();
+}
+
+/// <summary>A machine in Azure that answers DNS requests for the link.</summary>
+/// <param name="State">"VM running", "VM deallocated".</param>
+public sealed record AzureServerFacts(string MachineId, string State)
+{
+    public bool IsRunning => State.Equals("VM running", StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>A local network gateway: what Azure knows about the other end.</summary>

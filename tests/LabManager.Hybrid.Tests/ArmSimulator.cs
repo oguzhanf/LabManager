@@ -294,6 +294,15 @@ internal sealed class ArmSimulator : HttpMessageHandler
                 });
             case "commitmigration": return Migrate(id, resource, "Commit", () => { });
 
+            case "instanceview":
+                return Json(new JsonObject
+                {
+                    ["statuses"] = new JsonArray(new JsonObject { ["code"] = "PowerState/x", ["displayStatus"] = (string?)resource["properties"]!["powerState"] ?? "VM running" }),
+                });
+
+            case "runcommand" when resource["properties"]!["powerState"] is not null:
+                return Error(HttpStatusCode.Conflict, "OperationNotAllowed", "The operation requires the VM to be running (or set to run).");
+
             case "runcommand":
                 var script = string.Join('\n', (body!["script"] as JsonArray ?? []).Select(l => (string?)l));
                 LastRunCommandData = (string?)(body["parameters"] as JsonArray)?.FirstOrDefault()?["value"] ?? "";

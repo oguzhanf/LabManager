@@ -83,7 +83,7 @@ public sealed partial class LinkPlanner
     /// <summary>The kind of every link plan. The executor is registered under it.</summary>
     public const string Kind = "hybrid.link";
 
-    private const string ThisHost = "This host";
+    internal const string ThisHost = "This host";
 
     /// <summary>Azure's own DNS. As the last server it still answers when the tunnel is down.</summary>
     public const string AzureDns = "168.63.129.16";
@@ -139,6 +139,7 @@ public sealed partial class LinkPlanner
         PlanAzureAccess(network);
         PlanNames();
         PlanHost();
+        RemoveLeftovers();
         PlanConnecting();
         SaveRecord();
 
@@ -297,19 +298,7 @@ public sealed partial class LinkPlanner
 
     private void PlanHost()
     {
-        if (!Allows(LinkAspects.Host)) return;
-        var owned = _owned.Where(o => o.Kind == OwnedKind.Host).ToList();
-
-        if (!_link.HostUsesLink)
-        {
-            if (owned.Count > 0 && _facts.Host.Value is { } former)
-                foreach (var item in owned)
-                {
-                    _draft.Add(HostParts.Remove(former.Network, item));
-                    _owned.Remove(item);
-                }
-            return;
-        }
+        if (!Allows(LinkAspects.Host) || !_link.HostUsesLink) return;
 
         if (_facts.Host.Value is not { } host)
         {
@@ -346,6 +335,43 @@ public sealed partial class LinkPlanner
         }
     }
 
+    // --- What the link no longer needs -----------------------------------------------------------------------------
+
+    /// <summary>
+    /// Takes away what was made for an earlier form of this link: the routes of a lab that left it, or the VPN interface in
+    /// a machine that another one replaced. A narrow repair leaves such things alone.
+    /// </summary>
+    private void RemoveLeftovers()
+    {
+        if (_request.Known is not { } known || (_request.Aspects & LinkAspects.Link) != LinkAspects.Link) return;
+
+        var leftovers = _owned.Where(o => !IsNeeded(o)).ToList();
+        if (leftovers.Count == 0) return;
+
+        new RemovalSteps(_draft, known.Link, _facts).Remove(leftovers);
+        _owned.RemoveAll(leftovers.Contains);
+    }
+
+    private bool IsNeeded(OwnedItem item)
+    {
+        bool IsAzureRange(string text) => _azureRanges.Any(r => r.ToString() == text);
+
+        return item.Kind switch
+        {
+            OwnedKind.VpnInterface => item.Machine?.Id == _link.HyperV.Gateway?.Id && ResourceIds.Same(item.Id, _link.HyperV.InterfaceName),
+            OwnedKind.MachineAdapter => item.Machine?.Id == _link.HyperV.Gateway?.Id
+                && Ipv4Address.TryParse(item.Value, out var address) && _link.HyperV.Networks.Any(n => n.Contains(address)),
+            OwnedKind.MachineRoute => IsAzureRange(item.Id) && IsInLinkedLab(item.Machine),
+            OwnedKind.LabForwarder => _link.Names.Lab.Any(f => f.Server.Id == item.Machine?.Id && f.Zone.Equals(item.Id, StringComparison.OrdinalIgnoreCase)),
+            OwnedKind.AzureForwarder => _link.Names.Azure.Any(f => ResourceIds.Same(f.MachineId, item.Id) && f.Zone == item.Value),
+            OwnedKind.AzureAdapterDns => _link.Names.AzureAdapters.Any(a => ResourceIds.Same(a.AdapterId, item.Id)),
+            OwnedKind.Host => _link.HostUsesLink && HostParts.IsNeeded(item, _azureRanges, _link.Names.Lab.Select(f => f.Zone)),
+            _ => true,
+        };
+    }
+
+    private bool IsInLinkedLab(MachineRef? machine) => machine?.Lab is not { } lab || _link.Labs.Contains(lab, StringComparer.OrdinalIgnoreCase);
+
     // --- Lab Manager's list -------------------------------------------------------------------------------------
 
     /// <summary>
@@ -370,11 +396,7 @@ public sealed partial class LinkPlanner
 
     // --- Helpers -------------------------------------------------------------------------------------------------
 
-    private void Own(OwnedItem item)
-    {
-        if (!_owned.Any(o => o.Kind == item.Kind && o.Machine?.Id == item.Machine?.Id && o.Value == item.Value && ResourceIds.Same(o.Id, item.Id)))
-            _owned.Add(item);
-    }
+    private void Own(OwnedItem item) => Ownership.Add(_owned, item);
 
     private bool Owns(string id) => _owned.Any(o => o.Kind == OwnedKind.AzureResource && ResourceIds.Same(o.Id, id));
 

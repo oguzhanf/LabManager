@@ -296,7 +296,10 @@ public sealed partial class LinkPlanner
     {
         if (!Allows(LinkAspects.MachineRoutes) || Machine is not { } gateway) return;
 
-        foreach (var machine in _facts.LabMachines.Where(m => m.NotRead is null))
+        // Machines of a lab that leaves the link were looked at too, to take their routes away.
+        var linked = _facts.LabMachines.Where(m => IsInLinkedLab(m.Machine)).ToList();
+
+        foreach (var machine in linked.Where(m => m.NotRead is null))
         {
             var hop = machine.Addresses
                 .Select(a => gateway.AddressIn(a.Network) ?? (_newAddresses.TryGetValue(a.Network, out var added) ? added : (Ipv4Address?)null))
@@ -321,7 +324,7 @@ public sealed partial class LinkPlanner
             foreach (var range in missing) Own(new OwnedItem(OwnedKind.MachineRoute, range.ToString(), machine.Machine, next.ToString()));
         }
 
-        if (_facts.LabMachines.Where(m => m.NotRead is not null).ToList() is { Count: > 0 } skipped)
+        if (linked.Where(m => m.NotRead is not null).ToList() is { Count: > 0 } skipped)
             _draft.Warn("These machines were not looked at. If they need a route to Azure, they do not get one from this plan: " +
                         string.Join(" ", skipped.Select(m => $"'{m.Machine.Name}': {m.NotRead}")));
     }

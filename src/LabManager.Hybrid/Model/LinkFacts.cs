@@ -15,6 +15,9 @@ public sealed record LinkFacts
     /// <summary>The gateway of the virtual network. Absent when it has none.</summary>
     public Reading<GatewayFacts> Gateway { get; init; } = NotAsked<GatewayFacts>();
 
+    /// <summary>The public IP of the gateway. It costs money without a gateway too.</summary>
+    public Reading<PublicIpFacts> PublicIp { get; init; } = NotAsked<PublicIpFacts>();
+
     public Reading<LocalGatewayFacts> LocalGateway { get; init; } = NotAsked<LocalGatewayFacts>();
 
     public Reading<ConnectionFacts> Connection { get; init; } = NotAsked<ConnectionFacts>();
@@ -28,6 +31,9 @@ public sealed record LinkFacts
     public Reading<AccessFacts> Access { get; init; } = NotAsked<AccessFacts>();
 
     public Reading<PermissionFacts> Permissions { get; init; } = NotAsked<PermissionFacts>();
+
+    /// <summary>The DNS servers in Azure that ask the lab for names, by the id of the machine.</summary>
+    public IReadOnlyDictionary<string, Reading<AzureServerFacts>> AzureServers { get; init; } = new Dictionary<string, Reading<AzureServerFacts>>();
 
     // --- This host -----------------------------------------------------------
 

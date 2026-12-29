@@ -84,6 +84,10 @@ internal static class SampleLink
             Id = Hub.Gateway, Name = "vpngw-hub", Location = "westeurope", VirtualNetworkId = Hub.Network, Size = "Basic", IsVpn = true, IsRouteBased = true,
             State = "Succeeded", PublicIpId = Hub.PublicIp, PublicAddress = "203.0.113.10", HasBasicPublicIp = false, Tags = Tags,
         }),
+        PublicIp = Reading.Of(new PublicIpFacts
+        {
+            Id = Hub.PublicIp, Name = "pip-vpngw-hub", Address = "203.0.113.10", UsedBy = $"{Hub.Gateway}/ipConfigurations/default", Tags = Tags,
+        }),
         LocalGateway = Reading.Of(new LocalGatewayFacts
         {
             Id = Hub.LocalGateway, Name = "lgw-lab1", Address = "198.51.100.7", Networks = [LabRange], State = "Succeeded", Tags = Tags,
@@ -126,6 +130,7 @@ internal static class SampleLink
     {
         Network = Reading.Of(Network),
         Gateway = Reading.Of<GatewayFacts>(null),
+        PublicIp = Reading.Of<PublicIpFacts>(null),
         LocalGateway = Reading.Of<LocalGatewayFacts>(null),
         Connection = Reading.Of<ConnectionFacts>(null),
         Machine = Reading.Of(Healthy.Machine.Value! with
@@ -138,6 +143,7 @@ internal static class SampleLink
 
     public static LinkFacts With(this LinkFacts facts, Func<NetworkFacts, NetworkFacts> change) => facts with { Network = Reading.Of(change(facts.Network.Value!)) };
     public static LinkFacts With(this LinkFacts facts, Func<GatewayFacts, GatewayFacts> change) => facts with { Gateway = Reading.Of(change(facts.Gateway.Value!)) };
+    public static LinkFacts With(this LinkFacts facts, Func<PublicIpFacts, PublicIpFacts> change) => facts with { PublicIp = Reading.Of(change(facts.PublicIp.Value!)) };
     public static LinkFacts With(this LinkFacts facts, Func<LocalGatewayFacts, LocalGatewayFacts> change) => facts with { LocalGateway = Reading.Of(change(facts.LocalGateway.Value!)) };
     public static LinkFacts With(this LinkFacts facts, Func<ConnectionFacts, ConnectionFacts> change) => facts with { Connection = Reading.Of(change(facts.Connection.Value!)) };
     public static LinkFacts With(this LinkFacts facts, Func<GatewayMachineFacts, GatewayMachineFacts> change) => facts with { Machine = Reading.Of(change(facts.Machine.Value!)) };

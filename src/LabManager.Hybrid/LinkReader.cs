@@ -63,12 +63,13 @@ public sealed class LinkReader(LinkSources sources)
     private readonly LinkMachines _machines = new(sources.Guests);
 
     /// <param name="report">Says what is being looked at, for a page that waits.</param>
-    public async Task<LinkFacts> ReadAsync(LinkDefinition link, LinkParts parts, Action<string>? report, CancellationToken ct)
+    /// <param name="before">For a change: the link as it was. The labs and DNS servers it used are looked at too.</param>
+    public async Task<LinkFacts> ReadAsync(LinkDefinition link, LinkParts parts, Action<string>? report, CancellationToken ct, LinkDefinition? before = null)
     {
         sources.Access.RequireView(CapabilityArea.Hybrid, "Reading a link");
 
         report?.Invoke("Reading Azure and the network of this host");
-        var azureTask = ReadAzureAsync(link, parts, ct);
+        var azureTask = ReadAzureAsync(link, parts, [.. link.Names.Azure, .. before?.Names.Azure ?? []], ct);
         var hostTask = Reading.TryAsync(async () => (HostNetwork?)await ReadHostNetworkAsync(ct));
         var labs = ReadLabs();
 
@@ -104,7 +105,7 @@ public sealed class LinkReader(LinkSources sources)
         if ((parts & LinkParts.LabMachines) != 0)
         {
             report?.Invoke("Looking into the machines of the lab");
-            facts = facts with { LabMachines = await ReadLabMachinesAsync(link, labs, network.Value, AzureRanges(facts), ct) };
+            facts = facts with { LabMachines = await ReadLabMachinesAsync(link, [.. link.Labs, .. before?.Labs ?? []], labs, network.Value, AzureRanges(facts), ct) };
         }
 
         return facts;
@@ -115,7 +116,7 @@ public sealed class LinkReader(LinkSources sources)
 
     // --- Azure -------------------------------------------------------------------------
 
-    private async Task<LinkFacts> ReadAzureAsync(LinkDefinition link, LinkParts parts, CancellationToken ct)
+    private async Task<LinkFacts> ReadAzureAsync(LinkDefinition link, LinkParts parts, IReadOnlyList<AzureForwarder> forwarders, CancellationToken ct)
     {
         var facts = new LinkFacts { ReadAt = DateTimeOffset.Now };
         AzureReader reader;
@@ -133,6 +134,7 @@ public sealed class LinkReader(LinkSources sources)
                 Gateway = Reading.Unknown<GatewayFacts>(ex.Message),
                 LocalGateway = Reading.Unknown<LocalGatewayFacts>(ex.Message),
                 Connection = Reading.Unknown<ConnectionFacts>(ex.Message),
+                PublicIp = Reading.Unknown<PublicIpFacts>(ex.Message),
                 Access = Reading.Unknown<AccessFacts>(ex.Message),
                 Permissions = Reading.Unknown<PermissionFacts>(ex.Message),
             };
@@ -158,7 +160,16 @@ public sealed class LinkReader(LinkSources sources)
             Gateway = gateway,
             Connection = await connectionTask,
             LocalGateway = await localGatewayTask,
+            PublicIp = await Reading.TryAsync(() => reader.GetPublicIpAsync(gateway.Value?.PublicIpId ?? link.Azure.PublicIpId, ct)),
         };
+
+        if (forwarders.Count > 0)
+        {
+            var servers = new Dictionary<string, Reading<AzureServerFacts>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var id in forwarders.Select(f => f.MachineId).Distinct(StringComparer.OrdinalIgnoreCase))
+                servers[id] = await Reading.TryAsync(() => reader.GetServerAsync(id, ct));
+            facts = facts with { AzureServers = servers };
+        }
 
         if (gateway.Value is { } existing)
         {
@@ -309,10 +320,10 @@ public sealed class LinkReader(LinkSources sources)
                 : await sources.PublicAddress.AskFromHostAsync(ct));
 
     private async Task<IReadOnlyList<LabMachineFacts>> ReadLabMachinesAsync(
-        LinkDefinition link, IReadOnlyList<Lab> labs, HostNetwork? network, IReadOnlyList<Ipv4Prefix> ranges, CancellationToken ct)
+        LinkDefinition link, IReadOnlyList<string> names, IReadOnlyList<Lab> labs, HostNetwork? network, IReadOnlyList<Ipv4Prefix> ranges, CancellationToken ct)
     {
         var machines = labs
-            .Where(l => link.Labs.Contains(l.Name, StringComparer.OrdinalIgnoreCase))
+            .Where(l => names.Contains(l.Name, StringComparer.OrdinalIgnoreCase))
             .SelectMany(l => l.Machines, (lab, machine) => (Lab: lab, Definition: machine, Host: network?.Machines.FirstOrDefault(
                 m => m.Name.Equals(machine.Name, StringComparison.OrdinalIgnoreCase))))
             .Where(x => x.Host is not null && Guid.TryParse(x.Host.Id, out var id) && id != link.HyperV.Gateway?.Id)

@@ -374,6 +374,7 @@ public class LinkPlannerTests
         string Id(string type, string name) => SimulatedAzure.Id(type, name);
         var facts = Healthy
             .With((GatewayFacts g) => g with { Id = Id("virtualNetworkGateways", "s2sgw"), Name = "s2sgw", PublicIpId = Id("publicIPAddresses", "s2sip"), Tags = new Dictionary<string, string>() })
+            .With((PublicIpFacts p) => p with { Id = Id("publicIPAddresses", "s2sip"), Name = "s2sip", Tags = new Dictionary<string, string>() })
             .With((ConnectionFacts c) => c with { Id = Id("connections", "s2sconnection"), Name = "s2sconnection", Tags = new Dictionary<string, string>(), Key = KeyKind.BuiltIn })
             .With((LocalGatewayFacts l) => l with { Id = Id("localNetworkGateways", "onpremgw"), Name = "onpremgw", Tags = new Dictionary<string, string>() });
         var wanted = Link with

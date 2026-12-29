@@ -162,12 +162,11 @@ internal sealed class AzureReader(ArmClient client)
         if (data is null) return null;
 
         var publicIpId = data.IPConfigurations.FirstOrDefault()?.PublicIPAddressId?.ToString();
-        PublicIPAddressData? publicIp = null;
+        PublicIpFacts? publicIp = null;
 
         try
         {
-            if (publicIpId is not null)
-                publicIp = (await OrNull(() => client.GetPublicIPAddressResource(new ResourceIdentifier(publicIpId)).GetAsync(cancellationToken: ct)))?.Data;
+            if (publicIpId is not null) publicIp = await GetPublicIpAsync(publicIpId, ct);
         }
         catch (RequestFailedException)
         {
@@ -190,12 +189,36 @@ internal sealed class AzureReader(ArmClient client)
             IsActiveActive = data.IsActive ?? false,
             State = data.ProvisioningState?.ToString() ?? "",
             PublicIpId = publicIpId,
-            PublicAddress = NullIfEmpty(publicIp?.IPAddress) ?? NullIfEmpty(tunnelAddress),
-            HasBasicPublicIp = publicIp is null ? null : publicIp.Sku?.Name is not { } sku || sku == PublicIPAddressSkuName.Basic,
+            PublicAddress = publicIp?.Address ?? NullIfEmpty(tunnelAddress),
+            HasBasicPublicIp = publicIp?.IsBasic,
             MigrationPhase = migration?.Phase is { } phase && phase != VirtualNetworkGatewayMigrationPhase.None ? phase.ToString() : null,
             MigrationError = NullIfEmpty(migration?.ErrorMessage),
+            HasPointToSite = data.VpnClientConfiguration is { } clients && (clients.VpnClientAddressPrefixes.Count > 0 || clients.VngClientConnectionConfigurations.Count > 0),
             Tags = data.Tags.ToDictionary(),
         };
+    }
+
+    public async Task<PublicIpFacts?> GetPublicIpAsync(string id, CancellationToken ct)
+    {
+        var data = (await OrNull(() => client.GetPublicIPAddressResource(new ResourceIdentifier(id)).GetAsync(cancellationToken: ct)))?.Data;
+
+        return data is null ? null : new PublicIpFacts
+        {
+            Id = data.Id.ToString(),
+            Name = data.Name,
+            Address = NullIfEmpty(data.IPAddress),
+            IsBasic = data.Sku?.Name is not { } sku || sku == PublicIPAddressSkuName.Basic,
+            UsedBy = data.IPConfiguration?.Id?.ToString(),
+            Tags = data.Tags.ToDictionary(),
+        };
+    }
+
+    /// <summary>Whether a machine in Azure exists and runs. Null when it does not exist.</summary>
+    public async Task<AzureServerFacts?> GetServerAsync(string machineId, CancellationToken ct)
+    {
+        var view = await OrNull(() => client.GetVirtualMachineResource(new ResourceIdentifier(machineId)).InstanceViewAsync(ct));
+        return view is null ? null : new AzureServerFacts(machineId,
+            view.Statuses.FirstOrDefault(s => s.Code?.StartsWith("PowerState/", StringComparison.OrdinalIgnoreCase) == true)?.DisplayStatus ?? "state not known");
     }
 
     /// <summary>The other connections of a gateway, with what their local network gateways say.</summary>
