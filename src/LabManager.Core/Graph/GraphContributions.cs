@@ -15,13 +15,19 @@ public sealed record GraphContribution
 }
 
 /// <summary>
-/// Adds to the overview map. It is asked on every refresh, which happens every few seconds, so it returns
+/// Adds to the overview map. It is asked whenever the map is built, which can be every few seconds, so it returns
 /// what the feature already knows and never waits for a network call.
 /// </summary>
 public interface IGraphContributor
 {
     /// <summary>The contributor is not asked while this area is off.</summary>
     CapabilityArea Area { get; }
+
+    /// <summary>
+    /// Raise it, from any thread, when there is something new to show: the feature finished reading, or a plan
+    /// changed something. An open map then asks again. By itself it only does that when this host changes.
+    /// </summary>
+    event Action? Changed { add { } remove { } }
 
     /// <param name="overview">The host view the map is built from.</param>
     Task<GraphContribution> ContributeAsync(HostOverview overview, CancellationToken cancellationToken);
@@ -39,6 +45,13 @@ public sealed class GraphComposer(
     IReadOnlyList<IGraphContributor> contributors, IAccessPolicy access, TimeSpan? contributorTimeout = null)
 {
     private readonly TimeSpan _timeout = contributorTimeout ?? TimeSpan.FromSeconds(3);
+
+    /// <summary>One of the contributors has something new. Raised on whatever thread it uses.</summary>
+    public event Action? Changed
+    {
+        add { foreach (var contributor in contributors) contributor.Changed += value; }
+        remove { foreach (var contributor in contributors) contributor.Changed -= value; }
+    }
 
     public async Task<ComposedGraph> ComposeAsync(HostOverview overview, CancellationToken cancellationToken = default)
     {
