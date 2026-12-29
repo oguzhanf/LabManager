@@ -186,7 +186,10 @@ internal static class MachineScripts
 
     /// <summary>A lab machine: how it reaches each range in Azure, and its conditional forwarders if it is a DNS server.</summary>
     public const string ReadMachine = Head + """
-        $result = [ordered]@{ addresses = @(); routes = @(); paths = @(); dnsServer = $false; forwarders = @() }
+        $result = [ordered]@{ addresses = @(); gateway = $null; routes = @(); paths = @(); dnsServer = $false; forwarders = @() }
+        $default = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue) |
+            Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+        if ($default -and $default.NextHop -ne '0.0.0.0') { $result.gateway = [string]$default.NextHop }
 
         $result.addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
             Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })

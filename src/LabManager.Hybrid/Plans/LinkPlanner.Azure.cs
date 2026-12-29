@@ -1,0 +1,492 @@
+using LabManager.Core.Networking;
+using LabManager.Core.Plans;
+using LabManager.Hybrid.Diagnosis;
+using LabManager.Hybrid.Model;
+using LabManager.Hybrid.Storage;
+
+namespace LabManager.Hybrid.Plans;
+
+/// <summary>The steps in Azure.</summary>
+public sealed partial class LinkPlanner
+{
+    // --- The gateway in Azure ----------------------------------------------------------------------
+
+    private GatewayFacts? Gateway => _facts.Gateway.Value;
+
+    private void PlanGateway(NetworkFacts network)
+    {
+        if (!_facts.Gateway.IsKnown)
+        {
+            _draft.Block($"The gateway of '{network.Name}' could not be read. {_facts.Gateway.Problem}");
+            return;
+        }
+
+        if (_facts.Permissions.Value is { Missing.Count: > 0 } rights && Allows(LinkAspects.Gateway | LinkAspects.LocalGateway | LinkAspects.Connection | LinkAspects.Key))
+            _draft.Block($"The signed-in account may not do this in the resource group '{ResourceIds.GroupOf(_link.Azure.GatewayId)}': {string.Join(", ", rights.Missing)}.");
+
+        if (Gateway is not { } gateway)
+        {
+            if (Allows(LinkAspects.Gateway)) PlanNewGateway(network);
+            return;
+        }
+
+        if (!gateway.IsVpn)
+        {
+            _draft.Block($"'{network.Name}' has an ExpressRoute gateway. Lab Manager does not set up a VPN gateway next to it.");
+            return;
+        }
+
+        if (!gateway.IsRouteBased)
+        {
+            _draft.Block($"The gateway '{gateway.Name}' is policy-based. Windows can only connect to a route-based gateway.");
+            return;
+        }
+
+        if (IsNew && _facts.OtherLinks.Count >= (GatewaySizes.Find(gateway.Size)?.MaxLinks ?? int.MaxValue))
+            _draft.Block($"The gateway '{gateway.Name}' ({gateway.Size}) already has {_facts.OtherLinks.Count} links, and that is all it can have.");
+
+        if (IsNew) _draft.Keep("azure:gateway", InAzure("VPN gateway", gateway.Id), $"Use the VPN gateway '{gateway.Name}' that is there ({gateway.Size})");
+        if (Allows(LinkAspects.Gateway)) PlanExistingGateway(network, gateway);
+    }
+
+    private void PlanExistingGateway(NetworkFacts network, GatewayFacts gateway)
+    {
+        CleanGatewaySubnet(network);
+
+        var wanted = GatewaySizes.Find(_link.Azure.GatewaySize);
+        var current = GatewaySizes.Find(gateway.Size);
+
+        if (gateway.IsRetired)
+        {
+            MoveRetiredGateway(network, gateway);
+        }
+        else if (wanted is not null && current is not null && wanted != current)
+        {
+            if (wanted.IsRetired || wanted.Name == GatewaySizes.Basic || current.Name == GatewaySizes.Basic)
+            {
+                _draft.Block($"Azure cannot change the size of a gateway from {current.Name} to {wanted.Name}. Remove the link with its gateway and create it again.");
+                return;
+            }
+
+            Resize(gateway, wanted.Name);
+        }
+        else if (gateway.State.Equals("Failed", StringComparison.OrdinalIgnoreCase))
+        {
+            // Sending the gateway its own settings again makes Azure finish or repeat what failed.
+            _draft.Add("azure:gateway", ChangeAction.Update, InAzure("VPN gateway", gateway.Id), $"Let Azure repair the VPN gateway '{gateway.Name}'",
+                new ResizeGateway(gateway.Id, gateway.Size), [new("State", gateway.State, "Succeeded")], TimeSpan.FromMinutes(20));
+            _tunnelChanges = true;
+        }
+    }
+
+    private void Resize(GatewayFacts gateway, string size)
+    {
+        _draft.Add("azure:gateway", ChangeAction.Update, InAzure("VPN gateway", gateway.Id), $"Change the size of the VPN gateway '{gateway.Name}' to {size}",
+            new ResizeGateway(gateway.Id, size), [new("Size", gateway.Size, size)], TimeSpan.FromMinutes(30),
+            GatewaySizes.Find(gateway.Size)?.IsRetired == true ? "Azure does not go back to a retired size." : "Change the size back.",
+            isReversible: GatewaySizes.Find(gateway.Size)?.IsRetired != true);
+        AddGatewayCost(size, $"instead of {gateway.Size}");
+    }
+
+    /// <summary>
+    /// A retired gateway keeps working, but Azure refuses every change to it and its connections. So it has to move
+    /// before anything else about the link can change.
+    /// </summary>
+    private void MoveRetiredGateway(NetworkFacts network, GatewayFacts gateway)
+    {
+        var size = GatewaySizes.Find(gateway.Size)!.ReplacedBy!;
+
+        if (gateway.HasBasicPublicIp is not { } isBasic)
+        {
+            _draft.Block($"The public IP of '{gateway.Name}' could not be read, and it decides how the gateway moves to {size}.");
+            return;
+        }
+
+        if (!isBasic)
+        {
+            Resize(gateway, size);
+            return;
+        }
+
+        if (network.GatewaySubnet?.Prefixes.Min(p => (int?)p.Length) is not { } length || length > 27)
+        {
+            _draft.Block($"Azure moves '{gateway.Name}' to a new public IP only when the GatewaySubnet is /27 or larger. Add a larger range to it in Azure first.");
+            return;
+        }
+
+        var resource = InAzure("VPN gateway", gateway.Id);
+        var phase = gateway.MigrationPhase ?? "";
+
+        if (!phase.StartsWith("Execute", StringComparison.OrdinalIgnoreCase) && !phase.StartsWith("Commit", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!phase.Equals("PrepareSucceeded", StringComparison.OrdinalIgnoreCase))
+                _draft.Add("azure:migrate-prepare", ChangeAction.Update, resource, $"Prepare moving '{gateway.Name}' to {size} and a Standard public IP",
+                    new MigrateGateway(gateway.Id, MigrationPhase.Prepare, gateway.PublicAddress), takes: TimeSpan.FromMinutes(40),
+                    undo: "Cancel the migration in the Azure portal.");
+
+            _draft.Add("azure:migrate-execute", ChangeAction.Update, resource, $"Move '{gateway.Name}' to {size} and a Standard public IP",
+                new MigrateGateway(gateway.Id, MigrationPhase.Execute, gateway.PublicAddress),
+                [new("Size", gateway.Size, size), new("Public IP", "Basic", "Standard"), new("Address", gateway.PublicAddress, gateway.PublicAddress)],
+                TimeSpan.FromMinutes(10), "Until the next step has run, the Azure portal can take it back.");
+        }
+
+        _draft.Add("azure:migrate-commit", ChangeAction.Update, resource, $"Make the move of '{gateway.Name}' final",
+            new MigrateGateway(gateway.Id, MigrationPhase.Commit, gateway.PublicAddress), takes: TimeSpan.FromMinutes(30),
+            undo: "Azure deletes the old public IP resource. The address stays the same.", isReversible: false);
+
+        _draft.Warn($"All links of '{gateway.Name}' are down for up to 10 minutes while it moves. Do not change the gateway, its public IP or its connections in Azure until the plan has finished.");
+        AddGatewayCost(size, $"instead of {gateway.Size}");
+        _tunnelChanges = true;
+    }
+
+    private void PlanNewGateway(NetworkFacts network)
+    {
+        var size = GatewaySizes.Find(_link.Azure.GatewaySize);
+        if (size is null || size.IsRetired)
+        {
+            _draft.Block($"Azure does not create gateways of the size '{_link.Azure.GatewaySize}'.");
+            return;
+        }
+
+        var subnetId = $"{network.Id}/subnets/{NetworkFacts.GatewaySubnetName}";
+
+        if (network.GatewaySubnet is { } subnet)
+        {
+            CleanGatewaySubnet(network);
+            if (subnet.Prefixes.Min(p => (int?)p.Length) is not { } length || length > size.LongestSubnetPrefix)
+            {
+                _draft.Block($"The GatewaySubnet of '{network.Name}' is too small. A {size.Name} gateway needs /{size.LongestSubnetPrefix} or larger.");
+                return;
+            }
+        }
+        else if (!PlanGatewaySubnet(network, size, subnetId))
+        {
+            return;
+        }
+
+        _draft.Add("azure:public-ip", ChangeAction.Create, InAzure("Public IP address", _link.Azure.PublicIpId),
+            $"Create the public IP address '{ResourceIds.NameOf(_link.Azure.PublicIpId)}'",
+            new CreatePublicIp(_link.Azure.PublicIpId, _link.Azure.Location, _link.Name),
+            [new("SKU", null, "Standard"), new("Assignment", null, "Static")], TimeSpan.FromMinutes(1), "Remove the link.");
+        Own(new OwnedItem(OwnedKind.AzureResource, _link.Azure.PublicIpId));
+
+        _draft.Add("azure:gateway", ChangeAction.Create, InAzure("VPN gateway", _link.Azure.GatewayId),
+            $"Create the VPN gateway '{ResourceIds.NameOf(_link.Azure.GatewayId)}'",
+            new CreateGateway(_link.Azure.GatewayId, _link.Azure.Location, size.Name, subnetId, _link.Azure.PublicIpId, _link.Name),
+            [new("Size", null, size.Name), new("Type", null, "Route-based"), new("Throughput", null, size.Throughput)],
+            TimeSpan.FromMinutes(45), "Remove the link.");
+        Own(new OwnedItem(OwnedKind.AzureResource, _link.Azure.GatewayId));
+
+        AddGatewayCost(size.Name, "from its creation until it is removed");
+        _draft.AddCost(new CostLine("Public IP address", _request.Prices.PublicIpPerMonth, "Standard"));
+
+        _draft.Warn("Azure often needs 45 minutes or more to create a gateway, and it costs money from then on, used or not. Cancelling the plan does not stop Azure from creating it.");
+        if (!size.HasCustomEncryption)
+            _draft.Warn("A Basic gateway is meant for development and tests. Its key exchange uses Diffie-Hellman group 2 (1024 bit), which is weak today. The larger sizes use group 14.");
+        if (_link.HyperV.Gateway is not null)
+            _draft.Warn("Whether UDP 500 and 4500 get from this host to Azure can only be tested when the gateway exists.");
+        _tunnelChanges = true;
+    }
+
+    /// <summary>Returns false when there is no room.</summary>
+    private bool PlanGatewaySubnet(NetworkFacts network, GatewaySize size, string subnetId)
+    {
+        var used = network.Subnets.SelectMany(s => s.Prefixes).ToList();
+        var range = Enumerable.Range(27, size.LongestSubnetPrefix - 27 + 1)
+            .Select(length => Ipv4Space.FindFree(length, network.AddressSpace, used)).FirstOrDefault(r => r is not null);
+
+        if (range is null)
+        {
+            if (network.Peerings.Count > 0)
+            {
+                _draft.Block($"'{network.Name}' has no room for a GatewaySubnet, and it is peered with {string.Join(", ", network.Peerings.Select(p => $"'{ResourceIds.NameOf(p.RemoteNetworkId)}'"))}. " +
+                             "A new range has to be passed on to peered networks, so add one in Azure yourself.");
+                return false;
+            }
+
+            range = Ipv4Space.FindFree(27, Ipv4Space.Private, RangeCheck.FindUsedRanges(_link, _facts, network));
+            if (range is not { } added)
+            {
+                _draft.Block($"'{network.Name}' has no room for a GatewaySubnet, and no private range is free.");
+                return false;
+            }
+
+            _azureRanges.Add(added);
+            _draft.Add("azure:range", ChangeAction.Update, InAzure("Virtual network", network.Id), $"Add the range {added} to the virtual network '{network.Name}'",
+                new AddAddressRange(network.Id, added),
+                [new("Address ranges", string.Join(", ", network.AddressSpace), string.Join(", ", network.AddressSpace.Append(added)))],
+                TimeSpan.FromMinutes(1), "Remove the link.");
+            _draft.Warn($"The subnets of '{network.Name}' fill all of it, so it gets one more range for the gateway. Its subnets and machines stay as they are.");
+            Own(new OwnedItem(OwnedKind.AzureAddressRange, network.Id, Value: added.ToString()));
+        }
+
+        _draft.Add("azure:gateway-subnet", ChangeAction.Create, InAzure("Subnet", subnetId), $"Create the subnet '{NetworkFacts.GatewaySubnetName}'",
+            new CreateGatewaySubnet(network.Id, range.Value), [new("Address range", null, range.Value.ToString())], TimeSpan.FromMinutes(1), "Remove the link.");
+        Own(new OwnedItem(OwnedKind.AzureSubnet, subnetId));
+        return true;
+    }
+
+    private void CleanGatewaySubnet(NetworkFacts network)
+    {
+        if (AccessCheck.FindGatewaySubnetProblems(network, _facts.Access.Value) is not { Count: > 0 } problems) return;
+        var subnet = network.GatewaySubnet!;
+
+        _draft.Add("azure:gateway-subnet-clean", ChangeAction.Update, InAzure("Subnet", subnet.Id), "Take the route table and the security group off the GatewaySubnet",
+            new CleanGatewaySubnet(subnet.Id),
+            new PropertyChange?[]
+            {
+                subnet.SecurityGroupId is { } group ? new("Security group", ResourceIds.NameOf(group), null) : null,
+                subnet.RouteTableId is { } table ? new("Route table", ResourceIds.NameOf(table), null) : null,
+            }.OfType<PropertyChange>(),
+            TimeSpan.FromMinutes(1), "Assign them again. Neither is deleted.");
+        foreach (var problem in problems) _draft.Warn(problem);
+        _tunnelChanges = true;
+    }
+
+    private void AddGatewayCost(string size, string detail) =>
+        _draft.AddCost(new CostLine($"VPN gateway, {size}", _request.Prices.GatewayPerMonth(size), detail));
+
+    // --- The connection in Azure -----------------------------------------------------------------------
+
+    private void PlanConnection(NetworkFacts network)
+    {
+        if (!_facts.Connection.IsKnown || !_facts.LocalGateway.IsKnown)
+        {
+            if (Allows(LinkAspects.LocalGateway | LinkAspects.Connection | LinkAspects.Key))
+                _draft.Block($"The connection could not be read. {_facts.Connection.Problem ?? _facts.LocalGateway.Problem}");
+            return;
+        }
+
+        if (Allows(LinkAspects.LocalGateway)) PlanLocalGateway();
+        if (Allows(LinkAspects.Connection)) PlanConnectionSettings();
+
+        if (Allows(LinkAspects.Key) && _facts.Connection.Value is { } connection)
+        {
+            _draft.Add("azure:key", ChangeAction.Update, InAzure("Connection", connection.Id), $"Replace the shared key of '{connection.Name}'",
+                new ReplaceKey(connection.Id, _request.Key), [PropertyChange.Secret("Shared key", existsNow: true)],
+                TimeSpan.FromMinutes(1), "The old key is not kept.", isReversible: false);
+            _tunnelChanges = true;
+        }
+
+        // Azure refuses each of these changes while the gateway has a retired size.
+        var changesAzure = _draft.Has<SetLocalGateway>() || _draft.Has<SetConnection>() || _draft.Has<ReplaceKey>();
+        if (changesAzure && Gateway is { IsRetired: true } gateway && !Allows(LinkAspects.Gateway))
+            _draft.Block($"The gateway '{gateway.Name}' has the retired size {gateway.Size}, and Azure refuses changes to it. Repair that too, in the same plan.");
+
+        MarkResources();
+    }
+
+    private void PlanLocalGateway()
+    {
+        var id = _link.Azure.LocalGatewayId;
+        var name = ResourceIds.NameOf(id);
+        var endpoint = _link.HyperV.PublicEndpoint;
+        var networks = _link.HyperV.Networks;
+        var current = _facts.LocalGateway.Value;
+
+        // The plan is blocked already when neither is known.
+        if (endpoint is { Address: null, DnsName: null }) return;
+
+        var operation = new SetLocalGateway
+        {
+            Id = id, Location = _link.Azure.Location, Mark = _link.Name, Networks = networks, Create = current is null,
+            Address = endpoint.DnsName is null ? endpoint.Address : null, DnsName = endpoint.DnsName,
+        };
+
+        if (current is null)
+        {
+            _draft.Add("azure:local-gateway", ChangeAction.Create, InAzure("Local network gateway", id), $"Create the local network gateway '{name}'",
+                operation, [new("Address of the Hyper-V end", null, endpoint.ToString()), new("Lab networks", null, string.Join(", ", networks))],
+                TimeSpan.FromMinutes(1), "Remove the link.");
+            Own(new OwnedItem(OwnedKind.AzureResource, id));
+            _tunnelChanges = true;
+            return;
+        }
+
+        var changes = new List<PropertyChange>();
+        if ((current.DnsName ?? current.Address) != endpoint.ToString())
+            changes.Add(new("Address of the Hyper-V end", current.DnsName ?? current.Address, endpoint.ToString()));
+        if (!current.Networks.ToHashSet().SetEquals(networks))
+            changes.Add(new("Lab networks", string.Join(", ", current.Networks), string.Join(", ", networks)));
+        if (changes.Count == 0) return;
+
+        _draft.Add("azure:local-gateway", ChangeAction.Update, InAzure("Local network gateway", id), $"Change the local network gateway '{name}'",
+            operation, changes, TimeSpan.FromMinutes(2), "Set the values as they were.");
+        _tunnelChanges = true;
+
+        if (_facts.OtherLinks.Where(o => ResourceIds.Same(o.LocalGatewayId, id)).Select(o => $"'{o.Name}'").ToList() is { Count: > 0 } shared)
+            _draft.Warn($"The local network gateway '{name}' also belongs to {string.Join(", ", shared)}, which change with it.");
+    }
+
+    private void PlanConnectionSettings()
+    {
+        var id = _link.Azure.ConnectionId;
+        var name = ResourceIds.NameOf(id);
+        var current = _facts.Connection.Value;
+        var encryption = _link.Encryption;
+
+        if (encryption is not null)
+        {
+            if (_link.HyperV.Gateway is not null && Encryption.NotInWindows(encryption) is { Count: > 0 } unknown)
+            {
+                _draft.Block($"Windows cannot use these encryption settings: {string.Join(", ", unknown)}.");
+                return;
+            }
+
+            if (GatewaySizes.Find(Gateway?.Size ?? _link.Azure.GatewaySize)?.HasCustomEncryption == false)
+            {
+                _draft.Block("A Basic gateway cannot have encryption settings of its own.");
+                return;
+            }
+        }
+
+        var operation = new SetConnection
+        {
+            Id = id, Location = _link.Azure.Location, GatewayId = Gateway?.Id ?? _link.Azure.GatewayId, LocalGatewayId = _link.Azure.LocalGatewayId,
+            Encryption = encryption, Key = _request.Key, Mark = _link.Name, Create = true,
+        };
+
+        if (current is not null)
+        {
+            // Azure cannot change the version of the key exchange on an existing connection.
+            var isOldVersion = !current.Protocol.Equals("IKEv2", StringComparison.OrdinalIgnoreCase);
+            if (isOldVersion)
+            {
+                _draft.Add("azure:connection-old", ChangeAction.Delete, InAzure("Connection", id), $"Delete the connection '{name}', which uses {current.Protocol}",
+                    new DeleteAzureResource(id), [new("Key exchange", current.Protocol, null)], TimeSpan.FromMinutes(2), "Create it again.", isDestructive: true);
+            }
+            else
+            {
+                var changes = new List<PropertyChange>();
+                if (!SameEncryption(current.Encryption, encryption))
+                    changes.Add(new("Encryption", current.Encryption?.ToString() ?? "Azure's default", encryption?.ToString() ?? "Azure's default"));
+                if (!current.Mode.Equals("Default", StringComparison.OrdinalIgnoreCase) && !current.Mode.Equals("ResponderOnly", StringComparison.OrdinalIgnoreCase))
+                    changes.Add(new("Who may start the connection", current.Mode == "InitiatorOnly" ? "only Azure" : current.Mode, "both ends"));
+                if (current.UsesPolicySelectors) changes.Add(new("Policy-based traffic selectors", "on", "off"));
+                if (changes.Count == 0) return;
+
+                _draft.Add("azure:connection", ChangeAction.Update, InAzure("Connection", id), $"Change the connection '{name}'",
+                    operation with { Create = false }, changes, TimeSpan.FromMinutes(2), "Set the values as they were.");
+                _tunnelChanges = true;
+                return;
+            }
+        }
+
+        _draft.Add("azure:connection", ChangeAction.Create, InAzure("Connection", id), $"Create the connection '{name}'", operation,
+        [
+            new("Encryption", null, encryption?.ToString() ?? "Azure's default"),
+            PropertyChange.Secret("Shared key", existsNow: false),
+        ], TimeSpan.FromMinutes(2), "Remove the link.");
+        Own(new OwnedItem(OwnedKind.AzureResource, id));
+        _tunnelChanges = true;
+    }
+
+    private static bool SameEncryption(EncryptionSettings? one, EncryptionSettings? other) =>
+        one is null || other is null ? one == other
+        : Encryption.Compare(one, other, out _) == EncryptionFit.Fits
+            && (one.LifetimeSeconds, one.LifetimeKilobytes) == (other.LifetimeSeconds, other.LifetimeKilobytes);
+
+    /// <summary>
+    /// Every Azure resource of a link carries its name, so cleaning up a lab in Azure can tell that a link still
+    /// needs it. A link that something else made gets the tag when Lab Manager takes it over.
+    /// </summary>
+    private void MarkResources()
+    {
+        if (_facts.Connection.Value is { } connection && _request.Known is null && !IsNew) TakeOver(connection);
+
+        var existing = new (string? Id, IReadOnlyDictionary<string, string>? Tags)[]
+        {
+            (_facts.Connection.Value?.Id, _facts.Connection.Value?.Tags),
+            (_facts.LocalGateway.Value?.Id, _facts.LocalGateway.Value?.Tags),
+            (Gateway?.Id, Gateway?.Tags),
+            // Its own tags are not read. They follow the gateway.
+            (Gateway?.PublicIpId, Gateway?.Tags),
+        };
+
+        var unmarked = existing
+            .Where(r => r.Id is not null && Owns(r.Id) && !_draft.Has<DeleteAzureResource>())
+            .Where(r => r.Tags?.GetValueOrDefault(LinkTags.Name) != _link.Name)
+            .Select(r => r.Id!).ToList();
+        if (unmarked.Count == 0) return;
+
+        _draft.Add("azure:mark", ChangeAction.Update, new PlanResource("Azure resources", string.Join(", ", unmarked.Select(ResourceIds.NameOf)), Location: ResourceIds.LocationText(unmarked[0], _link.Azure.Location)),
+            $"Mark the Azure resources of '{_link.Name}' as part of this link",
+            new MarkResources(unmarked, _link.Name), [new($"Tag {LinkTags.Name}", null, _link.Name)], TimeSpan.FromSeconds(20), "Delete the tag.");
+    }
+
+    /// <summary>The connection and its local network gateway are the link. A gateway only counts when Connect-Lab made it.</summary>
+    private void TakeOver(ConnectionFacts connection)
+    {
+        Own(new OwnedItem(OwnedKind.AzureResource, connection.Id));
+        if (_facts.LocalGateway.Value is { } localGateway && !_facts.OtherLinks.Any(o => ResourceIds.Same(o.LocalGatewayId, localGateway.Id)))
+            Own(new OwnedItem(OwnedKind.AzureResource, localGateway.Id));
+
+        if (Gateway is not { } gateway || !AutomatedLabLinks.IsItsName(gateway.Name)) return;
+        Own(new OwnedItem(OwnedKind.AzureResource, gateway.Id));
+        if (gateway.PublicIpId is { } publicIp) Own(new OwnedItem(OwnedKind.AzureResource, publicIp));
+        if (_facts.Network.Value?.GatewaySubnet is { } subnet) Own(new OwnedItem(OwnedKind.AzureSubnet, subnet.Id));
+    }
+
+    // --- Routes and rules that keep machines apart ---
+
+    private void PlanAzureAccess(NetworkFacts network)
+    {
+        if (_facts.Access.Value is not { } access) return;
+
+        var problems = AccessCheck.Find(network, access, _link.HyperV.Networks);
+        if (!Allows(LinkAspects.AzureAccess))
+        {
+            if (IsNew) foreach (var problem in problems.Where(p => p.IsTotal))
+                _draft.Warn($"{problem} The link works, but these machines and the lab do not reach each other. You can repair this afterwards.");
+            return;
+        }
+
+        foreach (var problem in problems.Where(p => p.Table is not null).DistinctBy(p => (p.Table!.Id, p.Detour?.Name, p.Lab)))
+        {
+            var table = problem.Table!;
+            var name = problem.Detour?.Name ?? $"to-lab-{problem.Lab.Network}-{problem.Lab.Length}";
+            var range = problem.Detour?.Destination ?? problem.Lab;
+            var id = $"{table.Id}/routes/{name}";
+
+            _draft.Add($"azure:route:{table.Name}:{name}".ToLowerInvariant(), problem.Detour is null ? ChangeAction.Create : ChangeAction.Update, InAzure("Route", id),
+                problem.Detour is null ? $"Add a route to {range} to the route table '{table.Name}'" : $"Send {range} to the gateway in the route table '{table.Name}'",
+                new SetAzureRoute(table.Id, name, range),
+                [new("Next hop", problem.Detour is { } detour ? detour.NextHopAddress is { } to ? $"{detour.NextHop} {to}" : detour.NextHop : null, "VirtualNetworkGateway")],
+                TimeSpan.FromSeconds(30), problem.Detour is null ? "Delete the route." : "Set the next hop as it was.");
+            if (problem.Detour is null) Own(new OwnedItem(OwnedKind.AzureRoute, id));
+        }
+
+        // One rule before the blocking one, for all lab networks together.
+        foreach (var blocks in problems.Where(p => p is { Rule: not null, IsTotal: true }).GroupBy(p => (p.Group!.Id, p.IsInbound)))
+        {
+            var group = blocks.First().Group!;
+            var first = blocks.MinBy(b => b.Rule!.Priority)!.Rule!;
+            if (NetworkRules.PriorityBefore(group, first) is not { } priority)
+            {
+                _draft.Block($"The security group '{group.Name}' has no free number before its rule '{first.Name}'. Change that rule in Azure.");
+                continue;
+            }
+
+            var labs = blocks.Select(b => b.Lab).Distinct().ToList();
+            var ranges = network.AddressSpace;
+            var name = $"LabManager-{(blocks.Key.IsInbound ? "from" : "to")}-lab";
+            var id = $"{group.Id}/securityRules/{name}";
+
+            _draft.Add($"azure:rule:{group.Name}:{(blocks.Key.IsInbound ? "in" : "out")}".ToLowerInvariant(), ChangeAction.Create, InAzure("Security rule", id),
+                $"Allow traffic {(blocks.Key.IsInbound ? "from" : "to")} the lab in the security group '{group.Name}'",
+                new AllowLabTraffic
+                {
+                    GroupId = group.Id, Name = name, Priority = priority, IsInbound = blocks.Key.IsInbound,
+                    Sources = blocks.Key.IsInbound ? labs : ranges, Destinations = blocks.Key.IsInbound ? ranges : labs,
+                },
+                [
+                    new("Priority", null, $"{priority}, before '{first.Name}' ({first.Priority})"),
+                    new("From", null, string.Join(", ", blocks.Key.IsInbound ? labs : ranges)),
+                    new("To", null, string.Join(", ", blocks.Key.IsInbound ? ranges : labs)),
+                    new("Ports", null, "all"),
+                ],
+                TimeSpan.FromSeconds(30), "Delete the rule.");
+            Own(new OwnedItem(OwnedKind.AzureSecurityRule, id));
+        }
+    }
+}

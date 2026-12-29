@@ -87,6 +87,7 @@ internal sealed class LinkMachines(IGuestRunner guests)
         {
             Machine = machine,
             Addresses = Addresses(reply.Addresses),
+            DefaultGateway = Address(reply.Gateway),
             Routes = reply.Routes
                 .Where(r => Ipv4Prefix.TryParse(r.Prefix, out _))
                 .GroupBy(r => (r.Prefix, r.NextHop))
@@ -356,6 +357,7 @@ internal sealed class LinkMachines(IGuestRunner guests)
     private sealed record MachineReply
     {
         public List<string> Addresses { get; init; } = [];
+        public string? Gateway { get; init; }
         public List<RouteReply> Routes { get; init; } = [];
         public List<PathReply> Paths { get; init; } = [];
         public bool DnsServer { get; init; }

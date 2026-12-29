@@ -1,0 +1,377 @@
+using LabManager.Core.Models;
+using LabManager.Core.Networking;
+using LabManager.Core.Plans;
+using LabManager.Hybrid.Diagnosis;
+using LabManager.Hybrid.Model;
+using LabManager.Hybrid.Storage;
+
+namespace LabManager.Hybrid.Plans;
+
+/// <summary>The parts of a link that a plan can put right.</summary>
+[Flags]
+public enum LinkAspects
+{
+    None = 0,
+    WayOut = 1 << 0,
+    VpnService = 1 << 1,
+
+    /// <summary>The Azure gateway: that it exists, works and is not of a retired size.</summary>
+    Gateway = 1 << 2,
+
+    /// <summary>What Azure knows about the Hyper-V end: its public address and its networks.</summary>
+    LocalGateway = 1 << 3,
+
+    Connection = 1 << 4,
+    Interface = 1 << 5,
+    MachineRoutes = 1 << 6,
+    Names = 1 << 7,
+
+    /// <summary>The route and the name rules with which this host itself uses the link.</summary>
+    Host = 1 << 8,
+
+    /// <summary>A new shared key on both ends.</summary>
+    Key = 1 << 9,
+
+    /// <summary>
+    /// Routes and rules in Azure that keep machines and the lab apart. They can be there on purpose, so a plan only
+    /// touches them when it was asked to.
+    /// </summary>
+    AzureAccess = 1 << 10,
+
+    /// <summary>What a link needs to work.</summary>
+    Link = WayOut | VpnService | Gateway | LocalGateway | Connection | Interface | MachineRoutes | Names | Host,
+
+    Everything = Link | Key | AzureAccess,
+}
+
+public sealed record LinkPlanRequest
+{
+    /// <summary>The link as it should be.</summary>
+    public required LinkDefinition Wanted { get; init; }
+
+    /// <summary>Both ends as they are.</summary>
+    public required LinkFacts Facts { get; init; }
+
+    /// <summary>What Lab Manager knows about this link, or null when it is new or was made by something else.</summary>
+    public LinkRecord? Known { get; init; }
+
+    public IReadOnlyList<LinkRecord> OtherLinks { get; init; } = [];
+
+    /// <summary>What the plan may put right. The rest is left alone, whatever its state.</summary>
+    public LinkAspects Aspects { get; init; } = LinkAspects.Link;
+
+    /// <summary>Where a key comes from, when the plan needs a new one.</summary>
+    public KeySource Key { get; init; }
+
+    public required string Title { get; init; }
+    public string Summary { get; init; } = "";
+
+    public LinkPrices Prices { get; init; } = ListPrices.WestEurope;
+
+    /// <summary>Addresses that machines in lab networks have, so that a new one is not taken twice.</summary>
+    public IReadOnlyList<Ipv4Address> UsedAddresses { get; init; } = [];
+
+    public DateTimeOffset Now { get; init; } = DateTimeOffset.Now;
+}
+
+/// <summary>
+/// Compares a link as it should be with both ends as they are, and writes one step for each difference. Creating,
+/// changing and repairing a link are all this comparison, so there is one set of rules for them.
+/// </summary>
+public sealed partial class LinkPlanner
+{
+    private const string ThisHost = "This host";
+
+    /// <summary>Azure's own DNS. As the last server it still answers when the tunnel is down.</summary>
+    public const string AzureDns = "168.63.129.16";
+
+    private readonly LinkPlanRequest _request;
+    private readonly LinkDefinition _link;
+    private readonly LinkFacts _facts;
+    private readonly PlanDraft _draft = new();
+    private readonly List<OwnedItem> _owned;
+
+    /// <summary>The ranges in Azure, with one this plan adds.</summary>
+    private List<Ipv4Prefix> _azureRanges = [];
+
+    /// <summary>Addresses of the gateway machine that this plan adds, by network.</summary>
+    private readonly Dictionary<Ipv4Prefix, Ipv4Address> _newAddresses = [];
+
+    private bool _tunnelChanges;
+
+    private LinkPlanner(LinkPlanRequest request)
+    {
+        _request = request;
+        _link = request.Wanted;
+        _facts = request.Facts;
+        _owned = [.. request.Known?.Owned ?? []];
+    }
+
+    public static ChangePlan Plan(LinkPlanRequest request) => new LinkPlanner(request).Plan();
+
+    private bool IsNew => _request.Known is null && _facts.Connection.IsAbsent;
+
+    private bool Allows(LinkAspects aspect) => (_request.Aspects & aspect) != 0;
+
+    private ChangePlan Plan()
+    {
+        if (_facts.Network.Value is not { } network)
+        {
+            _draft.Block(_facts.Network.Problem ?? "The virtual network does not exist.");
+            return Build();
+        }
+
+        _azureRanges = [.. network.AddressSpace];
+
+        CheckName();
+        if (IsNew || Allows(LinkAspects.LocalGateway)) CheckEndpoint();
+
+        PlanMachine();
+        PlanGateway(network);
+        PlanConnection(network);
+        CheckRanges(network);
+        PlanTunnel();
+        PlanLabMachines();
+        PlanAzureAccess(network);
+        PlanNames();
+        PlanHost();
+        SaveRecord();
+
+        return Build();
+    }
+
+    private ChangePlan Build()
+    {
+        var needsKey = _request.Key == KeySource.Entered && (_draft.Has<ReplaceKey>() || (_draft.Has<SetConnection>() && _facts.Connection.IsAbsent));
+        var seen = _link.HyperV.PublicEndpoint is { Source: PublicAddressSource.Machine, Address: { } address } && !_draft.Has<OpenWayOut>() ? address : (Ipv4Address?)null;
+
+        return _draft.Build(_link, _request.Title, _request.Summary, _request.Prices, seen, _request.Now,
+            needsKey ? [new PlanSecret(SharedKeys.SecretName, "Shared key for the VPN connection, at least 16 characters")] : null);
+    }
+
+    // --- Checks ----------------------------------------------------------------------------
+
+    private void CheckName()
+    {
+        if (string.IsNullOrWhiteSpace(_link.Name) || _link.Name.Length > 80 || _link.Name != _link.Name.Trim())
+            _draft.Block("Give the link a name of 1 to 80 characters.");
+        else if (_request.OtherLinks.Any(o => o.Link.Id != _link.Id && o.Link.Name.Equals(_link.Name, StringComparison.OrdinalIgnoreCase)))
+            _draft.Block($"Another link is called '{_link.Name}'. Choose another name.");
+    }
+
+    private void CheckEndpoint()
+    {
+        var endpoint = _link.HyperV.PublicEndpoint;
+
+        if (endpoint.DnsName is { } name)
+        {
+            if (_facts.DnsNameAddress is { IsAbsent: true }) _draft.Block($"The name {name} leads to no address.");
+            return;
+        }
+
+        if (endpoint.Address is not { } address)
+        {
+            _draft.Block(_facts.PublicAddress.Problem is { } problem
+                ? $"The public address of the Hyper-V end is not known. {problem}"
+                : "The public address of the Hyper-V end is not known. Enter it, or a DNS name.");
+            return;
+        }
+
+        if (IsPrivate(address)) _draft.Block($"{address} is a private address. Azure can only reach a public one.");
+
+        if (_facts.OtherLinks.FirstOrDefault(o => o.Address == address.ToString()) is { } other)
+            _draft.Block($"The link '{other.Name}' of the same gateway already uses {address}. " +
+                         "Azure needs a different address for each link, so add the lab to that link instead.");
+
+        if (_facts.PublicAddress.Value is not { } seen) return;
+
+        if (seen.Single is not { } single)
+        {
+            var text = $"The public address changes from request to request: {string.Join(", ", seen.Addresses)}. A link needs one that stays.";
+            if (endpoint.Source == PublicAddressSource.Entered) _draft.Warn(text);
+            else _draft.Block(text);
+        }
+        else if (single != address)
+        {
+            _draft.Warn($"You entered {address}, but {(seen.Source == PublicAddressSource.Machine ? "the gateway machine" : "this host")} is seen on the internet as {single}. " +
+                        "The tunnel only works with the address it really comes from.");
+        }
+
+        if (_facts.Host.Value?.Azure is { WayOut: AzureWayOut.Default })
+            _draft.Warn("This host is a virtual machine in Azure without a public IP or a NAT gateway of its own. Azure can change its public address without notice, and the link then has to be repaired.");
+    }
+
+    /// <summary>Ranges that overlap send traffic the wrong way, so a plan that puts them to use is blocked.</summary>
+    private void CheckRanges(NetworkFacts network)
+    {
+        var usesRanges = IsNew || _draft.Has<SetLocalGateway>() || _draft.Has<SetVpnInterface>() || _draft.Has<SetMachineRoutes>();
+        if (!usesRanges) return;
+
+        foreach (var problem in RangeCheck.FindOverlaps(_link, _facts, network, _azureRanges)) _draft.Block(problem.ToString());
+
+        if (_facts.Host.Value?.Network is { } host)
+            foreach (var (adapter, own, azure) in RangeCheck.FindHostOverlaps(host, _azureRanges))
+                _draft.Warn($"The range {azure} in Azure covers {own}, a network of this host ('{adapter}'). Machines of the lab then reach Azure at these addresses, and no longer that network.");
+    }
+
+    private static bool IsPrivate(Ipv4Address address) =>
+        Ipv4Space.Private.Any(p => p.Contains(address)) || SharedRange.Contains(address) || LinkLocal.Contains(address) || address.Value == 0;
+
+    /// <summary>Providers use it between themselves and customers who have no public address of their own.</summary>
+    private static readonly Ipv4Prefix SharedRange = Ipv4Prefix.Parse("100.64.0.0/10");
+
+    private static readonly Ipv4Prefix LinkLocal = Ipv4Prefix.Parse("169.254.0.0/16");
+
+    // --- Names -----------------------------------------------------------------------------------------------
+
+    private void PlanNames()
+    {
+        if (!Allows(LinkAspects.Names)) return;
+
+        foreach (var forwarder in _link.Names.Lab)
+        {
+            var server = _facts.LabMachines.FirstOrDefault(m => m.Machine.Id == forwarder.Server.Id);
+            if (server?.NotRead is { } reason)
+            {
+                _draft.Warn($"'{forwarder.Server.Name}' does not get a forwarder for {forwarder.Zone}. {reason}");
+                continue;
+            }
+
+            if (server is { IsDnsServer: false })
+            {
+                _draft.Block($"'{forwarder.Server.Name}' is no DNS server, so it cannot forward {forwarder.Zone}.");
+                continue;
+            }
+
+            var wanted = forwarder.Servers.Select(s => s.ToString()).ToList();
+            var current = server?.Forwarders.FirstOrDefault(f => f.Zone.Equals(forwarder.Zone, StringComparison.OrdinalIgnoreCase));
+            if (current?.Servers.SequenceEqual(wanted) == true) continue;
+
+            _draft.Add($"dns:{forwarder.Server.Id:N}:{forwarder.Zone.ToLowerInvariant()}", current is null ? ChangeAction.Create : ChangeAction.Update,
+                OnHost("DNS server", forwarder.Server.Name), $"Ask Azure for names in {forwarder.Zone} on '{forwarder.Server.Name}'",
+                new SetLabForwarder(forwarder.Server, forwarder.Zone, forwarder.Servers),
+                [new("Forward to", current is null ? null : string.Join(", ", current.Servers), string.Join(", ", wanted))],
+                TimeSpan.FromSeconds(30), "Remove the link.");
+            if (current is null) Own(new OwnedItem(OwnedKind.LabForwarder, forwarder.Zone, forwarder.Server));
+        }
+
+        foreach (var forwarder in _link.Names.Azure)
+        {
+            // Looking costs as much as setting: both run a script in the machine. The step looks first.
+            var isOurs = _owned.Any(o => o.Kind == OwnedKind.AzureForwarder && ResourceIds.Same(o.Id, forwarder.MachineId) && o.Value == forwarder.Zone);
+            if (!IsNew && isOurs && _request.Aspects != LinkAspects.Names) continue;
+
+            _draft.Add($"dns:{ResourceIds.NameOf(forwarder.MachineId).ToLowerInvariant()}:{forwarder.Zone.ToLowerInvariant()}", ChangeAction.Create,
+                InAzure("DNS server", forwarder.MachineId), $"Ask the lab for names in {forwarder.Zone} on '{ResourceIds.NameOf(forwarder.MachineId)}' in Azure",
+                new SetAzureForwarder(forwarder.MachineId, forwarder.Zone, forwarder.Servers),
+                [new("Forward to", null, string.Join(", ", forwarder.Servers))], TimeSpan.FromMinutes(2), "Remove the link.");
+            Own(new OwnedItem(OwnedKind.AzureForwarder, forwarder.MachineId, Value: forwarder.Zone));
+        }
+
+        foreach (var setting in _link.Names.AzureAdapters)
+        {
+            var adapter = _facts.Access.Value?.Adapters.FirstOrDefault(a => ResourceIds.Same(a.Id, setting.AdapterId));
+            var wanted = setting.Servers.Select(s => s.ToString()).Append(AzureDns).Distinct().ToList();
+            if (adapter?.DnsServers.SequenceEqual(wanted) == true) continue;
+
+            var before = adapter?.DnsServers ?? [];
+            _draft.Add($"dns:{ResourceIds.NameOf(setting.AdapterId).ToLowerInvariant()}", ChangeAction.Update, InAzure("Network adapter", setting.AdapterId),
+                $"Let '{adapter?.MachineName ?? ResourceIds.NameOf(setting.AdapterId)}' in Azure ask the lab's DNS servers",
+                new SetAzureDns(setting.AdapterId, wanted),
+                [new("DNS servers", before.Count == 0 ? "those of the virtual network" : string.Join(", ", before), string.Join(", ", wanted))],
+                TimeSpan.FromSeconds(30), "Set the DNS servers as they were.");
+            _draft.Warn("Machines in Azure use new DNS servers after a restart.");
+            Own(new OwnedItem(OwnedKind.AzureAdapterDns, setting.AdapterId, Value: string.Join(",", before)));
+        }
+    }
+
+    // --- This host --------------------------------------------------------------------------------------------
+
+    private void PlanHost()
+    {
+        if (!Allows(LinkAspects.Host)) return;
+        var owned = _owned.Where(o => o.Kind == OwnedKind.Host).ToList();
+
+        if (!_link.HostUsesLink)
+        {
+            if (owned.Count > 0 && _facts.Host.Value is { } former)
+                foreach (var item in owned)
+                {
+                    _draft.Add(HostParts.Remove(former.Network, item));
+                    _owned.Remove(item);
+                }
+            return;
+        }
+
+        if (_facts.Host.Value is not { } host)
+        {
+            _draft.Block($"The network of this host could not be read. {_facts.Host.Problem}");
+            return;
+        }
+
+        if (RangeCheck.FindHostOverlaps(host.Network, _azureRanges).Any())
+        {
+            _draft.Block("This host is in a network that the Azure ranges cover, so it cannot use the link itself. Turn that option off.");
+            return;
+        }
+
+        if (Machine is not { } machine) return;
+
+        var hop = host.Network.Interfaces.SelectMany(i => i.Addresses)
+            .Select(a => machine.AddressIn(a.Address.Network)).FirstOrDefault(a => a is not null);
+        if (hop is not { } next)
+        {
+            _draft.Block($"This host has no address in a network of '{machine.Machine.Name}', so it cannot use the link itself.");
+            return;
+        }
+
+        foreach (var range in _azureRanges)
+        {
+            _draft.Add(HostNetworkPlanner.SetRoute(host.Network, range, next));
+            Own(HostParts.Route(range, next));
+        }
+
+        foreach (var zone in _link.Names.Lab.DistinctBy(f => f.Zone, StringComparer.OrdinalIgnoreCase))
+        {
+            _draft.Add(HostNetworkPlanner.SetNameRule(host.Network, zone.Zone, zone.Servers));
+            Own(HostParts.NameRule(zone.Zone));
+        }
+    }
+
+    // --- Lab Manager's list -------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Comes first, so that a link whose plan was interrupted is in the list and can be finished or removed. A plan
+    /// that changes nothing else does not need it.
+    /// </summary>
+    private void SaveRecord()
+    {
+        var known = _request.Known;
+        var record = new LinkRecord
+        {
+            Link = _link, Owned = _owned, CreatedAt = known?.CreatedAt ?? _request.Now, ChangedAt = _request.Now,
+        };
+
+        if (known is not null && PlanJson.ToElement(known with { ChangedAt = _request.Now }).ToString() == PlanJson.ToElement(record).ToString()) return;
+        if (known is null && !_draft.HasChanges) return;
+
+        _draft.AddFirst("link", known is null ? ChangeAction.Create : ChangeAction.Update, new PlanResource("Link", _link.Name, Location: "Lab Manager"),
+            known is null ? $"Add '{_link.Name}' to the links that Lab Manager knows" : $"Remember the new settings of '{_link.Name}'",
+            new SaveLink(record), "Remove the link.");
+    }
+
+    // --- Helpers -------------------------------------------------------------------------------------------------
+
+    private void Own(OwnedItem item)
+    {
+        if (!_owned.Any(o => o.Kind == item.Kind && o.Machine?.Id == item.Machine?.Id && o.Value == item.Value && ResourceIds.Same(o.Id, item.Id)))
+            _owned.Add(item);
+    }
+
+    private bool Owns(string id) => _owned.Any(o => o.Kind == OwnedKind.AzureResource && ResourceIds.Same(o.Id, id));
+
+    private static PlanResource OnHost(string kind, string name) => new(kind, name, Location: ThisHost);
+
+    private PlanResource InAzure(string kind, string id) =>
+        new(kind, ResourceIds.NameOf(id), id, ResourceIds.LocationText(id, _link.Azure.Location));
+}

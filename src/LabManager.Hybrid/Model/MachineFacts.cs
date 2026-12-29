@@ -169,6 +169,8 @@ public sealed record LabMachineFacts
 
     public IReadOnlyList<Ipv4HostAddress> Addresses { get; init; } = [];
 
+    public Ipv4Address? DefaultGateway { get; init; }
+
     /// <summary>The routes it has for ranges in Azure.</summary>
     public IReadOnlyList<MachineRouteFacts> Routes { get; init; } = [];
 

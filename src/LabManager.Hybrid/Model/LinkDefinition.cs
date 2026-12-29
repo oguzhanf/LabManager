@@ -115,6 +115,16 @@ public sealed record AzureForwarder(string MachineId, string Zone, IReadOnlyList
 /// <summary>The DNS servers of one network adapter in Azure.</summary>
 public sealed record AzureAdapterDns(string AdapterId, IReadOnlyList<Ipv4Address> Servers);
 
+/// <summary>The tag on every Azure resource of a link.</summary>
+public static class LinkTags
+{
+    /// <summary>
+    /// Its value is the name of the link. Cleaning up a lab in Azure looks for it, because deleting the lab's resource
+    /// group would tear down the link with it.
+    /// </summary>
+    public const string Name = "lab-manager-link";
+}
+
 /// <summary>Works with Azure resource ids as text. Azure ignores the case in them.</summary>
 public static class ResourceIds
 {
