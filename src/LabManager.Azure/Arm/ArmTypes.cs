@@ -34,6 +34,7 @@ public static class ArmTypes
     private const string PrivateDns = "2024-06-01";
 
     public const string ResourceGroups = "Microsoft.Resources/resourceGroups";
+    public const string Providers = "Microsoft.Resources/providers";
     public const string VirtualNetworks = "Microsoft.Network/virtualNetworks";
     public const string Subnets = VirtualNetworks + "/subnets";
     public const string Peerings = VirtualNetworks + "/virtualNetworkPeerings";
@@ -59,6 +60,7 @@ public static class ArmTypes
     private static readonly Dictionary<string, ArmType> ByType = new ArmType[]
     {
         new(ResourceGroups, "Resource group", "2022-09-01") { UpdatesWithPatch = true },
+        new(Providers, "Resource provider", "2022-09-01"),
 
         // Without "subnets", Azure keeps every subnet (since version 2023-09-01). With it, a subnet that is not in
         // the list is deleted, and other features add subnets of their own.

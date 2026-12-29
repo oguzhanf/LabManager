@@ -145,6 +145,16 @@ public sealed class ArmApi
         }
     }
 
+    /// <summary>Waits until a resource provider can be used in the subscription.</summary>
+    public async Task WaitUntilRegisteredAsync(string providerId, CancellationToken cancellationToken = default, Action<string, double?>? onProgress = null)
+    {
+        while ((await GetAsync(providerId, cancellationToken)).Text("registrationState").Equals("Registering", StringComparison.OrdinalIgnoreCase))
+        {
+            onProgress?.Invoke("Azure is registering it", null);
+            await _wait(PollInterval, cancellationToken);
+        }
+    }
+
     public static string StateOf(JsonNode resource) => resource.Text("properties.provisioningState");
 
     public static bool HasFailed(string provisioningState) => provisioningState is "Failed" or "Canceled";

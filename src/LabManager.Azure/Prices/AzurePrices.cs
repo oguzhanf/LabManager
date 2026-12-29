@@ -30,8 +30,7 @@ public sealed partial class AzurePrices : IDisposable
 
     private readonly HttpClient _http;
     private readonly TimeProvider _clock;
-    private readonly object _gate = new();
-    private readonly Dictionary<string, (DateTimeOffset ReadAt, Task<IReadOnlyList<Item>> Items)> _read = [];
+    private readonly ReadCache<IReadOnlyList<Item>> _read;
 
     public AzurePrices() : this(new HttpClientHandler()) { }
 
@@ -40,6 +39,7 @@ public sealed partial class AzurePrices : IDisposable
     {
         _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60) };
         _clock = clock ?? TimeProvider.System;
+        _read = new(Fresh, _clock);
     }
 
     public void Dispose() => _http.Dispose();
@@ -60,7 +60,7 @@ public sealed partial class AzurePrices : IDisposable
     /// <summary>What each size costs per hour in a region. Slower than single prices: the list is long.</summary>
     public async Task<IReadOnlyDictionary<string, decimal>> MachineSizesAsync(string region, bool windows, CancellationToken cancellationToken = default)
     {
-        var items = await ReadAsync($"serviceName eq 'Virtual Machines' and armRegionName eq '{Name(region)}'").WaitAsync(cancellationToken);
+        var items = await ReadAsync($"serviceName eq 'Virtual Machines' and armRegionName eq '{Name(region)}'", cancellationToken);
         return items.Where(i => IsMachine(i) && IsWindows(i) == windows)
             .GroupBy(i => i.ArmSkuName!, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.Min(i => i.RetailPrice), StringComparer.OrdinalIgnoreCase);
@@ -180,7 +180,7 @@ public sealed partial class AzurePrices : IDisposable
         IReadOnlyList<Item> items;
         try
         {
-            items = await ReadAsync(filter).WaitAsync(cancellationToken);
+            items = await ReadAsync(filter, cancellationToken);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException && !cancellationToken.IsCancellationRequested)
         {
@@ -193,27 +193,8 @@ public sealed partial class AzurePrices : IDisposable
         return item is null ? new Found(null, "The price list has no price for it") : new Found(item.RetailPrice);
     }
 
-    /// <summary>One request per filter, shared by everyone who asks. A failed one is not kept.</summary>
-    private async Task<IReadOnlyList<Item>> ReadAsync(string filter)
-    {
-        Task<IReadOnlyList<Item>> reading;
-        lock (_gate)
-        {
-            var now = _clock.GetUtcNow();
-            if (_read.TryGetValue(filter, out var known) && now - known.ReadAt < Fresh) reading = known.Items;
-            else _read[filter] = (now, reading = RequestAsync(filter));
-        }
-
-        try
-        {
-            return await reading;
-        }
-        catch
-        {
-            lock (_gate) if (_read.TryGetValue(filter, out var failed) && failed.Items == reading) _read.Remove(filter);
-            throw;
-        }
-    }
+    private Task<IReadOnlyList<Item>> ReadAsync(string filter, CancellationToken cancellationToken) =>
+        _read.GetAsync(filter, () => RequestAsync(filter), cancellationToken);
 
     private async Task<IReadOnlyList<Item>> RequestAsync(string filter)
     {

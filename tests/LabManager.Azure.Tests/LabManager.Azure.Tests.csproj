@@ -26,6 +26,7 @@
   <ItemGroup>
     <Compile Include="..\..\src\LabManager.App\SampleData\InMemoryArm.cs" Link="InMemoryArm.cs" />
     <Compile Include="..\..\src\LabManager.App\SampleData\SampleAzure.cs" Link="SampleAzure.cs" />
+    <Compile Include="..\..\src\LabManager.App\SampleData\SampleAzureLimits.cs" Link="SampleAzureLimits.cs" />
   </ItemGroup>
 
   <ItemGroup>

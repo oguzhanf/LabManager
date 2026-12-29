@@ -12,6 +12,9 @@ public enum ArmOperation
 
     /// <summary>Starts a machine, or stops it so that it is no longer billed.</summary>
     Power,
+
+    /// <summary>Registers a resource provider in the subscription.</summary>
+    Register,
 }
 
 /// <summary>What one step of a plan does to one resource.</summary>
@@ -147,6 +150,24 @@ public sealed class ArmPlanBuilder(AzureSessionInfo session, string title, strin
             ReversalNote = start ? "It can be stopped again." : "It can be started again.",
             ExpectedDuration = TimeSpan.FromMinutes(2),
         }, new ArmChange { StepId = "", ResourceId = machineId, Operation = ArmOperation.Power, Start = start });
+
+    /// <param name="purpose">What the subscription can create afterwards: "automatic shutdown".</param>
+    public ArmPlanBuilder Register(string subscriptionId, string provider, string purpose)
+    {
+        var id = $"/subscriptions/{subscriptionId}/providers/{provider}";
+        return Add(new ChangeStep
+        {
+            Id = StepId("register", id),
+            Action = ChangeAction.Update,
+            Resource = new PlanResource("Resource provider", provider, id, session.Subscription?.DisplayName),
+            Title = $"Turn on {purpose} in the subscription",
+            Changes = [new("Registration", "Not registered", "Registered")],
+            IsDestructive = false,
+            IsReversible = true,
+            ReversalNote = "It costs nothing. It can be unregistered in the Azure portal while nothing uses it.",
+            ExpectedDuration = TimeSpan.FromMinutes(2),
+        }, new ArmChange { StepId = "", ResourceId = id, Operation = ArmOperation.Register });
+    }
 
     private ArmPlanBuilder Add(ChangeStep step, ArmChange change)
     {

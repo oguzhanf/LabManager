@@ -22,6 +22,7 @@ internal static class SampleAzure
         AddLab(azure);
         AddHub(azure);
         AddLeftovers(azure);
+        SampleAzureLimits.AddTo(azure);
         return azure;
     }
 

@@ -63,6 +63,7 @@ public sealed class ArmPlanExecutor : IPlanExecutor
         var live = await Api.GetAsync(change.ResourceId, cancellationToken);
         return change.Operation switch
         {
+            ArmOperation.Register => CheckRegistration(live),
             ArmOperation.Create => CheckCreate(step, change, live),
             ArmOperation.Update => CheckUpdate(step, change, live),
             _ => CheckDelete(step, change, live),
@@ -103,6 +104,13 @@ public sealed class ArmPlanExecutor : IPlanExecutor
             : StepCheck.NotApplied();
     }
 
+    private static StepCheck CheckRegistration(JsonObject? provider) => provider.Text("registrationState").ToLowerInvariant() switch
+    {
+        "registered" => StepCheck.Applied(),
+        "registering" => StepCheck.InProgress("Azure is registering it."),
+        _ => StepCheck.NotApplied(),
+    };
+
     private async Task<StepCheck> CheckPowerAsync(ArmChange change, CancellationToken cancellationToken)
     {
         var view = await Api.GetAsync(change.ResourceId, cancellationToken, "/instanceView")
@@ -137,10 +145,12 @@ public sealed class ArmPlanExecutor : IPlanExecutor
 
         if (check.State == StepCheckState.InProgress)
         {
-            if (change.Operation == ArmOperation.Delete)
-                await Api.WaitUntilGoneAsync(change.ResourceId, cancellationToken, context.ReportProgress);
-            else
-                await Api.WaitUntilReadyAsync(change.ResourceId, cancellationToken, context.ReportProgress);
+            await (change.Operation switch
+            {
+                ArmOperation.Delete => Api.WaitUntilGoneAsync(change.ResourceId, cancellationToken, context.ReportProgress),
+                ArmOperation.Register => Api.WaitUntilRegisteredAsync(change.ResourceId, cancellationToken, context.ReportProgress),
+                _ => Api.WaitUntilReadyAsync(change.ResourceId, cancellationToken, context.ReportProgress),
+            });
             return;
         }
 
@@ -161,6 +171,11 @@ public sealed class ArmPlanExecutor : IPlanExecutor
 
             case ArmOperation.Power:
                 await Api.PostAsync(change.ResourceId, change.Start ? "start" : "deallocate", cancellationToken, onProgress: context.ReportProgress);
+                break;
+
+            case ArmOperation.Register:
+                await Api.PostAsync(change.ResourceId, "register", cancellationToken);
+                await Api.WaitUntilRegisteredAsync(change.ResourceId, cancellationToken, context.ReportProgress);
                 break;
         }
     }
