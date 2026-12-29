@@ -10,6 +10,7 @@ namespace LabManager.App.Features;
 internal static class LabCapabilities
 {
     public const string AutomatedLab = "labs.automatedlab";
+    public const string Definitions = "labs.definitions";
     public const string Sources = "labs.sources";
     public const string Images = "labs.images";
 
@@ -24,7 +25,7 @@ internal static class LabCapabilities
 
         new CapabilityProvider(new()
         {
-            Id = "labs.definitions", Title = "Lab definitions", Area = CapabilityArea.Labs, Order = 20,
+            Id = Definitions, Title = "Lab definitions", Area = CapabilityArea.Labs, Order = 20,
             Description = "The folder where AutomatedLab keeps what each lab consists of.",
         }, _ => Task.FromResult(CheckDefinitions())),
 

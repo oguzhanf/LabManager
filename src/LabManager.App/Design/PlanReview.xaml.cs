@@ -171,6 +171,8 @@ public sealed class PlanStepItem(ChangeStep step)
         _ => null,
     };
 
+    public bool HasRisk => Risk is not null;
+
     public string RiskNote { get; } = step.ReversalNote ?? "";
 }
 

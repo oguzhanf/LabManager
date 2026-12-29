@@ -10,6 +10,7 @@
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
@@ -34,7 +35,10 @@
                 </Button>
             </Grid>
 
-            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
+            <ContentPresenter x:Name="ToolbarHost" Grid.Row="1" Content="{x:Bind Toolbar, Mode=OneWay}" Margin="16,10,16,0"
+                              HorizontalContentAlignment="Stretch" Visibility="Collapsed" />
+
+            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
                 <ContentPresenter Content="{x:Bind Body, Mode=OneWay}" Margin="16,14,16,16"
                                   HorizontalContentAlignment="Stretch" />
             </ScrollViewer>

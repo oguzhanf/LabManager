@@ -89,7 +89,7 @@
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
 
-                                    <Grid ColumnSpacing="8" Visibility="{x:Bind design:Show.IfAny(Risk)}">
+                                    <Grid ColumnSpacing="8" Visibility="{x:Bind design:Show.If(HasRisk)}">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />

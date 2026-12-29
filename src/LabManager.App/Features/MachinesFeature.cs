@@ -15,6 +15,9 @@ public sealed class MachinesFeature : FeatureModule
     /// <summary>The capability everything on this host depends on.</summary>
     public const string HyperV = "machines.hyperv";
 
+    /// <summary>Memory and disk space for another machine.</summary>
+    public const string Capacity = "machines.capacity";
+
     public override IReadOnlyList<FeaturePage> Pages =>
     [
         new()
@@ -47,7 +50,7 @@ public sealed class MachinesFeature : FeatureModule
 
         new CapabilityProvider(new()
         {
-            Id = "machines.capacity", Title = "Room for machines", Area = CapabilityArea.Machines, Order = 40, DependsOn = [HyperV],
+            Id = Capacity, Title = "Room for machines", Area = CapabilityArea.Machines, Order = 40, DependsOn = [HyperV],
             Description = "Memory and disk space for another machine.",
         }, _ => Task.FromResult(ComputerCapabilities.Capacity(Backend.HyperVInventory.GetHostInfo()))),
     ];

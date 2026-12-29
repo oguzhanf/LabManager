@@ -7,10 +7,9 @@
     IsTabStop="False" Visibility="Collapsed">
 
     <StackPanel Spacing="12">
-        <Grid ColumnSpacing="12">
+        <Grid ColumnSpacing="12" SizeChanged="OnHeadingSizeChanged">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
@@ -20,8 +19,12 @@
                 <TextBlock x:Name="TimeText" Style="{StaticResource LmCaptionStyle}" />
             </StackPanel>
             <design:StatusPill x:Name="StatePill" Grid.Column="1" />
-            <Button x:Name="CancelButton" Grid.Column="2" Content="Cancel" Click="OnCancelClick" />
-            <HyperlinkButton x:Name="OpenButton" Grid.Column="3" Content="Open in Jobs" Click="OnOpenClick" />
+            <ContentPresenter x:Name="WidePlace" Grid.Column="2">
+                <StackPanel x:Name="Buttons" Orientation="Horizontal" Spacing="4">
+                    <Button x:Name="CancelButton" Content="Cancel" Click="OnCancelClick" />
+                    <HyperlinkButton x:Name="OpenButton" Content="Open in Jobs" Click="OnOpenClick" />
+                </StackPanel>
+            </ContentPresenter>
         </Grid>
 
         <StackPanel x:Name="RunningPanel" Spacing="8">
@@ -60,5 +63,7 @@
                 </DataTemplate>
             </ItemsControl.ItemTemplate>
         </ItemsControl>
+
+        <ContentPresenter x:Name="NarrowPlace" Visibility="Collapsed" />
     </StackPanel>
 </UserControl>

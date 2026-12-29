@@ -8,6 +8,9 @@ namespace LabManager.App.Services;
 internal static class HostReadiness
 {
     private static readonly TimeSpan Shared = TimeSpan.FromSeconds(3);
+
+    /// <summary>After the window has drawn and the host was read once, so the checks do not slow either down.</summary>
+    private static readonly TimeSpan AfterStart = TimeSpan.FromSeconds(2);
     private static readonly object Gate = new();
     private static (DateTime At, ComputerFacts Facts)? _latest;
 
@@ -25,6 +28,20 @@ internal static class HostReadiness
             return facts;
         }
     }
+
+    /// <summary>Checks everything once in the background, so Home and the menu can say what is missing.</summary>
+    public static void CheckSoon() => _ = Task.Run(async () =>
+    {
+        try
+        {
+            await Task.Delay(AfterStart);
+            await AppServices.Capabilities.CheckAllAsync();
+        }
+        catch (Exception ex)
+        {
+            App.Log($"Checking the capabilities at start-up failed: {ex}");
+        }
+    });
 
     /// <summary>Whether jobs can run. They need the protected state folder.</summary>
     public static CapabilityEvidence StateFolder() => App.StateRootError is { } error

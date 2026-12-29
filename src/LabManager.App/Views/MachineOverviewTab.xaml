@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="LabManager.App.Views.MachineOverviewTab"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:design="using:LabManager.App.Design"
+    IsTabStop="False" HorizontalContentAlignment="Stretch">
+
+    <StackPanel Spacing="16">
+        <StackPanel x:Name="NotePanel" Spacing="8" />
+
+        <ItemsControl x:Name="RoleList">
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <StackPanel Orientation="Horizontal" Spacing="6" />
+                </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="x:String">
+                    <Border Style="{StaticResource LmTagStyle}">
+                        <TextBlock Text="{x:Bind}" FontSize="12" />
+                    </Border>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <design:FactList x:Name="Facts" />
+
+        <StackPanel x:Name="SecretPanel" Spacing="10">
+            <design:SectionHeader Title="Installation account" Description="From the lab definition, where it is in plain text">
+                <Button x:Name="RevealButton" Click="OnRevealClick" />
+            </design:SectionHeader>
+            <design:FactList x:Name="Secrets" />
+        </StackPanel>
+    </StackPanel>
+</UserControl>
