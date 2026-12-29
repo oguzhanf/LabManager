@@ -251,6 +251,74 @@ public class NetworkDiagnosisTests
         Assert.Equal("name.policy:contoso.com", Assert.Single(Run(Healthy with { NameRules = [Rule("192.168.100.10")], NameRulesComeFromPolicy = true }, Deployed(domain))).Id);
     }
 
+    /// <summary>A machine on the switch of lab1 that belongs to no lab.</summary>
+    private static HostOverview WithStranger(params string[] reports)
+    {
+        var labs = Deployed(Lab1);
+        var stranger = new HostVirtualMachine
+        {
+            Id = "stranger", Name = "ROUTER", GuestIpAddresses = reports,
+            NetworkAdapters = [new HostNetworkAdapter { Id = "n", Name = "nic", SwitchId = IdOf("switch lab1") }],
+        };
+        return LabInventoryBuilder.Build([Lab1], [.. labs.DistinctMachines.Select(m => m.Host!), stranger]);
+    }
+
+    [Fact]
+    public void AMachineThatDoesNotTellItsAddress_MayBeTheOneAPortLeadsTo()
+    {
+        var now = Healthy with { PortMappings = [Port(8443, "192.168.100.45", 443) with { NatName = "lab1" }] };
+
+        Assert.Single(Run(now));
+        Assert.Empty(Run(now, WithStranger()));
+        Assert.Empty(Run(now, WithStranger("192.168.100.45")));
+        Assert.Single(Run(now, WithStranger("192.168.100.46")));
+
+        // On another switch it cannot have an address of this one.
+        Assert.Single(Run(now.WithSwitch("lab2", "192.168.101.1/24"), WithStranger("192.168.101.9")));
+    }
+
+    [Fact]
+    public void WithoutTheLabs_NothingIsCalledUnused()
+    {
+        var now = Host.WithNat("old", "192.168.50.0/24", Port(8443, "192.168.50.45", 443)) with { Parts = HostNetworkParts.Picture };
+        var view = new NetworkOverview(now, new HostOverview(), labProblem: "The lab definitions could not be read.");
+
+        var finding = Assert.Single(NetworkDiagnosis.Run(view, new AddressPlan([HostAddresses.From(view)])));
+
+        Assert.Equal(("unknown:labs", FindingSeverity.NotChecked), (finding.Id, finding.Severity));
+    }
+
+    [Fact]
+    public void ANameRuleForAServerBehindAVpn_IsNotDoubted_ButOneThatALabLeftBehindIs()
+    {
+        var rule = new NameRule { Id = "{1}", Namespaces = NameRuleChange.NamespacesOf("fabrikam.com"), Servers = ["10.10.0.4"], Comment = NameRule.OwnComment };
+        var now = Healthy with { NameRules = [rule] };
+
+        var (finding, repair) = Single(now);
+        Assert.Equal(("name.server:fabrikam.com", FindingSeverity.Warning, "Delete name:fabrikam.com"), (finding.Id, finding.Severity, repair));
+
+        Assert.Empty(Run(now with
+        {
+            Routes = [.. now.Routes, new HostRoute { Destination = P("10.10.0.0/16"), NextHop = A("192.168.100.11"), InterfaceId = IdOf("vEthernet (lab1)"), IsSaved = true }],
+        }));
+    }
+
+    [Fact]
+    public void AnAddressThatAMachineNoLongerHas_IsNotCountedTwice_AndNotGivenToTheHost()
+    {
+        var twins = Lab("lab1", "192.168.100.0/24", ("A", "192.168.100.10"), ("B", "192.168.100.10"));
+        var solved = LabInventoryBuilder.Build([twins], Deployed(twins).DistinctMachines.Select(m => m.Host! with
+        {
+            GuestIpAddresses = [m.Name == "A" ? "192.168.100.10" : "192.168.100.1"],
+        }).ToList());
+
+        Assert.Empty(Run(Healthy.WithSwitch("other", null), solved).Where(f => f.Id.StartsWith("address.machines")));
+
+        // B took the first address of the network, which the host would have had.
+        var view = View(Healthy, solved);
+        Assert.Equal("192.168.100.2/24", view.FindHostAddress(view.LabNetworks[0]).ToString());
+    }
+
     // ---- what a lab file says ----
 
     [Fact]

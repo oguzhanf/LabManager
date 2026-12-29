@@ -36,6 +36,7 @@ public sealed class AddressPlanner(
             HostNetworkParts.Adapters | HostNetworkParts.Switches | HostNetworkParts.Routes | HostNetworkParts.Nat | HostNetworkParts.SystemNetworks;
 
         var problems = overview.Network.Problems.Where(p => (p.Part & needed) != 0).Select(p => $"A part of this host is missing: {p.Message}")
+            .Concat(overview.LabProblem is { } labs ? [labs] : Array.Empty<string>())
             .Concat(overview.Host.Labs.Where(l => l.Definition.ParseError is not null).Select(l => $"The networks of lab '{l.Name}' are missing: {l.Definition.ParseError}"))
             .Concat(answers.Select(a => a.Problem).OfType<string>());
 

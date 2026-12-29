@@ -131,7 +131,7 @@ public static class NetworkDiagnosis
             var range = nat.Range!.Value;
             var planned = view.LabNetworks.Any(l => l.Range is { } lab && range.Contains(lab));
 
-            if (view.SwitchesBehind(nat).Count == 0 && !planned)
+            if (view.LabProblem is null && view.SwitchesBehind(nat).Count == 0 && !planned)
                 yield return new NetworkFinding
                 {
                     Id = $"nat.unused:{nat.Name}",
@@ -216,7 +216,7 @@ public static class NetworkDiagnosis
             var gateway = Ipv4Address.Parse(group.Key.Ipv4Gateway);
             var switchName = group.First().Adapter.SwitchName;
             if (FindSwitch(view, switchName) is not { } hostSwitch || hostSwitch.Type == SwitchType.External || now.FindOwner(hostSwitch) is not null) continue;
-            if (now.AdaptersOn(hostSwitch).Any(i => i.Addresses.Any(a => a.Address.Address == gateway)) || view.FindMachine(gateway) is not null) continue;
+            if (now.AdaptersOn(hostSwitch).Any(i => i.Addresses.Any(a => a.Address.Address == gateway)) || !view.IsUnused(gateway)) continue;
 
             // Then the finding about the missing address says it all.
             var ranges = view.LabNetworksOn(switchName).Select(l => l.Range).OfType<Ipv4Prefix>().ToList();
@@ -234,6 +234,7 @@ public static class NetworkDiagnosis
                 Evidence =
                 [
                     Seen("Switch", hostSwitch.Name),
+                    Seen("Gateway in the lab definition", gateway.ToString()),
                     Wrong("This host on the switch", string.Join(", ", now.AdaptersOn(hostSwitch).SelectMany(i => i.Addresses).Select(a => a.Address)) is { Length: > 0 } own ? own : "No address"),
                 ],
                 Repairs = range is { } network && now.AdaptersOn(hostSwitch).Any()
@@ -419,7 +420,7 @@ public static class NetworkDiagnosis
         var now = view.Network;
         if (!now.Knows(HostNetworkParts.Nat)) yield break;
 
-        foreach (var mapping in now.PortMappings.Where(m => view.FindMachine(m.InternalAddress) is null))
+        foreach (var mapping in now.PortMappings.Where(m => view.IsUnused(m.InternalAddress)))
         {
             var name = PortMappingChange.Describe(mapping);
 
@@ -427,8 +428,8 @@ public static class NetworkDiagnosis
             {
                 Id = $"port:{name}",
                 Severity = FindingSeverity.Warning,
-                Title = $"{name} of this host goes to {mapping.InternalAddress}, and no known machine has that address.",
-                Detail = "Connections to this port lead nowhere. A machine that is off and in no lab is not known.",
+                Title = $"{name} of this host goes to {mapping.InternalAddress}, and no machine has that address.",
+                Detail = "Connections to this port lead nowhere.",
                 Evidence = [Seen("NAT network", mapping.NatName), Wrong(mapping.InternalAddress.ToString(), "No machine")],
                 Repairs = [new NetworkRepair("Delete the port mapping", v => HostNetworkPlanner.DeletePortMapping(v.Network, mapping))],
             };
@@ -442,13 +443,13 @@ public static class NetworkDiagnosis
 
         foreach (var route in now.Routes.Where(r => r is { IsSaved: true, NextHop: not null, IsDefault: false }))
         {
-            if (now.FindInterface(route.InterfaceId) is not { } adapter || !now.IsInternal(adapter) || view.FindMachine(route.NextHop!.Value) is not null) continue;
+            if (now.FindInterface(route.InterfaceId) is not { } adapter || !now.IsInternal(adapter) || !view.IsUnused(route.NextHop!.Value)) continue;
 
             yield return new NetworkFinding
             {
                 Id = $"route:{route.Destination}",
                 Severity = FindingSeverity.Warning,
-                Title = $"The route to {route.Destination} goes through {route.NextHop}, and no known machine has that address.",
+                Title = $"The route to {route.Destination} goes through {route.NextHop}, and no machine has that address.",
                 Detail = $"This host does not reach {route.Destination}.",
                 Evidence = [Seen("Adapter", adapter.Name), Wrong(route.NextHop.ToString()!, "No machine")],
                 Repairs = [new NetworkRepair("Delete the route", v => HostNetworkPlanner.DeleteRoute(v.Network, route.Destination, route.NextHop))],
@@ -463,7 +464,9 @@ public static class NetworkDiagnosis
         var now = view.Network;
 
         var used = view.Host.DistinctMachines.Where(m => m is { IsDeployed: true, Definition: not null })
-            .SelectMany(m => m.Definition!.NetworkAdapters.Where(a => !a.UseDhcp), (m, a) => (m.Name, a.SwitchName, a.Ipv4Address))
+            // What a machine reports counts more than what its lab planned: someone may have solved this already.
+            .SelectMany(m => m.Definition!.NetworkAdapters.Where(a => !a.UseDhcp && (m.Host!.GuestIpAddresses.Count == 0 || m.Host.GuestIpAddresses.Contains(a.Ipv4Address))),
+                (m, a) => (m.Name, a.SwitchName, a.Ipv4Address))
             .Where(x => Ipv4Address.TryParse(x.Ipv4Address, out _)).ToList();
 
         foreach (var group in used.GroupBy(x => (Switch: x.SwitchName.ToUpperInvariant(), x.Ipv4Address)))
@@ -542,15 +545,24 @@ public static class NetworkDiagnosis
                 continue;
             }
 
-            if (rule.Servers.Any(s => Ipv4Address.TryParse(s, out var server) && view.FindMachine(server) is not null)) continue;
-
+            // A server elsewhere, for example behind a VPN, is not known here. That is no reason to doubt it, unless
+            // nothing leads there and no lab has the domain: then the rule is left over from one.
+            var servers = rule.Servers.Select(s => Ipv4Address.TryParse(s, out var server) ? server : (Ipv4Address?)null).OfType<Ipv4Address>().ToList();
             var known = domains.TryGetValue(domain, out var lab);
+            var isLocal = servers.All(s => now.FindInterfaceFor(s) is { } adapter && now.IsInternal(adapter));
+            var isLeftOver = view.LabProblem is null && servers.All(s => now.FindRouteTo(s) is null or { IsDefault: true })
+                && !view.Host.Labs.SelectMany(l => l.Definition.DomainNames).Contains(domain, StringComparer.OrdinalIgnoreCase);
+
+            if (servers.Count == 0 || !now.Knows(HostNetworkParts.Adapters | HostNetworkParts.Switches | HostNetworkParts.Routes)
+                || !servers.All(view.IsUnused) || !(isLocal || isLeftOver)) continue;
+
             yield return new NetworkFinding
             {
                 Id = $"name.server:{domain}",
-                Severity = FindingSeverity.Problem,
-                Title = $"Names in {domain} are asked from {string.Join(", ", rule.Servers)}, and no known machine has that address.",
-                Detail = $"This host cannot resolve names in {domain}.",
+                Severity = isLocal ? FindingSeverity.Problem : FindingSeverity.Warning,
+                Title = isLocal ? $"Names in {domain} are asked from {string.Join(", ", rule.Servers)}, and no machine has that address."
+                    : $"The name rule for {domain} seems to be left over from a lab.",
+                Detail = isLocal ? $"This host cannot resolve names in {domain}." : "No lab on this host has this domain, and nothing leads to its DNS server.",
                 Evidence = [Wrong("Rule asks", string.Join(", ", rule.Servers)), .. known ? [Expected("Domain controllers", string.Join(", ", lab.Servers))] : Array.Empty<CapabilityEvidence>()],
                 Repairs = [.. known ? [Ask(domain, lab.Lab, lab.Servers)] : Array.Empty<NetworkRepair>(), new NetworkRepair("Delete the rule", v => HostNetworkPlanner.DeleteNameRule(v.Network, domain))],
             };
@@ -588,6 +600,11 @@ public static class NetworkDiagnosis
         }
 
         if (!view.Host.HostStateKnown) yield return NotChecked("unknown:machines", "The virtual machines could not be read.");
+        if (view.LabProblem is { } labs)
+        {
+            known.Add(labs);
+            yield return NotChecked("unknown:labs", labs);
+        }
 
         // The address plan repeats the parts of this host.
         foreach (var problem in plan.Problems.Where(p => !known.Any(p.Contains))) yield return NotChecked($"unknown:{problem}", problem);

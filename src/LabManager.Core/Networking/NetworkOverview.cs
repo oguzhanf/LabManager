@@ -20,7 +20,8 @@ public sealed record LabNetwork(LabOverview Lab, VirtualNetworkDefinition Defini
 public sealed class NetworkOverview
 {
     /// <param name="network">Read without <see cref="HostNetworkParts.Machines"/>: these come from the host view.</param>
-    public NetworkOverview(HostNetwork network, HostOverview host)
+    /// <param name="labProblem">Why the labs could not be read, or null. Without them, much looks unused that is not.</param>
+    public NetworkOverview(HostNetwork network, HostOverview host, string? labProblem = null)
     {
         Network = host.HostStateKnown && (network.Parts & HostNetworkParts.Machines) == 0
             ? network with
@@ -30,6 +31,7 @@ public sealed class NetworkOverview
             }
             : network;
         Host = host;
+        LabProblem = labProblem;
 
         // A copy of a lab names the same networks as the lab itself.
         LabNetworks = host.Labs.Where(l => !l.IsDuplicateOfAnotherLab)
@@ -39,6 +41,9 @@ public sealed class NetworkOverview
 
     public HostNetwork Network { get; }
     public HostOverview Host { get; }
+
+    /// <summary>Why the lab definitions are missing here, ready to show, or null when they were read.</summary>
+    public string? LabProblem { get; }
 
     /// <summary>Every network of every lab, also of labs that are not deployed.</summary>
     public IReadOnlyList<LabNetwork> LabNetworks { get; }
@@ -86,6 +91,21 @@ public sealed class NetworkOverview
     }
 
     /// <summary>
+    /// True when no machine of this host has an address for certain. So it is false as well when the labs or the
+    /// machines could not be read, and when a machine that can have it does not tell its address: it is off and in no
+    /// lab, it uses DHCP, or its addresses were not asked for yet.
+    /// </summary>
+    public bool IsUnused(Ipv4Address address) =>
+        LabProblem is null && Host.HostStateKnown && FindMachine(address) is null
+        && !Network.Switches
+            .Where(s => s.Type != SwitchType.External && RangesOn(s) is var ranges && (ranges.Count == 0 || ranges.Any(r => r.Contains(address))))
+            .SelectMany(MachinesOn).Any(HidesAddress);
+
+    private static bool HidesAddress(MachineOverview machine) =>
+        machine.Host is { GuestIpAddresses.Count: 0 } host && host.NetworkAdapters.All(a => a.GuestIpAddresses.Count == 0)
+        && (machine.Definition is not { NetworkAdapters.Count: > 0 } plan || plan.NetworkAdapters.Any(a => string.IsNullOrWhiteSpace(a.Ipv4Address)));
+
+    /// <summary>
     /// The address this host should have on the switch of a lab: like AutomatedLab, the first one that no machine
     /// has. Null when the network has no range or this host is not on it.
     /// </summary>
@@ -94,7 +114,8 @@ public sealed class NetworkOverview
         if (!network.IsInternal || network.Range is not { Length: < 31 } range) return null;
 
         var taken = Host.Labs.SelectMany(l => l.Definition.Machines).SelectMany(m => m.NetworkAdapters)
-            .Select(a => a.Ipv4Address).ToHashSet();
+            .Select(a => a.Ipv4Address)
+            .Concat(Host.DistinctMachines.SelectMany(m => m.Host?.GuestIpAddresses ?? [])).ToHashSet();
 
         for (long i = 1; i < range.AddressCount - 1; i++)
             if (!taken.Contains(range.AddressAt(i).ToString())) return new Ipv4HostAddress(range.AddressAt(i), range.Length);
