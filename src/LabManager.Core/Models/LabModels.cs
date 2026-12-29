@@ -188,6 +188,9 @@ public sealed class LabMachine
     public IReadOnlyList<MachineRole> Roles { get; init; } = [];
     public IReadOnlyList<LabNetworkAdapter> NetworkAdapters { get; init; } = [];
 
+    /// <summary>Its data disks. The system disk is not in the definition.</summary>
+    public IReadOnlyList<LabDisk> Disks { get; init; } = [];
+
     /// <summary>Startup memory in bytes.</summary>
     public long MemoryBytes { get; init; }
 
@@ -217,6 +220,8 @@ public sealed class LabMachine
 
     public IEnumerable<string> RoleNames => Roles.Select(r => r.Name);
 }
+
+public sealed record LabDisk(string Name, int SizeGb);
 
 /// <summary>A role assigned to a machine, with the properties AutomatedLab recorded for it.</summary>
 public sealed class MachineRole

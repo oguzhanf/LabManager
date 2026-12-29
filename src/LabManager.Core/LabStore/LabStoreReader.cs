@@ -256,6 +256,9 @@ public sealed class LabStoreReader : ILabStore
         SkipDeployment = ParseBool(e.Element("SkipDeployment")?.Value),
         Roles = ParseRoles(e),
         NetworkAdapters = ParseAdapters(e),
+        Disks = e.Element("Disks")?.Elements("Disk")
+            .Select(d => new LabDisk(d.Element("Name")?.Value ?? "", (int)ParseLong(d.Element("DiskSize")?.Value)))
+            .Where(d => d.Name.Length > 0).ToList() ?? [],
         OperatingSystem = ParseOperatingSystem(e.Element("OperatingSystem")),
     };
 
