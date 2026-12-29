@@ -32,6 +32,7 @@
 
   <ItemGroup>
     <None Include="..\LabManager.Core.Tests\AzureFixtures\**\*" CopyToOutputDirectory="PreserveNewest" LinkBase="AzureFixtures" />
+    <None Include="..\..\src\LabManager.Automation\Worker\azure.ps1" CopyToOutputDirectory="PreserveNewest" Link="azure.ps1" />
   </ItemGroup>
 
 </Project>

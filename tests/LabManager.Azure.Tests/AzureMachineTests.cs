@@ -40,7 +40,6 @@ public class AzureMachineTests
     private Task<PlanResult> ApplyAsync(ChangePlan plan, CancellationToken cancel = default) =>
         new PlanRunner(_access).RunAsync(plan, new PlanApproval(plan.Id, plan.ConfirmationName), new ArmPlanExecutor(_session, _ => Api()), cancellationToken: cancel);
 
-
     // ---- On and off ----
 
     [Fact]
@@ -166,7 +165,7 @@ public class AzureMachineTests
         var plan = await _plans.DeleteAsync(await MachineAsync("azlab1-WEB1"));
 
         Assert.Equal("azlab1-WEB1", plan.ConfirmationName);
-        Assert.Equal(["Virtual machine", "Network adapter", "Disk", "Shutdown schedule"], plan.Steps.Select(s => s.Resource.Kind));
+        Assert.Equal(["Virtual machine", "Network adapter", "Port rule", "Disk", "Shutdown schedule"], plan.Steps.Select(s => s.Resource.Kind).Distinct());
         Assert.All(plan.Steps, s => Assert.True(s.IsDestructive));
 
         var result = await ApplyAsync(plan);

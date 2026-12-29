@@ -44,7 +44,7 @@ public sealed record ArmChange
 }
 
 /// <summary>What <see cref="ArmPlanExecutor"/> applies. Logged with the plan, so it holds no secret.</summary>
-public sealed record ArmPlanPayload
+public record ArmPlanPayload
 {
     /// <summary>The directory the plan was made in. Another sign-in must not apply it.</summary>
     public required string TenantId { get; init; }

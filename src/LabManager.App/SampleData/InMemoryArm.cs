@@ -21,7 +21,7 @@ internal sealed partial class InMemoryArm : HttpMessageHandler
     /// <summary>Lists that are part of the parent resource, by the type of the child.</summary>
     private static readonly HashSet<string> Embedded = new(StringComparer.OrdinalIgnoreCase)
     {
-        "subnets", "virtualNetworkPeerings", "securityRules", "routes",
+        "subnets", "virtualNetworkPeerings", "securityRules", "routes", "inboundNatRules",
     };
 
     private readonly object _gate = new();

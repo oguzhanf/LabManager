@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using LabManager.Azure.Arm;
+using LabManager.Core.Builder;
 
 namespace LabManager.Azure.Limits;
 
@@ -87,6 +88,7 @@ public sealed partial class AzureLimits
             SupportsGeneration2 = Of("HyperVGenerations").Contains("V2"),
             SupportsPremiumDisks = Of("PremiumIO") == "True",
             HasTemporaryDisk = Number("MaxResourceVolumeMB") > 0,
+            SupportsTrustedLaunch = Of("TrustedLaunchDisabled") != "True",
             NeedsSpecialImage = Of("CpuArchitectureType").Equals("Arm64", StringComparison.OrdinalIgnoreCase)
                 || (Of("DiskControllerTypes") is { Length: > 0 } controllers && !controllers.Contains("SCSI", StringComparison.OrdinalIgnoreCase))
                 || Of("ConfidentialComputingType").Length > 0,
@@ -94,6 +96,31 @@ public sealed partial class AzureLimits
                 : restriction.Text("reasonCode") == "QuotaId" ? "This kind of subscription cannot use it"
                 : "Not available to this subscription in this region",
         };
+    }
+
+    /// <summary>The newest version of an image in a region. Of the names it can have, the first one that the region offers.</summary>
+    /// <returns>Null when the region has none of them.</returns>
+    /// <exception cref="ArmException">Azure did not answer.</exception>
+    public async Task<AzureImageVersion?> FindImageAsync(string region, AzureImage image, CancellationToken cancellationToken = default)
+    {
+        var (api, subscription) = Connect();
+        var version = ArmTypes.Get(ArmTypes.VirtualMachines).ApiVersion;
+
+        foreach (var sku in image.Skus)
+        {
+            var path = $"{subscription}/providers/{AzureProviders.Compute}/locations/{Plain(region)}/publishers/{image.Publisher}/artifacttypes/vmimage/offers/{image.Offer}/skus/{sku}/versions";
+            IReadOnlyList<JsonObject> versions;
+            try { versions = await api.ListAsync(path, version, cancellationToken); }
+            catch (ArmException ex) when (ex.Status == 404) { continue; }
+
+            // As text, "20348.887.220806" would come after "20348.2700.240911".
+            if (versions.Select(v => v.Name()).MaxBy(v => string.Concat(v.Split('.').Select(part => part.PadLeft(12, '0')))) is not { } newest) continue;
+
+            var details = await api.ReadAsync($"{path}/{newest}", version, cancellationToken);
+            return new AzureImageVersion(image.Publisher, image.Offer, sku, newest, details.Text("properties.hyperVGeneration") is "V1" ? "V1" : "V2");
+        }
+
+        return null;
     }
 
     // ---- What the subscription allows ----

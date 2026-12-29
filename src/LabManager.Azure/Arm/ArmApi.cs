@@ -69,6 +69,10 @@ public sealed class ArmApi
         return reply.Body as JsonObject;
     }
 
+    /// <summary>Something that is not a resource with a type of its own, such as an image. Null when it does not exist.</summary>
+    internal async Task<JsonObject?> ReadAsync(string path, string apiVersion, CancellationToken cancellationToken = default) =>
+        (await SendAsync(RequestMethod.Get, Address(path, apiVersion, ""), null, null, cancellationToken, missingIsFine: true)).Body as JsonObject;
+
     /// <summary>Every item of a list, across all its pages.</summary>
     /// <param name="path">"/subscriptions/.../providers/Microsoft.Network/virtualNetworks"</param>
     /// <param name="query">More query parameters: "$filter=..."</param>
@@ -80,7 +84,7 @@ public sealed class ArmApi
         while (next is not null)
         {
             var reply = await SendAsync(RequestMethod.Get, next, null, null, cancellationToken);
-            items.AddRange(reply.Body.Items("value"));
+            items.AddRange(reply.Body is JsonArray all ? all.OfType<JsonObject>() : reply.Body.Items("value"));
             next = reply.Body.Text("nextLink") is { Length: > 0 } link ? Trusted(link) : null;
         }
 

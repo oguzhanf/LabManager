@@ -132,11 +132,13 @@ internal static class SampleAzure
         var diskName = $"{name}_OsDisk_1_{GuidFor(name):N}";
         var disk = InMemoryArm.Id(group, "Microsoft.Compute/disks", diskName);
 
+        var rules = string.Join(',', new[] { "rdpin", "winrmin", "winrmhttpsin", "sshin" }.Select(r =>
+            $$"""{"id":"{{InMemoryArm.Id(group, "Microsoft.Network/loadBalancers", "lb0")}}/inboundNatRules/{{name.ToLowerInvariant()}}{{r}}"}"""));
         azure.Add(adapter, Fill("""
             {"location":"<region>","tags":<tags>,"properties":{"virtualMachine":{"id":"<machine>"},"ipConfigurations":[
               {"name":"ipconfig1","id":"<adapter>/ipConfigurations/ipconfig1","properties":{"primary":true,"privateIPAddress":"<ip>",
-                "privateIPAllocationMethod":"Static","subnet":{"id":"<subnet>"}}}]}}
-            """, Tags(group), ("machine", machine), ("adapter", adapter), ("ip", ip), ("subnet", subnet)));
+                "privateIPAllocationMethod":"Static","subnet":{"id":"<subnet>"},"loadBalancerInboundNatRules":[<rules>]}}]}}
+            """, Tags(group), ("machine", machine), ("adapter", adapter), ("ip", ip), ("subnet", subnet), ("rules", rules)));
 
         azure.Add(disk, Fill("""
             {"location":"<region>","sku":{"name":"Standard_LRS"},"managedBy":"<machine>",

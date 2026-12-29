@@ -46,6 +46,7 @@ public static class ArmTypes
     public const string PublicAddresses = "Microsoft.Network/publicIPAddresses";
     public const string BastionHosts = "Microsoft.Network/bastionHosts";
     public const string LoadBalancers = "Microsoft.Network/loadBalancers";
+    public const string InboundRules = LoadBalancers + "/inboundNatRules";
     public const string NetworkInterfaces = "Microsoft.Network/networkInterfaces";
     public const string VpnGateways = "Microsoft.Network/virtualNetworkGateways";
     public const string PrivateZones = "Microsoft.Network/privateDnsZones";
@@ -78,6 +79,7 @@ public static class ArmTypes
         new(PublicAddresses, "Public IP address", Network) { LeftOut = ["ipConfiguration"] },
         new(BastionHosts, "Bastion host", Network) { CreationTime = TimeSpan.FromMinutes(10) },
         new(LoadBalancers, "Load balancer", Network),
+        new(InboundRules, "Port rule", Network) { LeftOut = ["backendIPConfiguration"] },
         new(NetworkInterfaces, "Network adapter", Network) { LeftOut = ["virtualMachine"] },
         new(VpnGateways, "VPN gateway", Network) { CreationTime = TimeSpan.FromMinutes(35) },
         new(PrivateZones, "Private DNS zone", PrivateDns),

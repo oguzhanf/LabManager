@@ -112,13 +112,19 @@ public sealed class AzureMachinePlans(IAzureSession session, AzureLimits limits,
         var live = await ReadAsync(api, machine, cancellationToken);
         plan.Delete(machine.Id, live, "The machine and everything on it are lost.", "properties.vmId");
 
-        var addresses = new List<string>();
+        var (addresses, rules) = (new List<string>(), new List<string>());
         foreach (var id in live.Items("properties.networkProfile.networkInterfaces").Select(n => n.Id()))
         {
             if (await api.GetAsync(id, cancellationToken) is not { } adapter) continue;
             plan.Delete(id, adapter, "Only this machine uses it.", "properties.resourceGuid");
             addresses.AddRange(adapter.Items("properties.ipConfigurations").Select(c => c.Text("properties.publicIPAddress.id")).Where(a => a.Length > 0));
+            rules.AddRange(adapter.Items("properties.ipConfigurations").SelectMany(c => c.Items("properties.loadBalancerInboundNatRules")).Select(r => r.Id()));
         }
+
+        // Left behind, they would lead a new machine of this name to the wrong port.
+        foreach (var id in rules)
+            if (await api.GetAsync(id, cancellationToken) is { } rule)
+                plan.Delete(id, rule, $"Port {rule.Number("properties.frontendPort")} of the load balancer led to this machine.", "properties.frontendPort");
 
         foreach (var id in addresses)
             if (await api.GetAsync(id, cancellationToken) is { } address)

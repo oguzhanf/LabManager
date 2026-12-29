@@ -1,0 +1,471 @@
+using System.Globalization;
+using LabManager.Azure.Arm;
+using LabManager.Azure.Inventory;
+using LabManager.Azure.Limits;
+using LabManager.Azure.Prices;
+using LabManager.Core.Builder;
+using LabManager.Core.Inventory;
+using LabManager.Core.Models;
+using LabManager.Core.Plans;
+
+namespace LabManager.Azure.Labs;
+
+/// <summary>
+/// Finds out what AutomatedLab will create or delete for a lab in Azure, before it does, and prepares the job.
+///
+/// The names are the ones AutomatedLab gives. A lab has one virtual network, so its counters stay at 0.
+/// </summary>
+/// <param name="hostId">This installation of Lab Manager. It becomes a tag of the lab's resource group.</param>
+public sealed class AzureLabReviews(IAzureSession session, AzureLimits limits, AzurePrices prices, string hostId, TimeProvider? clock = null)
+{
+    private const string SecurityGroup = "nsg", PublicAddress = "lbip0", LoadBalancer = "lb0";
+
+    /// <summary>The names of the rules that lead to a machine through the load balancer: Remote Desktop, PowerShell (twice) and SSH.</summary>
+    private static readonly string[] PortRules = ["rdpin", "winrmin", "winrmhttpsin", "sshin"];
+
+    /// <summary>Every Windows image in the Marketplace has a system disk of this size.</summary>
+    private const int SystemDiskGb = 127;
+
+    /// <summary>Installing roles takes hours. An automatic shutdown within this time would stop the machines in the middle.</summary>
+    private static readonly TimeSpan LongestWork = TimeSpan.FromHours(4);
+
+    /// <summary>What the work needs in the subscription, one action for each kind of resource.</summary>
+    private static readonly (string Action, string Meaning)[] Needed =
+    [
+        ("Microsoft.Resources/subscriptions/resourceGroups/write", "create resource groups"),
+        ("Microsoft.Network/virtualNetworks/write", "create networks"),
+        ("Microsoft.Compute/virtualMachines/write", "create virtual machines"),
+        ("Microsoft.Compute/virtualMachines/runCommand/action", "run commands on virtual machines"),
+        ("Microsoft.Storage/storageAccounts/listKeys/action", "use the storage account for LabSources"),
+    ];
+
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+
+    private ArmApi Api() => new(session.GetArmClient());
+
+    /// <summary>What is read and priced belongs to the selected subscription, so the lab has to be in it.</summary>
+    private void RequireSubscription(string id, string name)
+    {
+        if (!session.Current.IsSignedIn) throw new AzureNotSignedInException(session.Current);
+        if (!ArmId.Same(session.Current.Subscription!.SubscriptionId, id))
+            throw new InvalidOperationException(
+                $"The lab is for the subscription '{(name.Length > 0 ? name : id)}', and '{session.Current.Subscription.DisplayName}' is selected. Choose the other one on the Azure page first.");
+    }
+
+    // ---- Deploying a new lab ----
+
+    /// <exception cref="InvalidOperationException">Not signed in, or another subscription is selected. An <see cref="ArmException"/> when Azure did not answer.</exception>
+    public async Task<AzureLabJob> DeployAsync(LabDraft draft, CancellationToken cancellationToken = default)
+    {
+        var azure = draft.Azure ?? throw new ArgumentException("The lab is not for Azure.", nameof(draft));
+        RequireSubscription(azure.SubscriptionId, azure.SubscriptionName);
+
+        var review = new LabReview(draft.Name, azure.SubscriptionId, draft.Name, azure.Region);
+        var content = await LabContent.ReadAsync(Api(), azure.SubscriptionId, draft.Name, new LabMark(draft.Name, azure.LabId.ToString()), [], cancellationToken);
+        if (content.Doubt is not null)
+            review.Blockers.Add($"The subscription already has a resource group named '{draft.Name}' that is not this lab's. Give the lab another name, because its group is deleted with it.");
+
+        AddGroup(review, content);
+        await AddWorkAsync(review, draft, content, LabScriptGenerator.ResolveAddresses(draft), draft.Media, cancellationToken);
+
+        return await FinishReviewAsync("DeployAzureLab", review, draft, $"Deploy '{draft.Name}' to {azure.RegionTitle}",
+            "AutomatedLab creates these resources and then installs the roles. That takes from half an hour to some hours, and goes on when you close Lab Manager.",
+            new() { ["script"] = LabScriptGenerator.Generate(draft) }, cancellationToken);
+    }
+
+    // ---- Finishing a lab ----
+
+    /// <summary>For a deployment that stopped halfway: creates what is missing and runs install stages again.</summary>
+    /// <param name="phases">Names of AutomatedLab's install stages. Null for all.</param>
+    /// <param name="media">The ISO files in LabSources.</param>
+    /// <exception cref="InvalidOperationException">See <see cref="DeployAsync"/>.</exception>
+    public async Task<AzureLabJob> FinishAsync(
+        LabOverview lab, IReadOnlyList<string>? phases, IReadOnlyCollection<MediaFile> media, CancellationToken cancellationToken = default)
+    {
+        var draft = LabDraftFromDefinition.Create(lab);
+        var (review, content) = await OpenAsync(lab, draft, cancellationToken);
+
+        // To install a role again, AutomatedLab needs its ISO, whether the machine exists or not.
+        foreach (var machine in draft.Machines) machine.IsExisting = false;
+        draft.ChooseMedia(media);
+
+        AddGroup(review, content);
+        var missing = draft.Machines.Where(m => !content.Has(ArmTypes.VirtualMachines, m.Name)).ToList();
+        await AddWorkAsync(review, draft, content, missing, draft.Media, cancellationToken, installs: draft.Machines, disks: lab.Definition);
+        WarnAboutShutdown(review, lab);
+
+        return await FinishReviewAsync("InstallAzureLab", review, draft, $"Finish '{lab.Name}'",
+            missing.Count > 0 ? $"AutomatedLab creates {(missing.Count == 1 ? "the machine that is" : "the machines that are")} missing and runs the install stages."
+                : "Every machine is there. AutomatedLab runs the install stages again.",
+            new() { ["phases"] = phases }, cancellationToken);
+    }
+
+    // ---- Adding machines ----
+
+    /// <summary>Adds the new machines of a changed lab. What the change removes or resizes is a plan of its own, see <see cref="AzureLabPlans"/>.</summary>
+    /// <exception cref="InvalidOperationException">See <see cref="DeployAsync"/>.</exception>
+    public async Task<AzureLabJob> AddAsync(LabOverview lab, LabModifyPlan change, CancellationToken cancellationToken = default)
+    {
+        var (review, content) = await OpenAsync(lab, change.Lab, cancellationToken);
+        if (!content.Exists) review.Blockers.Add($"The resource group '{content.Group}' does not exist. Finish the lab first.");
+
+        await AddWorkAsync(review, change.Lab, content, change.Add, change.Media, cancellationToken);
+        WarnAboutShutdown(review, lab);
+
+        return await FinishReviewAsync("ModifyAzureLab", review, change.Lab,
+            change.Add.Count == 1 ? $"Add '{change.Add[0].Name}' to '{lab.Name}'" : $"Add {change.Add.Count} machines to '{lab.Name}'",
+            "AutomatedLab creates the machines, joins them to their domain and installs their roles. Everything else in the lab stays as it is.",
+            new() { ["addScript"] = LabScriptGenerator.GenerateAdd(change.Add, change.Lab, change.Media) }, cancellationToken);
+    }
+
+    // ---- Removing a lab ----
+
+    /// <summary>
+    /// Everything Remove-Lab will delete. AutomatedLab deletes whole resource groups, chosen by the name of the lab, so
+    /// each one has to be proven to be this lab's and to hold nothing else.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">See <see cref="DeployAsync"/>.</exception>
+    public async Task<AzureLabJob> RemoveAsync(Lab lab, CancellationToken cancellationToken = default)
+    {
+        var settings = lab.Azure ?? throw new ArgumentException("The lab is not in Azure.", nameof(lab));
+        RequireSubscription(settings.SubscriptionId, settings.SubscriptionName);
+
+        var api = Api();
+        var inventory = await AzureReader.ReadAsync(api, session.Current, cancellationToken);
+        var review = new LabReview(lab.Name, settings.SubscriptionId, settings.ResourceGroup, settings.Location);
+
+        // The way Remove-Lab chooses: every group that had the lab's name as a tag when the lab was defined, or the lab's own.
+        var groups = settings.ResourceGroups.Where(g => ArmId.Same(g.LabTag, lab.Name)).Select(g => g.Name).ToList();
+        if (groups.Count == 0) groups = [settings.ResourceGroup];
+
+        var resources = new List<string>();
+        foreach (var group in groups)
+        {
+            var content = await LabContent.ReadAsync(api, settings.SubscriptionId, group, LabMark.Of(lab), inventory.Snapshots, cancellationToken);
+            resources.AddRange(content.Resources.Select(r => r.Id));
+            await AddRemovalAsync(review, content, inventory, cancellationToken);
+        }
+
+        review.Add(ChangeAction.Delete, new PlanResource("Lab definition", lab.Name, null, "This computer"), "Delete the definition of the lab",
+            note: "A copy is kept in the state folder of Lab Manager.", isLoss: true);
+        review.Warnings.Add("The storage account for LabSources stays. It serves every lab in the subscription, and Azure bills it.");
+
+        var parameters = Common(review, lab.LabManagerId);
+        parameters["groups"] = groups;
+        parameters["resources"] = resources;
+        return new AzureLabJob("RemoveAzureLab", parameters,
+            review.ToPlan($"Remove '{lab.Name}'", "AutomatedLab deletes the lab's resource group with everything in it.", null, _clock.GetUtcNow()));
+    }
+
+    private async Task AddRemovalAsync(LabReview review, LabContent content, AzureInventory inventory, CancellationToken cancellationToken)
+    {
+        var place = new PlanResource("Resource group", content.Group, ArmId.Group(review.SubscriptionId, content.Group), review.Region);
+        if (!content.Exists)
+        {
+            review.Add(ChangeAction.NoChange, place, $"The resource group '{content.Group}' does not exist any more");
+            return;
+        }
+
+        if (content.Doubt is { } doubt) review.Blockers.Add($"It is not certain that the resource group '{content.Group}' is this lab's, so it cannot be deleted with it. {doubt}");
+
+        var links = content.OwnedBy(ResourceOwner.Link).ToList();
+        var networks = inventory.Networks.Where(n => ArmId.Same(n.Group, content.Group)).ToList();
+        if (links.Count > 0)
+            review.Blockers.Add($"A hybrid link uses the resource group '{content.Group}': {Names(links)}. Remove the link on the Hybrid links page first.");
+        else if (networks.FirstOrDefault(n => n.HasGateway) is { } connected)
+            review.Blockers.Add($"The virtual network '{connected.Name}' has a gateway. Remove its link on the Hybrid links page first, or Azure stops the deletion halfway.");
+
+        if (content.OwnedBy(ResourceOwner.Unknown).ToList() is { Count: > 0 } others)
+            review.Blockers.Add($"Nothing connects these resources in '{content.Group}' to the lab: {Names(others)}. They would be deleted with it. Move them to another resource group or delete them first.");
+
+        await review.CheckLocksAsync(limits, content.Group, deletes: true, cancellationToken);
+
+        foreach (var peering in networks.SelectMany(n => n.Peerings))
+            if (inventory.Networks.FirstOrDefault(n => ArmId.Same(n.Id, peering.RemoteNetworkId)) is { } remote && !ArmId.Same(remote.Group, content.Group))
+                review.Warnings.Add($"The virtual network '{remote.Name}' keeps a peering that leads nowhere. Delete it on the Azure networks page afterwards.");
+
+        // A machine is one step together with its parts, and everything else is a step of its own.
+        var shown = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var machine in inventory.Machines.Where(m => ArmId.Same(m.ResourceGroup, content.Group)))
+        {
+            var parts = content.Resources.Where(r => machine.AdapterIds.Contains(r.Id, StringComparer.OrdinalIgnoreCase)
+                || machine.Disks.Any(d => ArmId.Same(d.Id, r.Id)) || ArmId.Same(machine.Shutdown?.Id, r.Id)
+                || r.Id.StartsWith(machine.Id + "/", StringComparison.OrdinalIgnoreCase)).ToList();
+            shown.UnionWith(parts.Select(p => p.Id).Append(machine.Id));
+            Delete(machine.Id, "Virtual machine", machine.Name, "The machine and everything on it are lost.", [.. parts.Select(p => new PropertyChange(ArmTypes.NameOf(p.Type), p.Name, null))]);
+        }
+
+        foreach (var resource in content.Resources.Where(r => !shown.Contains(r.Id))) Delete(resource.Id, ArmTypes.NameOf(resource.Type), resource.Name, "It is lost.", []);
+        review.Add(ChangeAction.Delete, place, $"Delete the resource group '{content.Group}'", note: "Nothing is in it any more by then.", isLoss: true);
+
+        void Delete(string id, string kind, string name, string lost, IReadOnlyList<PropertyChange> parts) => review.Add(
+            ChangeAction.Delete, new PlanResource(kind, name, id, $"{content.Group}, {review.Region}"), $"Delete {ArmPlanBuilder.Mention(id)}", parts, lost, isLoss: true);
+        static string Names(IEnumerable<LabResource> all) => string.Join(", ", all.Select(r => r.Title));
+    }
+
+    // ---- Shared by everything that creates ----
+
+    /// <summary>Reads the group of an existing lab and makes sure that it is the lab's.</summary>
+    private async Task<(LabReview Review, LabContent Content)> OpenAsync(LabOverview lab, LabDraft draft, CancellationToken cancellationToken)
+    {
+        var settings = lab.Definition.Azure ?? throw new ArgumentException("The lab is not in Azure.", nameof(lab));
+        RequireSubscription(settings.SubscriptionId, settings.SubscriptionName);
+
+        var review = new LabReview(lab.Name, settings.SubscriptionId, settings.ResourceGroup, draft.Azure!.Region);
+        var content = await LabContent.ReadAsync(Api(), settings.SubscriptionId, settings.ResourceGroup, LabMark.Of(lab.Definition), [], cancellationToken);
+        if (lab.Definition.LabManagerId.Length == 0)
+            review.Blockers.Add($"'{lab.Name}' was not deployed by Lab Manager, so it cannot be finished or get more machines here. Use AutomatedLab in Windows PowerShell for that.");
+        else if (content.Doubt is { } doubt)
+            review.Blockers.Add($"It is not certain that the resource group '{content.Group}' is this lab's. {doubt}");
+        if (content.Exists) await review.CheckLocksAsync(limits, content.Group, deletes: false, cancellationToken);
+        return (review, content);
+    }
+
+    private static void AddGroup(LabReview review, LabContent content)
+    {
+        var group = new PlanResource("Resource group", review.Group, ArmId.Group(review.SubscriptionId, review.Group), review.Region);
+        if (content.Exists) review.Add(ChangeAction.NoChange, group, $"Use the resource group '{review.Group}', which is there already");
+        else review.Add(ChangeAction.Create, group, $"Create the resource group '{review.Group}'", note: "It is deleted with the lab.");
+    }
+
+    /// <param name="installs">The machines whose roles are installed. The new ones unless given.</param>
+    /// <param name="disks">Knows the data disks of machines that the lab already defines.</param>
+    private async Task AddWorkAsync(
+        LabReview review, LabDraft lab, LabContent content, IReadOnlyList<MachineDraft> machines, IReadOnlyDictionary<string, MediaFile> media,
+        CancellationToken cancellationToken, IReadOnlyList<MachineDraft>? installs = null, Lab? disks = null)
+    {
+        await CheckSubscriptionAsync(review, cancellationToken);
+        var addresses = AddNetwork(review, lab, content);
+        await AddMachinesAsync(review, lab, content, machines, disks, addresses, cancellationToken);
+        await AddSourcesAsync(review, lab, installs ?? machines, media, cancellationToken);
+
+        var roles = (installs ?? machines).Where(m => m.Roles.Count > 0).Select(m => new PropertyChange(m.Name, null, string.Join(", ", m.Roles.Select(r => r.Name)))).ToList();
+        if (roles.Count > 0) review.Add(ChangeAction.Update, new PlanResource("Lab", review.Lab), "Install the roles of the machines", roles, "Remove the machines to undo it.");
+
+        review.Warnings.Add("On each machine AutomatedLab turns off Windows Firewall and User Account Control, and stores the key of the LabSources storage account. " +
+            "Whoever administers one of the machines can read and change what is in LabSources.");
+    }
+
+    private async Task CheckSubscriptionAsync(LabReview review, CancellationToken cancellationToken)
+    {
+        try
+        {
+            foreach (var provider in (await limits.GetProvidersAsync(AzureProviders.All, cancellationToken)).Where(p => !p.IsRegistered))
+                review.Add(ChangeAction.Update, new PlanResource("Resource provider", provider.Name), $"Turn on {provider.Purpose} in the subscription",
+                    [new("Registration", "Not registered", "Registered")], "It costs nothing.");
+
+            var may = await limits.GetPermissionsAsync(cancellationToken: cancellationToken);
+            if (Needed.Where(n => !may.Allows(n.Action)).Select(n => n.Meaning).ToList() is { Count: > 0 } missing)
+                review.Blockers.Add($"Your account may not {string.Join(", ", missing)} in this subscription. The role Contributor allows all of it.");
+        }
+        catch (ArmException ex)
+        {
+            review.Warnings.Add($"It could not be checked what your account may do in the subscription. {ex.Message}");
+        }
+    }
+
+    /// <summary>The parts all machines share, as far as they are missing.</summary>
+    /// <returns>How many public addresses are created.</returns>
+    private int AddNetwork(LabReview review, LabDraft lab, LabContent content)
+    {
+        var azure = lab.Azure!;
+        if (!content.Has(ArmTypes.SecurityGroups, SecurityGroup))
+        {
+            if (azure.AllowedAddresses.Count == 0) review.Blockers.Add("The lab does not say which addresses may reach its machines.");
+            review.Create(ArmTypes.SecurityGroups, SecurityGroup,
+                new("Let in", null, string.Join(", ", azure.AllowedAddresses)), new("On the ports", null, "3389 (Remote Desktop), 5985 and 5986 (PowerShell), 22 (SSH), 443"));
+        }
+
+        var network = lab.Networks.Select(n => n.VirtualNetwork).FirstOrDefault(n => n.Length > 0) ?? lab.Name;
+        if (!content.Has(ArmTypes.VirtualNetworks, network))
+            review.Create(ArmTypes.VirtualNetworks, network, [new("Range", null, azure.AddressSpace), .. lab.Networks.Select(n => new PropertyChange($"Subnet '{n.Name}'", null, n.AddressSpace))]);
+
+        var addresses = 0;
+        if (!content.Has(ArmTypes.PublicAddresses, PublicAddress))
+        {
+            addresses = 1;
+            review.Create(ArmTypes.PublicAddresses, PublicAddress, new PropertyChange("Used by", null, "The load balancer, for all machines"));
+            review.Costs.Add(prices.PublicAddressAsync($"Public IP address '{PublicAddress}'", azure.Region));
+        }
+
+        if (!content.Has(ArmTypes.LoadBalancers, LoadBalancer))
+        {
+            review.Create(ArmTypes.LoadBalancers, LoadBalancer, new("From the internet", null, "One port for each way to connect to a machine"), new("To the internet", null, "All machines, through this address"));
+            review.Costs.Add(prices.LoadBalancerAsync($"Load balancer '{LoadBalancer}'", rules: 1));
+        }
+
+        return addresses;
+    }
+
+    private async Task AddMachinesAsync(
+        LabReview review, LabDraft lab, LabContent content, IReadOnlyList<MachineDraft> machines, Lab? disks, int addresses, CancellationToken cancellationToken)
+    {
+        if (machines.Count == 0) return;
+
+        var azure = lab.Azure!;
+        var region = await limits.TitleOfAsync(azure.Region, cancellationToken);
+        var found = await limits.CheckMachinesAsync(azure.Region, [.. machines.Select(m => (m.Name, m.AzureSize))], publicAddresses: addresses, cancellationToken: cancellationToken);
+        review.Blockers.AddRange(found.Blockers);
+        review.Warnings.AddRange(found.Warnings);
+        var sizes = found.Warnings.Count == 0 ? await limits.GetSizesAsync(azure.Region, cancellationToken) : [];
+
+        var versions = new Dictionary<string, AzureImageVersion?>();
+        foreach (var machine in machines)
+        {
+            var image = AzureImages.For(machine);
+            var size = sizes.FirstOrDefault(s => ArmId.Same(s.Name, machine.AzureSize));
+            if (size is not null && FindMisfit(size, image, azure.DiskType) is { } misfit) review.Blockers.Add($"'{machine.Name}' cannot have the size {size.Name}: {misfit}.");
+
+            AzureImageVersion? version = null;
+            if (image is null)
+            {
+                review.Blockers.Add($"Azure has no image for '{machine.Os}' with the roles of '{machine.Name}'.");
+            }
+            else
+            {
+                var key = $"{image.Offer} {string.Join(' ', image.Skus)}";
+                if (!versions.TryGetValue(key, out version))
+                {
+                    version = versions[key] = await limits.FindImageAsync(azure.Region, image, cancellationToken);
+                    if (version is null) review.Blockers.Add($"{region} does not offer an image for '{machine.Os}' ({image.Offer}, {string.Join(" or ", image.Skus)}). Choose another system or region.");
+                }
+            }
+
+            AddMachine(review, azure, content, machine, size, version);
+
+            var data = disks?.Machines.FirstOrDefault(m => m.Name.Equals(machine.Name, StringComparison.OrdinalIgnoreCase))?.Disks
+                ?? (machine.DiskGb > 0 ? [new LabDisk(LabScriptGenerator.DiskName(machine), machine.DiskGb)] : []);
+            foreach (var disk in data.Where(d => !content.Has(ArmTypes.ManagedDisks, d.Name)))
+            {
+                review.Create(ArmTypes.ManagedDisks, disk.Name, new("Size", null, $"{disk.SizeGb} GB"), new("Type", null, DiskTitle(azure.DiskType)), new("Used by", null, machine.Name));
+                review.Costs.Add(prices.DiskAsync($"Disk '{disk.Name}'", azure.Region, azure.DiskType, disk.SizeGb));
+            }
+        }
+    }
+
+    private void AddMachine(LabReview review, AzureDraft azure, LabContent content, MachineDraft machine, AzureMachineSize? size, AzureImageVersion? version)
+    {
+        var nic = machine.Nics.FirstOrDefault();
+        var adapter = machine.Name + "nic0";
+
+        List<PropertyChange> shown =
+        [
+            new("Size", null, size is null ? machine.AzureSize : string.Create(CultureInfo.CurrentCulture, $"{size.Name}: {size.Cpus} vCPUs, {size.MemoryGb:0.##} GB of memory")),
+            new("System", null, machine.Os),
+            new("Image", null, version is null ? "None" : $"{version.Offer} {version.Sku} {version.Version}"),
+            new("System disk", null, $"{SystemDiskGb} GB, {DiskTitle(azure.DiskType)}"),
+            new("Network adapter", null, $"{adapter}, {nic?.Ipv4.Split('/')[0]} in the subnet '{nic?.Network}'"),
+        ];
+        if (machine.DomainName.Length > 0) shown.Add(new("Domain", null, machine.DomainName));
+        if (azure.ShutdownTime is { } time) shown.Add(new("Automatic shutdown", null, $"Every day at {time.ToString("HH:mm", CultureInfo.InvariantCulture)}, {azure.ShutdownTimeZone}"));
+
+        review.Create(ArmTypes.VirtualMachines, machine.Name, [.. shown]);
+        if (!content.Has(ArmTypes.NetworkInterfaces, adapter)) review.Expect(ArmTypes.NetworkInterfaces, adapter);
+        foreach (var rule in PortRules) review.Expect(ArmTypes.InboundRules, $"{LoadBalancer}/{machine.Name}{rule}");
+
+        review.Machines.Add(new
+        {
+            name = machine.Name, os = machine.Os, size = machine.AzureSize,
+            publisher = version?.Publisher, offer = version?.Offer, sku = version?.Sku, version = version?.Version, generation = version?.Generation,
+        });
+
+        review.Costs.Add(prices.MachineAsync($"Virtual machine '{machine.Name}'", azure.Region, machine.AzureSize, windows: true));
+        review.Costs.Add(prices.DiskAsync($"System disk of '{machine.Name}'", azure.Region, azure.DiskType, SystemDiskGb));
+    }
+
+    /// <summary>Why a size cannot run a lab machine, as the end of a sentence. Null when it can.</summary>
+    public static string? FindMisfit(AzureMachineSize size, AzureImage? image, string diskType) =>
+        !size.SupportsGeneration2 ? "it is not for generation 2 machines, and the images of labs are"
+        : image?.NeedsTpm == true && !size.SupportsTrustedLaunch ? "it has no secure boot and no TPM, and Windows 11 needs both"
+        : diskType.StartsWith("Premium", StringComparison.OrdinalIgnoreCase) && !size.SupportsPremiumDisks ? "it does not take premium disks"
+        : null;
+
+    /// <summary>The storage account AutomatedLab keeps LabSources in, and the ISOs that have to be in it.</summary>
+    private async Task AddSourcesAsync(
+        LabReview review, LabDraft lab, IReadOnlyList<MachineDraft> machines, IReadOnlyDictionary<string, MediaFile> media, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (await limits.GetLabSourcesAccountAsync(cancellationToken) is { } account)
+            {
+                review.Add(ChangeAction.NoChange, new PlanResource("Storage account", account.Name, account.Id, account.Location), $"Use the storage account '{account.Name}' for LabSources");
+                if (account.Problem is { } problem) review.Blockers.Add($"AutomatedLab cannot use the storage account '{account.Name}' for LabSources. {problem}");
+            }
+            else
+            {
+                review.Add(ChangeAction.Create, new PlanResource("Storage account", "automatedlabsources and five letters", null, $"{LabSourcesAccount.ResourceGroup}, {review.Region}"),
+                    "Create a storage account for LabSources", [new("Serves", null, "Every lab in the subscription")], "It stays when the lab is removed.");
+            }
+        }
+        catch (ArmException ex)
+        {
+            review.Warnings.Add($"It could not be checked whether the subscription has a storage account for LabSources. {ex.Message}");
+        }
+
+        foreach (var name in lab.NeededMedia(machines))
+        {
+            if (!media.TryGetValue(name, out var file))
+            {
+                review.Blockers.Add($"{name} is installed from an ISO. Put one into the ISOs folder of LabSources, or choose the file.");
+                continue;
+            }
+
+            review.Media.Add(new { role = name, path = file.Path, sizeBytes = file.SizeBytes });
+            review.Add(ChangeAction.Create, new PlanResource("File", file.Name, null, "LabSources in Azure"), $"Copy '{file.Name}' to LabSources in Azure, unless it is there",
+                [new("Size", null, string.Create(CultureInfo.CurrentCulture, $"{file.SizeBytes / (1024.0 * 1024 * 1024):0.0} GB")), new("For", null, name)], "It stays there for other labs.");
+        }
+    }
+
+    private void WarnAboutShutdown(LabReview review, LabOverview lab)
+    {
+        var now = _clock.GetUtcNow();
+        foreach (var shutdown in lab.Machines.Select(m => m.Azure?.Shutdown).OfType<AzureShutdown>().Where(s => s.IsEnabled).DistinctBy(s => (s.Time, s.TimeZoneId)))
+        {
+            if (!TimeZoneInfo.TryFindSystemTimeZoneById(shutdown.TimeZoneId, out var zone)) continue;
+            var wait = shutdown.Time - TimeOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime); // wraps around midnight
+            if (wait < LongestWork)
+                review.Warnings.Add($"The machines of the lab are stopped automatically at {shutdown.Time.ToString("HH:mm", CultureInfo.InvariantCulture)} ({zone.DisplayName}), " +
+                    "which can be before the work is done. Turn that off first, or start later.");
+        }
+    }
+
+    // ---- The job ----
+
+    private async Task<AzureLabJob> FinishReviewAsync(
+        string command, LabReview review, LabDraft lab, string title, string summary, Dictionary<string, object?> own, CancellationToken cancellationToken)
+    {
+        var azure = lab.Azure!;
+        var cost = review.Costs.Count == 0 ? null : prices.Estimate(await Task.WhenAll(review.Costs).WaitAsync(cancellationToken), "Storage and traffic for LabSources");
+
+        foreach (var (name, value) in Common(review, azure.LabId == Guid.Empty ? "" : azure.LabId.ToString())) own[name] = value;
+        own["machines"] = review.Machines;
+        own["expected"] = review.Expected;
+        own["media"] = review.Media;
+        own["allowedAddresses"] = azure.AllowedAddresses;
+        own["shutdownTime"] = azure.ShutdownTime?.ToString("HHmm", CultureInfo.InvariantCulture);
+        own["shutdownTimeZone"] = azure.ShutdownTimeZone;
+
+        return new AzureLabJob(command, own, review.ToPlan(title, summary, cost, _clock.GetUtcNow()));
+    }
+
+    private Dictionary<string, object?> Common(LabReview review, string labId) => new()
+    {
+        ["labName"] = review.Lab,
+        ["labId"] = labId,
+        ["hostId"] = hostId,
+        ["tenantId"] = session.Current.Tenant!.TenantId,
+        ["subscriptionId"] = review.SubscriptionId,
+        ["subscriptionName"] = session.Current.Subscription!.DisplayName,
+        ["resourceGroup"] = review.Group,
+        ["region"] = review.Region,
+    };
+
+    /// <summary>"standard SSD" for "StandardSSD_LRS".</summary>
+    public static string DiskTitle(string sku) => sku.ToUpperInvariant() switch
+    {
+        "STANDARD_LRS" => "standard HDD",
+        "STANDARDSSD_LRS" => "standard SSD",
+        "PREMIUM_LRS" => "premium SSD",
+        _ => sku,
+    };
+}

@@ -47,6 +47,12 @@ internal static class SampleAzureLimits
             Usage("StandardSkuPublicIpAddresses", "Public IPv4 Addresses - Standard", 5, 20),
         ]));
 
+        // Every region has every image, except the newest Windows 11. Azure answers with a list without anything around it.
+        azure.Answer($"{subscription}/providers/Microsoft.Compute/locations/[a-z0-9]+/publishers/.+/versions$",
+            """[{"name":"20348.887.220806"},{"name":"20348.2700.240911"},{"name":"20348.2655.240810"}]""");
+        azure.Answer($"{subscription}/providers/Microsoft.Compute/locations/[a-z0-9]+/publishers/.+/skus/win11-25h2-[a-z]+/versions$", "[]");
+        azure.Answer($"{subscription}/providers/Microsoft.Compute/locations/[a-z0-9]+/publishers/.+/versions/[0-9.]+$", """{"properties":{"hyperVGeneration":"V2"}}""");
+
         azure.Answer("/providers/Microsoft.Authorization/permissions$", """{"value":[{"actions":["*"],"notActions":[],"dataActions":[],"notDataActions":[]}]}""");
         azure.Answer("/providers/Microsoft.Authorization/locks$", """{"value":[]}""");
     }

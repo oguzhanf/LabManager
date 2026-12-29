@@ -33,12 +33,19 @@ public sealed record AzureMachineSize
     /// </summary>
     public bool NeedsSpecialImage { get; init; }
 
+    /// <summary>A machine can have secure boot and a virtual TPM, which Windows 11 needs.</summary>
+    public bool SupportsTrustedLaunch { get; init; } = true;
+
     /// <summary>Why the subscription cannot use it in the region, or null when it can.</summary>
     public string? Restriction { get; init; }
 
     /// <summary>A lab machine can have this size here.</summary>
     public bool IsUsable => Restriction is null && !NeedsSpecialImage;
 }
+
+/// <summary>One version of an image in the Azure Marketplace.</summary>
+/// <param name="Generation">"V1" or "V2", like the generation of a Hyper-V machine.</param>
+public sealed record AzureImageVersion(string Publisher, string Offer, string Sku, string Version, string Generation);
 
 /// <param name="Name">Azure's name for what is counted: "standardDSv5Family".</param>
 /// <param name="Title">The same for people: "Standard DSv5 Family vCPUs".</param>
