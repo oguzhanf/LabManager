@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="LabManager.App.SampleData.GalleryPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:design="using:LabManager.App.Design"
+    xmlns:local="using:LabManager.App.SampleData">
+
+    <ScrollViewer x:Name="Scroller">
+        <StackPanel Margin="{StaticResource PageContentMargin}" Spacing="20">
+
+            <design:PageHeader Title="Design gallery" Summary="Every shared control with sample data. Copy from here."
+                               BackText="Settings" BackPage="Settings">
+                <design:PageHeader.Status>
+                    <design:StatusPill Kind="Success" Text="Page status" />
+                </design:PageHeader.Status>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button Content="Show a notice" Click="OnNoticeClick" />
+                    <Button Content="Review a plan" Style="{StaticResource AccentButtonStyle}" Click="OnReviewClick" />
+                </StackPanel>
+            </design:PageHeader>
+
+            <design:AccessNotice Area="Azure" />
+
+            <!-- Status -->
+            <Border Style="{StaticResource LmCardStyle}">
+                <StackPanel Spacing="12">
+                    <design:SectionHeader Title="StatusPill" Description="Kind and Text, or Look from Status.Of(...). IsQuiet leaves out the box." />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <design:StatusPill Kind="Success" Text="Running" />
+                        <design:StatusPill Kind="Info" Text="Change" />
+                        <design:StatusPill Kind="Caution" Text="Partly deployed" />
+                        <design:StatusPill Kind="Critical" Text="Failed" />
+                        <design:StatusPill Kind="Neutral" Text="Off" />
+                        <design:StatusPill Kind="Progress" Text="Starting" />
+                        <design:StatusPill Kind="Success" Text="Quiet" IsQuiet="True" Margin="16,0,0,0" />
+                        <design:StatusPill Kind="Critical" Text="Quiet" IsQuiet="True" />
+                        <Border Style="{StaticResource LmTagStyle}" Margin="16,0,0,0"><TextBlock Text="LmTagStyle" FontSize="12" /></Border>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="360" />
+                </Grid.ColumnDefinitions>
+
+                <!-- A list of resources -->
+                <StackPanel Spacing="8">
+                    <design:SectionHeader Title="ResourceRow in a list" Description="One main action, the rest in a menu.">
+                        <HyperlinkButton Content="Section action" />
+                    </design:SectionHeader>
+                    <Border Style="{StaticResource LmPanelStyle}">
+                        <ListView x:Name="RowList" SelectionMode="Single" ItemContainerStyle="{StaticResource LmRowContainerStyle}">
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="local:GalleryRow">
+                                    <design:ResourceRow Glyph="{x:Bind Glyph}" Title="{x:Bind Name}" Subtitle="{x:Bind Detail}">
+                                        <design:ResourceRow.Status>
+                                            <design:StatusPill Look="{x:Bind Look}" />
+                                        </design:ResourceRow.Status>
+                                        <design:ResourceRow.Actions>
+                                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                                <Button Content="Open" />
+                                                <Button Style="{StaticResource LmIconButtonStyle}" AutomationProperties.Name="More actions"
+                                                        ToolTipService.ToolTip="More actions">
+                                                    <FontIcon Glyph="&#xE712;" FontSize="14" />
+                                                    <Button.Flyout>
+                                                        <MenuFlyout>
+                                                            <MenuFlyoutItem Text="Another action" />
+                                                        </MenuFlyout>
+                                                    </Button.Flyout>
+                                                </Button>
+                                            </StackPanel>
+                                        </design:ResourceRow.Actions>
+                                        <TextBlock Text="{x:Bind Address}" Style="{StaticResource LmMonoStyle}" />
+                                    </design:ResourceRow>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                    </Border>
+
+                    <design:SectionHeader Title="JobProgress" Description="Set JobId. It follows the job, and can cancel it." Margin="0,12,0,0" />
+                    <Border Style="{StaticResource LmCardStyle}">
+                        <design:JobProgress x:Name="Progress" />
+                    </Border>
+                </StackPanel>
+
+                <!-- What is selected -->
+                <StackPanel Grid.Column="1" Spacing="16">
+                    <design:DetailPane Title="snet-servers" Subtitle="DetailPane with a FactList">
+                        <design:DetailPane.Status>
+                            <design:StatusPill Kind="Success" Text="Ready" />
+                        </design:DetailPane.Status>
+                        <StackPanel Spacing="16">
+                            <design:FactList x:Name="FactsBlock" />
+                            <design:ManageScope Area="Azure">
+                                <Button Content="Inside a ManageScope" HorizontalAlignment="Stretch" />
+                            </design:ManageScope>
+                        </StackPanel>
+                    </design:DetailPane>
+
+                    <Border Style="{StaticResource LmPanelStyle}">
+                        <design:EmptyState Glyph="&#xE968;" Title="No networks yet"
+                                           Message="EmptyState: say why it is empty, and offer the next step.">
+                            <Button Content="Create a network" Style="{StaticResource AccentButtonStyle}" />
+                        </design:EmptyState>
+                    </Border>
+                </StackPanel>
+            </Grid>
+
+            <!-- Text -->
+            <Border Style="{StaticResource LmCardStyle}">
+                <StackPanel Spacing="6">
+                    <TextBlock Text="LmPageTitleStyle" Style="{StaticResource LmPageTitleStyle}" />
+                    <TextBlock Text="LmSectionTitleStyle" Style="{StaticResource LmSectionTitleStyle}" />
+                    <TextBlock Text="LmStrongStyle" Style="{StaticResource LmStrongStyle}" />
+                    <TextBlock Text="LmSecondaryStyle" Style="{StaticResource LmSecondaryStyle}" />
+                    <TextBlock Text="LmCaptionStyle" Style="{StaticResource LmCaptionStyle}" />
+                    <TextBlock Text="LmColumnHeaderStyle" Style="{StaticResource LmColumnHeaderStyle}" />
+                    <TextBlock Text="LmMonoStyle 10.20.0.0/16" Style="{StaticResource LmMonoStyle}" />
+                    <TextBlock Text="12  LmMetricStyle" Style="{StaticResource LmMetricStyle}" />
+                    <Border Style="{StaticResource LmInsetStyle}"><TextBlock Text="LmInsetStyle, inside LmCardStyle" /></Border>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

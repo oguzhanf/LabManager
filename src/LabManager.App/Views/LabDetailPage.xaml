@@ -3,202 +3,68 @@
     x:Class="LabManager.App.Views.LabDetailPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:vm="using:LabManager.App.ViewModels"
-    xmlns:controls="using:LabManager.App.Controls">
+    xmlns:controls="using:LabManager.App.Controls"
+    xmlns:design="using:LabManager.App.Design"
+    xmlns:views="using:LabManager.App.Views"
+    xmlns:vm="using:LabManager.App.ViewModels">
 
-    <Grid Margin="{StaticResource PageContentMargin}" RowSpacing="10">
+    <Grid Margin="{StaticResource PageContentMargin}" RowSpacing="12">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- Header: back link, lab name, status badge, counts, and the Modify button. -->
-        <Grid ColumnSpacing="12">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-
-            <StackPanel Spacing="2">
-                <HyperlinkButton x:Name="BackLink" Content="Back to labs" Padding="0" Click="OnBackClick" />
-                <StackPanel Orientation="Horizontal" Spacing="12">
-                    <TextBlock x:Name="TitleText" Text="Lab" Style="{StaticResource TitleTextBlockStyle}" />
-                    <Border x:Name="HealthBadge" CornerRadius="4" Padding="8,3,8,3" VerticalAlignment="Center"
-                            Visibility="Collapsed">
-                        <TextBlock x:Name="HealthText" FontSize="11" Foreground="White" />
-                    </Border>
-                    <ProgressRing x:Name="Busy" IsActive="True" Width="18" Height="18" VerticalAlignment="Center" />
-                    <TextBlock x:Name="BusyText" VerticalAlignment="Center"
-                               Style="{StaticResource CaptionTextBlockStyle}" />
-                </StackPanel>
-                <TextBlock x:Name="CountsText"
-                           Style="{StaticResource CaptionTextBlockStyle}"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-            </StackPanel>
-
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Bottom">
-                <Button Content="Modify lab…" Style="{StaticResource AccentButtonStyle}"
-                        Click="OnModifyClick" IsEnabled="{x:Bind Item.IsIdle, Mode=OneWay, FallbackValue=False}"
-                        ToolTipService.ToolTip="Add or remove machines, or change their size" />
-                <Button Content="Refresh" Click="OnRefreshClick" />
-            </StackPanel>
-        </Grid>
-
-        <InfoBar x:Name="StatusBar" Grid.Row="1" IsOpen="False" IsClosable="True" />
-
-        <!-- The same lab actions as on the Labs page. -->
-        <StackPanel Grid.Row="2" Spacing="6">
-            <TextBlock x:Name="HealthDetailText" TextWrapping="Wrap" Visibility="Collapsed"
-                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-
+        <design:PageHeader x:Name="Header" BackText="Labs" BackPage="Labs" IsBusy="True">
+            <design:PageHeader.Status>
+                <design:StatusPill x:Name="HealthPill" Visibility="Collapsed" />
+            </design:PageHeader.Status>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <Button Content="Start lab" Click="OnStartLabClick"
-                        IsEnabled="{x:Bind Item.CanOperate, Mode=OneWay, FallbackValue=False}" />
-                <Button Content="Stop lab" Click="OnStopLabClick"
-                        IsEnabled="{x:Bind Item.CanOperate, Mode=OneWay, FallbackValue=False}" />
-                <Button Content="Install remaining" Click="OnInstallLabClick"
-                        IsEnabled="{x:Bind Item.CanInstall, Mode=OneWay, FallbackValue=False}"
-                        ToolTipService.ToolTip="Run the AutomatedLab install phases for this lab" />
-                <Button Content="Checkpoint…" Click="OnCheckpointClick"
-                        IsEnabled="{x:Bind Item.CanOperate, Mode=OneWay, FallbackValue=False}" />
-                <Button Content="Restore checkpoint…" Click="OnRestoreCheckpointClick"
-                        IsEnabled="{x:Bind Item.CanOperate, Mode=OneWay, FallbackValue=False}" />
-                <Button Content="Remove checkpoint…" Click="OnRemoveCheckpointClick"
-                        IsEnabled="{x:Bind Item.CanOperate, Mode=OneWay, FallbackValue=False}" />
-                <Button Content="Export…" Click="OnExportClick"
-                        IsEnabled="{x:Bind Item.CanOperate, Mode=OneWay, FallbackValue=False}" />
-                <Button x:Name="RemoveLabButton" Content="Remove lab" Click="OnRemoveLabClick"
-                        IsEnabled="{x:Bind Item.CanRemove, Mode=OneWay, FallbackValue=False}"
-                        ToolTipService.ToolTip="Deletes this lab's virtual machines and disks" />
-                <Button x:Name="DeleteDefinitionButton" Content="Delete definition only" Click="OnDeleteDefinitionClick"
-                        IsEnabled="{x:Bind Item.IsIdle, Mode=OneWay, FallbackValue=False}"
-                        ToolTipService.ToolTip="Deletes only this lab's folder under the AutomatedLab lab store. No virtual machines are touched." />
+                <design:ActionButtons x:Name="ModifyButton" />
+                <design:ActionButtons x:Name="Actions" IsMainAccent="True" />
             </StackPanel>
+        </design:PageHeader>
 
-            <!-- Legend: states, and what the lines between machines mean. -->
-            <StackPanel Orientation="Horizontal" Spacing="16">
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                    <Ellipse Width="9" Height="9" Fill="#2CA05A" VerticalAlignment="Center" />
-                    <TextBlock Text="Running" Style="{StaticResource CaptionTextBlockStyle}" />
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                    <Ellipse Width="9" Height="9" Fill="#828282" VerticalAlignment="Center" />
-                    <TextBlock Text="Off" Style="{StaticResource CaptionTextBlockStyle}" />
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                    <Ellipse Width="9" Height="9" Fill="#DCAA28" VerticalAlignment="Center" />
-                    <TextBlock Text="Paused or saved" Style="{StaticResource CaptionTextBlockStyle}" />
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                    <Ellipse Width="9" Height="9" Fill="OrangeRed" VerticalAlignment="Center" />
-                    <TextBlock Text="Defined but not on this host" Style="{StaticResource CaptionTextBlockStyle}" />
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                    <Rectangle Width="16" Height="10" RadiusX="3" RadiusY="3" Stroke="#8A5CC2" StrokeThickness="1.5"
-                               StrokeDashArray="3 2" VerticalAlignment="Center" />
-                    <TextBlock Text="Network (virtual switch)" Style="{StaticResource CaptionTextBlockStyle}" />
-                </StackPanel>
-                <TextBlock Style="{StaticResource CaptionTextBlockStyle}"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                           Text="Arrows: domain controller to its members (solid), parent domain to child domain (dashed)" />
-            </StackPanel>
+        <StackPanel Grid.Row="1" Spacing="8">
+            <design:AccessNotice Area="Labs" />
+            <views:HostNotice />
+            <InfoBar x:Name="HealthBar" IsClosable="False" />
+            <Border x:Name="JobCard" Style="{StaticResource LmCardStyle}" Visibility="Collapsed">
+                <design:JobProgress x:Name="Job" />
+            </Border>
         </StackPanel>
 
-        <SplitView Grid.Row="3" x:Name="DetailSplit" PanePlacement="Right" OpenPaneLength="380"
-                   DisplayMode="Inline" IsPaneOpen="False">
-            <SplitView.Pane>
-                <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                        BorderThickness="1" CornerRadius="{StaticResource CardCornerRadius}" Margin="12,0,0,0">
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
-                        <StackPanel x:Name="SummaryPanel" Spacing="4" Padding="16,16,16,0" />
-                        <Border x:Name="PaneHost" Grid.Row="1" />
-                    </Grid>
-                </Border>
-            </SplitView.Pane>
-
-            <Grid RowSpacing="10">
+        <design:SidePane x:Name="Side" Grid.Row="2" SizeChanged="OnSideSizeChanged">
+            <Grid RowSpacing="12">
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" MinHeight="160" />
                 </Grid.RowDefinitions>
-
-                <!-- The lab-only map. -->
-                <Border Background="{ThemeResource LayerFillColorDefaultBrush}"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                        BorderThickness="1" CornerRadius="{StaticResource CardCornerRadius}">
+                <Border Style="{StaticResource LmPanelStyle}">
                     <Grid>
-                        <controls:MorphoGraphView x:Name="MorphoView" />
-                        <controls:LabGraphView x:Name="GraphView" Visibility="Collapsed" />
+                        <TextBlock x:Name="NoMachines" Text="This lab defines no machines. Modify it to add some."
+                                   Style="{StaticResource LmSecondaryStyle}" Margin="16,14,16,14" Visibility="Collapsed" />
+                        <ListView x:Name="MachineList" MaxHeight="296" SelectionMode="Single" SelectionChanged="OnMachineSelected"
+                                  ItemContainerStyle="{StaticResource LmRowContainerStyle}" AutomationProperties.Name="Machines of this lab">
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="vm:MachineItem">
+                                    <views:MachineRow Item="{x:Bind}" />
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
                     </Grid>
                 </Border>
-
-                <!-- The same machines as a list, for keyboard use and quick actions. -->
-                <ListView x:Name="MachineList" Grid.Row="1" MaxHeight="190" SelectionMode="Single"
-                          SelectionChanged="OnMachineListSelectionChanged"
-                          ItemContainerStyle="{StaticResource DefaultListViewItemStyle}">
-                    <ListView.ItemTemplate>
-                        <DataTemplate x:DataType="vm:LabMachineItem">
-                            <Grid ColumnSpacing="10" Padding="0,3,0,3">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="200" />
-                                    <ColumnDefinition Width="100" />
-                                    <ColumnDefinition Width="130" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <FontIcon Glyph="{x:Bind StateGlyph, Mode=OneWay}" FontSize="13"
-                                              Foreground="{x:Bind StateBrush, Mode=OneWay}"
-                                              VerticalAlignment="Center" />
-                                    <TextBlock Text="{x:Bind Name, Mode=OneWay}" VerticalAlignment="Center" />
-                                </StackPanel>
-
-                                <TextBlock Grid.Column="1" Text="{x:Bind StateLabel, Mode=OneWay}"
-                                           VerticalAlignment="Center"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock Grid.Column="2" Text="{x:Bind Address, Mode=OneWay}"
-                                           VerticalAlignment="Center" FontFamily="Consolas" />
-
-                                <ItemsControl Grid.Column="3" ItemsSource="{x:Bind RoleBadges, Mode=OneWay}"
-                                              VerticalAlignment="Center">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                            <StackPanel Orientation="Horizontal" Spacing="4" />
-                                        </ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="x:String">
-                                            <Border CornerRadius="8" Padding="7,1,7,1"
-                                                    Background="{ThemeResource ControlAltFillColorSecondaryBrush}"
-                                                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
-                                                    BorderThickness="1">
-                                                <TextBlock Text="{x:Bind}" FontSize="11" />
-                                            </Border>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-
-                                <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="6">
-                                    <Button Content="Start" Tag="{x:Bind}" Click="OnStartMachineClick"
-                                            IsEnabled="{x:Bind CanStart, Mode=OneWay}" />
-                                    <Button Content="Stop" Tag="{x:Bind}" Click="OnStopMachineClick"
-                                            IsEnabled="{x:Bind CanStop, Mode=OneWay}" />
-                                    <Button Content="Remove…" Tag="{x:Bind}" Click="OnRemoveMachineClick"
-                                            IsEnabled="{x:Bind CanRemove, Mode=OneWay}" />
-                                </StackPanel>
-                            </Grid>
-                        </DataTemplate>
-                    </ListView.ItemTemplate>
-                </ListView>
+                <controls:LabMap x:Name="Map" Grid.Row="1" NodeSelected="OnNodeSelected" />
             </Grid>
-        </SplitView>
+
+            <design:SidePane.Detail>
+                <Grid>
+                    <views:MachinePane x:Name="MachineView" Visibility="Collapsed" CloseRequested="OnCloseRequested" />
+                    <design:DetailPane x:Name="LabView" Title="About this lab" CanClose="False">
+                        <design:FactList x:Name="Facts" />
+                    </design:DetailPane>
+                </Grid>
+            </design:SidePane.Detail>
+        </design:SidePane>
     </Grid>
 </Page>

@@ -26,8 +26,7 @@ public sealed class AssistantService
 
     private readonly string _settingsPath;
     private readonly string _keyPath;
-    // No redirects: a redirect must never carry the API key to another host.
-    private readonly HttpClient _http = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromMinutes(10) };
+    private readonly HttpClient _http = new(Backend.CreateAssistantHandler()) { Timeout = TimeSpan.FromMinutes(10) };
     private readonly string _pinPath;
 
     private AssistantSettings _settings;
@@ -45,7 +44,7 @@ public sealed class AssistantService
         Host = new AppAgentHost();
         Connection = new StrataConnectionProvider(new StrataSetupClient(_http), () => _settings, LoadOverrideKey, LoadPin, SavePin);
         Chat = new ChatClient(_http, Connection);
-        Store = new ConversationStore();
+        Store = new ConversationStore(Path.Combine(root, "Assistant"));
     }
 
     public AssistantSettings Settings => _settings;
@@ -101,7 +100,7 @@ public sealed class AssistantService
         try
         {
             var c = await Connection.GetAsync(ct, refresh: true);
-            return !c.Reachable ? ConnectionStatus.Offline(c.Model, "Strata reports the model is unreachable.")
+            return !c.Reachable ? ConnectionStatus.Offline(c.Model, "The model server says that the model cannot be reached.")
                 : !c.Loaded ? ConnectionStatus.Loading(c.Model)
                 : ConnectionStatus.Ready(c.Model);
         }
@@ -286,7 +285,7 @@ public sealed class AppAgentHost : IAgentHost
 
     private static JobSummary Summarize(string jobId)
     {
-        var item = new JobListItem(App.Automation.GetJobSnapshot(jobId));
-        return new JobSummary(jobId, item.Title, item.Status, !item.IsRunning, item.Started);
+        var job = App.Automation.GetJobSnapshot(jobId);
+        return new JobSummary(jobId, job.Title, JobItem.Describe(job), job.IsFinished, job.Started ?? default);
     }
 }

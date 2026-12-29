@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="LabManager.App.Views.MapPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:LabManager.App.Controls"
+    xmlns:design="using:LabManager.App.Design"
+    xmlns:views="using:LabManager.App.Views">
+
+    <Grid Margin="{StaticResource PageContentMargin}" RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <design:PageHeader x:Name="Header" Title="Map" IsBusy="True">
+            <Button Style="{StaticResource LmIconButtonStyle}" Click="OnRefreshClick"
+                    AutomationProperties.Name="Refresh" ToolTipService.ToolTip="Refresh">
+                <FontIcon Glyph="&#xE72C;" FontSize="14" />
+            </Button>
+        </design:PageHeader>
+
+        <views:HostNotice Grid.Row="1" />
+
+        <design:SidePane x:Name="Side" Grid.Row="2">
+            <controls:LabMap x:Name="Map" NodeSelected="OnNodeSelected" />
+            <design:SidePane.Detail>
+                <Grid>
+                    <views:MachinePane x:Name="MachineView" CloseRequested="OnCloseRequested" />
+                    <design:DetailPane x:Name="OtherView" CloseRequested="OnCloseRequested">
+                        <design:DetailPane.Status>
+                            <design:StatusPill x:Name="OtherPill" />
+                        </design:DetailPane.Status>
+                        <StackPanel Spacing="16">
+                            <InfoBar x:Name="OtherNote" IsClosable="False" />
+                            <design:ActionButtons x:Name="OtherActions" IsMainAccent="True" />
+                            <design:FactList x:Name="OtherFacts" />
+                        </StackPanel>
+                    </design:DetailPane>
+                </Grid>
+            </design:SidePane.Detail>
+        </design:SidePane>
+    </Grid>
+</Page>

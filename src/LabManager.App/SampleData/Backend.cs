@@ -1,10 +1,15 @@
 using System.Globalization;
 using System.Text.Json;
+using LabManager.App.Features;
+using LabManager.App.SampleData;
 using LabManager.Automation;
 using LabManager.Core.Capabilities;
+using LabManager.Core.Cleanup;
 using LabManager.Core.LabStore;
 using LabManager.Core.Models;
 using LabManager.HyperV;
+using LabManager.HyperV.Guest;
+using LabManager.HyperV.Readiness;
 using Microsoft.UI.Xaml;
 
 namespace LabManager.App.Services;
@@ -13,11 +18,14 @@ namespace LabManager.App.Services;
 /// The backend of a build with -p:SampleData=true: made-up labs, nothing real behind them, and every change
 /// refused. Compiled instead of Services/Backend.cs.
 ///
-/// Command line: <c>--page Labs --param lab1 --theme dark</c>.
+/// Command line: <c>--page LabDetail --param lab1 --theme dark --size 1500x960</c>.
 /// </summary>
 internal static class Backend
 {
     public static bool IsSample => true;
+
+    /// <summary>What every change says instead of doing something.</summary>
+    public const string Refusal = "This build shows sample data, so nothing was started or changed.";
 
     /// <summary>A path without a user name in it, because pages show it and screenshots are published.</summary>
     private static readonly string Root = Path.Combine(
@@ -31,11 +39,22 @@ internal static class Backend
 
     public static IAccessLevelStore AccessLevels { get; } = new MemoryLevels();
 
-    public static ILabStore LabStore { get; } = new SampleLabs();
+    /// <summary>In a folder that does not exist, so nothing on this machine is watched or opened.</summary>
+    public static ILabStore LabStore { get; } = new SampleLabs(@"C:\Labs\Definitions");
 
     public static IHyperVInventory HyperVInventory { get; } = new SampleHyperV();
 
     public static IHyperVProcessRunner HyperVRunner { get; } = new SampleHyperVRunner();
+
+    public static IComputerProbe Computer { get; } = new SampleComputer();
+
+    public static GuestAccessService CreateGuestAccess(Func<string, string?> labOfVm, IAccessPolicy access) =>
+        SampleGuests.Create(labOfVm, access);
+
+    public static Task<CleanupInventory> LoadCleanupInventoryAsync(CancellationToken cancellationToken) =>
+        Task.FromResult(SampleCleanup.Load());
+
+    public static HttpMessageHandler CreateAssistantHandler() => new SampleAssistant();
 
     public static Func<string, object?>? WorkerAnswers { get; } = SampleWorker.Answer;
 
@@ -49,18 +68,34 @@ internal static class Backend
         _ => null,
     };
 
+    public static IReadOnlyList<FeatureModule> ExtraFeatures { get; } = [new GalleryFeature()];
+
+    public static void OnWindowOpened(Window window)
+    {
+        if (Argument("--size")?.Split('x') is [var width, var height])
+        {
+            var scale = window.Content.XamlRoot?.RasterizationScale ?? 1;
+            window.AppWindow.ResizeClient(new((int)(int.Parse(width) * scale), (int)(int.Parse(height) * scale)));
+        }
+
+        SampleScreenshots.Watch(window);
+    }
+
     public static SecureStateRoot.EnsureResult PrepareState()
     {
         if (Directory.Exists(Root)) Directory.Delete(Root, recursive: true);
         Directory.CreateDirectory(UserDirectory);
         SampleJobs.Write(Path.Combine(StateDirectory, "Jobs"));
         SampleWorker.WriteIsoCache();
+        SampleCleanup.WriteFiles();
+        SampleAssistant.WriteFiles();
 
         return new SecureStateRoot.EnsureResult(StateDirectory, quarantinedPath: null);
     }
 
-    public static void RequireReady() =>
-        throw new InvalidOperationException("This build shows sample data, so nothing was started or changed.");
+    public static void RequireReady() => throw new InvalidOperationException(Refusal);
+
+    public static void RequireRealMachine() => throw new InvalidOperationException(Refusal);
 
     /// <summary>Where the sample files are. Files with sizes and dates that pages check are created here.</summary>
     public static string PathOf(params string[] parts) => Path.Combine([Root, .. parts]);
@@ -187,10 +222,9 @@ internal static class SampleWorld
         new Guid(System.Security.Cryptography.MD5.HashData(System.Text.Encoding.UTF8.GetBytes(name))).ToString("D").ToUpperInvariant();
 }
 
-internal sealed class SampleLabs : ILabStore
+internal sealed class SampleLabs(string storePath) : ILabStore
 {
-    /// <summary>Does not exist, so nothing on this machine is watched or opened.</summary>
-    public string StorePath => @"C:\Labs\Definitions";
+    public string StorePath => storePath;
 
     public IReadOnlyList<Lab> ReadAllLabs() =>
     [
@@ -279,12 +313,15 @@ internal sealed class SampleHyperVRunner : IHyperVProcessRunner
                 new HostAdapterInfo { Name = "Ethernet", InterfaceDescription = "Contoso 10 Gigabit Ethernet Adapter", Status = "Up", LinkSpeed = "10 Gbps", UsedBySwitch = true },
                 new HostAdapterInfo { Name = "Ethernet 2", InterfaceDescription = "Contoso Gigabit Ethernet Adapter", Status = "Up", LinkSpeed = "1 Gbps" },
             },
+
+            // The check of something that can be set up, such as "capability:openssh-client". Nothing is there yet.
+            var id when id.Contains(':') => new { applied = false, detail = "Not installed." },
             _ => null,
         };
 
-        var json = data is null
-            ? """{"ok":false,"error":"This build shows sample data, so nothing was changed."}"""
-            : JsonSerializer.Serialize(new { ok = true, data });
+        var json = JsonSerializer.Serialize(data is null
+            ? (object)new { ok = false, error = Backend.Refusal }
+            : new { ok = true, data });
 
         return Task.FromResult(new HyperVProcessOutput(0, ResultMarker + json, "", TimedOut: false));
     }

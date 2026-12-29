@@ -1,242 +1,152 @@
+using System.Collections.ObjectModel;
+using LabManager.App.Design;
 using LabManager.App.Services;
 using LabManager.App.ViewModels;
+using LabManager.Core.Capabilities;
 using LabManager.Core.Inventory;
 using LabManager.Core.Models;
-using LabManager.HyperV;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
 
 namespace LabManager.App.Views;
 
 /// <summary>
-/// Every VM on the host, whether or not AutomatedLab created it. Unmanaged
-/// machines are shown rather than hidden, so orphans and hand-built VMs are
-/// visible.
+/// Every machine on this host, whether a lab created it or not, and those that a lab only defines. The parameter
+/// is the name of a machine to select.
 /// </summary>
 public sealed partial class MachinesPage : Page
 {
-    private IReadOnlyList<MachineListItem> _all = [];
-    private HostOverview _overview = new();
-    private IReadOnlyDictionary<string, IReadOnlyDictionary<string, IReadOnlyList<string>>> _guests =
-        new Dictionary<string, IReadOnlyDictionary<string, IReadOnlyList<string>>>();
+    private sealed record Scope(string Title, Func<MachineOverview, bool> Includes, string Empty);
 
-    private MachineDetailPane? _pane;
+    private static readonly IReadOnlyList<Scope> Scopes =
+    [
+        new("All", _ => true, "No machine yet"),
+        new("Running", m => m.State == VmState.Running, "No machine is running"),
+        new("In a lab", m => m.IsLabManaged, "No machine belongs to a lab"),
+        new("In no lab", m => m.IsUnmanaged, "Every machine belongs to a lab"),
+        new("Not on this host", m => m.IsMissing, "Every machine that a lab defines is on this host"),
+    ];
+
+    private readonly ObservableCollection<MachineItem> _machines = [];
+
+    /// <summary>The selected machine. It stays selected while a filter hides it.</summary>
     private string? _selectedKey;
-    private bool _suppressSelection;
 
-    public MachinesPage() => InitializeComponent();
+    private string? _wanted;
+    private bool _isSyncing;
 
-    protected override async void OnNavigatedTo(NavigationEventArgs e)
+    public MachinesPage()
+    {
+        InitializeComponent();
+        MachineList.ItemsSource = _machines;
+        foreach (var scope in Scopes) ScopeBar.Items.Add(new SelectorBarItem { Text = scope.Title });
+        ScopeBar.SelectedItem = ScopeBar.Items[0];
+    }
+
+    protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
 
-        _pane = new MachineDetailPane(RefreshAsync, () => _overview.Switches);
-        DetailHost.Child = _pane;
-        await _pane.ShowAsync(null);
-
-        App.Inventory.Changed += OnInventoryChanged;
-        await LoadAsync();
+        _wanted = e.Parameter as string;
+        App.Host.Updated += Render;
+        MachineActions.WorkChanged += RefreshRows;
+        AppServices.Access.Changed += OnLevelChanged;
+        Render();
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
-        App.Inventory.Changed -= OnInventoryChanged;
+
+        App.Host.Updated -= Render;
+        MachineActions.WorkChanged -= RefreshRows;
+        AppServices.Access.Changed -= OnLevelChanged;
     }
 
-    private bool _liveRefreshing;
-    private bool _liveRefreshAgain;
+    private Scope Selected => Scopes[Math.Max(0, ScopeBar.Items.IndexOf(ScopeBar.SelectedItem))];
 
-    private void OnInventoryChanged(object? sender, EventArgs e) =>
-        DispatcherQueue.TryEnqueue(async () => await LiveRefreshAsync());
-
-    /// <summary>
-    /// Refreshes the list in place. The selection is kept by identity key, and the detail pane
-    /// is rebuilt only when the selected VM's state changed, so a form being edited is not lost.
-    /// A change that arrives during a load schedules one more load.
-    /// </summary>
-    private async Task LiveRefreshAsync()
+    private void Render()
     {
-        if (_liveRefreshing)
-        {
-            _liveRefreshAgain = true;
-            return;
-        }
+        if (App.Host.Current is not { } host) return;
 
-        _liveRefreshing = true;
-        try
-        {
-            do
-            {
-                _liveRefreshAgain = false;
-                var before = _all.FirstOrDefault(m => m.Source.IdentityKey == _selectedKey)?.Source.State;
-
-                await LoadAsync();
-
-                var current = _all.FirstOrDefault(m => m.Source.IdentityKey == _selectedKey);
-                if (_pane is not null && current is not null && before is not null && current.Source.State != before)
-                    await _pane.ShowAsync(current.Source);
-            }
-            while (_liveRefreshAgain);
-        }
-        catch (Exception ex)
-        {
-            App.Log($"Machines live refresh failed: {ex}");
-        }
-        finally
-        {
-            _liveRefreshing = false;
-        }
-    }
-
-    /// <summary>
-    /// Loads machines and paints them at once. Guest addresses cost about three
-    /// seconds, so they are fetched afterwards and merged in; the list never waits
-    /// for them, and a failure is reported instead of silently leaving blanks.
-    /// </summary>
-    private async Task LoadAsync()
-    {
-        Busy.IsActive = true;
-
-        try
-        {
-            var result = await App.Inventory.LoadAsync();
-
-            // Reuse the last known guest addresses so a refresh does not blank the column.
-            _overview = GuestAddressAttacher.Attach(result.Overview, _guests);
-            Paint();
-
-            if (result.HyperVError is not null)
-            {
-                StatusBar.Severity = InfoBarSeverity.Warning;
-                StatusBar.Title = "Could not read Hyper-V";
-                StatusBar.Message = result.HyperVError;
-                StatusBar.IsOpen = true;
-            }
-            else
-            {
-                StatusBar.IsOpen = false;
-            }
-
-            _ = LoadGuestAddressesAsync();
-        }
-        catch (Exception ex)
-        {
-            App.Log($"Machines page failed: {ex}");
-            StatusBar.Severity = InfoBarSeverity.Error;
-            StatusBar.Title = "Could not read machines";
-            StatusBar.Message = ex.Message;
-            StatusBar.IsOpen = true;
-        }
-        finally
-        {
-            Busy.IsActive = false;
-        }
-    }
-
-    private async Task LoadGuestAddressesAsync()
-    {
-        try
-        {
-            _guests = await Task.Run(() => HyperVHost.Inventory.GetGuestIpAddressesByAdapter());
-            _overview = GuestAddressAttacher.Attach(_overview, _guests);
-            Paint();
-        }
-        catch (Exception ex)
-        {
-            App.Log($"Guest address query failed: {ex}");
-            StatusBar.Severity = InfoBarSeverity.Warning;
-            StatusBar.Title = "Guest addresses are unavailable";
-            StatusBar.Message = $"Machines are shown without live addresses. {ex.Message}";
-            StatusBar.IsOpen = true;
-        }
-    }
-
-    /// <summary>Called by the detail pane after an operation: reload, repaint, and re-show the same VM.</summary>
-    private async Task RefreshAsync()
-    {
-        await LoadAsync();
-
-        var current = _all.FirstOrDefault(m => m.Source.IdentityKey == _selectedKey);
-        if (_pane is not null) await _pane.ShowAsync(current?.Source);
-    }
-
-    private void Paint()
-    {
-        _all = _overview.DistinctMachines
-            .OrderBy(m => m.LabName, StringComparer.OrdinalIgnoreCase)
+        var all = host.DistinctMachines
+            .OrderBy(m => m.LabName.Length == 0).ThenBy(m => m.LabName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(m => new MachineListItem(m))
             .ToList();
 
-        var unmanaged = _overview.UnmanagedMachines.Count;
-        var missing = _all.Count(m => m.Source.IsMissing);
+        for (var i = 0; i < Scopes.Count; i++) ScopeBar.Items[i].Text = $"{Scopes[i].Title} ({all.Count(Scopes[i].Includes)})";
 
-        SummaryText.Text =
-            $"{_all.Count} machines  •  {_all.Count(m => m.Source.State == VmState.Running)} running" +
-            $"  •  {unmanaged} unmanaged  •  {missing} defined but not deployed";
+        Header.IsBusy = false;
+        Header.Summary = $"{Format.Count(all.Count, "machine")}, {all.Count(m => m.State == VmState.Running)} running";
 
-        ApplyFilter();
-    }
-
-    private async void OnMachineSelected(object sender, SelectionChangedEventArgs e)
-    {
-        if (_suppressSelection || _pane is null) return;
-
-        var item = MachineList.SelectedItem as MachineListItem;
-        if (item is null && _selectedKey is not null && e.RemovedItems.Count == 0) return;
-
-        _selectedKey = item?.Source.IdentityKey;
-
-        try
+        if (_wanted is not null)
         {
-            await _pane.ShowAsync(item?.Source);
+            _selectedKey = all.FirstOrDefault(m => m.Name.Equals(_wanted, StringComparison.OrdinalIgnoreCase))?.IdentityKey;
+            _wanted = null;
         }
-        catch (Exception ex)
-        {
-            App.Log($"Machine detail failed: {ex}");
-        }
-    }
-
-    private void OnFilterChanged(object sender, TextChangedEventArgs e) => ApplyFilter();
-
-    private void OnScopeChanged(object sender, SelectionChangedEventArgs e) => ApplyFilter();
-
-    private void ApplyFilter()
-    {
-        if (_all.Count == 0) return;
-
-        var scoped = ScopeBox.SelectedIndex switch
-        {
-            1 => _all.Where(m => m.Source.IsLabManaged),
-            2 => _all.Where(m => m.Source.IsUnmanaged),
-            3 => _all.Where(m => m.Source.State == VmState.Running),
-            4 => _all.Where(m => m.Source.IsMissing),
-            _ => _all,
-        };
 
         var text = FilterBox.Text.Trim();
-        if (text.Length > 0)
-            scoped = scoped.Where(m => Matches(m.Source, text));
+        var shown = all.Where(m => Selected.Includes(m) && Matches(m, text)).ToList();
 
-        var shown = scoped.ToList();
+        // Filling the list must not look like the user selecting another machine.
+        _isSyncing = true;
+        _machines.Sync(shown, MachineItem.IsSame,
+            m => new MachineItem(m, machine => MachineActions.For(machine, () => XamlRoot), isInsideLab: false), (item, m) => item.Update(m));
+        var selected = _machines.FirstOrDefault(m => m.Source.IdentityKey == _selectedKey);
+        if (!ReferenceEquals(MachineList.SelectedItem, selected))
+        {
+            MachineList.SelectedItem = selected;
+            if (selected is not null) MachineList.ScrollIntoView(selected);
+        }
+        _isSyncing = false;
 
-        // Rebinding the list must not look like the user picking another machine.
-        _suppressSelection = true;
-        try
-        {
-            MachineList.ItemsSource = shown;
-            MachineList.SelectedItem = shown.FirstOrDefault(m => m.Source.IdentityKey == _selectedKey);
-        }
-        finally
-        {
-            _suppressSelection = false;
-        }
+        Nothing.Visibility = Show.If(shown.Count == 0);
+        Nothing.Title = text.Length > 0 && all.Any(Selected.Includes) ? $"Nothing matches '{text}'" : Selected.Empty;
+
+        // A machine that was deleted closes its pane.
+        var current = all.FirstOrDefault(m => m.IdentityKey == _selectedKey);
+        Side.IsOpen = current is not null;
+        if (current is not null) MachineView.Show(current);
+        else _selectedKey = null;
     }
 
+    private void RefreshRows()
+    {
+        foreach (var machine in _machines) machine.Update(machine.Source);
+    }
+
+    private void OnLevelChanged(object? sender, AccessLevelChangedEventArgs e) => DispatcherQueue.TryEnqueue(RefreshRows);
+
     private static bool Matches(MachineOverview machine, string text) =>
-        machine.Name.Contains(text, StringComparison.OrdinalIgnoreCase)
+        text.Length == 0
+        || machine.Name.Contains(text, StringComparison.OrdinalIgnoreCase)
         || machine.LabName.Contains(text, StringComparison.OrdinalIgnoreCase)
         || machine.RoleNames.Any(r => r.Contains(text, StringComparison.OrdinalIgnoreCase))
-        || (machine.DisplayIpAddress?.Contains(text, StringComparison.OrdinalIgnoreCase) ?? false);
+        || machine.DisplayIpAddress?.Contains(text, StringComparison.OrdinalIgnoreCase) == true;
+
+    private void OnMachineSelected(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isSyncing) return;
+
+        _selectedKey = (MachineList.SelectedItem as MachineItem)?.Source.IdentityKey;
+        Render();
+    }
+
+    private void OnCloseRequested(object? sender, EventArgs e)
+    {
+        _selectedKey = null;
+        Render();
+    }
+
+    private void OnFilterChanged(object sender, TextChangedEventArgs e) => Render();
+
+    private void OnScopeChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args) => Render();
+
+    private async void OnRefreshClick(object sender, RoutedEventArgs e)
+    {
+        Header.IsBusy = true;
+        await App.Host.RefreshAsync();
+        Header.IsBusy = false;
+    }
 }

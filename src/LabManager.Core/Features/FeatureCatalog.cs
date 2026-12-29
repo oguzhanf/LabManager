@@ -18,13 +18,16 @@ public enum NavigationSection
     Settings,
 }
 
-public sealed record SectionInfo(NavigationSection Section, string Title, string Glyph);
+/// <param name="IsFlat">True when the pages are menu items of their own instead of being inside the section.</param>
+/// <param name="IsFooter">True for the sections at the bottom of the menu, which never scroll away.</param>
+public sealed record SectionInfo(
+    NavigationSection Section, string Title, string Glyph, bool IsFlat = false, bool IsFooter = false);
 
 public static class SectionCatalog
 {
     public static IReadOnlyList<SectionInfo> All { get; } =
     [
-        new(NavigationSection.Home, "Home", "\uE80F"),
+        new(NavigationSection.Home, "Home", "\uE80F", IsFlat: true),
         new(NavigationSection.Labs, "Labs", "\uE821"),
         new(NavigationSection.Machines, "Machines", "\uE977"),
         new(NavigationSection.Network, "Network", "\uE968"),
@@ -33,8 +36,8 @@ public static class SectionCatalog
         new(NavigationSection.Build, "Build", "\uE710"),
         new(NavigationSection.Operations, "Operations", "\uE9F5"),
         new(NavigationSection.Assistant, "Assistant", "\uE8BD"),
-        new(NavigationSection.Capabilities, "Capabilities", "\uE9CE"),
-        new(NavigationSection.Settings, "Settings", "\uE713"),
+        new(NavigationSection.Capabilities, "Capabilities", "\uE9D9", IsFooter: true),
+        new(NavigationSection.Settings, "Settings", "\uE713", IsFooter: true),
     ];
 
     public static SectionInfo Get(NavigationSection section) => All.First(s => s.Section == section);

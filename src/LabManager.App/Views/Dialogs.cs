@@ -27,16 +27,8 @@ public static class Dialogs
         panel.Children.Add(new TextBlock { Text = $"Type '{targetName}' to confirm:" });
         panel.Children.Add(input);
 
-        var dialog = new ContentDialog
-        {
-            XamlRoot = root,
-            Title = title,
-            Content = panel,
-            PrimaryButtonText = confirmText,
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Close,
-            IsPrimaryButtonEnabled = false,
-        };
+        var dialog = Create(root, title, panel, confirmText, "Cancel", ContentDialogButton.Close);
+        dialog.IsPrimaryButtonEnabled = false;
 
         // The button stays disabled until the name matches, so a stray Enter cannot confirm.
         input.TextChanged += (_, _) =>
@@ -46,44 +38,50 @@ public static class Dialogs
             && string.Equals(input.Text.Trim(), targetName, StringComparison.Ordinal);
     }
 
-    /// <summary>A plain yes/no question.</summary>
-    public static async Task<bool> ConfirmAsync(XamlRoot root, string title, string message, string confirmText)
-    {
-        var dialog = new ContentDialog
-        {
-            XamlRoot = root,
-            Title = title,
-            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
-            PrimaryButtonText = confirmText,
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Close,
-        };
+    /// <summary>A plain yes/no question. The answer that changes nothing is the default.</summary>
+    public static Task<bool> ConfirmAsync(
+        XamlRoot root, string title, string message, string confirmText, string closeText = "Cancel") =>
+        AskAsync(root, title, new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap }, confirmText, closeText, ContentDialogButton.Close);
 
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+    /// <summary>A small form, or a question with more than text in it. Returns true when the user confirmed it.</summary>
+    /// <param name="isSafe">False when Enter must not confirm it.</param>
+    public static Task<bool> ConfirmAsync(XamlRoot root, string title, UIElement content, string confirmText, bool isSafe = true) =>
+        AskAsync(root, title, content, confirmText, "Cancel", isSafe ? ContentDialogButton.Primary : ContentDialogButton.Close);
+
+    /// <summary>Shows something, with a button to close it.</summary>
+    public static Task ShowAsync(XamlRoot root, string title, UIElement content) =>
+        AskAsync(root, title, content, "", "Close", ContentDialogButton.Close);
+
+    private static async Task<bool> AskAsync(
+        XamlRoot root, string title, UIElement content, string confirmText, string closeText, ContentDialogButton defaultButton)
+    {
+        return await Create(root, title, content, confirmText, closeText, defaultButton).ShowAsync() == ContentDialogResult.Primary;
     }
 
-    /// <summary>Asks for one line of text. Returns null when cancelled or empty.</summary>
-    public static async Task<string?> PromptAsync(
-        XamlRoot root, string title, string label, string initial = "", string confirmText = "OK")
+    private static ContentDialog Create(
+        XamlRoot root, string title, UIElement content, string confirmText, string closeText, ContentDialogButton defaultButton) => new()
     {
-        var input = new TextBox { Text = initial, PlaceholderText = label };
+        XamlRoot = root,
+        Title = title,
+        Content = content,
+        PrimaryButtonText = confirmText,
+        CloseButtonText = closeText,
+        DefaultButton = defaultButton,
+    };
+
+    /// <summary>Asks for one line of text. Returns null when cancelled or empty.</summary>
+    /// <param name="message">What the answer is for, or what will happen.</param>
+    public static async Task<string?> PromptAsync(
+        XamlRoot root, string title, string label, string initial = "", string confirmText = "OK", string message = "")
+    {
+        var input = new TextBox { Header = label, Text = initial, MinWidth = 360 };
         input.SelectAll();
 
-        var dialog = new ContentDialog
-        {
-            XamlRoot = root,
-            Title = title,
-            Content = new StackPanel
-            {
-                Spacing = 8,
-                Children = { new TextBlock { Text = label }, input },
-            },
-            PrimaryButtonText = confirmText,
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-        };
+        var panel = new StackPanel { Spacing = 12 };
+        if (message.Length > 0) panel.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(input);
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return null;
+        if (!await AskAsync(root, title, panel, confirmText, "Cancel", ContentDialogButton.Primary)) return null;
 
         var text = input.Text.Trim();
         return text.Length == 0 ? null : text;

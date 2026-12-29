@@ -26,9 +26,10 @@ internal static class HyperVScripts
         try {
             $raw = [Console]::In.ReadToEnd()
             $P = if ($raw.Trim().Length -gt 0) { $raw | ConvertFrom-Json } else { $null }
-            Import-Module Hyper-V -ErrorAction Stop
             $global:LmResult = $null
         """;
+
+    private const string ImportHyperV = "\n    Import-Module Hyper-V -ErrorAction Stop";
 
     private const string Tail = """
             Write-LmResult $true $global:LmResult
@@ -126,7 +127,11 @@ internal static class HyperVScripts
 
     /// <summary>Wraps an operation body in the shared prelude and result protocol.</summary>
     internal static string Compose(string body) =>
-        Head + "\n" + Helpers + "\n    $null = & {\n" + Indent(body) + "\n    }\n" + Tail + "\n";
+        Head + ImportHyperV + "\n" + Helpers + "\n    $null = & {\n" + Indent(body) + "\n    }\n" + Tail + "\n";
+
+    /// <summary>The same for a script that has to run where Hyper-V is not installed yet.</summary>
+    internal static string ComposeWithoutHyperV(string body) =>
+        Head + "\n    $null = & {\n" + Indent(body) + "\n    }\n" + Tail + "\n";
 
     private static string Indent(string body) =>
         string.Join("\n", body.Trim().Split('\n').Select(l => "        " + l.TrimEnd('\r')));

@@ -1,7 +1,10 @@
 using LabManager.Agent.Tools;
+using LabManager.App.Services;
+using LabManager.App.Shell;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Features;
 using LabManager.Core.Graph;
+using LabManager.Core.Inventory;
 using LabManager.Core.Plans;
 
 namespace LabManager.App.Features;
@@ -30,7 +33,19 @@ public abstract class FeatureModule
     /// </summary>
     public virtual void AddAssistantTools(ToolRegistry registry, IAgentHost host) { }
 
-    /// <summary>What the feature shows on the overview map. Read once, at start-up.</summary>
+    /// <summary>
+    /// What the search box finds besides the pages: resources and actions. Runs on the UI thread for every
+    /// letter the user types, so return what is already known and do not load anything.
+    /// </summary>
+    public virtual IEnumerable<PaletteItem> GetPaletteItems() => [];
+
+    /// <summary>
+    /// What the user should know about, for the list at the top of Home: a link that is down, a resource nobody
+    /// uses. Runs on the UI thread each time Home draws, so return what is already known.
+    /// </summary>
+    public virtual IEnumerable<AttentionItem> GetAttentionItems() => [];
+
+    /// <summary>What the feature shows on the map. Read once, at start-up.</summary>
     public virtual IReadOnlyList<IGraphContributor> CreateGraphContributors() => [];
 
     /// <summary>Applies the feature's change plans, in the process of a plan job.</summary>
@@ -53,5 +68,6 @@ public static class FeatureModules
         new AssistantFeature(),
         new CapabilitiesFeature(),
         new SettingsFeature(),
+        .. Backend.ExtraFeatures,
     ];
 }

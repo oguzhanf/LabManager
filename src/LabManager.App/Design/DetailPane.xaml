@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="LabManager.App.Design.DetailPane"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:design="using:LabManager.App.Design"
+    IsTabStop="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+
+    <Border Style="{StaticResource LmPanelStyle}">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <Grid Padding="16,12,10,12" ColumnSpacing="10"
+                  BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Spacing="1" VerticalAlignment="Center">
+                    <TextBlock Text="{x:Bind Title, Mode=OneWay}" Style="{StaticResource LmSectionTitleStyle}"
+                               TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                    <TextBlock Text="{x:Bind Subtitle, Mode=OneWay}" Style="{StaticResource LmCaptionStyle}"
+                               Visibility="{x:Bind design:Show.IfText(Subtitle), Mode=OneWay}" />
+                </StackPanel>
+                <ContentPresenter Grid.Column="1" Content="{x:Bind Status, Mode=OneWay}" VerticalAlignment="Center" />
+                <Button Grid.Column="2" Style="{StaticResource LmIconButtonStyle}" Click="OnCloseClick"
+                        AutomationProperties.Name="Close details" ToolTipService.ToolTip="Close details"
+                        Visibility="{x:Bind design:Show.If(CanClose), Mode=OneWay}">
+                    <FontIcon Glyph="&#xE711;" FontSize="13" />
+                </Button>
+            </Grid>
+
+            <ContentPresenter x:Name="ToolbarHost" Grid.Row="1" Content="{x:Bind Toolbar, Mode=OneWay}" Margin="16,10,16,0"
+                              HorizontalContentAlignment="Stretch" Visibility="Collapsed" />
+
+            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
+                <ContentPresenter Content="{x:Bind Body, Mode=OneWay}" Margin="16,14,16,16"
+                                  HorizontalContentAlignment="Stretch" />
+            </ScrollViewer>
+        </Grid>
+    </Border>
+</UserControl>

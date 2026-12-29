@@ -100,6 +100,10 @@
     <Manifest Include="$(ApplicationManifest)" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Page Remove="SampleData\**" Condition="'$(SampleData)' != 'true'" />
+  </ItemGroup>
+
   <!--
     The morpho graph page and its vendored engine. These are served to the
     WebView2 through a virtual host mapping, so they must sit on disk beside the

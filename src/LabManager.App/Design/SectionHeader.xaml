@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="LabManager.App.Design.SectionHeader"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:design="using:LabManager.App.Design"
+    IsTabStop="False">
+
+    <!-- As high as a button, so headings beside each other stay level whether they have one or not. -->
+    <Grid ColumnSpacing="16" MinHeight="32">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+
+        <StackPanel Spacing="1" VerticalAlignment="Center">
+            <TextBlock Text="{x:Bind Title, Mode=OneWay}" Style="{StaticResource LmSectionTitleStyle}" />
+            <TextBlock Text="{x:Bind Description, Mode=OneWay}" Style="{StaticResource LmCaptionStyle}"
+                       Visibility="{x:Bind design:Show.IfText(Description), Mode=OneWay}" />
+        </StackPanel>
+
+        <ContentPresenter Grid.Column="1" Content="{x:Bind Actions, Mode=OneWay}" VerticalAlignment="Center" />
+    </Grid>
+</UserControl>

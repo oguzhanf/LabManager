@@ -1,130 +1,154 @@
+using System.Diagnostics;
 using System.Text.Json;
+using LabManager.App.Design;
+using LabManager.App.Features;
 using LabManager.App.Services;
-using LabManager.App.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
 
 namespace LabManager.App.Views;
 
+/// <summary>An ISO, with what can be installed from it as far as the last scan knows.</summary>
+public sealed class IsoRow(IsoEntry iso, IReadOnlyList<OperatingSystemEntry> editions, bool wasScanned)
+{
+    public string Name { get; } = iso.Name;
+    public string Size { get; } = Format.Bytes(iso.SizeBytes);
+
+    public string Systems { get; } = editions.Count > 0
+        ? string.Join(Environment.NewLine, editions.Select(e => e.OperatingSystemName).Distinct())
+        : "";
+
+    public StatusLook Look { get; } = editions.Count > 0 ? new(StatusKind.Success, Format.Count(editions.Count, "edition"))
+        : wasScanned ? new(StatusKind.Neutral, "No operating system")
+        : new(StatusKind.Info, "Not scanned yet");
+}
+
+public sealed class DriveRow(DriveEntry drive)
+{
+    public string Name { get; } = drive.Name;
+    public string Free { get; } = $"{Format.Bytes(drive.FreeBytes)} free of {Format.Bytes(drive.TotalBytes)}";
+    public double Used { get; } = drive.TotalBytes > 0 ? 1 - (double)drive.FreeBytes / drive.TotalBytes : 0;
+
+    public string Holds { get; } = drive.Holds.Count == 0 ? "Nothing of the labs is here"
+        : "Has the " + string.Join(" and the ", drive.Holds.Select(h => h switch
+        {
+            "LabSources" => "lab sources",
+            "VM path" => "machines",
+            _ => h,
+        }));
+}
+
 /// <summary>
-/// The LabSources folder: installation media with the operating systems each ISO
-/// can actually install, plus custom roles and post-installation activities.
-///
-/// The edition list is cached because building it mounts every ISO.
+/// The folder that labs are built from: the ISOs with the operating systems each one installs, tools, custom roles
+/// and activities. What an ISO installs is remembered, because finding out mounts it.
 /// </summary>
 public sealed partial class LabSourcesPage : Page
 {
     private static readonly IsoCatalog Catalog = new();
-
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
+
+    private string _folder = "";
+    private bool _isLoading;
 
     public LabSourcesPage() => InitializeComponent();
 
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        await LoadAsync(rescan: false);
+        await LoadAsync(scan: false);
     }
 
-    private async void OnScanClick(object sender, RoutedEventArgs e) => await LoadAsync(rescan: true);
+    private async void OnRefreshClick(object sender, RoutedEventArgs e) => await LoadAsync(scan: false);
 
-    private async Task LoadAsync(bool rescan)
+    private async void OnScanClick(object sender, RoutedEventArgs e) => await LoadAsync(scan: true);
+
+    private async Task LoadAsync(bool scan)
     {
-        Busy.IsActive = true;
+        if (_isLoading) return;
+        _isLoading = Header.IsBusy = true;
         ScanButton.IsEnabled = false;
-        StatusBar.IsOpen = false;
+        ErrorBar.IsOpen = false;
 
         try
         {
             var raw = await App.Automation.SendAsync<JsonElement>("GetLabSources");
-            var sources = raw.Deserialize<LabSourcesInfo>(JsonOptions);
+            var sources = raw.Deserialize<LabSourcesInfo>(JsonOptions) ?? new LabSourcesInfo();
             var extras = raw.Deserialize<LabSourcesExtras>(JsonOptions) ?? new LabSourcesExtras();
 
-            ShowDrives(extras);
+            _folder = sources.Path;
+            Header.Summary = sources.Path;
+            OpenButton.IsEnabled = ScanButton.IsEnabled = sources.Exists;
+            NoFolder.Visibility = Show.IfNot(sources.Exists);
+            NoFolder.Message = "AutomatedLab builds labs from this folder: it holds the ISOs, tools and custom roles." +
+                (sources.Path.Length > 0 ? $" It is set to {sources.Path}, which does not exist." : "");
+            SourcesView.Visibility = Show.If(sources.Exists);
+            if (!sources.Exists) return;
 
-            if (sources is null || !sources.Exists)
-            {
-                PathText.Text = sources?.Path is { Length: > 0 } path
-                    ? $"{path} (not found)"
-                    : "LabSources folder not configured";
+            // What is known already first, because a scan can take minutes.
+            Render(sources, extras);
+            if (!scan) return;
 
-                StatusBar.Severity = InfoBarSeverity.Warning;
-                StatusBar.Title = "No LabSources folder";
-                StatusBar.Message = "AutomatedLab needs a LabSources folder before a lab can be created.";
-                StatusBar.IsOpen = true;
-                return;
-            }
-
-            PathText.Text = sources.Path;
-
-            var editions = rescan
-                ? await ScanAsync()
-                : Catalog.Load();
-
-            ShowIsos(sources, editions);
-            ShowFolders(sources, extras);
+            ScanButton.IsEnabled = false;
+            Header.Summary = $"{sources.Path}. Reading the ISOs, which can take a while.";
+            var found = await App.Automation.SendAsync<List<OperatingSystemEntry>>("GetAvailableOperatingSystems") ?? [];
+            Catalog.Save(found, sources.Isos.Select(i => i.Path));
+            Header.Summary = sources.Path;
+            Render(sources, extras);
         }
         catch (Exception ex)
         {
-            App.Log($"Lab sources page failed: {ex}");
-            StatusBar.Severity = InfoBarSeverity.Error;
-            StatusBar.Title = "Could not read lab sources";
-            StatusBar.Message = ex.Message;
-            StatusBar.IsOpen = true;
+            App.Log($"Reading the lab sources failed: {ex}");
+            Header.Summary = _folder;
+            ErrorBar.Message = ex.Message;
+            ErrorBar.IsOpen = true;
         }
         finally
         {
-            Busy.IsActive = false;
-            ScanButton.IsEnabled = true;
+            _isLoading = Header.IsBusy = false;
+            ScanButton.IsEnabled = SourcesView.Visibility == Visibility.Visible;
         }
     }
 
-    private static async Task<IReadOnlyList<OperatingSystemEntry>> ScanAsync()
+    private void Render(LabSourcesInfo sources, LabSourcesExtras extras)
     {
-        var scanned = await App.Automation.SendAsync<List<OperatingSystemEntry>>(
-            "GetAvailableOperatingSystems") ?? [];
+        var known = Catalog.LoadSnapshot();
+        var byIso = known.Entries.ToLookup(e => e.IsoPath, StringComparer.OrdinalIgnoreCase);
 
-        Catalog.Save(scanned);
-        return scanned;
+        IsoList.ItemsSource = sources.Isos.OrderByDescending(i => byIso[i.Path].Any()).ThenBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(i => new IsoRow(i, byIso[i.Path].ToList(), known.ValidIsos.Contains(i.Path, StringComparer.OrdinalIgnoreCase)))
+            .ToList();
+        IsoHeader.Description = sources.Isos.Count == 0 ? ""
+            : $"{Format.Count(known.Entries.Select(e => e.OperatingSystemName).Distinct().Count(), "operating system")} can be installed. " +
+              (Catalog.LastScanned() is { } scanned ? $"Last scanned {Format.When(scanned)}." : "Never scanned.");
+        NoIsos.Visibility = Show.If(sources.Isos.Count == 0);
+        NoIsos.Text = $@"There is no ISO yet. Copy one of Windows or Linux to {sources.Path}\ISOs.";
+
+        DriveList.ItemsSource = extras.Drives.Select(d => new DriveRow(d)).ToList();
+        FolderFacts.Facts =
+        [
+            new Fact("Tools", Describe(extras.Tools)),
+            new Fact("Custom roles", Describe(sources.CustomRoles)),
+            new Fact("Activities", Describe(sources.PostInstallActivities)),
+            new Fact("Software", Describe(sources.SoftwarePackages)),
+        ];
     }
 
-    private void ShowIsos(LabSourcesInfo sources, IReadOnlyList<OperatingSystemEntry> editions)
+    private static string Describe(List<string> items) => items.Count == 0 ? "None" : string.Join(", ", items);
+
+    private void OnSetUpClick(object sender, RoutedEventArgs e) => App.NavigateTo("Capabilities",
+        ErrorBar.IsOpen ? LabCapabilities.AutomatedLab : LabCapabilities.Sources);
+
+    private void OnOpenFolderClick(object sender, RoutedEventArgs e)
     {
-        var byIso = editions
-            .GroupBy(o => o.IsoPath, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
-
-        IsoList.ItemsSource = sources.Isos
-            .Select(iso => new IsoListItem(iso, byIso.GetValueOrDefault(iso.Path, [])))
-            .ToList();
-
-        var lastScanned = Catalog.LastScanned();
-        IsoHint.Text = editions.Count == 0
-            ? "Editions have not been scanned yet. Scanning mounts each ISO and can take a while."
-            : $"{editions.Count} installable operating systems, last scanned {lastScanned:g}. " +
-              "Scanning mounts each ISO and can take a while.";
-    }
-
-    private void ShowDrives(LabSourcesExtras extras) =>
-        DriveList.ItemsSource = extras.Drives
-            .Select(d => new NameValueItem(
-                d.Holds.Count == 0 ? d.Name : $"{d.Name}  ({string.Join(", ", d.Holds)})",
-                $"{FormatBytes(d.FreeBytes)} free of {FormatBytes(d.TotalBytes)}"))
-            .ToList();
-
-    private static string FormatBytes(long bytes) =>
-        bytes >= 1L << 40 ? $"{bytes / (double)(1L << 40):F1} TB" : $"{bytes / (double)(1L << 30):F1} GB";
-
-    private void ShowFolders(LabSourcesInfo sources, LabSourcesExtras extras) =>
-        FolderList.ItemsSource = new List<NameValueItem>
+        try
         {
-            new("Tools", Describe(extras.Tools)),
-            new("Custom roles", Describe(sources.CustomRoles)),
-            new("Post-installation activities", Describe(sources.PostInstallActivities)),
-            new("Software packages", Describe(sources.SoftwarePackages)),
-        };
-
-    private static string Describe(List<string> items) =>
-        items.Count == 0 ? "none" : $"{items.Count}: {string.Join(", ", items)}";
+            Backend.RequireRealMachine();
+            Process.Start("explorer.exe", $"\"{_folder}\"");
+        }
+        catch (Exception ex)
+        {
+            App.Notify(InfoBarSeverity.Error, "The folder could not be opened", ex.Message);
+        }
+    }
 }

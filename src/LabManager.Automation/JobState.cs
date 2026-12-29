@@ -20,8 +20,11 @@ public sealed record JobSnapshot
     public required string JobId { get; init; }
     public string Command { get; init; } = "Job";
 
-    /// <summary>What to call the job: the plan's title for a plan job, the command for any other.</summary>
+    /// <summary>What to call the job, in the user's words: a plan's title, or "Install lab1".</summary>
     public string Title { get; init; } = "Job";
+
+    /// <summary>The lab an AutomatedLab job works on. Empty when it works on none.</summary>
+    public string LabName { get; init; } = "";
 
     /// <summary>For a plan job: what the plan changes as a whole. Empty for any other.</summary>
     public string Scope { get; init; } = "";
@@ -68,11 +71,9 @@ public static class JobStateEvaluator
         {
             JobId = jobId,
             Command = command,
-            Title = started?.Title is { Length: > 0 } title ? title : command,
-            Scope = started?.Parameters is { ValueKind: JsonValueKind.Object } parameters
-                    && parameters.TryGetProperty("scope", out var scope) && scope.ValueKind == JsonValueKind.String
-                ? scope.GetString()!
-                : "",
+            Title = started?.Title is { Length: > 0 } title ? title : DescribeCommand(command, started),
+            Scope = Parameter(started, "scope"),
+            LabName = Parameter(started, "labName"),
             Started = started is not null && started.Timestamp != default
                 ? started.Timestamp
                 : records.Count > 0 && records[0].Timestamp != default ? records[0].Timestamp : null,
@@ -110,4 +111,37 @@ public static class JobStateEvaluator
             Ended = last is null || last.Timestamp == default ? null : last.Timestamp,
         };
     }
+
+    /// <summary>A worker command in the user's words. A command this does not know keeps its own name.</summary>
+    private static string DescribeCommand(string command, WorkerRecord? started)
+    {
+        var lab = Parameter(started, "labName");
+        var machine = Parameter(started, "machineName");
+
+        return command switch
+        {
+            "UpdateAutomatedLab" => "Update AutomatedLab",
+            "RunScript" => Parameter(started, "description") is { Length: > 0 } text ? $"Script: {text}" : "Run a script",
+            "StartLabVM" when machine.Length > 0 => $"Start {machine}",
+            "StopLabVM" when machine.Length > 0 => $"Stop {machine}",
+            _ when lab.Length == 0 => command,
+            "DeployLab" => $"Deploy {lab}",
+            "InstallLab" => $"Install {lab}",
+            "ModifyLab" => $"Modify {lab}",
+            "StartLab" => $"Start {lab}",
+            "StopLab" => $"Stop {lab}",
+            "RemoveLab" => $"Remove {lab}",
+            "CheckpointLab" => $"Create a checkpoint of {lab}",
+            "RestoreLabCheckpoint" => $"Restore a checkpoint of {lab}",
+            "RemoveLabCheckpoint" => $"Remove a checkpoint of {lab}",
+            "ExportLab" => $"Export {lab}",
+            _ => command,
+        };
+    }
+
+    private static string Parameter(WorkerRecord? started, string name) =>
+        started?.Parameters is { ValueKind: JsonValueKind.Object } parameters
+        && parameters.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()!
+            : "";
 }

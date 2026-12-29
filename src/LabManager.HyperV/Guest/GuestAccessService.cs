@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using LabManager.Core.Capabilities;
 
 namespace LabManager.HyperV.Guest;
 
@@ -10,22 +11,34 @@ namespace LabManager.HyperV.Guest;
 /// Both operations change guest state. The caller is responsible for showing the user
 /// exactly what will run and getting an explicit confirmation before calling them.
 /// Results are structured and never contain credentials.
+///
+/// Checking a guest needs View on Guest access. Everything that enters a guest, or changes what the host trusts
+/// about it, needs Manage. A refusal is reported like any other failure.
 /// </summary>
 public sealed class GuestAccessService(
     GuestCredentialStore credentials,
     Func<string, string?> labOfVm,
+    IAccessPolicy access,
     GuestSession? session = null,
-    GuestPrerequisites? prerequisites = null,
+    IGuestChecker? checker = null,
     SshKeyStore? keys = null)
 {
     private readonly GuestSession _session = session ?? new GuestSession();
-    private readonly GuestPrerequisites _prerequisites = prerequisites ?? new GuestPrerequisites();
+    private readonly IGuestChecker _checker = checker ?? new GuestPrerequisites();
 
     public GuestCredentialStore Credentials { get; } = credentials;
     public SshKeyStore Keys { get; } = keys ?? new SshKeyStore();
 
-    public Task<GuestReadiness> CheckAsync(string vmName, CancellationToken cancellationToken = default) =>
-        _prerequisites.CheckAsync(vmName, cancellationToken);
+    public Task<GuestReadiness> CheckAsync(string vmName, CancellationToken cancellationToken = default)
+    {
+        access.RequireView(CapabilityArea.Guests, "Checking a guest");
+        return _checker.CheckAsync(vmName, cancellationToken);
+    }
+
+    private GuestError? Refusal(string operation) =>
+        access.WhyNot(CapabilityArea.Guests, AccessLevel.Manage, operation) is { } message
+            ? new GuestError(GuestErrorCode.AccessDenied, message)
+            : null;
 
     /// <summary>The credential that would be used for this VM, and where it came from.</summary>
     public GuestCredentialMatch? ResolveCredential(string vmName) =>
@@ -43,6 +56,8 @@ public sealed class GuestAccessService(
         CancellationToken cancellationToken = default,
         bool acceptNewHostKey = false)
     {
+        if (Refusal("Running a script in a guest") is { } refusal) return new GuestRunResult { Error = refusal };
+
         var credential = ResolveCredential(vmName);
         if (credential is null) return NoCredential(vmName);
 
@@ -88,6 +103,9 @@ public sealed class GuestAccessService(
         Action<string, GuestOutputLine>? onLine = null,
         CancellationToken cancellationToken = default)
     {
+        if (Refusal("Turning on OpenSSH in a guest") is { } refusal)
+            return vmNames.Select(name => new OpenSshEnableResult { VmName = name, Error = refusal }).ToList();
+
         string? publicKey = null;
         GuestError? keyError = null;
         if (installKey)
@@ -152,6 +170,8 @@ public sealed class GuestAccessService(
         Action<GuestOutputLine>? onLine = null,
         CancellationToken cancellationToken = default)
     {
+        if (Refusal("Copying a file into a guest") is { } refusal) return new GuestRunResult { Error = refusal };
+
         GuestCredential? credential = null;
         if (method == GuestCopyMethod.PsSession)
         {
@@ -178,6 +198,8 @@ public sealed class GuestAccessService(
     public async Task<string?> OpenSshTerminalAsync(
         string vmName, bool acceptNewHostKey = false, CancellationToken cancellationToken = default)
     {
+        if (Refusal("Opening a session in a guest") is { } refusal) return refusal.Message;
+
         var credential = ResolveCredential(vmName);
         if (credential is null) return NoCredential(vmName).Error!.Message;
         if (!Keys.HasKey) return "No LabManager ssh key exists yet. Run Enable OpenSSH first.";
@@ -220,14 +242,12 @@ public sealed class GuestAccessService(
     /// <summary>Forgets the ssh host key pin of a VM (an explicit user action). Returns a message for the user.</summary>
     public async Task<string> ForgetPinAsync(string vmName, CancellationToken cancellationToken = default)
     {
+        if (Refusal("Forgetting a host key") is { } refusal) return refusal.Message;
+
         var readiness = await CheckAsync(vmName, cancellationToken);
         if (readiness.VmId is not { } vmId) return readiness.Blocker?.Message ?? "The VM identity is unknown.";
         return Keys.ForgetPin(vmId) ? "The ssh host key pin was forgotten." : "This VM has no ssh host key pin.";
     }
-
-    /// <summary>Opens the vmconnect console for a VM.</summary>
-    public static void OpenConsole(string vmName) =>
-        Process.Start(new ProcessStartInfo("vmconnect.exe") { ArgumentList = { "localhost", vmName }, UseShellExecute = false });
 
     private static string? FindWindowsTerminal()
     {

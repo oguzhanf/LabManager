@@ -3,6 +3,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
 using LabManager.Automation.Protocol;
+using LabManager.Core.Capabilities;
 
 namespace LabManager.Automation.Tests;
 
@@ -30,6 +31,8 @@ public class JobHostTests : IDisposable
 
     private readonly string _stateDirectory =
         Path.Combine(Path.GetTempPath(), "labman-job-tests", Guid.NewGuid().ToString("N"));
+
+    private static readonly IAccessPolicy Allowed = new FixedAccess(AccessLevel.Manage);
 
     private readonly WorkerHost _host;
     private readonly JobHost _jobs;
@@ -66,7 +69,7 @@ public class JobHostTests : IDisposable
     public async Task ARunScriptJob_StreamsLevelsAndReturnsItsOutputAsJson()
     {
         var jobId = await _jobs.StartJobAsync("RunScript", Script(
-            "Write-Warning 'careful'; Write-Host 'hello'; [pscustomobject]@{ a = 1; b = 'x' }; 42"));
+            "Write-Warning 'careful'; Write-Host 'hello'; [pscustomobject]@{ a = 1; b = 'x' }; 42"), Allowed);
 
         var records = await FollowAllAsync(_jobs.FollowAsync(jobId));
 
@@ -91,7 +94,7 @@ public class JobHostTests : IDisposable
     [ElevatedFact]
     public async Task TheFirstRecord_CarriesPidProcessStartAndOnlyTheDescriptionAndScript()
     {
-        var jobId = await _jobs.StartJobAsync("RunScript", Script("'x'", "list things"));
+        var jobId = await _jobs.StartJobAsync("RunScript", Script("'x'", "list things"), Allowed);
         var records = await FollowAllAsync(_jobs.FollowAsync(jobId));
 
         var started = records[0];
@@ -108,7 +111,7 @@ public class JobHostTests : IDisposable
     [ElevatedFact]
     public async Task AFailingScript_EndsAsFailedWithItsMessage()
     {
-        var jobId = await _jobs.StartJobAsync("RunScript", Script("throw 'boom'"));
+        var jobId = await _jobs.StartJobAsync("RunScript", Script("throw 'boom'"), Allowed);
         var records = await FollowAllAsync(_jobs.FollowAsync(jobId));
 
         Assert.Equal(WorkerRecordType.Error, records[^1].Type);
@@ -122,7 +125,7 @@ public class JobHostTests : IDisposable
     [ElevatedFact]
     public async Task TheRequestFile_IsDeletedOnceRead_AndTheDirectoryIsAdministratorsAndSystemOnly()
     {
-        var jobId = await _jobs.StartJobAsync("RunScript", Script("'x'"));
+        var jobId = await _jobs.StartJobAsync("RunScript", Script("'x'"), Allowed);
         await FollowAllAsync(_jobs.FollowAsync(jobId));
 
         Assert.Empty(Directory.GetFiles(_jobs.RequestDirectory));
@@ -156,7 +159,7 @@ public class JobHostTests : IDisposable
         {
             ["labName"] = "not a valid name!",
             ["installationPassword"] = secret,
-        });
+        }, Allowed);
 
         var records = await FollowAllAsync(_jobs.FollowAsync(jobId));
 
@@ -170,7 +173,7 @@ public class JobHostTests : IDisposable
     [ElevatedFact]
     public async Task CancellingARunningJob_StopsItsProcessAndRecordsCancelled()
     {
-        var jobId = await _jobs.StartJobAsync("RunScript", Script("Start-Sleep -Seconds 120"));
+        var jobId = await _jobs.StartJobAsync("RunScript", Script("Start-Sleep -Seconds 120"), Allowed);
 
         var running = _jobs.GetSnapshot(jobId);
         Assert.Equal(JobStatus.Running, running.Status);
@@ -188,7 +191,7 @@ public class JobHostTests : IDisposable
     [ElevatedFact]
     public async Task AJobProcessKilledFromOutside_IsReportedInterrupted()
     {
-        var jobId = await _jobs.StartJobAsync("RunScript", Script("Start-Sleep -Seconds 120"));
+        var jobId = await _jobs.StartJobAsync("RunScript", Script("Start-Sleep -Seconds 120"), Allowed);
         var running = _jobs.GetSnapshot(jobId);
 
         using (var process = Process.GetProcessById(running.Pid))
@@ -211,10 +214,10 @@ public class JobHostTests : IDisposable
     [ElevatedFact]
     public async Task AnUpdate_IsRefusedWhileAnyJobIsRunning()
     {
-        var sleeper = await _jobs.StartJobAsync("RunScript", Script("Start-Sleep -Seconds 120"));
+        var sleeper = await _jobs.StartJobAsync("RunScript", Script("Start-Sleep -Seconds 120"), Allowed);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => _jobs.StartJobAsync("UpdateAutomatedLab", new Dictionary<string, object?>()));
+            () => _jobs.StartJobAsync("UpdateAutomatedLab", new Dictionary<string, object?>(), Allowed));
 
         Assert.Contains("running", ex.Message);
         Assert.Equal(1, _jobs.CountRunningJobs());
@@ -231,16 +234,32 @@ public class JobHostTests : IDisposable
         var jobs = new JobHost(host);
 
         Assert.False(SecureStateRoot.IsVetted(unvetted));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => jobs.StartJobAsync("RunScript", Script("1")));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => jobs.StartJobAsync("RunScript", Script("1"), Allowed));
         Assert.Throws<InvalidOperationException>(() => host.StartWorker());
         Assert.False(Directory.Exists(unvetted), "A refused start must not create anything.");
+    }
+
+    [Fact]
+    public async Task AJob_NeedsManageOnTheAreaItChanges_AndAScriptHasItsOwnArea()
+    {
+        var noLabs = new FixedAccess(AccessLevel.Manage, (CapabilityArea.Labs, AccessLevel.View));
+        var noScripts = new FixedAccess(AccessLevel.Manage, (CapabilityArea.HostScripts, AccessLevel.View));
+
+        foreach (var command in JobHost.LongCommands)
+        {
+            var refused = await Assert.ThrowsAsync<AccessDeniedException>(
+                () => _jobs.StartJobAsync(command, new Dictionary<string, object?>(), command == "RunScript" ? noScripts : noLabs));
+            Assert.Contains("set to View", refused.Message);
+        }
+
+        Assert.Empty(_jobs.ListSnapshots());
     }
 
     [Fact]
     public async Task OnlyJobCommands_CanBeStartedAsJobs()
     {
         await Assert.ThrowsAsync<ArgumentException>(
-            () => _jobs.StartJobAsync("Ping", new Dictionary<string, object?>()));
+            () => _jobs.StartJobAsync("Ping", new Dictionary<string, object?>(), Allowed));
     }
 
     [Fact]
@@ -253,6 +272,24 @@ public class JobHostTests : IDisposable
 
         Assert.Equal(0, _jobs.CountRunningJobs());
         Assert.Equal(JobStatus.Interrupted, _jobs.ListSnapshots().Single().Status);
+    }
+
+    [Fact]
+    public void AJobThatWasReadBefore_IsReadAgainWhenItsProcessEnds_AndWhenItsLogGrows()
+    {
+        var alive = true;
+        var jobs = new JobHost(_host, (_, _) => alive);
+        var jobId = Guid.NewGuid().ToString();
+        Directory.CreateDirectory(_host.JobDirectory);
+        File.WriteAllText(_host.GetJobLogPath(jobId), """{"type":"jobStarted","command":"InstallLab","pid":4242}""" + "\n");
+
+        Assert.Equal(JobStatus.Running, jobs.GetSnapshot(jobId).Status);
+
+        alive = false;
+        Assert.Equal(JobStatus.Interrupted, jobs.GetSnapshot(jobId).Status);
+
+        File.AppendAllText(_host.GetJobLogPath(jobId), """{"type":"result"}""" + "\n");
+        Assert.Equal(JobStatus.Succeeded, jobs.GetSnapshot(jobId).Status);
     }
 
     [Theory]

@@ -1,5 +1,6 @@
 using LabManager.Automation;
 using LabManager.Automation.Protocol;
+using LabManager.Core.Capabilities;
 
 namespace LabManager.App.Services;
 
@@ -19,6 +20,8 @@ public sealed record UpdateCheckResult
 /// update job, restarts the warm worker on the new version and announces the change.
 /// A running job defers the update (retried every 15 minutes). The decisions live in
 /// <see cref="UpdatePolicy"/>, which is unit-tested.
+///
+/// AutomatedLab belongs to the Labs area: at View it only checks, and at Off it does nothing.
 /// </summary>
 public sealed class AutoUpdateService(AutomationService automation)
 {
@@ -71,6 +74,12 @@ public sealed class AutoUpdateService(AutomationService automation)
         await _cycle.WaitAsync(cancellationToken);
         try
         {
+            if (!AppServices.Access.CanView(CapabilityArea.Labs))
+            {
+                SetStatus("Not checked, because Labs is set to Off.");
+                return UpdatePolicy.CheckInterval;
+            }
+
             UpdateCheckResult? check;
             try
             {
@@ -104,6 +113,12 @@ public sealed class AutoUpdateService(AutomationService automation)
             {
                 SetStatus(decision.Reason);
                 return decision.NextCheckIn;
+            }
+
+            if (AppServices.Access.WhyNot(CapabilityArea.Labs, AccessLevel.Manage, "Installing the update") is { } refusal)
+            {
+                SetStatus($"AutomatedLab {check.GalleryVersion} is available. {refusal}");
+                return UpdatePolicy.CheckInterval;
             }
 
             await UpdateAsync(check.InstalledVersion!, check.GalleryVersion!, cancellationToken);

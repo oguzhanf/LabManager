@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -28,6 +29,13 @@ public sealed class JobHost
 
     public const string UpdateCommand = "UpdateAutomatedLab";
 
+    /// <summary>
+    /// The area a command changes. A script is free text and can change anything, so it has its own. A command
+    /// that works on Azure or on something else that is not a lab has to be named here.
+    /// </summary>
+    internal static CapabilityArea AreaOf(string command) =>
+        command == "RunScript" ? CapabilityArea.HostScripts : CapabilityArea.Labs;
+
     private const string WorkerProcessName = "powershell";
 
     private readonly WorkerHost _host;
@@ -40,8 +48,8 @@ public sealed class JobHost
 
     private readonly SemaphoreSlim _startingPlan = new(1, 1);
 
-    // Finished jobs never change, so their snapshots are cached by path and size.
-    private readonly Dictionary<string, (long Length, JobSnapshot Snapshot)> _finished = [];
+    // A log only grows, so what was read from it holds until it does. Several readers use this at once.
+    private readonly ConcurrentDictionary<string, (long Length, JobSnapshot Snapshot)> _read = new();
 
     /// <param name="planRunner">Starts plan jobs. Without it, plans cannot be started from here.</param>
     public JobHost(
@@ -74,15 +82,18 @@ public sealed class JobHost
 
     // ---- start ----
 
+    /// <exception cref="AccessDeniedException">The area the command changes is not at Manage.</exception>
     public async Task<string> StartJobAsync(
         string command,
         IReadOnlyDictionary<string, object?> parameters,
+        IAccessPolicy access,
         CancellationToken cancellationToken = default,
         TimeSpan? startTimeout = null)
     {
         if (!LongCommands.Contains(command))
             throw new ArgumentException($"'{command}' is not a job command.", nameof(command));
 
+        access.RequireManage(AreaOf(command), "This job");
         _files.RequireVetted(_host.StateDirectory);
 
         if (command == UpdateCommand && ListSnapshots().Any(s => s.IsRunning))
@@ -250,12 +261,12 @@ public sealed class JobHost
         try
         {
             var length = new FileInfo(path).Length;
-            if (_finished.TryGetValue(path, out var cached) && cached.Length == length) return cached.Snapshot;
+            if (_read.TryGetValue(path, out var known) && known.Length == length
+                && (known.Snapshot.IsFinished || _isAlive(known.Snapshot.Pid, known.Snapshot.ProcessStart)))
+                return known.Snapshot;
 
             var snapshot = JobStateEvaluator.Evaluate(jobId, new JobLogReader(path).ReadAll(), _isAlive);
-            if (snapshot.IsFinished && snapshot.Status != JobStatus.Interrupted)
-                _finished[path] = (length, snapshot);
-
+            _read[path] = (length, snapshot);
             return snapshot;
         }
         catch (FileNotFoundException)

@@ -1,5 +1,7 @@
 using LabManager.App.Services;
+using LabManager.Core.Capabilities;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 
 namespace LabManager.App;
 
@@ -11,10 +13,24 @@ public partial class App : Application
     public static void NavigateTo(string pageTag, object? parameter = null) =>
         ((App)Current)._window?.NavigateTo(pageTag, parameter);
 
+    /// <summary>
+    /// Shows a message on top of whatever page is open. Good news goes away by itself, bad news stays until it
+    /// is closed. Works from any thread.
+    /// </summary>
+    public static void Notify(
+        InfoBarSeverity severity, string title, string message, string actionText = "", Action? action = null) =>
+        ((App)Current)._window?.Notify(severity, title, message, actionText, action);
+
     /// <summary>Shared across pages; the app is single-window and single-operator.</summary>
     public static InventoryService Inventory { get; } = new(Backend.LabStore, Backend.HyperVInventory);
 
+    /// <summary>The labs and machines as they were last seen, kept up to date for the pages.</summary>
+    public static HostMonitor Host { get; } = new(Inventory);
+
     public static AutomationService Automation { get; } = new();
+
+    /// <summary>The state of every job, kept up to date for the pages.</summary>
+    public static JobMonitor Jobs { get; } = new(Automation);
 
     public static AutoUpdateService AutoUpdate { get; } = new(Automation);
 
@@ -96,12 +112,17 @@ public partial class App : Application
 
         _window = new MainWindow();
         _window.Activate();
+        Backend.OnWindowOpened(_window);
+        Host.Watch(_window.DispatcherQueue, visible: true);
+        Jobs.Start(_window.DispatcherQueue);
+        Jobs.Finished += HostReadiness.OnJobFinished;
+        HostReadiness.CheckSoon();
 
         if (StateRootError is not null || Backend.IsSample) return;
 
         // Neither blocks the window: the worker import takes 7-8 seconds, and the
         // first update check waits 30 seconds so it never competes with start-up.
-        Automation.StartWarmWorkerInBackground();
+        if (AppServices.Access.CanView(CapabilityArea.Labs)) Automation.StartWarmWorkerInBackground();
         AutoUpdate.Start();
         AppUpdate.Start();
     }

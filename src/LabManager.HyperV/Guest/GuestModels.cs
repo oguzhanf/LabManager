@@ -29,6 +29,9 @@ public enum GuestErrorCode
 
     /// <summary>The host-side process failed (module missing, powershell.exe could not start, ...).</summary>
     HostError,
+
+    /// <summary>The access level of Guest access does not allow it.</summary>
+    AccessDenied,
 }
 
 public sealed record GuestError(GuestErrorCode Code, string Message)

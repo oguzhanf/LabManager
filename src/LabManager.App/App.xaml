@@ -8,12 +8,9 @@
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+                <ResourceDictionary Source="/Design/Tokens.xaml" />
+                <ResourceDictionary Source="/Design/Styles.xaml" />
             </ResourceDictionary.MergedDictionaries>
-
-            <x:Double x:Key="CardCornerRadiusValue">8</x:Double>
-            <CornerRadius x:Key="CardCornerRadius">8</CornerRadius>
-
-            <Thickness x:Key="PageContentMargin">28,16,28,28</Thickness>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

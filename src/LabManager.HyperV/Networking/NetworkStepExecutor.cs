@@ -12,8 +12,8 @@ public sealed record NetworkStepServices
     public required IHostNetworkReader Reader { get; init; }
     public required IHyperVProcessRunner Runner { get; init; }
 
-    /// <summary>Changes switches and the adapters of machines.</summary>
-    public HyperVOperations HyperV { get => field ?? new HyperVOperations(Runner); init; }
+    /// <summary>Changes switches and the adapters of machines. It checks the access level itself.</summary>
+    public required HyperVOperations HyperV { get; init; }
 
     public IHostNetworkLock Lock { get; init; } = new MachineWideLock();
     public IHostConnection Connection { get; init; } = new HostConnection();

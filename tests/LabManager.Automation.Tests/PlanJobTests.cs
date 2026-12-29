@@ -49,12 +49,6 @@ public class PlanJobTests : IDisposable
 
     private static readonly IAccessPolicy Allowed = new FixedAccess(AccessLevel.Manage);
 
-    private sealed class FixedAccess(AccessLevel level) : IAccessPolicy
-    {
-        public AccessLevel GetLevel(CapabilityArea area) => level;
-        public event EventHandler<AccessLevelChangedEventArgs>? Changed { add { } remove { } }
-    }
-
     private ChangePlan Plan(Func<FolderPlan, FolderPlan>? configure = null, string scope = "test:one", bool withSecret = false)
     {
         var payload = new FolderPlan { Folder = _world };
@@ -99,6 +93,29 @@ public class PlanJobTests : IDisposable
 
     private Task WaitForMessageAsync(string jobId, string message) =>
         WorkerClientFakePipeTests.WaitUntilAsync(() => View(jobId).CurrentMessage == message);
+
+    [Fact]
+    public void ProgressCountsTimeNotSteps_SoALongStepIsNotShownAsNearlyDone()
+    {
+        static ChangeStep Step(string id, ChangeAction action, int minutes) => new()
+        {
+            Id = id, Action = action, Resource = new PlanResource("Thing", id), Title = id,
+            IsDestructive = false, IsReversible = true, ExpectedDuration = TimeSpan.FromMinutes(minutes),
+        };
+        static StepResult Result(string id, StepStatus status) => new() { StepId = id, Status = status };
+
+        var view = new PlanJobView
+        {
+            Plan = Plan() with
+            {
+                Steps = [Step("network", ChangeAction.NoChange, 30), Step("address", ChangeAction.Create, 1), Step("gateway", ChangeAction.Create, 39)],
+            },
+            Steps = [Result("network", StepStatus.NoChange), Result("address", StepStatus.Applied), Result("gateway", StepStatus.Running)],
+            CurrentFraction = 0.5,
+        };
+
+        Assert.Equal((1 + 39 * 0.5) / 40, view.Fraction, precision: 6);
+    }
 
     [Fact]
     public async Task APlanRunsInItsOwnProcess_AndItsLogRebuildsThePlanAndEveryResult()

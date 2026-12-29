@@ -115,7 +115,8 @@ public sealed class AppUpdateService(AutomationService automation)
             IsBusy = true;
             Changed?.Invoke();
 
-            var release = await FetchLatestAsync(cancellationToken);
+            // Sample data has no newer version, so there is never one to install either.
+            var release = Backend.IsSample ? null : await FetchLatestAsync(cancellationToken);
             if (release is null) return CheckInterval; // Status already says why.
 
             LastChecked = DateTimeOffset.Now;

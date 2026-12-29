@@ -256,16 +256,11 @@ public class NetworkStepExecutorTests
             host.Operations.Count == 0 || afterwards.Length == 0 || afterwards[Math.Min(_next++, afterwards.Length - 1)];
     }
 
-    private sealed class FullAccess : IAccessPolicy
-    {
-        public AccessLevel GetLevel(CapabilityArea area) => AccessLevel.Manage;
-        public event EventHandler<AccessLevelChangedEventArgs>? Changed { add { } remove { } }
-    }
-
     private static NetworkStepServices Services(FakeHost host, IHostNetworkLock? hostLock = null, IHostConnection? connection = null) => new()
     {
         Reader = host,
         Runner = host,
+        HyperV = new HyperVOperations(new FixedAccess(AccessLevel.Manage), host),
         Lock = hostLock ?? new FreeLock(),
         Connection = connection ?? new FakeConnection(host),
         SettleTime = TimeSpan.FromMilliseconds(50),
@@ -276,7 +271,7 @@ public class NetworkStepExecutorTests
     private static async Task<(PlanResult Result, List<PlanEvent> Events)> RunAsync(ChangePlan plan, IPlanExecutor executor)
     {
         var events = new List<PlanEvent>();
-        var result = await new PlanRunner(new FullAccess()).RunAsync(
+        var result = await new PlanRunner(new FixedAccess(AccessLevel.Manage)).RunAsync(
             plan, new PlanApproval(plan.Id, plan.ConfirmationName), executor, onEvent: events.Add);
         return (result, events);
     }

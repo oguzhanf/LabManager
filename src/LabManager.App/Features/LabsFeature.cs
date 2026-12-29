@@ -1,4 +1,6 @@
 using LabManager.Agent.Tools;
+using LabManager.App.Design;
+using LabManager.App.Shell;
 using LabManager.App.Views;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Features;
@@ -22,6 +24,16 @@ public sealed class LabsFeature : FeatureModule
         },
     ];
 
+    public override IReadOnlyList<ICapabilityProvider> CreateCapabilityProviders() => LabCapabilities.Create();
+
     public override void AddAssistantTools(ToolRegistry registry, IAgentHost host) =>
         BuiltInTools.AddLabTools(registry, host);
+
+    public override IEnumerable<PaletteItem> GetPaletteItems() =>
+        (App.Host.Current?.Labs ?? []).Select(lab =>
+            new PaletteItem(lab.Name, "Lab", "\uE821", () => App.NavigateTo("LabDetail", lab.Name))
+            {
+                Area = CapabilityArea.Labs,
+                Detail = $"{Format.Count(lab.Machines.Count, "machine")}, {Status.Of(lab.Health).Text.ToLowerInvariant()}",
+            });
 }
