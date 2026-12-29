@@ -1,6 +1,5 @@
 using LabManager.App.Design;
 using LabManager.App.Services;
-using LabManager.Core.Capabilities;
 using LabManager.Core.Graph;
 using LabManager.Core.Inventory;
 using LabManager.Core.Models;
@@ -10,7 +9,10 @@ using Microsoft.UI.Xaml.Navigation;
 
 namespace LabManager.App.Views;
 
-/// <summary>Every lab, machine and network as a picture, with what is selected beside it.</summary>
+/// <summary>
+/// Every lab, machine and network as a picture, with what is selected beside it. The parameter selects a node: its
+/// id, or its name, where a lab comes before a machine and a network.
+/// </summary>
 public sealed partial class MapPage : Page
 {
     private LabGraph? _graph;
@@ -24,6 +26,7 @@ public sealed partial class MapPage : Page
         base.OnNavigatedTo(e);
 
         _page = new CancellationTokenSource();
+        _selectedId = e.Parameter as string;
         App.Host.Updated += OnHostUpdated;
         MachineActions.WorkChanged += ShowSelected;
         OnHostUpdated();
@@ -49,8 +52,10 @@ public sealed partial class MapPage : Page
 
             _graph = map.Graph;
             Header.IsBusy = false;
+            var inAzure = map.Graph.Nodes.Count(n => n.Platform == GraphPlatform.Azure);
             Header.Summary = $"{Format.Count(host.Labs.Count, "lab")}, {Format.Count(host.DistinctMachines.Count, "machine")} and " +
-                $"{Format.Count(host.Switches.Count, "virtual switch", "virtual switches")}. Select one to see and manage it.";
+                $"{Format.Count(host.Switches.Count, "virtual switch", "virtual switches")}" +
+                (inAzure > 0 ? $", and {Format.Count(inAzure, "resource")} in Azure" : "") + ". Select one to see and manage it.";
             ShowSelected();
             await Map.RenderAsync(map.Graph);
         }
@@ -90,8 +95,10 @@ public sealed partial class MapPage : Page
     /// <summary>Shows the selected node as it is now, or closes the pane when it no longer exists.</summary>
     private void ShowSelected()
     {
-        var node = _graph?.Nodes.FirstOrDefault(n => n.Id == _selectedId);
+        var node = _graph?.Nodes.FirstOrDefault(n => n.Id == _selectedId)
+            ?? _graph?.Nodes.Where(n => n.Label.Equals(_selectedId, StringComparison.OrdinalIgnoreCase)).MinBy(n => n.Kind);
         Side.IsOpen = node is not null;
+        Map.Select(node?.Id);
         if (node is null) return;
 
         // A node that a feature added says itself what to show, also when it is a machine in Azure.
@@ -120,9 +127,9 @@ public sealed partial class MapPage : Page
     }
 
     private void ShowFeature(GraphNode node) => ShowOther(
-        node.Label, node.Platform == GraphPlatform.Azure ? "In Azure" : "", null, "",
+        node.Label, node.Platform == GraphPlatform.Azure ? "In Azure" : "On this computer", null, "",
         node.PageTag is { } tag
-            ? new ResourceActions(ResourceAction.Open("Open", "\uE8A7", () => App.NavigateTo(tag, node.PageParameter)), [])
+            ? new ResourceActions(ResourceAction.OpenPage("Open", "\uE8A7", tag, node.PageParameter), [])
             : ResourceActions.None,
         node.Details.Select(d => new Fact(d.Label, d.Value)).ToList());
 
@@ -156,9 +163,6 @@ public sealed partial class MapPage : Page
         ShowOther(node.Label, "Virtual switch",
             hostSwitch is null ? new StatusLook(StatusKind.Critical, "Not on this host") : null,
             hostSwitch is null ? "A lab uses this switch, but it does not exist on this host." : "",
-            AppServices.Access.CanView(CapabilityArea.Network)
-                ? new ResourceActions(ResourceAction.Open("Open networks", "\uE968", () => App.NavigateTo("Networks")), [])
-                : ResourceActions.None,
-            facts);
+            new ResourceActions(ResourceAction.OpenPage("Open networks", "\uE968", "Networks"), []), facts);
     }
 }

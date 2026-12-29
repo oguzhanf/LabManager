@@ -8,7 +8,7 @@ Lab Manager is a WinUI 3 / .NET 10 app that sits on top of AutomatedLab and Hype
 |---|---|
 | `LabManager.App` | WinUI 3 shell: pages, view models, WebView2 graph host, one module per feature |
 | `LabManager.Core` | Lab model, lab-store reader, builder (draft, validator, script generator), graph, cleanup planner, capabilities and access levels, change plans |
-| `LabManager.HyperV` | Hyper-V inventory and operations through WMI, guest access, lab trust checks |
+| `LabManager.HyperV` | Hyper-V inventory and operations through WMI, guest access, lab trust checks, what this computer needs and how to set it up |
 | `LabManager.Automation` | Worker client, job host, plan jobs, protocol, `worker.ps1` |
 | `LabManager.Agent` | AI assistant: chat client, tool loop, tools, endpoint policy |
 | `LabManager.Azure` | The Azure session: account, tenant, subscription and client |
@@ -41,6 +41,7 @@ from `FeatureModule` and overrides what it adds:
 |---|---|
 | `Pages` | Pages, with their section, order, title and glyph in the menu |
 | `CreateCapabilityProviders` | Live readiness checks |
+| `GetAttentionItems` | Lines in the list on Home of what needs the user |
 | `AddAssistantTools` | Assistant tools |
 | `SettingsSections` | Blocks on the Settings page |
 | `GetPaletteItems` | Resources and actions that the search box in the title bar finds (Ctrl+K) |
@@ -56,18 +57,59 @@ with one page is one item. A section with several opens to show them.
 What the pages show about this host is read once for all of them: `App.Host` has the labs and machines, `App.Jobs`
 has the jobs. Both keep themselves up to date and raise `Updated` on the UI thread.
 
+What can be done to a lab or a machine is defined once, in `LabActions` and `MachineActions`. Every page that shows
+one offers the same actions and asks the same questions. Work on a lab runs as a job. A single operation on a machine
+calls Hyper-V directly, and its rows show it while it runs.
+
 ## Capabilities and access levels
 
 A capability reports its state on this machine with the evidence for it, names what it depends on, and offers
-fixes. A check only reads. A check that fails or takes too long is Unknown, never Ready. A fix only builds a
-change plan.
+fixes. A check only reads. A check that fails or takes too long is Unknown, never Ready. A capability whose
+dependency does not work is Blocked and names it. A fix only builds a change plan.
+
+| Id | Ready when | Fix |
+|---|---|---|
+| `machines.hyperv` | the Hyper-V service runs and answers | turn on Hyper-V, or start its service |
+| `machines.change` | the Hyper-V PowerShell module is installed | add the module |
+| `machines.console` | the Hyper-V tools are installed | add the tools |
+| `machines.capacity` | there is memory and disk space for another machine | |
+| `labs.automatedlab` | the newest known version is installed | install it from the PowerShell Gallery |
+| `labs.definitions` | every lab definition can be read | |
+| `labs.sources` | the lab sources folder exists | download the folder |
+| `labs.images` | there are ISOs, and they have been scanned | |
+| `labs.deploy` | jobs can run, and Hyper-V, AutomatedLab, lab sources and images work | |
+| `guests.direct` | an account for guests is stored | |
+| `guests.ssh` (optional) | the OpenSSH client is installed | add the client |
+| `hostscripts.run` | jobs can run | |
+| `cleanup.find` | Hyper-V can be asked | |
+| `assistant.model` (optional) | the configured model answers | |
+
+What works, but not fully, is Limited.
+
+The checks run shortly after the start, when the Capabilities page opens with old results, and after a setup job.
+Home and the menu say when something needs setup. `IsOptional` keeps a capability that many people never use out of
+both. The fixes for this computer are the plans of `HostSetup`, which one executor applies.
 
 Every area (`CapabilityArea`) has a level. Off hides its pages and assistant tools, View allows reading, Manage
-allows changes. Areas that cost money (Azure, hybrid links) start at View and all others at Manage. Services
-check the level themselves with `IAccessPolicy.RequireManage`, so a page cannot skip it. The levels are kept in
-the state folder. When they cannot be read or trusted, no area is above View.
+allows changes. Areas that cost money (Azure, hybrid links) start at View and all others at Manage. The levels are
+kept in the state folder. When they cannot be read or trusted, no area is above View.
 
-Cancelling a job is always allowed: lowering a level must not trap a running job.
+The services check the level themselves, so a page cannot skip it. Their constructors or methods ask for an
+`IAccessPolicy`:
+
+| Service | Area |
+|---|---|
+| `HyperVOperations` | Machines, and Network for virtual switches |
+| `JobHost.StartJobAsync` | `JobHost.AreaOf(command)`: Labs, and Host scripts for a script. Name any other area there. |
+| `GuestAccessService` | Guest access |
+| `CleanupExecutor` | Cleanup, and the area of what is removed |
+| `LabDefinitionDeleter` | Labs |
+| `PlanGuard` | every area the plan names |
+| `ToolAccess`, for the assistant | Assistant, and the area the tool names |
+
+A new service does the same with `RequireView` and `RequireManage`, which throw `AccessDeniedException`, or with
+`WhyNot` where a result carries the reason. Cancelling a job is always allowed: lowering a level must not trap a
+running job.
 
 ## Change plans
 
@@ -91,12 +133,26 @@ and after, what cannot be undone, warnings, blockers and an optional cost estima
 - Hyper-V WMI gives live state and guest addresses.
 - Lab files can contain plain-text credentials and product keys, so the UI masks them.
 
-## Graph
+## Map
 
 Labs, machines and virtual switches are shown with the morpho layout engine (WebAssembly) inside WebView2.
 `MorphoGraphAdapter` maps lab topology to morpho's cells, pins and nets: a lab, machine or switch is a
 cell; a connection is a net; a network adapter is a pin. Lab and network boundaries are drawn around
-groups.
+groups. `LabMap` is the control that pages use. Where the web view does not start it draws a simpler picture itself.
+
+A feature adds to the map with an `IGraphContributor`. It uses the kinds that exist:
+
+- An Azure resource group is a `Lab` node, a virtual network is a `Switch`, a VPN or NAT gateway is a `Gateway`.
+  `Platform` says that they are in Azure.
+- A machine or gateway belongs to the group with the same `Cluster`, and to the networks in its `Switches`. A network
+  is matched by its label, within one platform.
+- A VPN tunnel or a peering is an edge of kind `Tunnel` with a `Label` and a `State`. It can start and end at any node:
+  a gateway, a machine that routes, a network or a group.
+- `Details`, `PageTag` and `PageParameter` fill the pane beside the map.
+
+As soon as anything is in Azure, the map has two halves: this computer and Azure. `lab-layout.js` places everything
+and knows nothing about drawing. `node tools/verify-lab-layout.mjs` checks it. `lab-renderer.js` draws, in the
+colours and with the signs of the design system.
 
 ## Builder
 
@@ -121,7 +177,8 @@ before the app acts on them.
 The assistant speaks to an OpenAI-compatible endpoint that the user configures, either through a setup URL
 that returns the base URL, key and model, or through explicit override values. The endpoint is pinned; a
 change needs confirmation. Tools are classified as read-only, mutating (approval) or destructive (typed
-confirmation).
+confirmation). Every tool that changes something names its area, and the access levels decide which tools the model
+gets to see. They are checked again when it calls one.
 
 ## Updates
 
@@ -132,6 +189,9 @@ Releases for new versions of itself; this is a setting.
 
 `dotnet build src/LabManager.App -p:SampleData=true` builds the app with made-up labs. It needs no administrator
 rights, Hyper-V, AutomatedLab or Azure, and it cannot change the machine. Everything that reads or changes the
-machine is created in `Services/Backend.cs`; this build compiles `SampleData/Backend.cs` in its place. Release,
-CI and publish builds refuse the switch. `tools/sample-screenshots.ps1` saves a picture of each page. The app draws
-the picture itself, so no visible desktop is needed.
+machine is created in `Services/Backend.cs`; this build compiles `SampleData/Backend.cs` in its place, so the two
+files have the same members. Release, CI and publish builds refuse the switch.
+
+`tools/sample-screenshots.ps1` saves a picture of each page, at any access level. The app draws the picture itself,
+so its window opens out of sight and does not take the focus. Each checkout uses its own sample folder, so several can
+do this at the same time.

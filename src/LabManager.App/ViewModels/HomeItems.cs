@@ -24,7 +24,7 @@ public sealed class AttentionRow(AttentionItem item)
     public string Level { get; } = item.Level.ToString();
 
     public ResourceActions Actions { get; } =
-        new(ResourceAction.Open(item.ActionText, "", () => App.NavigateTo(item.PageTag, item.PageParameter)), []);
+        new(ResourceAction.OpenPage(item.ActionText, "", item.PageTag, item.PageParameter), []);
 }
 
 /// <summary>A lab on Home, without its machines.</summary>
@@ -70,7 +70,7 @@ public sealed class AreaTile
         Look = level == AccessLevel.Off || worst is null ? new StatusLook(StatusKind.Neutral, "")
             : worst.CheckedAt is null ? new StatusLook(StatusKind.Progress, "")
             : Status.Of(worst.State) with { Text = "" };
-        State = level == AccessLevel.Off ? "Off" : worst is null ? "" : worst.CheckedAt is null ? "Checking" : Status.Of(worst.State).Text;
+        State = level == AccessLevel.Off || worst is null ? "" : worst.CheckedAt is null ? "Checking" : Status.Of(worst.State).Text;
     }
 
     public CapabilityArea Area { get; }
@@ -79,7 +79,7 @@ public sealed class AreaTile
     public StatusLook Look { get; }
     public string State { get; }
 
-    public override string ToString() => $"{Title}, {State}, {Level}";
+    public override string ToString() => State.Length > 0 ? $"{Title}, {State}, {Level}" : $"{Title}, {Level}";
 
     private static int Severity(ReadinessState state) => state switch
     {

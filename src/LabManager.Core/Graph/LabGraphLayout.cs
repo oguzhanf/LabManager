@@ -17,7 +17,7 @@ public sealed record LabGraphLayoutResult(
 /// and a switch shared by two labs pulls them together. Laying each lab out in
 /// isolation and then shelf-packing the rectangles gives every lab a boundary that
 /// no other lab enters. Switches sit in a row below the labs because they are
-/// shared and belong to none of them.
+/// shared and belong to none of them, together with the gateways of no group.
 /// </summary>
 public static class LabGraphLayout
 {
@@ -33,19 +33,18 @@ public static class LabGraphLayout
 
     public static LabGraphLayoutResult Compute(LabGraph graph)
     {
-        var machinesByCluster = graph.Nodes
-            .Where(n => n.Kind == GraphNodeKind.Machine)
-            .GroupBy(n => n.Cluster, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
+        var labs = graph.Nodes.Where(n => n.Kind == GraphNodeKind.Lab).ToList();
+        var labClusters = labs.Select(l => l.Cluster).ToHashSet(StringComparer.Ordinal);
 
-        var groups = new List<Group>();
+        bool IsMember(GraphNode node) => node.Kind == GraphNodeKind.Machine
+            || (node.Kind == GraphNodeKind.Gateway && labClusters.Contains(node.Cluster));
 
-        foreach (var lab in graph.Nodes.Where(n => n.Kind == GraphNodeKind.Lab))
-            groups.Add(LayOutGroup(lab.Id, lab.Label, lab.Id,
-                machinesByCluster.GetValueOrDefault(lab.Cluster) ?? []));
+        var members = graph.Nodes.Where(IsMember).ToLookup(n => n.Cluster, StringComparer.Ordinal);
+        var groups = labs.Select(lab => LayOutGroup(lab.Id, lab.Label, lab.Id, members[lab.Cluster].ToList())).ToList();
 
-        if (machinesByCluster.TryGetValue(LabGraphBuilder.UnmanagedCluster, out var unmanaged))
-            groups.Add(LayOutGroup("unmanaged", "Unmanaged VMs", null, unmanaged));
+        // Machines of no lab, and those a feature added without a group: kept together, but without a boundary.
+        groups.AddRange(members.Where(m => !labClusters.Contains(m.Key))
+            .Select(m => LayOutGroup("ungrouped:" + m.Key, m.Key, null, m.ToList())));
 
         // Largest first so big labs anchor the top; name breaks ties deterministically.
         var ordered = groups
@@ -82,7 +81,7 @@ public static class LabGraphLayout
         }
 
         // Switches in a row beneath everything.
-        var switchNodes = graph.Nodes.Where(n => n.Kind == GraphNodeKind.Switch).ToList();
+        var switchNodes = graph.Nodes.Where(n => n.Kind is GraphNodeKind.Switch or GraphNodeKind.Gateway && !IsMember(n)).ToList();
         var rowY = totalHeight + (totalHeight > 0 ? Gap : 0) + CardHeight / 2;
         var perRow = Math.Max(1, (int)(Math.Max(totalWidth, CardWidth) / (CardWidth + Gap / 2)));
 

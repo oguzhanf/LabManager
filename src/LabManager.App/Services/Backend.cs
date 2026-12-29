@@ -62,8 +62,8 @@ internal static class Backend
     /// <summary>Features that only a sample-data build has.</summary>
     public static IReadOnlyList<FeatureModule> ExtraFeatures => [];
 
-    /// <summary>Lets a sample-data build take pictures of the window.</summary>
-    public static void OnWindowOpened(Microsoft.UI.Xaml.Window window) { }
+    /// <summary>Shows the main window. A sample-data build also takes pictures of it.</summary>
+    public static void Open(Microsoft.UI.Xaml.Window window) => window.Activate();
 
     /// <summary>Makes the state folder safe to use. Runs before anything else touches it.</summary>
     public static SecureStateRoot.EnsureResult PrepareState() => SecureStateRoot.Ensure();

@@ -221,6 +221,9 @@ public sealed partial class MainWindow : Window
             Open(new OpenPage(page, parameter));
     }
 
+    public bool CanOpen(string tag) =>
+        AppServices.Catalog.FindPage(tag) is { } page && page != _open?.Page && AppServices.Access.CanView(page.Area);
+
     private void GoBack()
     {
         while (_history.TryPop(out var previous))

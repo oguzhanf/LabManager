@@ -383,6 +383,34 @@ public class ReviewFixTests
     }
 
     [Fact]
+    public void LabGraphLayout_PlacesWhatAFeatureAdds_AGatewayInItsGroup_AndAMachineWithoutOne()
+    {
+        static GraphNode Node(string id, GraphNodeKind kind, string cluster = "") =>
+            new() { Id = id, Kind = kind, Label = id, Cluster = cluster, Platform = GraphPlatform.Azure };
+
+        var layout = LabGraphLayout.Compute(new LabGraph
+        {
+            Nodes =
+            [
+                Node("group", GraphNodeKind.Lab, "azure:rg"),
+                Node("vm", GraphNodeKind.Machine, "azure:rg"),
+                Node("gateway", GraphNodeKind.Gateway, "azure:rg"),
+                Node("lone-vm", GraphNodeKind.Machine, "azure:other"),
+                Node("lone-gateway", GraphNodeKind.Gateway),
+            ],
+        });
+
+        var region = Assert.Single(layout.Regions);
+        bool IsInside(string id) => layout.Positions.Single(p => p.Id == id) is var p
+            && p.X > region.X && p.X < region.X + region.Width && p.Y > region.Y && p.Y < region.Y + region.Height;
+
+        Assert.True(IsInside("vm"));
+        Assert.True(IsInside("gateway"));
+        Assert.False(IsInside("lone-vm"));
+        Assert.False(IsInside("lone-gateway"));
+    }
+
+    [Fact]
     public void LabGraphLayout_IsDeterministic()
     {
         var lab1 = Lab1();

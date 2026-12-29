@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml.Controls;
 namespace LabManager.App.Design;
 
 /// <summary>Something that can be done to a resource: a button, or a line in its menu.</summary>
-/// <param name="Area">Turned off while this area is below Manage. Null for what changes nothing.</param>
+/// <param name="Area">Disabled while this area is at View, and gone while it is off. Null for what changes nothing.</param>
 public sealed record ResourceAction(string Text, string Glyph, Func<Task> Run, CapabilityArea? Area = null)
 {
     /// <summary>False when the state of the resource does not allow it now.</summary>
@@ -18,12 +18,22 @@ public sealed record ResourceAction(string Text, string Glyph, Func<Task> Run, C
     /// <summary>Puts a line above it in the menu.</summary>
     public bool StartsGroup { get; init; }
 
+    /// <summary>The page it opens. It is not shown while that page is open, or its area is off.</summary>
+    public string? PageTag { get; init; }
+
+    public bool IsShown =>
+        (PageTag is null || App.CanOpen(PageTag)) && (Area is not { } area || AppServices.Access.CanView(area));
+
     /// <summary>An action that only opens something.</summary>
     public static ResourceAction Open(string text, string glyph, Action open) => new(text, glyph, () =>
     {
         open();
         return Task.CompletedTask;
     });
+
+    /// <summary>An action that opens a page of the app.</summary>
+    public static ResourceAction OpenPage(string text, string glyph, string tag, object? parameter = null) =>
+        Open(text, glyph, () => App.NavigateTo(tag, parameter)) with { PageTag = tag };
 
     /// <summary>Whether it can run now, with the access level taken into account.</summary>
     public bool CanRun => IsEnabled && (Area is not { } area || AppServices.Access.CanManage(area));
@@ -52,9 +62,14 @@ public sealed record ResourceActions(ResourceAction? Main, IReadOnlyList<Resourc
     public MenuFlyout ToMenu()
     {
         var menu = new MenuFlyout();
+        var startsGroup = false;
         foreach (var action in More)
         {
-            if (action.StartsGroup && menu.Items.Count > 0) menu.Items.Add(new MenuFlyoutSeparator());
+            startsGroup |= action.StartsGroup;
+            if (!action.IsShown) continue;
+
+            if (startsGroup && menu.Items.Count > 0) menu.Items.Add(new MenuFlyoutSeparator());
+            startsGroup = false;
 
             var item = new MenuFlyoutItem
             {
@@ -101,7 +116,7 @@ public sealed partial class ActionButtons : UserControl
 
     private void Render()
     {
-        var main = Actions?.Main;
+        var main = Actions?.Main is { IsShown: true } shown ? shown : null;
 
         MainButton.Visibility = Show.IfAny(main);
         if (main is not null)
@@ -112,7 +127,7 @@ public sealed partial class ActionButtons : UserControl
             ToolTipService.SetToolTip(MainButton, main.Hint.Length > 0 ? main.Hint : null);
         }
 
-        MoreButton.Visibility = Show.If(Actions is { More.Count: > 0 });
+        MoreButton.Visibility = Show.If(Actions?.More.Any(a => a.IsShown) == true);
     }
 
     private void OnMainClick(object sender, RoutedEventArgs e) => Actions?.Main?.Start();

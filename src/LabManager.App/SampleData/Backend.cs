@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using LabManager.App.Features;
 using LabManager.App.SampleData;
@@ -11,6 +13,7 @@ using LabManager.HyperV;
 using LabManager.HyperV.Guest;
 using LabManager.HyperV.Readiness;
 using Microsoft.UI.Xaml;
+using WinRT.Interop;
 
 namespace LabManager.App.Services;
 
@@ -18,7 +21,8 @@ namespace LabManager.App.Services;
 /// The backend of a build with -p:SampleData=true: made-up labs, nothing real behind them, and every change
 /// refused. Compiled instead of Services/Backend.cs.
 ///
-/// Command line: <c>--page LabDetail --param lab1 --theme dark --size 1500x960</c>.
+/// Command line: <c>--page LabDetail --param lab1 --theme dark --size 1500x960</c>. With <c>--background</c> and a
+/// process id the window cannot be seen: tools/sample-screenshots.ps1 uses that.
 /// </summary>
 internal static class Backend
 {
@@ -27,9 +31,14 @@ internal static class Backend
     /// <summary>What every change says instead of doing something.</summary>
     public const string Refusal = "This build shows sample data, so nothing was started or changed.";
 
-    /// <summary>A path without a user name in it, because pages show it and screenshots are published.</summary>
+    /// <summary>
+    /// A path without a user name in it, because pages show it and screenshots are published. Emptied at every start.
+    /// With <c>--instance</c> it is a folder of its own, so that sample builds of several checkouts can run at the
+    /// same time.
+    /// </summary>
     private static readonly string Root = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments), "LabManager.Sample");
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments),
+        "LabManager.Sample" + (Argument("--instance") is { } name && name.All(char.IsAsciiLetterOrDigit) ? $"-{name}" : ""));
 
     public static string StateDirectory { get; } = Path.Combine(Root, "State");
 
@@ -70,16 +79,60 @@ internal static class Backend
 
     public static IReadOnlyList<FeatureModule> ExtraFeatures { get; } = [new GalleryFeature()];
 
-    public static void OnWindowOpened(Window window)
+    public static void Open(Window window)
     {
+        if (Argument("--background") is { } caller) OpenInBackground(window, int.Parse(caller));
+        else window.Activate();
+
         if (Argument("--size")?.Split('x') is [var width, var height])
         {
-            var scale = window.Content.XamlRoot?.RasterizationScale ?? 1;
+            // Asked from Windows: the page of a window that was not activated does not know its scale yet.
+            var scale = GetDpiForWindow(WindowNative.GetWindowHandle(window)) / 96.0;
             window.AppWindow.ResizeClient(new((int)(int.Parse(width) * scale), (int)(int.Parse(height) * scale)));
         }
 
         SampleScreenshots.Watch(window);
     }
+
+    /// <summary>
+    /// For pictures: whoever works on this computer is not interrupted. The window never becomes the active one, is
+    /// not in the taskbar, and is so far away that it stays out of sight when the displays change.
+    /// </summary>
+    /// <param name="caller">The process that wants the pictures. The app ends with it, because nobody can see this window and close it.</param>
+    private static void OpenInBackground(Window window, int caller)
+    {
+        _ = EndWithAsync(Process.GetProcessById(caller));
+
+        const int extendedStyle = -20, toolWindow = 0x80, noActivate = 0x0800_0000;
+        var handle = WindowNative.GetWindowHandle(window);
+
+        // Not AppWindow.IsShownInSwitchers, which fails where no Explorer runs.
+        SetWindowLongPtr(handle, extendedStyle, GetWindowLongPtr(handle, extendedStyle) | toolWindow | noActivate);
+
+        // A dialog takes the focus when it opens, and with it its window. A window that is disabled refuses.
+        EnableWindow(handle, false);
+
+        window.AppWindow.Move(new(-30_000, -30_000));
+        window.AppWindow.Show(activateWindow: false);
+    }
+
+    private static async Task EndWithAsync(Process caller)
+    {
+        await caller.WaitForExitAsync().ConfigureAwait(false);
+        Environment.Exit(0);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(nint window);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern nint GetWindowLongPtr(nint window, int index);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    private static extern nint SetWindowLongPtr(nint window, int index, nint value);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnableWindow(nint window, bool isEnabled);
 
     public static SecureStateRoot.EnsureResult PrepareState()
     {
@@ -107,11 +160,20 @@ internal static class Backend
         return at >= 0 && at + 1 < args.Length ? args[at + 1] : null;
     }
 
-    /// <summary>Levels last until the app closes. Everything starts at Manage, so every button can be seen.</summary>
+    /// <summary>
+    /// Levels last until the app closes. Everything starts at Manage, so every button can be seen, except what
+    /// <c>--levels Azure=View,Cleanup=Off</c> says.
+    /// </summary>
     private sealed class MemoryLevels : IAccessLevelStore
     {
         private IReadOnlyDictionary<CapabilityArea, AccessLevel> _levels =
-            AreaCatalog.All.ToDictionary(a => a.Area, _ => AccessLevel.Manage);
+            AreaCatalog.All.ToDictionary(a => a.Area, a => Asked(a.Area));
+
+        private static AccessLevel Asked(CapabilityArea area) => (Argument("--levels") ?? "").Split(',')
+            .Select(part => part.Split('='))
+            .Where(part => part.Length == 2 && part[0].Equals(area.ToString(), StringComparison.OrdinalIgnoreCase))
+            .Select(part => Enum.Parse<AccessLevel>(part[1], ignoreCase: true))
+            .LastOrDefault(AccessLevel.Manage);
 
         public IReadOnlyDictionary<CapabilityArea, AccessLevel> Load() => _levels;
 
@@ -144,6 +206,7 @@ internal static class SampleWorld
         new("lab1-CA1", "lab1", "contoso.com", "lab1", "192.168.100.20", Server, 2, 4, VmState.Running, ["CaRoot"]),
         new("lab1-SQL1", "lab1", "contoso.com", "lab1", "192.168.100.30", Server, 4, 16, VmState.Running, ["SQLServer2022"]),
         new("lab1-WEB1", "lab1", "contoso.com", "lab1", "192.168.100.40", Server, 2, 4, VmState.Running, ["WebServer"], "192.168.100.87"),
+        new("lab1-RT1", "lab1", "contoso.com", "lab1", "192.168.100.4", Server, 2, 4, VmState.Running, ["Routing"]),
         new("lab1-CL1", "lab1", "contoso.com", "lab1", "192.168.100.50", Client, 2, 4, VmState.Off, []),
 
         new("lab2-DC1", "lab2", "fabrikam.com", "lab2", "192.168.110.10", Server, 2, 4, VmState.Running, ["RootDC"]),

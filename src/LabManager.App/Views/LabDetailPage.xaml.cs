@@ -130,7 +130,8 @@ public sealed partial class LabDetailPage : Page
 
     private void OnNodeSelected(object? sender, GraphNode node)
     {
-        if (node.Machine is { } machine) MachineList.SelectedItem = _lab?.Machines.FirstOrDefault(m => m.Name == machine.Name);
+        MachineList.SelectedItem = _lab?.Machines.FirstOrDefault(m => m.Name == node.Machine?.Name);
+        ShowSelected();
     }
 
     private void OnCloseRequested(object? sender, EventArgs e) => MachineList.SelectedItem = null;
@@ -144,5 +145,6 @@ public sealed partial class LabDetailPage : Page
         MachineView.Visibility = Show.IfAny(_selected);
         LabView.Visibility = Show.If(_selected is null);
         if (_selected is not null) MachineView.Show(_selected.Source);
+        Map.Select(_selected is null ? null : LabGraphBuilder.MachineIdPrefix + _selected.Source.IdentityKey);
     }
 }

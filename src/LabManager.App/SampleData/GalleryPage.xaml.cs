@@ -23,11 +23,20 @@ public sealed class GalleryFeature : FeatureModule
     ];
 }
 
-public sealed record GalleryRow(string Glyph, string Name, string Detail, string Address, StatusLook Look);
+public sealed record GalleryRow(string Glyph, string Name, string Detail, string Address, StatusLook Look)
+{
+    public ResourceActions Actions { get; } = new(
+        ResourceAction.Open("Open", "\uE8A7", () => App.Notify(InfoBarSeverity.Informational, Name, "The main action of the row.")),
+        [
+            new("Change…", "\uE70F", () => Task.CompletedTask, CapabilityArea.Azure) { Hint = "Off below Manage" },
+            new("Restart", "\uE72C", () => Task.CompletedTask, CapabilityArea.Azure) { IsEnabled = false, Hint = "Off because of the state of the resource" },
+            new("Delete…", "\uE74D", () => Task.CompletedTask, CapabilityArea.Azure) { StartsGroup = true },
+        ]);
+}
 
 /// <summary>
 /// Parameters: <c>review</c> opens the plan review, <c>view</c> sets Azure to View first, <c>review-view</c>
-/// does both, and <c>end</c> scrolls to the bottom.
+/// does both, <c>map</c>, <c>simple-map</c> and <c>end</c> scroll there.
 /// </summary>
 public sealed partial class GalleryPage : Page
 {
@@ -50,6 +59,15 @@ public sealed partial class GalleryPage : Page
             new("Security group", "nsg-servers"),
         ];
 
+        CardsBlock.Items =
+        [
+            new("Allow RDP", "Priority 300", [new Fact("Source", "10.0.0.0/8", IsCode: true), new Fact("Port", "3389", IsCode: true)],
+                new ResourceActions(null, [new ResourceAction("Remove…", "\uE74D", () => Task.CompletedTask, CapabilityArea.Azure)]),
+                new StatusLook(StatusKind.Success, "Allows")),
+            new("Deny everything else", "Priority 4096", Look: new StatusLook(StatusKind.Neutral, "Denies")),
+        ];
+        Memory.Used = 0.72;
+
         App.Jobs.Updated += ShowRunningJob;
         Unloaded += (_, _) => App.Jobs.Updated -= ShowRunningJob;
     }
@@ -65,10 +83,19 @@ public sealed partial class GalleryPage : Page
         Loaded += async (_, _) =>
         {
             ShowRunningJob();
+            await WebMap.RenderAsync(SampleMap.Hybrid);
+            await SimpleMap.RenderAsync(SampleMap.Hybrid);
+            WebMap.Select("azure:vpngw-hub");
+            SimpleMap.Select("azure:vpngw-hub");
+            if (parameter == "map") ScrollTo(MapSection);
+            if (parameter == "simple-map") ScrollTo(SimpleMapHeader);
             if (parameter == "end") Scroller.ChangeView(null, 10_000, null, disableAnimation: true);
             if (parameter.StartsWith("review", StringComparison.Ordinal)) await PlanFlow.ReviewAndApplyAsync(XamlRoot, Plan());
         };
     }
+
+    private static void ScrollTo(FrameworkElement section) =>
+        section.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0, AnimationDesired = false });
 
     private void ShowRunningJob() => Progress.JobId ??= App.Jobs.Running.FirstOrDefault()?.JobId;
 
