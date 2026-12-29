@@ -12,6 +12,8 @@ shows links that something else made, such as AutomatedLab's `Connect-Lab`, and 
 | The page of a link | Both ends with the tunnel, the checks with what they saw, settings and cost, and what belongs to the link |
 | New link, Change link | The virtual network, the labs, the machine that ends the tunnel, the public address and the names. The button opens the plan |
 
+![The page of a link that is down: both ends, and the checks with the likeliest cause first](images/hybrid-link.png)
+
 Links that are down, not finished or on a retired gateway are also in the list on Home. The Capabilities page checks what
 links need, the map shows the tunnels, and the assistant can look at links and plan changes.
 
