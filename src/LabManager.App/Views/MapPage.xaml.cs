@@ -32,23 +32,25 @@ public sealed partial class MapPage : Page
 
         _page = new CancellationTokenSource();
         _selectedId = e.Parameter as string;
-        App.Host.Updated += OnHostUpdated;
+        App.Host.Updated += Redraw;
+        App.Host.MinutePassed += Redraw;
         AppServices.Map.Changed += OnFeatureChanged;
         MachineActions.WorkChanged += ShowSelected;
-        OnHostUpdated();
+        Redraw();
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
 
-        App.Host.Updated -= OnHostUpdated;
+        App.Host.Updated -= Redraw;
+        App.Host.MinutePassed -= Redraw;
         AppServices.Map.Changed -= OnFeatureChanged;
         MachineActions.WorkChanged -= ShowSelected;
         _page?.Cancel();
     }
 
-    private void OnHostUpdated() => Update(_updates.NowAsync);
+    private void Redraw() => Update(_updates.NowAsync);
 
     /// <summary>A feature finished reading, or changed something. It says so on a thread of its own.</summary>
     private void OnFeatureChanged() => DispatcherQueue.TryEnqueue(() => Update(_updates.SoonAsync));

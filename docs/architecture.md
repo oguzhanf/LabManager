@@ -152,9 +152,12 @@ A feature adds to the map with an `IGraphContributor`. It uses the kinds that ex
   not shown. Each `Link` between it and a network is a thin line. All other links only say what belongs together and
   are not drawn.
 - `Details`, `PageTag` and `PageParameter` fill the pane beside the map.
-- A contributor raises `Changed` when it has something new, from any thread. The map otherwise asks again only when
-  this host changes, so a feature that finishes reading later would be missing. An open map asks once for everything
-  that is reported within a second, and keeps the zoom, the position and what is selected.
+- A contributor raises `Changed` when it has something new, from any thread. An open map asks once for everything
+  that is reported within a second, and keeps the zoom, the position and what is selected. Home does the same for its
+  list of what needs attention.
+- While the window can be seen, both also ask the features again once a minute, because Azure does not announce a
+  change. A feature answers with what it knows. When that is old, it reads again in the background and raises `Changed`,
+  but not when the read failed: being asked again would start the next one.
 
 As soon as anything is in Azure, the map has two halves: this computer and Azure. `lab-layout.js` places everything
 and knows nothing about drawing. `node tools/verify-lab-layout.mjs` checks it. `lab-renderer.js` draws, in the
