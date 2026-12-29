@@ -52,6 +52,7 @@ public class LinkPlannerTests
 
         var record = Assert.IsType<SaveLink>(plan.Payload().Operations["link"]).Record;
         Assert.Equal(KnownLink.Owned.OrderBy(o => o.ToString()), record.Owned.OrderBy(o => o.ToString()));
+        Assert.Equal([AzureRange], record.Link.Azure.Networks);
         Assert.True(record.IsUnfinished);
         Assert.True((record with { IsUnfinished = false }).HasSameContentAs(Assert.IsType<SaveLink>(plan.Payload().Operations["link:done"]).Record));
 

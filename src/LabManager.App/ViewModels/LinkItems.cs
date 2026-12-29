@@ -172,7 +172,7 @@ internal static class LinkFactLists
         [
             new("Virtual network", end.VirtualNetworkId.Length > 0 ? ResourceIds.NameOf(end.VirtualNetworkId) : "Not known"),
         ];
-        if (network is not null) facts.Add(new("Networks", List(network.AddressSpace), IsCode: true));
+        if ((network?.AddressSpace ?? end.Networks) is { Count: > 0 } ranges) facts.Add(new("Networks", List(ranges), IsCode: true));
         facts.Add(new("Gateway size", entry.Gateway?.Size ?? end.GatewaySize));
         facts.Add(new("Public address", entry.Gateway?.PublicAddress ?? "None yet", IsCode: true));
         facts.Add(new("Resource group", $"{ResourceIds.GroupOf(end.GatewayId)}, {end.Location}"));

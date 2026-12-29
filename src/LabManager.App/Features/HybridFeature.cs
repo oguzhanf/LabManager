@@ -6,6 +6,7 @@ using LabManager.Core.Capabilities;
 using LabManager.Core.Features;
 using LabManager.Core.Graph;
 using LabManager.Core.Inventory;
+using LabManager.Core.Networking;
 using LabManager.Core.Plans;
 using LabManager.Hybrid;
 using LabManager.Hybrid.Plans;
@@ -13,7 +14,7 @@ using LabManager.Hybrid.Plans;
 namespace LabManager.App.Features;
 
 /// <summary>Links between Hyper-V networks and Azure. Owned by the hybrid links work.</summary>
-public sealed class HybridFeature : FeatureModule
+public sealed class HybridFeature : FeatureModule, IAddressPlanFeature
 {
     /// <summary>Where a plan gets the prices of gateways from. The Azure part of the app can put its lookup here.</summary>
     public static ILinkPrices Prices { get; set; } = new ListPrices();
@@ -59,6 +60,8 @@ public sealed class HybridFeature : FeatureModule
     public override IReadOnlyList<ICapabilityProvider> CreateCapabilityProviders() => LinkCapabilities.Create(Links, HybridBackend.Sources);
 
     public override IReadOnlyList<IGraphContributor> CreateGraphContributors() => [new LinkMap(Links)];
+
+    public IReadOnlyList<IAddressPlanContributor> CreateAddressPlanContributors() => [new LinkAddresses(HybridBackend.Store, Links)];
 
     // The tools remember the plans they made until the user approves one, so the object lasts longer than a message.
     public override void AddAssistantTools(ToolRegistry registry, IAgentHost host) =>

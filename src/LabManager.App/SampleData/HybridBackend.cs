@@ -39,7 +39,7 @@ internal static class HybridBackend
         Access = AppServices.Access,
         Labs = Backend.LabStore,
         Machines = Backend.HyperVInventory,
-        HostNetwork = NetworkBackend.Reader,
+        HostNetwork = new SampleHostNetwork(),
         Host = new SampleHost(),
         Guests = Guests,
         PublicAddress = new SampleAddressService(),
@@ -59,6 +59,13 @@ internal static class HybridBackend
     {
         var machine = SampleWorld.Machines.First(m => m.Name == name);
         return new MachineRef(Guid.Parse(machine.Id), machine.Name, machine.Lab);
+    }
+
+    /// <summary>The sample network with the sample machines in it. The network pages take those from elsewhere.</summary>
+    private sealed class SampleHostNetwork : IHostNetworkReader
+    {
+        public async Task<HostNetwork> ReadAsync(HostNetworkParts parts, CancellationToken cancellationToken = default) =>
+            await NetworkBackend.Reader.ReadAsync(parts, cancellationToken) with { Machines = Backend.HyperVInventory.GetVirtualMachines() };
     }
 
     private sealed class SampleHost : IHostProbe
@@ -99,6 +106,7 @@ internal sealed class SampleLinks : ILinkStore
             {
                 VirtualNetworkId = Id("virtualNetworks", network), Location = "westeurope", GatewaySize = size, GatewayId = Id("virtualNetworkGateways", $"vpngw-{suffix}"),
                 PublicIpId = Id("publicIPAddresses", $"pip-vpngw-{suffix}"), LocalGatewayId = Id("localNetworkGateways", $"lgw-{lab}"), ConnectionId = Id("connections", $"cn-{lab}-to-{network}"),
+                Networks = [Ipv4Prefix.Parse(azureRange)],
             },
         };
         var hop = SampleWorld.Machines.First(m => m.Name == gateway).Ip;
@@ -108,7 +116,7 @@ internal sealed class SampleLinks : ILinkStore
             Link = link, CreatedAt = DateTimeOffset.Now.AddDays(-12), ChangedAt = DateTimeOffset.Now.AddDays(-12),
             Owned =
             [
-                new(OwnedKind.AzureSubnet, $"{link.Azure.VirtualNetworkId}/subnets/GatewaySubnet"), new(OwnedKind.AzureResource, link.Azure.PublicIpId), new(OwnedKind.AzureResource, link.Azure.GatewayId),
+                new(OwnedKind.AzureSubnet, $"{link.Azure.VirtualNetworkId}/subnets/GatewaySubnet", Value: azureRange.Replace(".0.0/16", ".255.0/27")), new(OwnedKind.AzureResource, link.Azure.PublicIpId), new(OwnedKind.AzureResource, link.Azure.GatewayId),
                 new(OwnedKind.AzureResource, link.Azure.LocalGatewayId), new(OwnedKind.AzureResource, link.Azure.ConnectionId), new(OwnedKind.VpnInterface, link.HyperV.InterfaceName, machine),
                 .. machinesWithRoute.Select(m => new OwnedItem(OwnedKind.MachineRoute, azureRange, HybridBackend.Machine(m), hop)),
                 .. names.Lab.Select(f => new OwnedItem(OwnedKind.LabForwarder, f.Zone, f.Server, Set: string.Join(",", f.Servers))),
@@ -118,8 +126,8 @@ internal sealed class SampleLinks : ILinkStore
 
     private readonly List<LinkRecord> _records =
     [
-        Record("lab1 to vnet-hub", "lab1", "lab1-SQL1", "vnet-hub", GatewaySizes.VpnGw1AZ, "192.168.100.0/24", "10.40.0.0/16",
-            new NameResolution { Lab = [new LabForwarder(HybridBackend.Machine("lab1-DC1"), "azure.contoso.com", [Ipv4Address.Parse("10.40.1.4")])] }, "lab1-DC1", "lab1-CA1", "lab1-WEB1"),
+        Record("lab1 to vnet-hub", "lab1", "lab1-RT1", "vnet-hub", GatewaySizes.VpnGw1AZ, "192.168.100.0/24", "10.40.0.0/16",
+            new NameResolution { Lab = [new LabForwarder(HybridBackend.Machine("lab1-DC1"), "azure.contoso.com", [Ipv4Address.Parse("10.40.1.4")])] }, "lab1-DC1", "lab1-CA1", "lab1-SQL1", "lab1-WEB1"),
         Record("lab2 to vnet-branch", "lab2", "lab2-DC1", "vnet-branch", GatewaySizes.Basic, "192.168.110.0/24", "10.50.0.0/16", new NameResolution()),
     ];
 
@@ -181,7 +189,7 @@ internal sealed class SampleLinkScripts : IGuestRunner
         return new
         {
             addresses = new[] { $"{address}/24" }, gateway = address[..(address.LastIndexOf('.') + 1)] + "1",
-            routes = new[] { m.Lab == "lab1" ? new { prefix = "10.40.0.0/16", nextHop = "192.168.100.30", persistent = true, metric = 271 } : new { prefix = "10.50.0.0/16", nextHop = "192.168.110.10", persistent = true, metric = 271 } },
+            routes = new[] { m.Lab == "lab1" ? new { prefix = "10.40.0.0/16", nextHop = "192.168.100.4", persistent = true, metric = 271 } : new { prefix = "10.50.0.0/16", nextHop = "192.168.110.10", persistent = true, metric = 271 } },
             dnsServer = m.Roles.Any(r => r is "RootDC" or "DC"),
             forwarders = m.Name == "lab1-DC1" ? new[] { new { zone = "azure.contoso.com", servers = new[] { "10.40.1.4" } } } : [],
         };

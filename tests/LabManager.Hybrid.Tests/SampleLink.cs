@@ -36,7 +36,7 @@ internal static class SampleLink
         Azure = new AzureEnd
         {
             VirtualNetworkId = Hub.Network, Location = "westeurope", GatewayId = Hub.Gateway, GatewaySize = "Basic",
-            PublicIpId = Hub.PublicIp, LocalGatewayId = Hub.LocalGateway, ConnectionId = Hub.Connection,
+            PublicIpId = Hub.PublicIp, LocalGatewayId = Hub.LocalGateway, ConnectionId = Hub.Connection, Networks = [AzureRange],
         },
     };
 

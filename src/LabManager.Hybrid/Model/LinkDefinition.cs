@@ -88,6 +88,9 @@ public sealed record AzureEnd
     public required string PublicIpId { get; init; }
     public required string LocalGatewayId { get; init; }
     public required string ConnectionId { get; init; }
+
+    /// <summary>The ranges of the virtual network when the last plan was made, for when Azure cannot be asked. Every plan looks again.</summary>
+    public IReadOnlyList<Ipv4Prefix> Networks { get; init; } = [];
 }
 
 /// <summary>Who asks whom for names on the other side of the link. Empty lists change nothing.</summary>

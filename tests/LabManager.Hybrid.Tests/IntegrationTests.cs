@@ -8,6 +8,7 @@ using LabManager.Core.Plans;
 using LabManager.Core.Tests;
 using LabManager.Hybrid.Model;
 using LabManager.Hybrid.Plans;
+using LabManager.Hybrid.Storage;
 using static LabManager.Core.Tests.SampleNetwork;
 using static LabManager.Hybrid.Tests.SampleLink;
 
@@ -127,6 +128,38 @@ public class LinkMapTests : IDisposable
 
         await read.Task.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Contains((await ComposeAsync(new LinkMap(service))).Graph.Edges, e => e.Kind == GraphEdgeKind.Tunnel);
+    }
+}
+
+public class LinkAddressTests : IDisposable
+{
+    private readonly SimulatedWorld _world = new();
+
+    public void Dispose() => _world.Dispose();
+
+    [Fact]
+    public async Task ALinkedNetworkWithTheAddressesOfALab_IsAConflict_WithoutASignIn()
+    {
+        _world.Azure.Current = LabManager.Azure.AzureSessionInfo.SignedOut;
+        _world.Save(KnownLink with { Link = Link with { Azure = Link.Azure with { Networks = [AzureRange, P("192.168.0.0/16")] } } });
+        var lab = new AddressContribution { Claims = [new AddressClaim { Network = "switch:lab1", Range = LabRange, Owner = "lab 'lab1'" }] };
+
+        var linked = await new LinkAddresses(_world, _world.Service).ContributeAsync(default);
+
+        Assert.All(linked.Claims, c => Assert.Equal($"azure:{Hub.Network.ToLowerInvariant()}", c.Network));
+        var overlap = Assert.Single(new AddressPlan([lab, linked]).Overlaps);
+        Assert.True(overlap.IsConflict);
+        Assert.Contains("virtual network 'vnet-hub' (192.168.0.0/16)", overlap.Text);
+
+        // What cannot be read must not count as free.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new LinkAddresses(new DamagedStore(), _world.Service).ContributeAsync(default));
+    }
+
+    private sealed class DamagedStore : ILinkStore
+    {
+        public StoredLinks Load() => new([], ["The saved link in link-1.json was not used. It is damaged."]);
+        public void Save(LinkRecord record) { }
+        public void Delete(Guid linkId) { }
     }
 }
 

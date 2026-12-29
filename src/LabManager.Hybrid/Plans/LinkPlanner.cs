@@ -444,7 +444,8 @@ public sealed partial class LinkPlanner
         var resource = new PlanResource("Link", _link.Name, Location: "Lab Manager");
         LinkRecord Record(IEnumerable<OwnedItem> owned, bool isUnfinished) => new()
         {
-            Link = _link, Owned = [.. owned], CreatedAt = known?.CreatedAt ?? _request.Now, ChangedAt = _request.Now, IsUnfinished = isUnfinished,
+            Link = _link with { Azure = _link.Azure with { Networks = _azureRanges } }, Owned = [.. owned],
+            CreatedAt = known?.CreatedAt ?? _request.Now, ChangedAt = _request.Now, IsUnfinished = isUnfinished,
         };
 
         // A repair of one part does not know whether the others are complete.
