@@ -28,14 +28,25 @@ public sealed class JobHost
         "DeployAzureLab", "InstallAzureLab", "ModifyAzureLab", "RemoveAzureLab",
     };
 
+    /// <summary>
+    /// Commands that create or delete resources in Azure. They only start with the plan the user reviewed, see
+    /// <see cref="StartReviewedJobAsync"/>.
+    /// </summary>
+    public static readonly IReadOnlySet<string> AzureCommands = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "DeployAzureLab", "InstallAzureLab", "ModifyAzureLab", "RemoveAzureLab",
+    };
+
     public const string UpdateCommand = "UpdateAutomatedLab";
 
     /// <summary>
-    /// The area a command changes. A script is free text and can change anything, so it has its own. A command
-    /// that works on Azure or on something else that is not a lab has to be named here.
+    /// The areas a command changes. A script is free text and can change anything, so it has its own. A command
+    /// that works on something else than labs on this host has to be named here.
     /// </summary>
-    internal static CapabilityArea AreaOf(string command) =>
-        command == "RunScript" ? CapabilityArea.HostScripts : CapabilityArea.Labs;
+    private static IReadOnlyList<CapabilityArea> AreasOf(string command) =>
+        command == "RunScript" ? [CapabilityArea.HostScripts]
+        : AzureCommands.Contains(command) ? [CapabilityArea.Labs, CapabilityArea.Azure]
+        : [CapabilityArea.Labs];
 
     private const string WorkerProcessName = "powershell";
 
@@ -83,18 +94,70 @@ public sealed class JobHost
 
     // ---- start ----
 
-    /// <exception cref="AccessDeniedException">The area the command changes is not at Manage.</exception>
-    public async Task<string> StartJobAsync(
+    /// <exception cref="AccessDeniedException">An area the command changes is not at Manage.</exception>
+    public Task<string> StartJobAsync(
         string command,
         IReadOnlyDictionary<string, object?> parameters,
         IAccessPolicy access,
         CancellationToken cancellationToken = default,
         TimeSpan? startTimeout = null)
     {
+        EnsureMayStart(command, access);
+        return AzureCommands.Contains(command)
+            ? throw new InvalidOperationException($"'{command}' changes resources in Azure, so it only starts after a review.")
+            : StartCommandAsync(command, parameters, startTimeout, cancellationToken);
+    }
+
+    /// <summary>
+    /// Starts a command whose effects the user has reviewed as a plan: what is created or deleted, and what it costs.
+    /// The plan passes <see cref="PlanGuard"/>, and only one job per <see cref="ChangePlan.Scope"/> runs at a time.
+    /// </summary>
+    /// <param name="review">What the command will do. AutomatedLab does it, so no executor applies this plan.</param>
+    /// <exception cref="AccessDeniedException">An area the command or the plan changes is not at Manage.</exception>
+    public async Task<string> StartReviewedJobAsync(
+        string command,
+        IReadOnlyDictionary<string, object?> parameters,
+        ChangePlan review,
+        PlanApproval approval,
+        IAccessPolicy access,
+        CancellationToken cancellationToken = default,
+        TimeSpan? startTimeout = null)
+    {
+        EnsureMayStart(command, access);
+        PlanGuard.EnsureCanApply(review, approval, access);
+
+        await _startingPlan.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureNothingElseRuns(review.Scope);
+            var withScope = new Dictionary<string, object?>(parameters) { ["scope"] = review.Scope };
+            return await StartCommandAsync(command, withScope, startTimeout, cancellationToken);
+        }
+        finally
+        {
+            _startingPlan.Release();
+        }
+    }
+
+    private static void EnsureMayStart(string command, IAccessPolicy access)
+    {
         if (!LongCommands.Contains(command))
             throw new ArgumentException($"'{command}' is not a job command.", nameof(command));
 
-        access.RequireManage(AreaOf(command), "This job");
+        foreach (var area in AreasOf(command)) access.RequireManage(area, "This job");
+    }
+
+    /// <summary>Two runs that both find something missing would both create it.</summary>
+    private void EnsureNothingElseRuns(string scope)
+    {
+        if (ListSnapshots().FirstOrDefault(s => s.IsRunning && string.Equals(s.Scope, scope, StringComparison.OrdinalIgnoreCase)) is { } running)
+            throw new InvalidOperationException(
+                $"'{running.Title}' is still running and changes the same thing. Wait for it to finish or cancel it.");
+    }
+
+    private async Task<string> StartCommandAsync(
+        string command, IReadOnlyDictionary<string, object?> parameters, TimeSpan? startTimeout, CancellationToken cancellationToken)
+    {
         _files.RequireVetted(_host.StateDirectory);
 
         if (command == UpdateCommand && ListSnapshots().Any(s => s.IsRunning))
@@ -132,9 +195,8 @@ public sealed class JobHost
     /// Applies a reviewed plan in its own process and returns the job id once that process has registered
     /// itself. The job outlives the app: a VPN gateway can take 45 minutes.
     ///
-    /// The plan passes <see cref="PlanGuard"/> here and again in the job. Only one plan per
-    /// <see cref="ChangePlan.Scope"/> runs at a time, because two runs that both find something missing would
-    /// both create it.
+    /// The plan passes <see cref="PlanGuard"/> here and again in the job. Only one job per
+    /// <see cref="ChangePlan.Scope"/> runs at a time.
     /// </summary>
     /// <param name="secrets">Values for <see cref="ChangePlan.Secrets"/>. They go only into the protected request file.</param>
     public async Task<string> StartPlanJobAsync(
@@ -153,12 +215,7 @@ public sealed class JobHost
         await _startingPlan.WaitAsync(cancellationToken);
         try
         {
-            var running = ListSnapshots().FirstOrDefault(s =>
-                s.IsRunning && s.IsPlan && string.Equals(s.Scope, plan.Scope, StringComparison.OrdinalIgnoreCase));
-
-            if (running is not null)
-                throw new InvalidOperationException(
-                    $"'{running.Title}' is still running and changes the same thing. Wait for it to finish or cancel it.");
+            EnsureNothingElseRuns(plan.Scope);
 
             var jobId = Guid.NewGuid().ToString("D");
             var request = new PlanJobRequest

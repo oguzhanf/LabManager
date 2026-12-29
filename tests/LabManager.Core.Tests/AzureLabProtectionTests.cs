@@ -1,4 +1,5 @@
 using LabManager.Core.Builder;
+using LabManager.Core.Capabilities;
 using LabManager.Core.Cleanup;
 using LabManager.Core.Graph;
 using LabManager.Core.Inventory;
@@ -16,6 +17,8 @@ public sealed class AzureLabProtectionTests : IDisposable
     private const string VmRoot = @"D:\AutomatedLab-VMs";
 
     /// <summary>A writable lab store holding the Azure fixture.</summary>
+    private static readonly IAccessPolicy Allowed = MemoryAccessStore.Policy();
+
     private readonly string _store = Path.Combine(Path.GetTempPath(), "azurelabs-" + Guid.NewGuid().ToString("N"));
 
     public AzureLabProtectionTests() => CopyAzureLab("azlab1");
@@ -245,7 +248,7 @@ public sealed class AzureLabProtectionTests : IDisposable
     public async Task ApplyingCleanup_RefusesAFolderThatTurnedOutToBeAnAzureLab()
     {
         var executor = new CleanupExecutor(
-            new CleanupRoots(_store, [VmRoot], Path.Combine(_store, "State")), new UnavailableCleanupHyperV(), _ => null);
+            new CleanupRoots(_store, [VmRoot], Path.Combine(_store, "State")), new UnavailableCleanupHyperV(), _ => null, Allowed);
         var action = new CleanupAction
         {
             Kind = CleanupActionKind.DeleteLabFolder, Target = Path.Combine(_store, "azlab1"), Description = "d", Destructive = true,
@@ -271,7 +274,7 @@ public sealed class AzureLabProtectionTests : IDisposable
     {
         var folder = WriteLab("suspect", labXml, machinesXml);
 
-        var ex = Assert.Throws<InvalidOperationException>(() => LabDefinitionDeleter.Delete(folder, _store));
+        var ex = Assert.Throws<InvalidOperationException>(() => LabDefinitionDeleter.Delete(folder, _store, Allowed));
 
         Assert.Contains("Azure", ex.Message);
         Assert.True(Directory.Exists(folder));
@@ -283,7 +286,7 @@ public sealed class AzureLabProtectionTests : IDisposable
         var folder = Directory.CreateDirectory(Path.Combine(_store, "rest")).FullName;
         File.WriteAllText(Path.Combine(folder, "armtemplate.json"), "{}");
 
-        Assert.Throws<InvalidOperationException>(() => LabDefinitionDeleter.Delete(folder, _store));
+        Assert.Throws<InvalidOperationException>(() => LabDefinitionDeleter.Delete(folder, _store, Allowed));
     }
 
     [Theory]
