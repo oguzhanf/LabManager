@@ -1,0 +1,250 @@
+using System.Text.Json;
+using LabManager.Core.Capabilities;
+using LabManager.Core.Plans;
+
+namespace LabManager.HyperV.Readiness;
+
+/// <summary>
+/// One thing that can be installed or turned on. Its two scripts are constants. The check sets
+/// <c>$global:LmResult = @{ applied = ...; detail = ... }</c> and only reads.
+/// </summary>
+public sealed record SetupItem(
+    string Id, string Kind, string Name, string Title, TimeSpan Expected, string ReversalNote, string CheckScript, string ApplyScript);
+
+/// <summary>What a fix achieves: the items it needs, in order.</summary>
+public sealed record SetupGoal(
+    string Id, string Title, string Summary, CapabilityArea Area, IReadOnlyList<SetupItem> Items, IReadOnlyList<string> Warnings);
+
+/// <summary>What a setup plan carries for its executor.</summary>
+public sealed record SetupPayload
+{
+    /// <summary>The drive for a new lab sources folder: "D". Null when the plan creates none.</summary>
+    public string? Drive { get; init; }
+}
+
+/// <summary>Everything the app can set up on this computer, and the plans that do it.</summary>
+public sealed class HostSetup(IHyperVProcessRunner runner)
+{
+    public const string PlanKind = "host.setup";
+
+    /// <summary>One for all goals: Windows does not service two features at the same time.</summary>
+    public const string Scope = "host:setup";
+
+    private static readonly SetupItem HyperV = new(
+        "feature:hyper-v", "Windows feature", "Hyper-V", "Turn on Hyper-V with its PowerShell module and tools",
+        TimeSpan.FromMinutes(5), "Turn it off again in 'Turn Windows features on or off'.",
+        FeatureCheck("'Microsoft-Hyper-V', 'Microsoft-Hyper-V-Management-PowerShell', 'Microsoft-Hyper-V-Management-Clients'"),
+        FeatureApply("'Microsoft-Hyper-V', 'Microsoft-Hyper-V-Management-PowerShell', 'Microsoft-Hyper-V-Management-Clients'"));
+
+    private static readonly SetupItem HyperVModule = new(
+        "feature:hyper-v-powershell", "Windows feature", "Hyper-V module for Windows PowerShell", "Add the Hyper-V PowerShell module",
+        TimeSpan.FromMinutes(2), "Turn it off again in 'Turn Windows features on or off'.",
+        FeatureCheck("'Microsoft-Hyper-V-Management-PowerShell'"), FeatureApply("'Microsoft-Hyper-V-Management-PowerShell'"));
+
+    private static readonly SetupItem HyperVTools = new(
+        "feature:hyper-v-tools", "Windows feature", "Hyper-V GUI management tools", "Add the Hyper-V tools",
+        TimeSpan.FromMinutes(2), "Turn it off again in 'Turn Windows features on or off'.",
+        FeatureCheck("'Microsoft-Hyper-V-Management-Clients'"), FeatureApply("'Microsoft-Hyper-V-Management-Clients'"));
+
+    private static readonly SetupItem HyperVService = new(
+        "service:vmms", "Service", "Hyper-V Virtual Machine Management", "Start the Hyper-V service, now and with Windows",
+        TimeSpan.FromMinutes(1), "Stop the service again in Services.",
+        """
+        $s = Get-Service -Name vmms -ErrorAction SilentlyContinue
+        $global:LmResult = @{ applied = ($null -ne $s -and "$($s.Status)" -eq 'Running'); detail = $(if ($s) { "The service is $($s.Status)." } else { 'The service does not exist.' }) }
+        """,
+        """
+        Set-Service -Name vmms -StartupType Automatic
+        Start-Service -Name vmms
+        """);
+
+    private static readonly SetupItem NuGetProvider = new(
+        "provider:nuget", "Package provider", "NuGet", "Install the NuGet provider, which downloads PowerShell modules",
+        TimeSpan.FromMinutes(1), "Delete its folder in Program Files\\PackageManagement\\ProviderAssemblies.",
+        """
+        $p = @(Get-PackageProvider -ListAvailable -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'NuGet' -and $_.Version -ge [version]'2.8.5.201' })
+        $global:LmResult = @{ applied = ($p.Count -gt 0); detail = $(if ($p.Count) { "Version $($p[0].Version)." } else { 'Not installed.' }) }
+        """,
+        """
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope AllUsers -Force
+        """);
+
+    private static readonly SetupItem AutomatedLab = new(
+        "module:automatedlab", "PowerShell module", "AutomatedLab", "Install AutomatedLab from the PowerShell Gallery",
+        TimeSpan.FromMinutes(5), "Run 'Uninstall-Module AutomatedLab -AllVersions' in Windows PowerShell.",
+        """
+        $m = Get-Module -ListAvailable -Name AutomatedLab | Sort-Object Version -Descending | Select-Object -First 1
+        $global:LmResult = @{ applied = ($null -ne $m); detail = $(if ($m) { "Version $($m.Version)." } else { 'Not installed.' }) }
+        """,
+        """
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        Install-Module -Name AutomatedLab -Repository PSGallery -Scope AllUsers -Force -AllowClobber -SkipPublisherCheck
+        """);
+
+    private static readonly SetupItem LabSources = new(
+        "folder:labsources", "Folder", "LabSources", "Download the lab sources folder of AutomatedLab",
+        TimeSpan.FromMinutes(5), "Delete the folder.",
+        """
+        $isos = "$($P.drive):\LabSources\ISOs"
+        $global:LmResult = @{ applied = (Test-Path -LiteralPath $isos); detail = $isos }
+        """,
+        """
+        Import-Module AutomatedLab
+        New-LabSourcesFolder -DriveLetter $P.drive -Force
+        """);
+
+    private static readonly SetupItem SshClient = new(
+        "capability:openssh-client", "Windows capability", "OpenSSH Client", "Add the OpenSSH client of Windows",
+        TimeSpan.FromMinutes(3), "Remove it again in Settings, Optional features.",
+        """
+        $ssh = "$env:SystemRoot\System32\OpenSSH\ssh.exe"
+        $global:LmResult = @{ applied = (Test-Path -LiteralPath $ssh); detail = $ssh }
+        """,
+        "Add-WindowsCapability -Online -Name 'OpenSSH.Client~~~~0.0.1.0'");
+
+    private const string RestartNote =
+        "Windows may have to restart before this works. Lab Manager does not restart it. Save your work first, then restart yourself.";
+
+    public static SetupGoal TurnOnHyperV { get; } = new(
+        "hyper-v", "Turn on Hyper-V", "Turns on the Windows feature that runs virtual machines.", CapabilityArea.Machines, [HyperV],
+        [RestartNote, "Other virtualization software on this computer may run slower or stop working."]);
+
+    public static SetupGoal StartHyperV { get; } = new(
+        "hyper-v-service", "Start the Hyper-V service", "Starts the service that manages virtual machines.",
+        CapabilityArea.Machines, [HyperVService], []);
+
+    public static SetupGoal AddHyperVModule { get; } = new(
+        "hyper-v-module", "Add the Hyper-V module", "Lab Manager changes machines through this PowerShell module.",
+        CapabilityArea.Machines, [HyperVModule], [RestartNote]);
+
+    public static SetupGoal AddConsole { get; } = new(
+        "hyper-v-tools", "Add the Hyper-V tools", "Adds the program that shows the screen of a machine, and Hyper-V Manager.",
+        CapabilityArea.Machines, [HyperVTools], [RestartNote]);
+
+    public static SetupGoal InstallAutomatedLab { get; } = new(
+        "automatedlab", "Install AutomatedLab", "Installs the module that builds labs, for all users of this computer.",
+        CapabilityArea.Labs, [NuGetProvider, AutomatedLab],
+        ["This downloads software from the PowerShell Gallery. AutomatedLab is a community project under the MIT license."]);
+
+    public static SetupGoal CreateLabSources { get; } = new(
+        "labsources", "Create the lab sources folder", "Creates the folder where AutomatedLab looks for ISOs, tools and custom roles.",
+        CapabilityArea.Labs, [LabSources], ["This downloads the folder from the AutomatedLab repository on GitHub."]);
+
+    public static SetupGoal AddSshClient { get; } = new(
+        "openssh-client", "Add the OpenSSH client", "Adds ssh.exe, which Lab Manager uses to connect to guests.",
+        CapabilityArea.Guests, [SshClient], []);
+
+    internal static IReadOnlyList<SetupGoal> Goals { get; } =
+        [TurnOnHyperV, StartHyperV, AddHyperVModule, AddConsole, InstallAutomatedLab, CreateLabSources, AddSshClient];
+
+    private static readonly Dictionary<string, SetupItem> Items =
+        Goals.SelectMany(g => g.Items).DistinctBy(i => i.Id).ToDictionary(i => i.Id, StringComparer.Ordinal);
+
+    /// <summary>The goal as a fix for a capability.</summary>
+    /// <param name="drive">Where to create the lab sources folder: "D".</param>
+    public CapabilityFix FixFor(SetupGoal goal, string? drive = null) => new()
+    {
+        Id = $"setup.{goal.Id}",
+        Title = goal.Title,
+        Description = goal.Summary,
+        BuildPlanAsync = cancellationToken => BuildPlanAsync(goal, drive, cancellationToken),
+    };
+
+    /// <summary>Looks at what is already there and plans the rest.</summary>
+    public async Task<ChangePlan> BuildPlanAsync(SetupGoal goal, string? drive = null, CancellationToken cancellationToken = default)
+    {
+        var payload = PlanJson.ToElement(new SetupPayload { Drive = drive });
+        var steps = new List<ChangeStep>();
+
+        foreach (var item in goal.Items)
+        {
+            var resource = new PlanResource(item.Kind, item.Name, Location: "This computer");
+            var check = await CheckAsync(item, payload, cancellationToken);
+
+            steps.Add(check.State == StepCheckState.Applied
+                ? ChangeStep.Unchanged(item.Id, resource, $"{item.Name} is already there")
+                : new ChangeStep
+                {
+                    Id = item.Id,
+                    Action = ChangeAction.Create,
+                    Resource = resource,
+                    Title = item.Title,
+                    Changes = item == LabSources ? [new PropertyChange("Folder", null, $@"{drive}:\LabSources")] : [],
+                    IsDestructive = false,
+                    IsReversible = true,
+                    ReversalNote = item.ReversalNote,
+                    ExpectedDuration = item.Expected,
+                });
+        }
+
+        return new ChangePlan
+        {
+            Id = Guid.NewGuid(),
+            Kind = PlanKind,
+            Areas = [goal.Area],
+            Scope = Scope,
+            Title = goal.Title,
+            Summary = goal.Summary,
+            Steps = steps,
+            Warnings = goal.Warnings,
+            Blockers = goal.Items.Contains(LabSources) && drive is null ? ["No drive with enough free space was found."] : [],
+            CreatedAt = DateTimeOffset.UtcNow,
+            Payload = payload,
+        };
+    }
+
+    internal async Task<StepCheck> CheckAsync(SetupItem item, JsonElement payload, CancellationToken cancellationToken)
+    {
+        var result = await RunAsync(item, item.CheckScript, payload, TimeSpan.FromMinutes(3), cancellationToken);
+        var found = result.GetData<CheckResult>() ?? throw new InvalidOperationException($"The check of {item.Name} returned nothing.");
+        return found.Applied ? StepCheck.Applied(found.Detail) : StepCheck.NotApplied(found.Detail);
+    }
+
+    internal Task ApplyAsync(SetupItem item, JsonElement payload, CancellationToken cancellationToken) =>
+        RunAsync(item, item.ApplyScript, payload, TimeSpan.FromMinutes(60), cancellationToken);
+
+    internal static SetupItem Find(string id) =>
+        Items.TryGetValue(id, out var item) ? item : throw new InvalidOperationException($"This version cannot set up '{id}'.");
+
+    private async Task<HyperVOperationResult> RunAsync(
+        SetupItem item, string script, JsonElement payload, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var drive = PlanJson.FromElement<SetupPayload>(payload).Drive;
+        if (drive is not null && !(drive.Length == 1 && char.IsAsciiLetterUpper(drive[0])))
+            throw new InvalidOperationException($"'{drive}' is not a drive letter.");
+
+        var output = await runner.RunAsync(
+            new HyperVInvocation(item.Id, HyperVScripts.ComposeWithoutHyperV(script), payload.GetRawText(), timeout), cancellationToken);
+        var result = HyperVOperationResult.FromOutput(item.Id, output);
+        return result.Success ? result : throw new InvalidOperationException($"{item.Name}: {result.Error}");
+    }
+
+    private sealed record CheckResult(bool Applied, string Detail = "");
+
+    private static string FeatureCheck(string names) => $$"""
+        $missing = @({{names}} | Where-Object { "$((Get-WindowsOptionalFeature -Online -FeatureName $_).State)" -notin 'Enabled', 'EnablePending' })
+        $global:LmResult = @{ applied = ($missing.Count -eq 0); detail = $(if ($missing.Count) { "Off: $($missing -join ', ')." } else { 'On.' }) }
+        """;
+
+    private static string FeatureApply(string names) =>
+        $"Enable-WindowsOptionalFeature -Online -FeatureName {names} -All -NoRestart";
+}
+
+/// <summary>Applies setup plans, one item after the other, in the process of the plan job.</summary>
+public sealed class HostSetupExecutor(IHyperVProcessRunner runner) : IPlanExecutor
+{
+    private readonly HostSetup _setup = new(runner);
+
+    public Task<StepCheck> CheckAsync(ChangeStep step, PlanContext context, CancellationToken cancellationToken) =>
+        _setup.CheckAsync(HostSetup.Find(step.Id), PayloadOf(context), cancellationToken);
+
+    public Task ApplyAsync(ChangeStep step, StepCheck check, PlanContext context, CancellationToken cancellationToken)
+    {
+        context.ReportProgress($"{step.Title}. This can take some minutes.");
+        return _setup.ApplyAsync(HostSetup.Find(step.Id), PayloadOf(context), cancellationToken);
+    }
+
+    private static JsonElement PayloadOf(PlanContext context) =>
+        context.Plan.Payload ?? throw new InvalidOperationException("The setup plan has no payload.");
+}

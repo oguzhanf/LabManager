@@ -97,9 +97,9 @@ public class AccessEnforcementTests
     [Fact]
     public async Task AtView_NothingEntersAGuest()
     {
-        var store = Path.Combine(Path.GetTempPath(), $"labman-credentials-{Guid.NewGuid():N}");
+        var credentials = new GuestCredentialStore("LabManager:test:");
         var guests = new GuestAccessService(
-            new GuestCredentialStore(store), _ => throw new InvalidOperationException("asked"), new FixedAccess(AccessLevel.View));
+            credentials, _ => throw new InvalidOperationException("asked"), new FixedAccess(AccessLevel.View));
 
         var refusals = new[]
         {
@@ -112,6 +112,6 @@ public class AccessEnforcementTests
 
         Assert.All(refusals, r => Assert.Contains("needs Manage access to Guest access", r));
         await Assert.ThrowsAsync<AccessDeniedException>(async () =>
-            await new GuestAccessService(new GuestCredentialStore(store), _ => null, new FixedAccess(AccessLevel.Off)).CheckAsync("vm1"));
+            await new GuestAccessService(credentials, _ => null, new FixedAccess(AccessLevel.Off)).CheckAsync("vm1"));
     }
 }

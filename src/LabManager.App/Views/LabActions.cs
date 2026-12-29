@@ -97,6 +97,7 @@ internal sealed class LabActions(
 
         try
         {
+            Backend.RequireRealMachine();
             await Task.Run(() => LabDefinitionDeleter.Delete(directory, storeRoot, AppServices.Access));
             show(InfoBarSeverity.Success, $"Deleted the definition of '{lab.Name}'", directory);
         }

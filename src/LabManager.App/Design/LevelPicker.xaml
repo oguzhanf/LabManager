@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="LabManager.App.Design.LevelPicker"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    IsTabStop="False" VerticalAlignment="Center">
+
+    <Border Style="{StaticResource LmSegmentsStyle}">
+        <StackPanel x:Name="Choices" Orientation="Horizontal">
+            <RadioButton x:Name="Off" Content="Off" Tag="Off" Style="{StaticResource LmSegmentStyle}" Click="OnChoiceClick" />
+            <RadioButton x:Name="View" Content="View" Tag="View" Style="{StaticResource LmSegmentStyle}" Click="OnChoiceClick" />
+            <RadioButton x:Name="Manage" Content="Manage" Tag="Manage" Style="{StaticResource LmSegmentStyle}" Click="OnChoiceClick" />
+        </StackPanel>
+    </Border>
+</UserControl>

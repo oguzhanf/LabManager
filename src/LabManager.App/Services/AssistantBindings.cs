@@ -167,7 +167,7 @@ public sealed class AppCleanupAssistant(CleanupService service) : ICleanupServic
     {
         try
         {
-            var dryRun = service.CreateExecutor().DryRun(ActionsFor(findingIds));
+            var dryRun = service.DryRun(ActionsFor(findingIds));
             var sb = new StringBuilder();
             foreach (var entry in dryRun)
             {
@@ -191,7 +191,7 @@ public sealed class AppCleanupAssistant(CleanupService service) : ICleanupServic
 
         // The user typed the confirmation for this exact list in the approval card.
         var typed = actions.Where(a => a.Destructive).ToDictionary(a => a.Id, a => a.ConfirmationName);
-        var report = await service.CreateExecutor().ExecuteAsync(actions, typed, ct);
+        var report = await service.ExecuteAsync(actions, typed, ct);
 
         var sb = new StringBuilder($"{report.Results.Count(r => r.Success)} of {report.Results.Count} actions succeeded.");
         foreach (var r in report.Results)

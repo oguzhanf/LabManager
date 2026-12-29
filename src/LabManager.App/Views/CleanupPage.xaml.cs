@@ -86,7 +86,7 @@ public sealed partial class CleanupPage : Page
         try
         {
             var actions = _items.Where(i => i.IsSelected).SelectMany(i => i.Source.Actions).ToList();
-            _review = Service.CreateExecutor().DryRun(actions).Select(d => new CleanupReviewItem(d)).ToList();
+            _review = Service.DryRun(actions).Select(d => new CleanupReviewItem(d)).ToList();
             ReviewList.ItemsSource = _review;
             RootsText.Text = "Cleanup may only change these folders:" + Environment.NewLine + string.Join(Environment.NewLine, Service.RootDescriptions);
             UpdateRunEnabled();
@@ -119,7 +119,7 @@ public sealed partial class CleanupPage : Page
             var runnable = _review.Where(r => !r.IsBlocked).ToList();
             var typed = runnable.Where(r => r.NeedsTyping).ToDictionary(r => r.Action.Id, r => r.Typed);
 
-            var report = await Service.CreateExecutor().ExecuteAsync(runnable.Select(r => r.Action), typed);
+            var report = await Service.ExecuteAsync(runnable.Select(r => r.Action), typed);
 
             var ok = report.Results.Count(r => r.Success);
             ResultTitle.Text = $"{ok} of {report.Results.Count} actions succeeded";

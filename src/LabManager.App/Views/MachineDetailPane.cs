@@ -184,7 +184,7 @@ public sealed class MachineDetailPane : UserControl
 
         first.Children.Add(Btn("Connect", () =>
         {
-            HyperVOperations.OpenConsole(host.Name);
+            HyperVHost.OpenConsole(host.Name);
             return Task.CompletedTask;
         }, "Opens the VM console (vmconnect)."));
         first.Children.Add(Btn("Start", () => ActAsync("Started", () => Ops.StartVmAsync(VmId))));

@@ -26,8 +26,7 @@ public sealed class AssistantService
 
     private readonly string _settingsPath;
     private readonly string _keyPath;
-    // No redirects: a redirect must never carry the API key to another host.
-    private readonly HttpClient _http = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromMinutes(10) };
+    private readonly HttpClient _http = new(Backend.CreateAssistantHandler()) { Timeout = TimeSpan.FromMinutes(10) };
     private readonly string _pinPath;
 
     private AssistantSettings _settings;
@@ -45,7 +44,7 @@ public sealed class AssistantService
         Host = new AppAgentHost();
         Connection = new StrataConnectionProvider(new StrataSetupClient(_http), () => _settings, LoadOverrideKey, LoadPin, SavePin);
         Chat = new ChatClient(_http, Connection);
-        Store = new ConversationStore();
+        Store = new ConversationStore(Path.Combine(root, "Assistant"));
     }
 
     public AssistantSettings Settings => _settings;

@@ -115,6 +115,7 @@ public partial class App : Application
         Backend.OnWindowOpened(_window);
         Host.Watch(_window.DispatcherQueue, visible: true);
         Jobs.Start(_window.DispatcherQueue);
+        Jobs.Finished += HostReadiness.OnJobFinished;
 
         if (StateRootError is not null || Backend.IsSample) return;
 

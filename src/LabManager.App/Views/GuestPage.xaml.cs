@@ -401,7 +401,7 @@ public sealed partial class GuestPage : Page
         if (Current is not { } vm) return;
         try
         {
-            GuestAccessService.OpenConsole(vm.Name);
+            HyperVHost.OpenConsole(vm.Name);
         }
         catch (Exception ex)
         {

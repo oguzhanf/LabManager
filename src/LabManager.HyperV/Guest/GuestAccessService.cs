@@ -20,11 +20,11 @@ public sealed class GuestAccessService(
     Func<string, string?> labOfVm,
     IAccessPolicy access,
     GuestSession? session = null,
-    GuestPrerequisites? prerequisites = null,
+    IGuestChecker? checker = null,
     SshKeyStore? keys = null)
 {
     private readonly GuestSession _session = session ?? new GuestSession();
-    private readonly GuestPrerequisites _prerequisites = prerequisites ?? new GuestPrerequisites();
+    private readonly IGuestChecker _checker = checker ?? new GuestPrerequisites();
 
     public GuestCredentialStore Credentials { get; } = credentials;
     public SshKeyStore Keys { get; } = keys ?? new SshKeyStore();
@@ -32,7 +32,7 @@ public sealed class GuestAccessService(
     public Task<GuestReadiness> CheckAsync(string vmName, CancellationToken cancellationToken = default)
     {
         access.RequireView(CapabilityArea.Guests, "Checking a guest");
-        return _prerequisites.CheckAsync(vmName, cancellationToken);
+        return _checker.CheckAsync(vmName, cancellationToken);
     }
 
     private GuestError? Refusal(string operation) =>
@@ -248,10 +248,6 @@ public sealed class GuestAccessService(
         if (readiness.VmId is not { } vmId) return readiness.Blocker?.Message ?? "The VM identity is unknown.";
         return Keys.ForgetPin(vmId) ? "The ssh host key pin was forgotten." : "This VM has no ssh host key pin.";
     }
-
-    /// <summary>Opens the vmconnect console for a VM.</summary>
-    public static void OpenConsole(string vmName) =>
-        Process.Start(new ProcessStartInfo("vmconnect.exe") { ArgumentList = { "localhost", vmName }, UseShellExecute = false });
 
     private static string? FindWindowsTerminal()
     {

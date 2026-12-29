@@ -29,6 +29,7 @@ XAML namespace: `xmlns:design="using:LabManager.App.Design"`.
 | `PlanReview` | The review itself, for a page that shows it without a dialog. |
 | `AccessNotice` | Below the header: explains that the page is read-only, with a link to change the level. No room at Manage. |
 | `ManageScope` | Around buttons that change something: turns them off below Manage. |
+| `LevelPicker` | The access level of an area, with the confirmation for areas that can cost money. |
 
 `Format` writes times, sizes, money and counts. `Show` has the conditions for `x:Bind`:
 `Visibility="{x:Bind design:Show.IfText(Address), Mode=OneWay}"`.
@@ -53,7 +54,7 @@ warnings, costs and an access level that is too low.
 |---|---|
 | Text | `LmPageTitleStyle`, `LmSectionTitleStyle`, `LmStrongStyle`, `LmSecondaryStyle`, `LmCaptionStyle`, `LmColumnHeaderStyle`, `LmMonoStyle`, `LmMetricStyle` |
 | Surfaces | `LmCardStyle` (padded), `LmPanelStyle` (for lists and maps), `LmInsetStyle` (a quiet box in a card), `LmTagStyle` (a role or type, not a state) |
-| Controls | `LmIconButtonStyle`, `LmRowContainerStyle`, and WinUI's `AccentButtonStyle` for the one main action |
+| Controls | `LmIconButtonStyle`, `LmRowContainerStyle`, `LmSegmentsStyle` with `LmSegmentStyle` (one choice of a few), and WinUI's `AccentButtonStyle` for the one main action |
 | Spacing | `LmSpace1` 4, `LmSpace2` 8, `LmSpace3` 12, `LmSpace4` 16, `LmSpace6` 24, `PageContentMargin`, `LmCardPadding`, `LmRowPadding` |
 
 ## Colours
