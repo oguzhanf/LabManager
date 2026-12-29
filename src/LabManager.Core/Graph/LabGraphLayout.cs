@@ -3,10 +3,14 @@ namespace LabManager.Core.Graph;
 /// <summary>The area a lab occupies in a laid-out graph.</summary>
 public sealed record LabRegion(string LabId, string Name, double X, double Y, double Width, double Height);
 
+/// <summary>A line between the edges of two cards.</summary>
+public sealed record LayoutLine(string GatewayId, double X1, double Y1, double X2, double Y2);
+
 /// <summary>Positions for every node plus the lab rectangles, for the native renderer.</summary>
 public sealed record LabGraphLayoutResult(
     IReadOnlyList<NodePosition> Positions,
     IReadOnlyList<LabRegion> Regions,
+    IReadOnlyList<LayoutLine> Lines,
     double Width,
     double Height);
 
@@ -16,13 +20,19 @@ public sealed record LabGraphLayoutResult(
 /// A single force simulation over the whole graph lets labs sprawl into each other,
 /// and a switch shared by two labs pulls them together. Laying each lab out in
 /// isolation and then shelf-packing the rectangles gives every lab a boundary that
-/// no other lab enters. Switches sit in a row below the labs because they are
+/// no other lab enters. Switches sit in rows below the labs because they are
 /// shared and belong to none of them, together with the gateways of no group.
+///
+/// A line between a gateway and a network joins two neighbouring rows. It never runs
+/// behind another card, where it would look like a chain of all three.
 /// </summary>
 public static class LabGraphLayout
 {
     public const double CardWidth = 172;
     public const double CardHeight = 74;
+
+    /// <summary>Networks and gateways are as wide as machines, but lower.</summary>
+    public const double PillHeight = 40;
     public const double LabPadding = 36;
     public const double TabHeight = 30;
     public const double Gap = 40;
@@ -80,21 +90,73 @@ public static class LabGraphLayout
             }
         }
 
-        // Switches in a row beneath everything.
-        var switchNodes = graph.Nodes.Where(n => n.Kind is GraphNodeKind.Switch or GraphNodeKind.Gateway && !IsMember(n)).ToList();
-        var rowY = totalHeight + (totalHeight > 0 ? Gap : 0) + CardHeight / 2;
-        var perRow = Math.Max(1, (int)(Math.Max(totalWidth, CardWidth) / (CardWidth + Gap / 2)));
+        // ---- Networks and gateways, in rows beneath the groups ----
 
-        for (var i = 0; i < switchNodes.Count; i++)
+        const double step = CardWidth + Gap / 2;
+        var lines = graph.FindGatewayLines();
+        var networksOf = lines.ToLookup(l => l.GatewayId, l => l.NetworkId, StringComparer.Ordinal);
+        var gatewaysOf = lines.ToLookup(l => l.NetworkId, l => l.GatewayId, StringComparer.Ordinal);
+        var networks = graph.Nodes.Where(n => n.Kind == GraphNodeKind.Switch).ToList();
+        var gateways = graph.Nodes.Where(n => n.Kind == GraphNodeKind.Gateway && !IsMember(n)).ToList();
+
+        var placed = new Dictionary<string, NodePosition>(StringComparer.Ordinal);
+        var top = totalHeight + (totalHeight > 0 ? Gap : 0);
+
+        void Place(GraphNode node, double x)
         {
-            var x = CardWidth / 2 + (i % perRow) * (CardWidth + Gap / 2);
-            var y = rowY + (i / perRow) * (CardHeight / 2 + Gap / 2);
-            positions.Add(new NodePosition(switchNodes[i].Id, x, y));
+            var position = new NodePosition(node.Id, x, top + PillHeight / 2);
+            placed[node.Id] = position;
+            positions.Add(position);
             totalWidth = Math.Max(totalWidth, x + CardWidth / 2);
-            totalHeight = Math.Max(totalHeight, y + CardHeight / 2);
+            totalHeight = Math.Max(totalHeight, top + PillHeight);
         }
 
-        return new LabGraphLayoutResult(positions, regions, totalWidth, totalHeight);
+        // A row that is never broken. Each card goes where its lines lead, as far as its neighbours leave room.
+        void PlaceRow(IEnumerable<GraphNode> row, ILookup<string, string> leadsTo)
+        {
+            var next = CardWidth / 2;
+            var wanted = row
+                .Select(n => (Node: n, X: leadsTo[n.Id].Where(placed.ContainsKey).Select(id => (double?)placed[id].X).Average()))
+                .OrderBy(w => w.X ?? double.MaxValue)
+                .ToList();
+
+            foreach (var (node, x) in wanted)
+            {
+                var at = Math.Max(next, x ?? next);
+                Place(node, at);
+                next = at + step;
+            }
+
+            if (wanted.Count > 0) top += PillHeight + Gap;
+        }
+
+        // Most networks have no line. They fill as many rows as they need.
+        var perRow = Math.Max(1, (int)(Math.Max(totalWidth, CardWidth) / step));
+        foreach (var row in networks.Where(n => !gatewaysOf.Contains(n.Id)).Chunk(perRow))
+        {
+            for (var i = 0; i < row.Length; i++) Place(row[i], CardWidth / 2 + i * step);
+            top += PillHeight + Gap / 2;
+        }
+
+        // Networks with machines above the gateways, those they only lead to below. The names of a switch here and of a
+        // virtual network can be the same.
+        var inUse = graph.Nodes.Where(n => n.Kind == GraphNodeKind.Machine)
+            .SelectMany(m => m.Switches.Select(s => (m.Platform, s.Name.ToUpperInvariant())))
+            .ToHashSet();
+        var byUse = networks.Where(n => gatewaysOf.Contains(n.Id)).ToLookup(n => inUse.Contains((n.Platform, n.Label.ToUpperInvariant())));
+
+        PlaceRow(byUse[true].OrderBy(n => gateways.FindIndex(g => gatewaysOf[n.Id].Contains(g.Id))), gatewaysOf);
+        PlaceRow(gateways, networksOf);
+        PlaceRow(byUse[false], gatewaysOf);
+
+        var drawn = lines.Select(line =>
+        {
+            var (gateway, network) = (placed[line.GatewayId], placed[line.NetworkId]);
+            var side = Math.Sign(network.Y - gateway.Y) * PillHeight / 2;
+            return new LayoutLine(line.GatewayId, gateway.X, gateway.Y + side, network.X, network.Y - side);
+        }).ToList();
+
+        return new LabGraphLayoutResult(positions, regions, drawn, totalWidth, totalHeight);
     }
 
     private static Group LayOutGroup(string id, string name, string? labId, List<GraphNode> machines)

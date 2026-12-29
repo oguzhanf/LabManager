@@ -148,6 +148,9 @@ A feature adds to the map with an `IGraphContributor`. It uses the kinds that ex
   is matched by its label, within one platform.
 - A VPN tunnel or a peering is an edge of kind `Tunnel` with a `Label` and a `State`. It can start and end at any node:
   a gateway, a machine that routes, a network or a group.
+- A gateway in no group stands below the groups: the NAT of this computer, or a VPN gateway whose resource group is
+  not shown. Each `Link` between it and a network is a thin line. All other links only say what belongs together and
+  are not drawn.
 - `Details`, `PageTag` and `PageParameter` fill the pane beside the map.
 - A contributor raises `Changed` when it has something new, from any thread. The map otherwise asks again only when
   this host changes, so a feature that finishes reading later would be missing. An open map asks once for everything

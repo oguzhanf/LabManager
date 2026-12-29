@@ -133,7 +133,29 @@ public sealed record LabGraph
 {
     public IReadOnlyList<GraphNode> Nodes { get; init; } = [];
     public IReadOnlyList<GraphEdge> Edges { get; init; } = [];
+
+    /// <summary>
+    /// The links that are drawn: those between a network and a gateway in no group. A gateway in a group stands inside
+    /// the boundary of its network instead. All other links only say what belongs together.
+    /// </summary>
+    public IReadOnlyList<GatewayLine> FindGatewayLines()
+    {
+        HashSet<string> Ids(Func<GraphNode, bool> which) => Nodes.Where(which).Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
+
+        var groups = Nodes.Where(n => n.Kind == GraphNodeKind.Lab).Select(n => n.Cluster).ToHashSet(StringComparer.Ordinal);
+        var gateways = Ids(n => n.Kind == GraphNodeKind.Gateway && !groups.Contains(n.Cluster));
+        var networks = Ids(n => n.Kind == GraphNodeKind.Switch);
+
+        return Edges.Where(e => e.Kind == GraphEdgeKind.Link)
+            .SelectMany(e => new[] { new GatewayLine(e.FromId, e.ToId), new GatewayLine(e.ToId, e.FromId) })
+            .Where(l => gateways.Contains(l.GatewayId) && networks.Contains(l.NetworkId))
+            .Distinct()
+            .ToList();
+    }
 }
+
+/// <summary>A line on the map between a gateway in no group and a network it serves or leads to.</summary>
+public sealed record GatewayLine(string GatewayId, string NetworkId);
 
 /// <summary>Turns the joined host view into a graph.</summary>
 public static class LabGraphBuilder
