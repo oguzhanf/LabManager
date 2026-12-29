@@ -168,7 +168,8 @@ public static partial class HostAddresses
 
         return new AddressContribution
         {
-            Claims = claims,
+            // The page then selects the network. A DNS server belongs to no item there.
+            Claims = claims.Select(c => c.Network.StartsWith("dns:", StringComparison.Ordinal) ? c : c with { PageParameter = c.Network }).ToList(),
             Avoid = network.Peers.Select(p => p.Address).Where(IsElsewhere).Select(a => Ipv4Prefix.Containing(a, 32)).Distinct().ToList(),
         };
     }

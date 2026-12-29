@@ -207,6 +207,12 @@ public class HostNetworkPlannerTests
             Routes = [.. Lab1.Routes, new HostRoute { Destination = P("10.1.0.0/16"), NextHop = A("10.99.0.1"), InterfaceId = IdOf("Contoso VPN") }],
         };
         Assert.Contains("'Contoso VPN'", Blocker(HostNetworkPlanner.SetRoute(vpn, P("10.1.0.0/16"), A("192.168.100.4"))));
+
+        // Also when the VPN program saved it. Its adapter is left alone too.
+        var saved = vpn with { Routes = vpn.Routes.Select(r => r.Destination == P("10.1.0.0/16") ? r with { IsSaved = true } : r).ToList() };
+        Assert.Contains("'Contoso VPN'", Blocker(HostNetworkPlanner.SetRoute(saved, P("10.1.0.0/16"), A("192.168.100.4"))));
+        Assert.Contains("does not change these", Blocker(HostNetworkPlanner.DeleteRoute(saved, P("10.1.0.0/16"), A("10.99.0.1"))));
+        Assert.Contains("does not change these", Blocker(HostNetworkPlanner.SetAddresses(new NetworkOverview(saved, new LabManager.Core.Inventory.HostOverview()), IdOf("Contoso VPN"), new Ipv4Settings { UseDhcp = true })));
     }
 
     [Fact]

@@ -202,7 +202,11 @@ public static partial class HostNetworkPlanner
         {
             var name = now.FindInterface(route.InterfaceId)?.Name ?? "an adapter that is gone";
 
-            if (route.IsSaved && before is null)
+            if (route.IsSaved && FindSoftwareLock(now, route) is not null)
+            {
+                blockers.Add($"A VPN connection or another program already sends {destination} through '{name}'.");
+            }
+            else if (route.IsSaved && before is null)
             {
                 before = new RouteSettings
                 {
@@ -246,6 +250,8 @@ public static partial class HostNetworkPlanner
         if (!route.IsSaved)
             return NetworkPlanPart.Blocked($"The route to {destination} comes from Windows, DHCP or a VPN connection. It would come back, so it is not deleted.");
 
+        if (FindSoftwareLock(now, route) is { } locked) return NetworkPlanPart.Blocked(locked);
+
         return Make(now, new RouteChange
         {
             Before = new RouteSettings
@@ -257,6 +263,10 @@ public static partial class HostNetworkPlanner
             },
         });
     }
+
+    /// <summary>Why a route is left alone that a VPN connection or another program saved with its own adapter.</summary>
+    public static string? FindSoftwareLock(HostNetwork now, HostRoute route) =>
+        now.FindInterface(route.InterfaceId) is { Kind: HostInterfaceKind.Other } adapter ? now.FindLock(adapter) : null;
 
     // ---- addresses of the host ----
 

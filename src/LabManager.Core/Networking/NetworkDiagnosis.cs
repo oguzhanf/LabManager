@@ -32,6 +32,9 @@ public sealed record NetworkFinding
 
     public required FindingSeverity Severity { get; init; }
 
+    /// <summary>What it is about, named like <see cref="AddressClaim.Network"/>: "switch:lab1", "port:TCP 8080".</summary>
+    public IReadOnlyList<string> About { get; init; } = [];
+
     /// <summary>What is wrong, in one sentence.</summary>
     public required string Title { get; init; }
 
@@ -86,6 +89,7 @@ public static class NetworkDiagnosis
             yield return new NetworkFinding
             {
                 Id = $"address:{a.Network}/{b.Network}",
+                About = [a.Network, b.Network],
                 Severity = a.Exists && b.Exists ? FindingSeverity.Problem : FindingSeverity.Warning,
                 Title = overlap.Text,
                 Detail = a.Exists && b.Exists ? "" : "One of them is only planned. It will not work when it is created.",
@@ -117,6 +121,7 @@ public static class NetworkDiagnosis
             yield return new NetworkFinding
             {
                 Id = "nat.several",
+                About = ours.Select(n => $"nat:{n.Name}").ToList(),
                 Severity = FindingSeverity.Problem,
                 Title = $"This host has {ours.Count} NAT networks, and Windows supports one.",
                 Detail = "Which of them works can change from one restart to the next.",
@@ -135,6 +140,7 @@ public static class NetworkDiagnosis
                 yield return new NetworkFinding
                 {
                     Id = $"nat.unused:{nat.Name}",
+                    About = [$"nat:{nat.Name}"],
                     Severity = FindingSeverity.Warning,
                     Title = $"The NAT network '{nat.Name}' serves no switch.",
                     Detail = "Windows supports one NAT network, so this one stands in the way of the next lab that needs it.",
@@ -170,6 +176,7 @@ public static class NetworkDiagnosis
                 yield return new NetworkFinding
                 {
                     Id = $"lab.address:{lab.SwitchName}",
+                    About = [HostAddresses.SwitchKey(lab.SwitchName)],
                     Severity = FindingSeverity.Problem,
                     Title = $"This host has no address in the network of {name}.",
                     Detail = "It cannot reach the machines of the lab, and AutomatedLab cannot set them up." + (lab.Definition.UseNat ? " The machines do not reach other networks either." : ""),
@@ -185,6 +192,7 @@ public static class NetworkDiagnosis
                 yield return new NetworkFinding
                 {
                     Id = $"lab.nat:{lab.SwitchName}",
+                    About = [HostAddresses.SwitchKey(lab.SwitchName)],
                     Severity = FindingSeverity.Problem,
                     Title = $"The machines of {name} do not reach other networks.",
                     Detail = "The lab is set up to use NAT, and no NAT network covers it.",
@@ -228,6 +236,7 @@ public static class NetworkDiagnosis
             yield return new NetworkFinding
             {
                 Id = $"machine.gateway:{switchName}/{gateway}",
+                About = [HostAddresses.SwitchKey(switchName)],
                 Severity = FindingSeverity.Problem,
                 Title = $"{Join(names)} {(names.Count == 1 ? "uses" : "use")} the gateway {gateway}, and nothing has that address.",
                 Detail = "They do not reach other networks.",
@@ -268,6 +277,7 @@ public static class NetworkDiagnosis
                 yield return new NetworkFinding
                 {
                     Id = $"switch.adapter:{hostSwitch.Name}",
+                    About = [HostAddresses.SwitchKey(hostSwitch.Name)],
                     Severity = machines.Count > 0 ? FindingSeverity.Problem : FindingSeverity.Warning,
                     Title = $"The external switch '{hostSwitch.Name}' has lost its physical adapter.",
                     Detail = affected,
@@ -282,6 +292,7 @@ public static class NetworkDiagnosis
                 yield return new NetworkFinding
                 {
                     Id = $"switch.cable:{hostSwitch.Name}",
+                    About = [HostAddresses.SwitchKey(hostSwitch.Name), .. uplinks.Select(i => $"adapter:{i.Id}")],
                     Severity = machines.Count > 0 ? FindingSeverity.Problem : FindingSeverity.Warning,
                     Title = $"The adapter of the external switch '{hostSwitch.Name}' is not connected.",
                     Detail = affected,
@@ -305,6 +316,7 @@ public static class NetworkDiagnosis
             yield return new NetworkFinding
             {
                 Id = $"adapter.off:{adapter.Name}",
+                About = [$"adapter:{adapter.Id}", HostAddresses.SwitchKey(owner.Name)],
                 Severity = FindingSeverity.Problem,
                 Title = $"The adapter '{adapter.Name}' is turned off.",
                 Detail = adapter.SwitchId.Length > 0 ? $"This host does not reach machines on the switch '{owner.Name}'." : $"Machines on the switch '{owner.Name}' do not reach the physical network.",
@@ -376,6 +388,7 @@ public static class NetworkDiagnosis
                 yield return new NetworkFinding
                 {
                     Id = $"machine.vlan:{machine.Name}/{hostSwitch.Name}",
+                    About = [HostAddresses.SwitchKey(hostSwitch.Name)],
                     Severity = FindingSeverity.Warning,
                     Title = $"'{machine.Name}' is in another VLAN than its lab defines.",
                     Detail = "It does not reach machines that are in the VLAN of the lab.",
@@ -398,6 +411,7 @@ public static class NetworkDiagnosis
             yield return new NetworkFinding
             {
                 Id = $"host.vlan:{group.Key.Name}",
+                About = [HostAddresses.SwitchKey(group.Key.Name), $"adapter:{own.Id}"],
                 Severity = FindingSeverity.Problem,
                 Title = $"This host is in another VLAN than the machines on '{group.Key.Name}'.",
                 Detail = "It does not reach them, and they do not reach other networks through it.",
@@ -427,6 +441,7 @@ public static class NetworkDiagnosis
             yield return new NetworkFinding
             {
                 Id = $"port:{name}",
+                About = [$"port:{name}"],
                 Severity = FindingSeverity.Warning,
                 Title = $"{name} of this host goes to {mapping.InternalAddress}, and no machine has that address.",
                 Detail = "Connections to this port lead nowhere.",
@@ -448,6 +463,7 @@ public static class NetworkDiagnosis
             yield return new NetworkFinding
             {
                 Id = $"route:{route.Destination}",
+                About = [$"route:{route.Destination}"],
                 Severity = FindingSeverity.Warning,
                 Title = $"The route to {route.Destination} goes through {route.NextHop}, and no machine has that address.",
                 Detail = $"This host does not reach {route.Destination}.",
@@ -483,6 +499,7 @@ public static class NetworkDiagnosis
                 yield return new NetworkFinding
                 {
                     Id = $"address.host:{address}",
+                    About = [HostAddresses.SwitchKey(switchName), $"adapter:{own.Id}"],
                     Severity = FindingSeverity.Problem,
                     Title = $"This host and '{names[0]}' both have the address {address}.",
                     Detail = "Which of them answers is a matter of chance.",
@@ -499,6 +516,7 @@ public static class NetworkDiagnosis
                 yield return new NetworkFinding
                 {
                     Id = $"address.machines:{switchName}/{address}",
+                    About = [HostAddresses.SwitchKey(switchName)],
                     Severity = FindingSeverity.Problem,
                     Title = $"{Join(names)} have the same address {address}.",
                     Detail = "Windows turns the address off on all of them but one.",
@@ -510,21 +528,13 @@ public static class NetworkDiagnosis
 
     // ---- names ----
 
-    private static readonly string[] DomainControllerRoles = ["RootDC", "FirstChildDC", "DC"];
-
     private static IEnumerable<NetworkFinding> CheckNames(NetworkOverview view)
     {
         var now = view.Network;
         if (!now.Knows(HostNetworkParts.NameRules)) yield break;
 
-        // The servers that know a domain: the domain controllers of the lab it belongs to.
-        var domains = view.Host.DistinctMachines.Where(m => m is { IsDeployed: true, Definition.DomainName.Length: > 0 } && m.RoleNames.Any(DomainControllerRoles.Contains))
-            .SelectMany(m => m.Definition!.NetworkAdapters, (m, a) => (Domain: m.Definition!.DomainName.ToLowerInvariant(), m.LabName, a.Ipv4Address))
-            .Where(x => Ipv4Address.TryParse(x.Ipv4Address, out _)).GroupBy(x => x.Domain)
-            .ToDictionary(g => g.Key, g => (Lab: g.First().LabName, Servers: g.Select(x => Ipv4Address.Parse(x.Ipv4Address)).Distinct().ToList()));
-
-        NetworkRepair Ask(string domain, string lab, IReadOnlyList<Ipv4Address> servers) =>
-            new($"Ask {string.Join(", ", servers)} for {domain}", v => FromLab(v, lab, () => HostNetworkPlanner.SetNameRule(v.Network, domain, servers)));
+        static NetworkRepair Ask(LabDomain domain) =>
+            new($"Ask {string.Join(", ", domain.Servers)} for {domain.Name}", v => FromLab(v, domain.LabName, () => HostNetworkPlanner.SetNameRule(v.Network, domain.Name, domain.Servers)));
 
         foreach (var rule in now.NameRules.Where(r => r.IsOurs))
         {
@@ -535,6 +545,7 @@ public static class NetworkDiagnosis
                 yield return new NetworkFinding
                 {
                     Id = $"name.policy:{domain}",
+                    About = [$"name:{domain}"],
                     Severity = FindingSeverity.Warning,
                     Title = $"Windows ignores the name rule for {domain}.",
                     Detail = "Group Policy manages name rules on this host, and then only its rules count.",
@@ -548,7 +559,7 @@ public static class NetworkDiagnosis
             // A server elsewhere, for example behind a VPN, is not known here. That is no reason to doubt it, unless
             // nothing leads there and no lab has the domain: then the rule is left over from one.
             var servers = rule.Servers.Select(s => Ipv4Address.TryParse(s, out var server) ? server : (Ipv4Address?)null).OfType<Ipv4Address>().ToList();
-            var known = domains.TryGetValue(domain, out var lab);
+            var lab = view.Domains.FirstOrDefault(d => d.Name == domain);
             var isLocal = servers.All(s => now.FindInterfaceFor(s) is { } adapter && now.IsInternal(adapter));
             var isLeftOver = view.LabProblem is null && servers.All(s => now.FindRouteTo(s) is null or { IsDefault: true })
                 && !view.Host.Labs.SelectMany(l => l.Definition.DomainNames).Contains(domain, StringComparer.OrdinalIgnoreCase);
@@ -559,30 +570,32 @@ public static class NetworkDiagnosis
             yield return new NetworkFinding
             {
                 Id = $"name.server:{domain}",
+                About = [$"name:{domain}"],
                 Severity = isLocal ? FindingSeverity.Problem : FindingSeverity.Warning,
                 Title = isLocal ? $"Names in {domain} are asked from {string.Join(", ", rule.Servers)}, and no machine has that address."
                     : $"The name rule for {domain} seems to be left over from a lab.",
                 Detail = isLocal ? $"This host cannot resolve names in {domain}." : "No lab on this host has this domain, and nothing leads to its DNS server.",
-                Evidence = [Wrong("Rule asks", string.Join(", ", rule.Servers)), .. known ? [Expected("Domain controllers", string.Join(", ", lab.Servers))] : Array.Empty<CapabilityEvidence>()],
-                Repairs = [.. known ? [Ask(domain, lab.Lab, lab.Servers)] : Array.Empty<NetworkRepair>(), new NetworkRepair("Delete the rule", v => HostNetworkPlanner.DeleteNameRule(v.Network, domain))],
+                Evidence = [Wrong("Rule asks", string.Join(", ", rule.Servers)), .. lab is not null ? [Expected("Domain controllers", string.Join(", ", lab.Servers))] : Array.Empty<CapabilityEvidence>()],
+                Repairs = [.. lab is not null ? [Ask(lab)] : Array.Empty<NetworkRepair>(), new NetworkRepair("Delete the rule", v => HostNetworkPlanner.DeleteNameRule(v.Network, domain))],
             };
         }
 
         if (now.NameRulesComeFromPolicy) yield break;
 
-        foreach (var (domain, (lab, servers)) in domains.OrderBy(d => d.Key))
+        foreach (var domain in view.Domains)
         {
             var asked = now.Interfaces.SelectMany(i => i.DnsServers);
-            if (now.NameRules.Any(r => r.Covers(domain)) || servers.Any(asked.Contains) || HostNetworkPlanner.SetNameRule(now, domain, servers).Blockers.Count > 0) continue;
+            if (now.NameRules.Any(r => r.Covers(domain.Name)) || domain.Servers.Any(asked.Contains)
+                || HostNetworkPlanner.SetNameRule(now, domain.Name, domain.Servers).Blockers.Count > 0) continue;
 
             yield return new NetworkFinding
             {
-                Id = $"name.missing:{domain}",
+                Id = $"name.missing:{domain.Name}",
                 Severity = FindingSeverity.Suggestion,
-                Title = $"This host does not know the names in {domain}.",
-                Detail = $"A rule can send only these names to the domain controllers of lab '{lab}'. All other names stay with your own DNS servers.",
-                Evidence = [Seen("Domain controllers", string.Join(", ", servers)), Seen("Rule for this domain", "None")],
-                Repairs = [Ask(domain, lab, servers)],
+                Title = $"This host does not know the names in {domain.Name}.",
+                Detail = $"A rule can send only these names to the domain controllers of lab '{domain.LabName}'. All other names stay with your own DNS servers.",
+                Evidence = [Seen("Domain controllers", string.Join(", ", domain.Servers)), Seen("Rule for this domain", "None")],
+                Repairs = [Ask(domain)],
             };
         }
     }
