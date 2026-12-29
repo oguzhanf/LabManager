@@ -203,7 +203,7 @@ public class AzureLabDefinitionTests
 
         sql.Roles[0].Properties["InstanceName"] = "LAB";
         Assert.Equal("WindowsServer", AzureImages.For(sql)!.Offer);
-        Assert.Contains("needs installation media", Assert.Single(LabDraftValidator.Validate(draft, host, Password).Warnings).Message);
+        Assert.Contains("is installed from an ISO", Assert.Single(LabDraftValidator.Validate(draft, host, Password).Errors).Message);
     }
 
     // ---- Subnets ----

@@ -36,8 +36,8 @@ public sealed record HostCapacity
     /// <summary>Operating system names from the ISO catalogue. Empty when the catalogue is unknown.</summary>
     public IReadOnlyCollection<string> OperatingSystems { get; init; } = [];
 
-    /// <summary>File and folder names in LabSources\ISOs and LabSources\SoftwarePackages. Null when unknown.</summary>
-    public IReadOnlyCollection<string>? LabSourcesMedia { get; init; }
+    /// <summary>The ISO files in LabSources. Null when unknown.</summary>
+    public IReadOnlyCollection<MediaFile>? LabSourcesMedia { get; init; }
 
     /// <summary>For a lab in Azure: names of the resource groups its subscription has. Empty when unknown.</summary>
     public IReadOnlyCollection<string> ResourceGroups { get; init; } = [];
@@ -324,9 +324,8 @@ public static partial class LabDraftValidator
                     error($"{subject}: role property '{key}' holds a secret and cannot be put in a script.", subject);
             }
 
-            var comesWithImage = draft.Azure is not null && AzureImages.SqlRoleOf(m) == role.Name;
-            if (host.LabSourcesMedia is { } media && !comesWithImage && !RoleDefaults.HasMedia(role.Name, media))
-                warn($"{subject}: role {role.Name} needs installation media that was not found in LabSources.", subject);
+            if (host.LabSourcesMedia is not null && draft.NeededMedia([m]).Contains(RoleMedia.NameFor(role.Name)) && !draft.Media.ContainsKey(RoleMedia.NameFor(role.Name)!))
+                error($"{subject}: {role.Name} is installed from an ISO. Put one into the ISOs folder of LabSources, or choose the file.", subject);
         }
     }
 

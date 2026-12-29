@@ -157,6 +157,25 @@ public sealed class LabDraft
     public List<NetworkDraft> Networks { get; set; } = [];
     public List<MachineDraft> Machines { get; set; } = [];
 
+    /// <summary>The ISO each role is installed from, by the name <see cref="RoleMedia.NameFor"/> gives it.</summary>
+    public Dictionary<string, MediaFile> Media { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The ISOs that new machines need, by the same names. SQL Server in Azure needs none while it comes with the image.
+    /// </summary>
+    public IEnumerable<string> NeededMedia(IEnumerable<MachineDraft> machines) => machines.Where(m => !m.IsExisting)
+        .SelectMany(m => m.Roles.Where(r => Azure is null || AzureImages.SqlRoleOf(m) != r.Name)).Select(r => RoleMedia.NameFor(r.Name))
+        .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Chooses an ISO for each role without one. What was chosen before stays while the file is there.</summary>
+    public void ChooseMedia(IReadOnlyCollection<MediaFile> available)
+    {
+        var needed = NeededMedia(Machines).ToList();
+        foreach (var name in Media.Keys.Where(k => !needed.Contains(k, StringComparer.OrdinalIgnoreCase) || !available.Contains(Media[k])).ToList()) Media.Remove(name);
+        foreach (var name in needed)
+            if (!Media.ContainsKey(name) && RoleMedia.Find(name, available) is { } file) Media[name] = file;
+    }
+
     public NetworkDraft? FindNetwork(string name) =>
         Networks.FirstOrDefault(n => n.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
 

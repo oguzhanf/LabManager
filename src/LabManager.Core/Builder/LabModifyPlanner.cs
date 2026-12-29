@@ -101,6 +101,9 @@ public sealed record LabModifyPlan
     /// <summary>New machines, with every automatic address on an existing network made explicit.</summary>
     public IReadOnlyList<MachineDraft> Add { get; init; } = [];
 
+    /// <summary>The ISOs the new machines' roles are installed from. See <see cref="LabDraft.Media"/>.</summary>
+    public IReadOnlyDictionary<string, MediaFile> Media { get; init; } = new Dictionary<string, MediaFile>();
+
     public IReadOnlyList<PlannedRemoval> Remove { get; init; } = [];
     public IReadOnlyList<PlannedResize> Resize { get; init; } = [];
 
@@ -231,6 +234,7 @@ public static class LabModifyPlanner
             LabName = baseline.Name,
             Lab = baseline,
             Add = addClones,
+            Media = draft.Media,
             Remove = remove,
             Resize = resize,
             Issues = all,

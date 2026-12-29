@@ -72,6 +72,7 @@ public static class LabScriptGenerator
             foreach (var network in draft.Networks)
                 Line(NetworkLine(network));
             if (draft.Networks.Count > 0) Line();
+            AppendMedia(Line, draft, draft.Machines, draft.Media);
         }
 
         Line($"Set-LabInstallationCredential -Username {PowerShellText.Quote(draft.AdminUser)} -Password {PasswordVariable}");
@@ -115,17 +116,30 @@ public static class LabScriptGenerator
     /// lab's stored installation credential, which Add-LabMachineDefinition falls back to).
     /// </summary>
     /// <param name="draft">The lab the machines are added to.</param>
-    public static string GenerateAdd(IEnumerable<MachineDraft> machines, LabDraft draft)
+    /// <param name="media">The ISOs their roles are installed from. See <see cref="LabDraft.Media"/>.</param>
+    public static string GenerateAdd(
+        IReadOnlyCollection<MachineDraft> machines, LabDraft draft, IReadOnlyDictionary<string, MediaFile>? media = null)
     {
         var s = new StringBuilder();
         void Line(string text = "") => s.Append(text).Append('\n');
 
         Line("# Machines added to an existing lab by Lab Manager.");
         Line();
+        if (draft.Azure is null) AppendMedia(Line, draft, machines, media ?? draft.Media);
 
         foreach (var machine in machines) AppendMachine(Line, machine, draft);
 
         return s.ToString().TrimEnd('\n').Replace("\n", Environment.NewLine) + Environment.NewLine;
+    }
+
+    /// <summary>For a lab in Azure the job does this, because the files have to be copied there first.</summary>
+    private static void AppendMedia(
+        Action<string> line, LabDraft draft, IEnumerable<MachineDraft> machines, IReadOnlyDictionary<string, MediaFile> media)
+    {
+        var files = draft.NeededMedia(machines).Where(media.ContainsKey).Order(StringComparer.Ordinal).ToList();
+        foreach (var name in files)
+            line($"Add-LabIsoImageDefinition -Name {PowerShellText.Quote(name)} -Path {PowerShellText.Quote(media[name].Path)} -NoDisplay");
+        if (files.Count > 0) line("");
     }
 
     private static void AppendMachine(Action<string> line, MachineDraft machine, LabDraft draft)

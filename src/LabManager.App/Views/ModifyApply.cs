@@ -81,7 +81,7 @@ internal static class ModifyApply
     public static Dictionary<string, object?> Parameters(string labName, LabModifyPlan plan) => new()
     {
         ["labName"] = labName,
-        ["addScript"] = plan.Add.Count > 0 ? LabScriptGenerator.GenerateAdd(plan.Add, plan.Lab) : "",
+        ["addScript"] = plan.Add.Count > 0 ? LabScriptGenerator.GenerateAdd(plan.Add, plan.Lab, plan.Media) : "",
         ["removeMachines"] = plan.Remove.Select(r => r.Name).ToArray(),
         ["resize"] = plan.RunnableResize.Select(r => new Dictionary<string, object>
         {
