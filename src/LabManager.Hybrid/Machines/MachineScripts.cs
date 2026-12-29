@@ -1,0 +1,462 @@
+namespace LabManager.Hybrid.Machines;
+
+/// <summary>
+/// The scripts that run inside machines, in Windows PowerShell 5.1. They are constant: everything that varies arrives
+/// in <c>$Params</c> as data, so no name or address can become code. A script that changes something first looks
+/// whether it still has to, so running it twice is harmless.
+/// </summary>
+internal static class MachineScripts
+{
+    /// <summary>Marks the one line that holds the result, next to whatever else commands print.</summary>
+    public const string ResultMarker = "LABMANAGER-RESULT ";
+
+    /// <summary>What Windows needs to end a site-to-site tunnel.</summary>
+    private const string Features = "'DirectAccess-VPN', 'Routing', 'RSAT-RemoteAccess-PowerShell'";
+
+    private const string Head = """
+        $ErrorActionPreference = 'Stop'
+        $ProgressPreference = 'SilentlyContinue'
+
+        # A name can be given to another machine between the plan and now. The id cannot.
+        if ($Params.machineId) {
+            $own = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Virtual Machine\Guest\Parameters' -ErrorAction SilentlyContinue).VirtualMachineId
+            if ($own -and $own -ne $Params.machineId) { throw 'This is not the machine the plan was made for.' }
+        }
+
+        function Write-Result($data) { 'LABMANAGER-RESULT ' + (ConvertTo-Json -InputObject $data -Compress -Depth 6) }
+
+        # Some properties have another name in another version of Windows.
+        function Get-First($object, [string[]]$names) {
+            foreach ($name in $names) {
+                $property = $object.PSObject.Properties[$name]
+                if ($property -and $null -ne $property.Value) { return $property.Value }
+            }
+        }
+
+        """;
+
+    /// <summary>
+    /// Whether an interface stays connected is in the phone book of Routing and Remote Access. Microsoft's own sample
+    /// for Azure sets it there too.
+    /// </summary>
+    private const string PhoneBook = """
+        $phoneBook = Join-Path $env:windir 'System32\ras\router.pbk'
+        function Read-PhoneBook([string]$name) {
+            $values = @{}
+            if (Test-Path -LiteralPath $phoneBook) {
+                $inside = $false
+                foreach ($line in @(Get-Content -LiteralPath $phoneBook)) {
+                    if ($line -match '^\[(.+)\]\s*$') { $inside = $Matches[1] -eq $name }
+                    elseif ($inside -and $line -match '^([^=]+)=(.*)$') { $values[$Matches[1]] = $Matches[2] }
+                }
+            }
+            $values
+        }
+        function Test-StaysConnected($interface) {
+            $entry = Read-PhoneBook $interface.Name
+            if ($entry.Count) { return ($entry['IdleDisconnectSeconds'] -eq '0' -and $entry['RedialOnLinkFailure'] -eq '1') }
+            $idle = Get-First $interface 'IdleDisconnect', 'IdleDisconnectSeconds'
+            return ($idle -eq 0 -and [bool]$interface.Persistent)
+        }
+
+        """;
+
+    // --- Reading ---------------------------------------------------------------------
+
+    /// <summary>
+    /// The gateway machine: Windows, adapters, Routing and Remote Access and its VPN interfaces. With
+    /// <c>remote</c>, the address of the Azure gateway, also what Windows recorded about failed attempts.
+    /// </summary>
+    public const string ReadGateway = Head + PhoneBook + $$"""
+        $os = Get-CimInstance -ClassName Win32_OperatingSystem
+        $result = [ordered]@{
+            os = [string]$os.Caption; build = [int]$os.BuildNumber; isServer = ($os.ProductType -ne 1)
+            adapters = @(); gateway = $null
+            missing = @(); needsRestart = $false; siteToSite = $false; service = $null; startType = $null
+            interfaces = @(); attempts = $null; events = @()
+        }
+
+        $result.adapters = @(foreach ($a in @(Get-NetAdapter -ErrorAction SilentlyContinue)) {
+            $addresses = @(Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                Where-Object { $_.IPAddress -notlike '169.254.*' } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
+            $dns = @(Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.ServerAddresses })
+            [ordered]@{ name = [string]$a.Name; index = [int]$a.ifIndex; mac = ([string]$a.MacAddress -replace '[-:]', ''); addresses = $addresses; dns = $dns }
+        })
+
+        $default = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue) |
+            Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+        if ($default -and $default.NextHop -ne '0.0.0.0') { $result.gateway = [string]$default.NextHop }
+
+        if ($result.isServer) {
+            $features = @(Get-WindowsFeature -Name {{Features}})
+            $result.missing = @($features | Where-Object { [string]$_.InstallState -notin 'Installed', 'InstallPending' } | ForEach-Object { [string]$_.Name })
+            $result.needsRestart = @($features | Where-Object { [string]$_.InstallState -eq 'InstallPending' }).Count -gt 0
+        }
+
+        $service = Get-Service -Name RemoteAccess -ErrorAction SilentlyContinue
+        if ($service) { $result.service = [string]$service.Status; $result.startType = [string]$service.StartType }
+
+        if (Get-Command -Name Get-VpnS2SInterface -ErrorAction SilentlyContinue) {
+            try { $result.siteToSite = [string](Get-RemoteAccess).VpnS2SStatus -eq 'Installed' } catch { }
+
+            if ($result.siteToSite -and $result.service -eq 'Running') {
+                $result.interfaces = @(foreach ($i in @(Get-VpnS2SInterface)) {
+                    $traffic = Get-VpnS2SInterfaceStatistics -Name $i.Name -ErrorAction SilentlyContinue
+                    [ordered]@{
+                        name = [string]$i.Name; destinations = @($i.Destination | ForEach-Object { [string]$_ })
+                        enabled = [bool]$i.AdminStatus; state = [string]$i.ConnectionState; lastError = [long]$i.LastError
+                        routes = @($i.IPv4Subnet | Where-Object { $_ } | ForEach-Object { [string]$_ })
+                        protocol = [string]$i.Protocol; authentication = [string]$i.AuthenticationMethod
+                        stays = [bool](Test-StaysConnected $i); custom = [bool]$i.CustomPolicy
+                        encryptionMethod = [string]$i.EncryptionMethod; integrityCheckMethod = [string]$i.IntegrityCheckMethod
+                        dhGroup = [string]$i.DHGroup; cipherTransformConstants = [string]$i.CipherTransformConstants
+                        authenticationTransformConstants = [string]$i.AuthenticationTransformConstants; pfsGroup = [string]$i.PfsGroup
+                        lifetimeSeconds = [int](Get-First $i 'SALifeTime', 'SALifeTimeSeconds')
+                        lifetimeKilobytes = [long](Get-First $i 'SADataSizeForRenegotiation', 'SADataSizeForRenegotiationKilobytes')
+                        bytesIn = [long]$traffic.BytesReceived; bytesOut = [long]$traffic.BytesTransmitted
+                    }
+                })
+            }
+        }
+
+        # Extra evidence for a diagnosis. Nothing else depends on it, so a failure here is not reported as one.
+        if ($Params.remote) {
+            try {
+                $result.events = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'RemoteAccess'; Level = 1, 2, 3; StartTime = (Get-Date).AddDays(-1) } -MaxEvents 20 |
+                    ForEach-Object { [ordered]@{ id = [int]$_.Id; time = $_.TimeCreated.ToUniversalTime().ToString('o'); message = [string]$_.Message } })
+            } catch { }
+
+            $file = Join-Path $env:TEMP ('labmanager-' + [guid]::NewGuid().ToString('N') + '.xml')
+            try {
+                & netsh.exe wfp show netevents "file=$file" "remoteaddr=$($Params.remote)" 'timewindow=3600' | Out-Null
+                $log = New-Object System.Xml.XmlDocument
+                $log.Load($file)
+                $result.attempts = @(foreach ($e in $log.SelectNodes('//item[*/failureErrorCode]')) {
+                    [ordered]@{ time = [string]$e.header.timeStamp; type = [string]$e.type
+                        error = [string]$e.SelectSingleNode('*/failureErrorCode').InnerText
+                        state = [string]$e.SelectSingleNode('*/mmState').InnerText }
+                })
+            } catch { } finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+        }
+
+        Write-Result $result
+        """;
+
+    /// <summary>
+    /// Asks an address service which address this machine has on the internet, over several new connections. It
+    /// connects by address, because an isolated lab may not resolve the name. The certificates go back with the
+    /// answer: such a machine often has no current root certificates, so the host checks them.
+    /// </summary>
+    public const string FindPublicAddress = Head + """
+        $answers = @(); $problem = $null
+        for ($n = 0; $n -lt $Params.count; $n++) {
+            $client = New-Object System.Net.Sockets.TcpClient
+            try {
+                $address = @($Params.addresses)[$n % @($Params.addresses).Count]
+                if (-not $client.ConnectAsync($address, 443).Wait(8000)) { throw "No answer from $address." }
+                $client.ReceiveTimeout = 8000; $client.SendTimeout = 8000
+
+                $certificates = New-Object System.Collections.ArrayList
+                $collect = [System.Net.Security.RemoteCertificateValidationCallback] {
+                    param($connection, $certificate, $chain, $errors)
+                    foreach ($element in $chain.ChainElements) { [void]$certificates.Add([Convert]::ToBase64String($element.Certificate.RawData)) }
+                    foreach ($other in $chain.ChainPolicy.ExtraStore) { [void]$certificates.Add([Convert]::ToBase64String($other.RawData)) }
+                    $true
+                }
+                $tls = New-Object System.Net.Security.SslStream($client.GetStream(), $false, $collect)
+                $tls.AuthenticateAsClient($Params.service, $null, [System.Security.Authentication.SslProtocols]::Tls12, $false)
+
+                $request = [Text.Encoding]::ASCII.GetBytes("GET / HTTP/1.0`r`nHost: $($Params.service)`r`nUser-Agent: LabManager`r`n`r`n")
+                $tls.Write($request, 0, $request.Length)
+                $text = (New-Object System.IO.StreamReader($tls)).ReadToEnd()
+
+                if ($text -notmatch '\n\s*(\d{1,3}(?:\.\d{1,3}){3})\s*$') { throw "$($Params.service) sent no address." }
+                $answers += [ordered]@{ address = $Matches[1]; certificates = @($certificates) }
+            }
+            catch {
+                $cause = $_.Exception
+                while ($cause.InnerException) { $cause = $cause.InnerException }
+                $problem = $cause.Message
+                break
+            }
+            finally { $client.Close() }
+        }
+        Write-Result ([ordered]@{ answers = $answers; problem = $problem })
+        """;
+
+    /// <summary>A lab machine: how it reaches each range in Azure, and its conditional forwarders if it is a DNS server.</summary>
+    public const string ReadMachine = Head + """
+        $result = [ordered]@{ addresses = @(); routes = @(); paths = @(); dnsServer = $false; forwarders = @() }
+
+        $result.addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
+
+        foreach ($range in @($Params.ranges)) {
+            foreach ($store in 'ActiveStore', 'PersistentStore') {
+                foreach ($r in @(Get-NetRoute -DestinationPrefix $range.prefix -PolicyStore $store -ErrorAction SilentlyContinue)) {
+                    $result.routes += [ordered]@{ prefix = [string]$range.prefix; nextHop = [string]$r.NextHop; persistent = ($store -eq 'PersistentStore') }
+                }
+            }
+            $path = @(Find-NetRoute -RemoteIPAddress $range.probe -ErrorAction SilentlyContinue | Where-Object { $_.NextHop }) | Select-Object -First 1
+            $hop = $null
+            if ($path) { $hop = [string]$path.NextHop }
+            $result.paths += [ordered]@{ prefix = [string]$range.prefix; nextHop = $hop }
+        }
+
+        if ((Get-Service -Name DNS -ErrorAction SilentlyContinue) -and (Get-Command -Name Get-DnsServerZone -ErrorAction SilentlyContinue)) {
+            $result.dnsServer = $true
+            $result.forwarders = @(Get-DnsServerZone -ErrorAction SilentlyContinue | Where-Object { [string]$_.ZoneType -eq 'Forwarder' } | ForEach-Object {
+                [ordered]@{ zone = [string]$_.ZoneName; servers = @($_.MasterServers | ForEach-Object { [string]$_ }) }
+            })
+        }
+        Write-Result $result
+        """;
+
+    public const string ReadBootTime = Head + """
+        Write-Result ([ordered]@{ startedAt = (Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o') })
+        """;
+
+    // --- The VPN role ------------------------------------------------------------------
+
+    public const string InstallRole = Head + $$"""
+        $names = {{Features}}
+        $missing = @(Get-WindowsFeature -Name $names | Where-Object { [string]$_.InstallState -notin 'Installed', 'InstallPending' } | ForEach-Object { [string]$_.Name })
+        $restart = $false
+        if ($missing.Count) { $restart = [string](Install-WindowsFeature -Name $missing).RestartNeeded -eq 'Yes' }
+        $waiting = @(Get-WindowsFeature -Name $names | Where-Object { [string]$_.InstallState -eq 'InstallPending' })
+        Write-Result ([ordered]@{ needsRestart = ($restart -or $waiting.Count -gt 0) })
+        """;
+
+    public const string Restart = Head + """
+        & shutdown.exe /r /t 3 /d p:2:4 /c 'Lab Manager is finishing the installation of Routing and Remote Access.' | Out-Null
+        Write-Result ([ordered]@{ restarting = $true })
+        """;
+
+    /// <summary>
+    /// Turns on site-to-site VPN next to what Routing and Remote Access already does. In many labs the same machine
+    /// also gives the lab its internet access, so its NAT settings are put back if they were lost.
+    /// </summary>
+    public const string TurnOnSiteToSite = Head + """
+        Import-Module -Name RemoteAccess
+        $before = @(& netsh.exe routing ip nat dump 2>$null | Where-Object { $_ -match '^\s*(add|set) ' })
+
+        if ([string](Get-RemoteAccess).VpnS2SStatus -ne 'Installed') { Install-RemoteAccess -VpnType VpnS2S | Out-Null }
+
+        Set-Service -Name RemoteAccess -StartupType Automatic
+        if ([string](Get-Service -Name RemoteAccess).Status -ne 'Running') { Start-Service -Name RemoteAccess }
+
+        $restored = $false
+        if ($before.Count) {
+            $after = @(& netsh.exe routing ip nat dump 2>$null | Where-Object { $_ -match '^\s*(add|set) ' })
+            $lost = @($before | Where-Object { $after -notcontains $_ })
+            if ($lost.Count) {
+                $file = Join-Path $env:TEMP ('labmanager-' + [guid]::NewGuid().ToString('N') + '.txt')
+                try {
+                    Set-Content -LiteralPath $file -Value (@('pushd routing ip nat', 'install') + $lost + @('popd')) -Encoding Default
+                    & netsh.exe -f $file | Out-Null
+                    $restored = $true
+                } finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+            }
+        }
+        Write-Result ([ordered]@{ restoredNat = $restored })
+        """;
+
+    // --- The VPN interface ----------------------------------------------------------------
+
+    /// <summary>
+    /// Makes a key pair for handing over the shared key once. PowerShell can log the parameters of commands, on this
+    /// host and in the machine, so the shared key only travels encrypted. The private key cannot be exported and is
+    /// deleted when it was used; one that was left over is overwritten here.
+    /// </summary>
+    public const string NewKeyPair = Head + """
+        function New-Key([string]$store) {
+            $options = New-Object System.Security.Cryptography.CngKeyCreationParameters
+            $options.ExportPolicy = [System.Security.Cryptography.CngExportPolicies]::None
+            $options.KeyCreationOptions = [System.Security.Cryptography.CngKeyCreationOptions]"$store, OverwriteExistingKey"
+            $options.Provider = [System.Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider
+            $size = New-Object System.Security.Cryptography.CngProperty('Length', [BitConverter]::GetBytes(3072), [System.Security.Cryptography.CngPropertyOptions]::None)
+            $options.Parameters.Add($size)
+            [System.Security.Cryptography.CngKey]::Create([System.Security.Cryptography.CngAlgorithm]::Rsa, $Params.keyName, $options)
+        }
+
+        # The machine's store works without a user profile, which such a session may not have.
+        $store = 'MachineKey'
+        try { $key = New-Key $store } catch { $store = 'None'; $key = New-Key $store }
+
+        $public = (New-Object System.Security.Cryptography.RSACng($key)).ExportParameters($false)
+        Write-Result ([ordered]@{ modulus = [Convert]::ToBase64String($public.Modulus); exponent = [Convert]::ToBase64String($public.Exponent); store = $store })
+        """;
+
+    /// <summary>
+    /// Creates or changes the VPN interface. Without <c>key</c> and <c>encryption</c>, an existing interface keeps
+    /// its own.
+    /// </summary>
+    public const string SetInterface = Head + PhoneBook + """
+        Import-Module -Name RemoteAccess
+
+        # Turns off parameter logging for the module whose command gets the shared key.
+        function Stop-ParameterLog($module) {
+            if ($module) { $module.LogPipelineExecutionDetails = $false; foreach ($m in $module.NestedModules) { Stop-ParameterLog $m } }
+        }
+        Stop-ParameterLog (Get-Module -Name RemoteAccess)
+        Stop-ParameterLog (Get-Command -Name Add-VpnS2SInterface).Module
+
+        $existing = @(Get-VpnS2SInterface | Where-Object { $_.Name -eq $Params.name }) | Select-Object -First 1
+        if ($existing -and $Params.replace) {
+            Remove-VpnS2SInterface -Name $Params.name -Force
+            $existing = $null
+        }
+
+        $settings = @{
+            Name = [string]$Params.name; Destination = [string]$Params.destination; IPv4Subnet = [string[]]@($Params.routes); AdminStatus = $true
+            AuthenticationMethod = 'PSKOnly'; ResponderAuthenticationMethod = 'PSKOnly'; InitiateConfigPayload = $false
+            Persistent = $true; NumberOfTries = 0; IdleDisconnectSeconds = 0
+        }
+        if ($Params.encryption) {
+            $settings.CustomPolicy = $true
+            foreach ($p in $Params.encryption.PSObject.Properties) { $settings[$p.Name] = $p.Value }
+        }
+
+        $private = $null
+        try {
+            if ($Params.key) {
+                $private = [System.Security.Cryptography.CngKey]::Open($Params.keyName, [System.Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider, [System.Security.Cryptography.CngKeyOpenOptions]$Params.keyStore)
+                $rsa = New-Object System.Security.Cryptography.RSACng($private)
+                $settings.SharedSecret = [Text.Encoding]::UTF8.GetString($rsa.Decrypt([Convert]::FromBase64String($Params.key), [System.Security.Cryptography.RSAEncryptionPadding]::OaepSHA256))
+            }
+            if ($existing) { Set-VpnS2SInterface @settings -Force }
+            else { Add-VpnS2SInterface @settings -Protocol IKEv2 }
+        }
+        finally {
+            $settings.Remove('SharedSecret')
+            if ($private) { $private.Delete() }
+        }
+
+        $entry = Read-PhoneBook $Params.name
+        if ($entry.Count -and ($entry['IdleDisconnectSeconds'] -ne '0' -or $entry['RedialOnLinkFailure'] -ne '1')) {
+            Add-Type -Namespace LabManager -Name PhoneBook -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool WritePrivateProfileString(string section, string key, string value, string file);'
+            [void][LabManager.PhoneBook]::WritePrivateProfileString($Params.name, 'IdleDisconnectSeconds', '0', $phoneBook)
+            [void][LabManager.PhoneBook]::WritePrivateProfileString($Params.name, 'RedialOnLinkFailure', '1', $phoneBook)
+            Restart-Service -Name RemoteAccess -Force
+        }
+        Write-Result ([ordered]@{ created = (-not $existing) })
+        """;
+
+    /// <summary>
+    /// Connects the interface, after disconnecting it when changed settings have to take effect. The interface tries
+    /// forever, and the command could wait as long, so it runs as a job and this script stops looking after a while.
+    /// </summary>
+    public const string Connect = Head + """
+        $now = Get-VpnS2SInterface -Name $Params.name
+        if ($Params.reconnect -and [string]$now.ConnectionState -eq 'Connected') {
+            Disconnect-VpnS2SInterface -Name $Params.name -Force
+            $now = Get-VpnS2SInterface -Name $Params.name
+        }
+
+        $problem = $null
+        if ([string]$now.ConnectionState -ne 'Connected') {
+            $job = Connect-VpnS2SInterface -Name $Params.name -AsJob
+            $until = (Get-Date).AddSeconds($Params.wait)
+            do {
+                Start-Sleep -Seconds 2
+                $now = Get-VpnS2SInterface -Name $Params.name
+            } while ([string]$now.ConnectionState -ne 'Connected' -and [string]$job.State -ne 'Failed' -and (Get-Date) -lt $until)
+
+            if ([string]$job.State -eq 'Failed') { try { Receive-Job -Job $job -ErrorAction Stop | Out-Null } catch { $problem = $_.Exception.Message } }
+        }
+        Write-Result ([ordered]@{ state = [string]$now.ConnectionState; lastError = [long]$now.LastError; problem = $problem })
+        """;
+
+    public const string RemoveInterface = Head + """
+        $existing = @(Get-VpnS2SInterface -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $Params.name }) | Select-Object -First 1
+        if ($existing) {
+            if ([string]$existing.ConnectionState -eq 'Connected') { Disconnect-VpnS2SInterface -Name $Params.name -Force }
+            Remove-VpnS2SInterface -Name $Params.name -Force
+        }
+        Write-Result ([ordered]@{ removed = [bool]$existing })
+        """;
+
+    // --- Addresses, routes and names ----------------------------------------------------------
+
+    /// <summary>Gives the adapter with this MAC address a fixed address, and no default gateway.</summary>
+    public const string SetAddress = Head + """
+        $adapter = @(Get-NetAdapter | Where-Object { ([string]$_.MacAddress -replace '[-:]', '') -eq $Params.mac }) | Select-Object -First 1
+        if (-not $adapter) { throw 'Windows does not show the new network adapter yet.' }
+
+        $has = @(Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -eq $Params.address })
+        if (-not $has.Count) {
+            Set-NetIPInterface -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -Dhcp Disabled
+            New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress $Params.address -PrefixLength $Params.length | Out-Null
+            # The other lab's names must not lead to this address.
+            Set-DnsClient -InterfaceIndex $adapter.ifIndex -RegisterThisConnectionsAddress $false
+        }
+        Write-Result ([ordered]@{ name = [string]$adapter.Name })
+        """;
+
+    /// <summary>
+    /// Sets the next hop for a range, also "0.0.0.0/0". A route to another next hop is replaced only when it is the
+    /// one the plan showed.
+    /// </summary>
+    public const string SetRoute = Head + """
+        $existing = @(Get-NetRoute -DestinationPrefix $Params.prefix -ErrorAction SilentlyContinue)
+        foreach ($r in $existing | Where-Object { $_.NextHop -ne $Params.nextHop }) {
+            if ($r.NextHop -ne $Params.replaces) { throw "There is another route for $($Params.prefix), to $($r.NextHop)." }
+            Remove-NetRoute -InputObject $r -Confirm:$false
+        }
+
+        $kept = @(Get-NetRoute -DestinationPrefix $Params.prefix -PolicyStore PersistentStore -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -eq $Params.nextHop })
+        if (-not $kept.Count) {
+            # An active route that does not survive a restart is in the way of the lasting one.
+            $existing | Where-Object { $_.NextHop -eq $Params.nextHop } | ForEach-Object { Remove-NetRoute -InputObject $_ -Confirm:$false }
+            $path = @(Find-NetRoute -RemoteIPAddress $Params.nextHop | Where-Object { $_.NextHop }) | Select-Object -First 1
+            if (-not $path -or $path.NextHop -ne '0.0.0.0') { throw "This machine has no adapter in the network of $($Params.nextHop)." }
+            New-NetRoute -DestinationPrefix $Params.prefix -InterfaceIndex $path.InterfaceIndex -NextHop $Params.nextHop | Out-Null
+        }
+        Write-Result ([ordered]@{ set = $true })
+        """;
+
+    public const string RemoveRoute = Head + """
+        $existing = @(Get-NetRoute -DestinationPrefix $Params.prefix -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -eq $Params.nextHop })
+        foreach ($r in $existing) { Remove-NetRoute -InputObject $r -Confirm:$false }
+        Write-Result ([ordered]@{ removed = $existing.Count })
+        """;
+
+    /// <summary>Creates or changes a conditional forwarder. On a domain controller all DNS servers of the forest get it.</summary>
+    public const string SetForwarder = Head + """
+        Import-Module -Name DnsServer
+        $servers = [System.Net.IPAddress[]]@($Params.servers)
+        $zone = Get-DnsServerZone -Name $Params.zone -ErrorAction SilentlyContinue
+        if ($zone -and [string]$zone.ZoneType -ne 'Forwarder') { throw "This DNS server already has a zone '$($Params.zone)' of its own." }
+
+        if ($zone) { Set-DnsServerConditionalForwarderZone -Name $Params.zone -MasterServers $servers }
+        else {
+            $scope = @{}
+            if ((Get-CimInstance -ClassName Win32_OperatingSystem).ProductType -eq 2) { $scope.ReplicationScope = 'Forest' }
+            Add-DnsServerConditionalForwarderZone -Name $Params.zone -MasterServers $servers @scope
+        }
+        Write-Result ([ordered]@{ set = $true })
+        """;
+
+    public const string ReadForwarder = Head + """
+        $zone = Get-DnsServerZone -Name $Params.zone -ErrorAction SilentlyContinue
+        $servers = @()
+        if ($zone -and [string]$zone.ZoneType -eq 'Forwarder') { $servers = @($zone.MasterServers | ForEach-Object { [string]$_ }) }
+        Write-Result ([ordered]@{ servers = $servers })
+        """;
+
+    public const string RemoveForwarder = Head + """
+        $zone = Get-DnsServerZone -Name $Params.zone -ErrorAction SilentlyContinue
+        $isForwarder = $zone -and [string]$zone.ZoneType -eq 'Forwarder'
+        if ($isForwarder) { Remove-DnsServerZone -Name $Params.zone -Force }
+        Write-Result ([ordered]@{ removed = [bool]$isForwarder })
+        """;
+
+    /// <summary>
+    /// The same script for Azure's Run Command, which hands over parameters as text on a command line. Base64 needs
+    /// no quoting there. Only scripts without a secret run this way.
+    /// </summary>
+    public static string ForRunCommand(string script) =>
+        "param([string]$Data)\n" +
+        "$Params = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Data)) | ConvertFrom-Json\n" +
+        script;
+}

@@ -82,6 +82,9 @@ public sealed record VpnInterfaceFacts
     /// <summary>The settings of its own, or null when Windows' proposals apply.</summary>
     public EncryptionSettings? Encryption { get; init; }
 
+    /// <summary>True when it has settings of its own that could not be read.</summary>
+    public bool IsEncryptionUnclear { get; init; }
+
     /// <summary>From Azure to the lab.</summary>
     public long BytesIn { get; init; }
 
