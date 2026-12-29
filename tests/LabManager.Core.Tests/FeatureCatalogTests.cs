@@ -123,6 +123,35 @@ public class GraphComposerTests
         Assert.Contains("signed out", map.Problems[0]);
     }
 
+    private sealed class ReadingContributor : IGraphContributor
+    {
+        public CapabilityArea Area => CapabilityArea.Azure;
+
+        public event Action? Changed;
+
+        public Task<GraphContribution> ContributeAsync(HostOverview overview, CancellationToken cancellationToken) =>
+            Task.FromResult(GraphContribution.Empty);
+
+        public void FinishReading() => Changed?.Invoke();
+    }
+
+    [Fact]
+    public void WhatAContributorReports_ReachesTheMap_UntilTheMapIsClosed()
+    {
+        // The first one does not know the event, like every contributor written before it existed.
+        var reading = new ReadingContributor();
+        var composer = new GraphComposer([new Contributor(CapabilityArea.Hybrid, () => Link), reading], MemoryAccessStore.Policy());
+        var reports = 0;
+        void Count() => reports++;
+
+        composer.Changed += Count;
+        reading.FinishReading();
+        composer.Changed -= Count;
+        reading.FinishReading();
+
+        Assert.Equal(1, reports);
+    }
+
     [Fact]
     public async Task AContributorOfAnAreaThatIsOff_IsNotAsked()
     {
