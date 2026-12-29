@@ -70,7 +70,7 @@ internal sealed class AzureWriter(ArmClient client, Func<TimeSpan, CancellationT
         catch (RequestFailedException ex) when (ex.Status == 412)
         {
             throw new AzureOperationException(
-                $"Someone else changed '{name}' at the same moment, so nothing was changed. Run the plan again.");
+                $"Someone else changed '{name}' at the same moment, so nothing was changed. Make a new plan.");
         }
     }
 
@@ -230,7 +230,7 @@ internal sealed class AzureWriter(ArmClient client, Func<TimeSpan, CancellationT
             if (waited >= longest)
                 throw new TimeoutException(
                     $"Azure is still working on '{ResourceIds.NameOf(id)}' after {longest.TotalMinutes:0} minutes. " +
-                    "It may still finish. Run the plan again to continue.");
+                    "It may still finish. Make a new plan later, which continues from there.");
 
             report?.Invoke($"Azure: {state}, {waited.TotalMinutes:0} minutes so far");
             await _delay(PollInterval, ct);

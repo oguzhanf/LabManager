@@ -262,7 +262,7 @@ public sealed partial class LinkPlanExecutor
             }
         }
 
-        throw new TimeoutException($"'{machine.Name}' did not come back within {RestartLimit.TotalMinutes:0} minutes after its restart. Run the plan again when it is running.");
+        throw new TimeoutException($"'{machine.Name}' did not come back within {RestartLimit.TotalMinutes:0} minutes after its restart. Make a new plan when it is running, which continues from there.");
     }
 
     // --- This host's machines ---------------------------------------------------------------------------

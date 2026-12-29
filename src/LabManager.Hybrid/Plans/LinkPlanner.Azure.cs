@@ -51,6 +51,14 @@ public sealed partial class LinkPlanner
 
     private void PlanExistingGateway(NetworkFacts network, GatewayFacts gateway)
     {
+        // For example after a plan was cancelled while Azure created it. Nothing else about it can change until then.
+        if (gateway.State.Equals("Updating", StringComparison.OrdinalIgnoreCase))
+        {
+            _draft.Add("azure:gateway", ChangeAction.Update, InAzure("VPN gateway", gateway.Id), $"Wait until Azure has finished with the VPN gateway '{gateway.Name}'",
+                new ResizeGateway(gateway.Id, gateway.Size), [new("State", gateway.State, "Succeeded")], TimeSpan.FromMinutes(45));
+            return;
+        }
+
         CleanGatewaySubnet(network);
 
         var wanted = GatewaySizes.Find(_link.Azure.GatewaySize);
@@ -145,6 +153,12 @@ public sealed partial class LinkPlanner
         if (size is null || size.IsRetired)
         {
             _draft.Block($"Azure does not create gateways of the size '{_link.Azure.GatewaySize}'.");
+            return;
+        }
+
+        if (_facts.PublicIp.Value is { } taken && taken.Tags.GetValueOrDefault(LinkTags.Name) != _link.Name)
+        {
+            _draft.Block($"There is a public IP address '{taken.Name}' in '{ResourceIds.GroupOf(taken.Id)}' that something else made. Rename or delete it in Azure, or remove the link and create it again.");
             return;
         }
 

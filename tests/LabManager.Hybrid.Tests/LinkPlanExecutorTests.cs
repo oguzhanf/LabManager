@@ -247,6 +247,28 @@ public class LinkPlanExecutorTests : IDisposable
     }
 
     [Fact]
+    public async Task ANewPlanForAnUnfinishedLink_WaitsForTheGateway_AndMakesOnlyWhatIsMissing()
+    {
+        // Azure stays busy for longer than it takes to read both ends again.
+        Arm.Looks = 30;
+        using var cancel = new CancellationTokenSource();
+        await _world.RunAsync(await _world.PlanAsync(Link), ct: cancel.Token, onEvent: e =>
+        {
+            if (e is PlanEvent.StepProgress { Step.Id: "azure:gateway" }) cancel.Cancel();
+        });
+        var entry = Assert.Single((await _world.Service.ListAsync(default)).Links);
+        Assert.Equal("Azure is creating the gateway", entry.StatusText);
+
+        var plan = await _world.Service.PlanFinishAsync(entry, null, default);
+        var result = await _world.RunAsync(plan);
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal(["azure:gateway", "azure:local-gateway", "azure:connection", "machine:interface", _routes, "machine:connect"], plan.Changing());
+        Assert.Single(Arm.Changes, c => c == "PUT virtualNetworkGateways/vpngw-hub");
+        Assert.True(Assert.Single((await _world.Service.ListAsync(default)).Links).IsUp);
+    }
+
+    [Fact]
     public async Task ARunThatStoppedAfterTheConnection_GetsItsKeyFromAzure()
     {
         var plan = await _world.PlanAsync(Link);

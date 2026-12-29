@@ -1,0 +1,186 @@
+# Hybrid links
+
+A hybrid link is a site-to-site VPN between the network of a lab on this Hyper-V host and an Azure virtual network.
+Machines on both sides then reach each other by their own addresses.
+
+Lab Manager creates links, shows them, finds out why one does not work, repairs, changes and removes them. It also
+shows links that something else made, such as AutomatedLab's `Connect-Lab`, and can take those over.
+
+## The parts of a link
+
+| End | Parts |
+|---|---|
+| Azure | VPN gateway, its public IP address and the `GatewaySubnet`, a local network gateway (what Azure knows about the lab), and the connection with the shared key |
+| Hyper-V | The gateway machine: a Windows Server machine in the lab that runs Routing and Remote Access (RRAS), with a VPN interface and its routes |
+| Lab | A route to Azure on every machine, unless the gateway machine is its default gateway, and DNS forwarders if you want names to resolve across the link |
+
+You can also end the tunnel on a router of your own. Lab Manager then sets up only the Azure end and exports the
+settings the router needs. The shared key is not in that file. You copy it on the page of the link.
+
+## Before you start
+
+- **Sign in to Azure** with an account that may create VPN gateways, public IP addresses and connections in the
+  resource group of the virtual network.
+- **Set the levels.** Creating, repairing and removing links needs Manage for Hybrid links, Azure and Guest access.
+  Changing NAT or routes of this host also needs Network, and giving the gateway machine an adapter needs Machines. The
+  review of a plan names the levels it needs.
+- **Store a credential** for the gateway machine and the lab on the Guest access page. Scripts run through PowerShell
+  Direct, so the machines need no network for that.
+- **Have a Windows Server machine** (2016 or later) in the lab. One network adapter on the lab's switch is enough. A
+  machine with AutomatedLab's role `Routing` is offered first.
+
+## The way out
+
+The Hyper-V end always starts the tunnel, so it works through NAT and needs no port mapping.
+
+| This host | How the gateway machine gets out |
+|---|---|
+| Is a virtual machine in Azure, or has no external switch | Through the NAT of this host. If it is missing, the plan gives this host an address on the lab's switch, adds the lab to the host's one NAT network, and makes this host the default gateway of the machine |
+| Has the Default Switch, and the machine is on it | Through the NAT that Windows brings with it |
+| Is on a network of its own, with an external switch | Directly. In Azure this cannot work, because Azure drops packets from machines on an external switch |
+
+Azure has to know the public address that the tunnel comes from. Lab Manager asks for it from inside the gateway
+machine, at `api.ipify.org`, over three separate connections and without a proxy. It does that only when you look the
+address up, diagnose a link or apply a plan. You can enter another address or a DNS name instead.
+
+One Azure gateway needs a different address for each link, and all labs behind this host's NAT share one. So a second
+lab joins the link that is there: the gateway machine gets an adapter on that lab's switch.
+
+## Creating a link
+
+Every change is a plan that you review first. What can fail early comes before what takes long and costs money:
+
+1. Lab Manager writes the link down, so an unfinished one can be finished or removed.
+2. The way out, if it is missing. The step is complete when the machine is seen on the internet with the planned address.
+3. Routing and Remote Access in the gateway machine. This can restart it.
+4. In Azure: the `GatewaySubnet` (and a range for it, if the virtual network is full), the public IP address, the
+   gateway, the local network gateway and the connection. A gateway often takes 45 minutes or more.
+5. The VPN interface, the routes of the lab machines and the DNS forwarders.
+6. The tunnel connects.
+7. If you want this host itself to reach Azure: its route and name rules.
+
+The plan stops before the first change when a machine cannot be reached, the public address is another one than in the
+review, or an entered key cannot be used. You can cancel at any time. Cancelling does not stop Azure from creating a
+gateway. The link is then in the list as not finished, and a new plan makes only what is missing. It waits for a gateway
+that Azure is still creating.
+
+Step 7 can be left for later: when this host has opened a connection in the meantime that the route would cut off,
+the route is not set. The link works, and its diagnosis offers the route again.
+
+### What blocks a plan
+
+- Address ranges overlap: the lab, the virtual network, networks that are peered with it, and the other links of the
+  gateway.
+- The public address is private, unknown, or changes from request to request.
+- The machine is not Windows Server 2016 or later, or has no way out and none can be set up.
+- The virtual network has a policy-based or ExpressRoute gateway.
+- The account may not create what the link needs.
+
+### Gateway size and cost
+
+| Size | Links | Throughput | Encryption |
+|---|---|---|---|
+| Basic | 10 | 100 Mbps | Azure's default. The key exchange uses Diffie-Hellman group 2 (1024 bit), which is weak today. Meant for development and tests |
+| VpnGw1AZ | 30 | 650 Mbps | Set by Lab Manager: AES-256, SHA-256, group 14, GCM-AES-256 |
+
+A gateway costs money from its creation until it is removed, used or not. The plan shows the estimated price of a
+month. Until a price lookup is connected, these are list prices of one region and day, and the plan says which.
+
+Azure has retired the sizes `VpnGw1` to `VpnGw5` without `AZ`. They keep running, but Azure refuses every change to them
+and to their links. A plan that has to change something moves the gateway first. With a Standard public IP that is a
+change of size. With a Basic one it is Microsoft's migration in three phases: the address stays the same, the links are
+down for up to 10 minutes, and the last phase cannot be undone. Lab Manager runs it only when the gateway works and
+still has its address.
+
+## Diagnosis
+
+The diagnosis looks at both ends, runs one check for each cause, and shows what it saw.
+
+| Check | Finds | Can be repaired |
+|---|---|---|
+| Azure end | A gateway, connection or local network gateway that is gone or failed | Yes |
+| VPN gateway | A failed state, a retired size, a gateway that Windows cannot connect to | The first two |
+| GatewaySubnet | A security group or an unsupported route table on it | Yes |
+| Gateway machine | It is off, gone, or has no address in a linked lab network | The last one |
+| Way to the internet | No default gateway, no NAT for the lab, no address of this host in the lab, an external switch in Azure | The first three |
+| Public address | It changed since Azure was told, changes all the time, or a DNS name leads elsewhere | The first one |
+| VPN service | Routing and Remote Access is missing, off, stopped, or does not start by itself | Yes |
+| VPN interface | It is missing, disabled, connects to another address, or disconnects without traffic | Yes |
+| Connection settings | IKEv1, only Azure may start the tunnel, policy-based traffic selectors | Yes |
+| UDP 500 and 4500 | No answer from Azure, and where the packets stop: in the machine, in this host's network in Azure, or behind it | No |
+| Encryption settings | The two ends have no settings in common | Yes |
+| Shared key | The keys differ, or the link uses AutomatedLab's built-in key | Yes |
+| Overlapping ranges | Two ranges that share addresses | Only when no lab uses one of them any more |
+| Address ranges | A range missing from the local network gateway or the VPN interface, or a lab that was built again with another network | Yes |
+| Routes of the lab machines | Machines that send traffic for Azure elsewhere | Yes |
+| Routes and rules in Azure | A route table or security group that keeps the two sides apart | Yes. It can be there on purpose, so look at the plan |
+| Name resolution | A forwarder that is missing or wrong, a DNS server that is off or blocked | The first two |
+| DNS servers of the virtual network | A virtual network that only asks the lab. Azure then cannot maintain the gateway when the tunnel is down | No |
+| This host's own way to Azure | A route or name rule that is missing on this host | Yes |
+
+NAT is normal and never a finding. A tunnel that is up proves that the ports, the keys and the encryption settings fit.
+What could not be looked at is listed with the reason. The diagnosis never says "no problem" without saying that.
+
+A repair starts from what is really there. If someone resized the gateway or added a range in Azure, a repair of
+something else does not undo that.
+
+## Links made with Connect-Lab
+
+`Connect-Lab` (checked in AutomatedLab 5.60.0) asks for a gateway size that Azure no longer creates. Links it made earlier
+are shown with their lab and the machine with the role `Routing`. Two things about them should change:
+
+- **The shared key.** All of them have the same one, and it is in AutomatedLab's source. The diagnosis offers a new one.
+- **The gateway.** It has a retired size and a Basic public IP. The plan for a new key includes the migration.
+
+A repair takes the link over: Lab Manager writes it down and marks its Azure resources.
+
+## Removing a link
+
+The plan deletes what belongs to the link and nothing else, and starts with what costs money. You type the name of the
+link to confirm.
+
+- The gateway is deleted only when this link or `Connect-Lab` created it and nothing else uses it. If another link in
+  Lab Manager uses it, it belongs to that link from then on. If it stays, the plan says what it keeps costing.
+- Routes, forwarders and DNS settings that someone changed after the link was made stay as they are.
+- Routing and Remote Access stays installed, and so does the NAT of this host, because other machines can use them.
+- A machine that is off or cannot be reached keeps its part. The plan names it.
+
+Every Azure resource of a link has the tag `lab-manager-link` with the name of the link. A resource group with such a
+resource should not be deleted before the link is removed.
+
+## Security
+
+- The shared key is 40 random letters and digits, unless you enter one. The job makes it, sets it in Azure and reads
+  it back from there when it needs it again. It is never written to a file, a log or a command line.
+- PowerShell can log parameters, in a machine and on this host. So the key goes to the gateway machine encrypted, for a
+  key pair that the machine makes for this one time and deletes afterwards.
+- Scripts are fixed text, and names and addresses reach them as data. Each script checks that it runs in the intended
+  machine by its id, because a name can be given to another machine.
+- What Lab Manager knows about links is in the administrators-only state folder. A record that someone else could have
+  written is not used, because it decides what a removal deletes.
+- A resource in Azure that has the wanted name but not the tag of the link is never taken over or deleted. The plan
+  stops instead.
+
+## For developers
+
+`src/LabManager.Hybrid` has no user interface. Its parts:
+
+| Folder or class | Content |
+|---|---|
+| `Model` | Links as data, and `LinkFacts`: everything read from both ends at one moment. A part that could not be read has the reason instead of a value |
+| `Cloud` | Azure. `AzureReader` uses the SDK's types. `AzureWriter` changes JSON as it was read, because the SDK drops properties it does not know, and Azure deletes a subnet that an update of its network leaves out |
+| `Machines` | The scripts for machines, and the public address |
+| `Diagnosis` | `LinkDiagnoser` turns facts into checks. It reads nothing itself |
+| `Plans` | `LinkPlanner` compares a link as it should be with the facts. Creating, changing and repairing are the same comparison. `RemovalPlanner` plans the removal, and `LinkPlanExecutor` applies plans of the kind `hybrid.link` |
+| `LinkService` | The one entry for pages, capability checks and assistant tools |
+| `LinkCapabilities`, `LinkMap`, `LinkTools` | What the feature adds to the rest of the app |
+
+Tests run plans in `SimulatedWorld`: Azure behind a real `ArmClient`, this host and its machines in memory. Its tunnel
+comes up only when both ends really fit, so a test that ends with a connected tunnel has checked the key, the addresses,
+the encryption and the way out. `LinkRepairTests` breaks a working link in every way that a plan can repair.
+
+Connected from elsewhere in the app:
+
+- `HybridFeature.Prices` takes a price lookup (`ILinkPrices`).
+- `LinkMap` takes a function that returns the map node of a virtual network, for when another feature draws it.
+- `LinkTags.Name` is the tag that marks the resources of a link.
