@@ -1,0 +1,152 @@
+using System.Text;
+using LabManager.Core.Capabilities;
+using LabManager.Core.Models;
+using LabManager.Core.Plans;
+using LabManager.HyperV.Guest;
+using LabManager.HyperV.Readiness;
+
+namespace LabManager.HyperV.Tests;
+
+public class ReadinessTests
+{
+    private static readonly HostSetup Setup = new(new SetupRunner());
+
+    private static readonly ComputerFacts Healthy = new()
+    {
+        Windows = "Windows 11 Enterprise", EditionHasHyperV = true, VirtualizationIsOn = true,
+        HyperVService = ServiceState.Running, HasHyperVModule = true, AutomatedLabVersion = "5.61.0",
+    };
+
+    private static readonly ComputerFacts NoHyperV = Healthy with { HyperVService = ServiceState.Missing };
+
+    private static (ReadinessState State, string? Fix, bool Manual) HyperV(ComputerFacts facts, HyperVAnswer? answer = null)
+    {
+        var report = ComputerCapabilities.HyperV(facts, answer, Setup);
+        return (report.State, report.Fixes.SingleOrDefault()?.Id, report.ManualAction is not null);
+    }
+
+    [Fact]
+    public void HyperV_OffersTheFixThatFitsTheCause_AndNoneThatCannotHelp()
+    {
+        Assert.Equal((ReadinessState.Ready, null, false), HyperV(Healthy, new HyperVAnswer(3, 2)));
+        Assert.Equal((ReadinessState.NeedsSetup, "setup.hyper-v", false), HyperV(NoHyperV));
+        Assert.Equal((ReadinessState.NeedsSetup, "setup.hyper-v-service", false), HyperV(Healthy with { HyperVService = ServiceState.Stopped }));
+
+        // Turning the feature on does not help in these cases, or not alone.
+        Assert.Equal((ReadinessState.Unsupported, null, true), HyperV(NoHyperV with { EditionHasHyperV = false }));
+        Assert.Equal((ReadinessState.NeedsSetup, null, true), HyperV(NoHyperV with { VirtualizationIsOn = false }));
+        Assert.Equal((ReadinessState.NeedsSetup, "setup.hyper-v", true), HyperV(NoHyperV with { RestartIsPending = true }));
+        Assert.Equal((ReadinessState.NeedsSetup, null, true), HyperV(Healthy, new HyperVAnswer(0, 0, "Access denied")));
+    }
+
+    [Fact]
+    public void AFactThatCouldNotBeRead_IsNotReportedAsAFailure()
+    {
+        var report = ComputerCapabilities.HyperV(
+            Healthy with { Windows = "", EditionHasHyperV = null, VirtualizationIsOn = null }, new HyperVAnswer(1, 1), Setup);
+
+        Assert.Equal(ReadinessState.Ready, report.State);
+        Assert.DoesNotContain(report.Evidence, e => e.Outcome == EvidenceOutcome.Fail);
+    }
+
+    [Theory]
+    [InlineData(61, 1340, ReadinessState.Ready)]
+    [InlineData(3, 1340, ReadinessState.Limited)]
+    [InlineData(61, 20, ReadinessState.Limited)]
+    public void Capacity_LooksAtTheVolumeWhereNewDisksGo(int freeMemoryGb, int freeOnDataGb, ReadinessState expected)
+    {
+        var host = new HyperVHostInfo
+        {
+            ComputerName = "HOST1", TotalMemoryBytes = 128L << 30, AvailableMemoryBytes = (long)freeMemoryGb << 30,
+            VirtualHardDiskPath = @"D:\Hyper-V\Virtual Hard Disks",
+            Volumes =
+            [
+                new HostVolume { Name = "C:", FreeBytes = 5L << 30, TotalBytes = 476L << 30 },
+                new HostVolume { Name = "D:", FreeBytes = (long)freeOnDataGb << 30, TotalBytes = 3725L << 30 },
+            ],
+        };
+
+        Assert.Equal(expected, ComputerCapabilities.Capacity(host).State);
+        Assert.Equal(freeOnDataGb > 40 ? "D" : null, ComputerCapabilities.DriveForLabSources(host.Volumes));
+    }
+
+    [Theory]
+    [InlineData(null, null, ReadinessState.NeedsSetup)]
+    [InlineData("5.61.0", null, ReadinessState.Ready)]
+    [InlineData("5.61.0", "5.61.0", ReadinessState.Ready)]
+    [InlineData("5.9.0", "5.61.0", ReadinessState.Limited)]
+    public void AutomatedLab_ComparesVersionsAsNumbers(string? installed, string? newest, ReadinessState expected) =>
+        Assert.Equal(expected, ComputerCapabilities.AutomatedLab(Healthy with { AutomatedLabVersion = installed }, newest, Setup).State);
+
+    // ---- Setup plans ----
+
+    /// <summary>A computer that has the items in the list. Applying one adds it.</summary>
+    private sealed class SetupRunner(params string[] present) : IHyperVProcessRunner
+    {
+        private readonly HashSet<string> _present = [.. present];
+
+        public List<string> Applied { get; } = [];
+
+        public Task<HyperVProcessOutput> RunAsync(HyperVInvocation invocation, CancellationToken cancellationToken)
+        {
+            // Only the check assigns a result with "applied".
+            if (!invocation.Script.Contains("applied =", StringComparison.Ordinal))
+            {
+                Applied.Add(invocation.Operation);
+                _present.Add(invocation.Operation);
+            }
+
+            var data = $$"""{"applied":{{(_present.Contains(invocation.Operation) ? "true" : "false")}},"detail":"x"}""";
+            return Task.FromResult(new HyperVProcessOutput(0, "@@LM@@{\"ok\":true,\"data\":" + data + "}", "", false));
+        }
+    }
+
+    [Fact]
+    public async Task ASetupPlan_ContainsOnlyWhatIsMissing_AndRunningItAgainInstallsNothingTwice()
+    {
+        var runner = new SetupRunner("provider:nuget");
+        var plan = await new HostSetup(runner).BuildPlanAsync(HostSetup.InstallAutomatedLab);
+
+        Assert.Equal([ChangeAction.NoChange, ChangeAction.Create], plan.Steps.Select(s => s.Action));
+        Assert.Equal([CapabilityArea.Labs], plan.Areas);
+        Assert.Null(PlanGuard.FindDefect(plan));
+
+        async Task<PlanResult> Run() => await new PlanRunner(new FixedAccess(AccessLevel.Manage))
+            .RunAsync(plan, new PlanApproval(plan.Id), new HostSetupExecutor(runner), null, null, CancellationToken.None);
+
+        Assert.Equal(PlanOutcome.Succeeded, (await Run()).Outcome);
+        Assert.Equal(PlanOutcome.Succeeded, (await Run()).Outcome);
+        Assert.Equal(["module:automatedlab"], runner.Applied);
+    }
+
+    [Fact]
+    public async Task ADriveThatIsNotALetter_NeverReachesAScript()
+    {
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new HostSetup(new SetupRunner()).BuildPlanAsync(HostSetup.CreateLabSources, "D:\\; Remove-Item C:\\"));
+
+        Assert.NotEmpty((await new HostSetup(new SetupRunner()).BuildPlanAsync(HostSetup.CreateLabSources, drive: null)).Blockers);
+    }
+
+    [Fact]
+    public async Task EverySetupScript_IsValidWindowsPowerShell()
+    {
+        var scripts = HostSetup.Goals.SelectMany(g => g.Items).DistinctBy(i => i.Id)
+            .SelectMany(i => new[] { i.CheckScript, i.ApplyScript })
+            .Select(HyperVScripts.ComposeWithoutHyperV);
+
+        const string parse =
+            "[Console]::InputEncoding = New-Object System.Text.UTF8Encoding $false; " +
+            "foreach ($s in [Console]::In.ReadToEnd().Split([char]0)) { $e = $null; $t = $null; " +
+            "[void][System.Management.Automation.Language.Parser]::ParseInput($s, [ref]$t, [ref]$e); $e | ForEach-Object { $_.Message } }; 'PARSED'";
+        var output = new List<string>();
+
+        await GuestProcess.RunAsync(
+            new GuestProcessSpec(GuestInvocation.DefaultPowerShell,
+                ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(parse))],
+                string.Join('\0', scripts)),
+            output.Add, TimeSpan.FromSeconds(60), CancellationToken.None);
+
+        Assert.Equal(["PARSED"], output);
+    }
+}

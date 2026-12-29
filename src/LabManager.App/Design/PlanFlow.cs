@@ -103,7 +103,10 @@ public static class PlanFlow
                 dialog.Title = plan.Title;
                 body.Children.Add(review);
                 Update();
-                dialog.DefaultButton = plan.IsDestructive ? ContentDialogButton.Close : ContentDialogButton.Primary;
+
+                // Apply never answers to Enter: a plan can cost money even when it destroys nothing.
+                if (plan.IsDestructive) dialog.DefaultButton = ContentDialogButton.Close;
+                else dialog.PrimaryButtonStyle = (Style)Application.Current.Resources["AccentButtonStyle"];
             }
             catch (OperationCanceledException) when (closed.IsCancellationRequested)
             {

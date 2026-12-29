@@ -1,4 +1,4 @@
-using LabManager.App.ViewModels;
+using LabManager.App.Design;
 using LabManager.Core.Graph;
 using LabManager.Core.Models;
 using Microsoft.UI;
@@ -68,7 +68,7 @@ public sealed partial class LabGraphView : UserControl
         {
             var node = graph.Nodes.First(n => n.Id == region.LabId);
             var colour = node.Health == LabHealth.DuplicateOfAnotherLab ? BackupColour : LabColour;
-            var health = node.Health is { } h && h != LabHealth.Healthy ? $"  ·  {StateColours.HealthLabel(h).ToLowerInvariant()}" : "";
+            var health = node.Health is { } h && h != LabHealth.Healthy ? $"  ·  {Status.Of(h).Text.ToLowerInvariant()}" : "";
 
             var box = new Border
             {
@@ -194,11 +194,10 @@ public sealed partial class LabGraphView : UserControl
     private static Border BuildMachineNode(GraphNode node)
     {
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        header.Children.Add(new FontIcon
+        header.Children.Add(new StatusPill
         {
-            Glyph = StateGlyphs.For(node.State, node.IsMissing),
-            FontSize = 12,
-            Foreground = StateColours.ForState(node.State, node.IsMissing),
+            IsQuiet = true,
+            Look = Status.Of(node.State, node.IsMissing) with { Text = "" },
             VerticalAlignment = VerticalAlignment.Center,
         });
         header.Children.Add(new TextBlock

@@ -21,6 +21,8 @@ public sealed partial class JobProgress : UserControl
     public static readonly DependencyProperty CanOpenProperty = DependencyProperty.Register(
         nameof(CanOpen), typeof(bool), typeof(JobProgress), new PropertyMetadata(true));
 
+    private const double NarrowWidth = 520;
+
     private readonly ObservableCollection<JobStepItem> _steps = [];
     private string? _finishedJobId;
     private string? _completePlanJobId;
@@ -48,6 +50,9 @@ public sealed partial class JobProgress : UserControl
 
     /// <summary>Whether to link to the Jobs page, where the full log is.</summary>
     public bool CanOpen { get => (bool)GetValue(CanOpenProperty); set => SetValue(CanOpenProperty, value); }
+
+    /// <summary>False where only the overall progress of a plan has room.</summary>
+    public bool ShowsSteps { set => StepList.Visibility = Show.If(value); }
 
     private void OnJobChanged()
     {
@@ -163,6 +168,17 @@ public sealed partial class JobProgress : UserControl
         Bar.Value = view.Fraction;
         var at = view.Steps.ToList().FindIndex(s => s.Status == StepStatus.Running);
         MessageText.Text = at < 0 ? "Preparing" : $"Step {at + 1} of {steps.Count}: {steps[at].First.Title}";
+    }
+
+    /// <summary>In a narrow place the buttons go below the progress instead of squeezing the title.</summary>
+    private void OnHeadingSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var place = e.NewSize.Width < NarrowWidth ? NarrowPlace : WidePlace;
+        if (ReferenceEquals(place.Content, Buttons)) return;
+
+        (place == NarrowPlace ? WidePlace : NarrowPlace).Content = null;
+        place.Content = Buttons;
+        NarrowPlace.Visibility = Show.If(place == NarrowPlace);
     }
 
     private void OnOpenClick(object sender, RoutedEventArgs e) => App.NavigateTo("Jobs", JobId);

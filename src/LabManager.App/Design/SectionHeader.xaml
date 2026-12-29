@@ -6,7 +6,8 @@
     xmlns:design="using:LabManager.App.Design"
     IsTabStop="False">
 
-    <Grid ColumnSpacing="16">
+    <!-- As high as a button, so headings beside each other stay level whether they have one or not. -->
+    <Grid ColumnSpacing="16" MinHeight="32">
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" />
             <ColumnDefinition Width="Auto" />

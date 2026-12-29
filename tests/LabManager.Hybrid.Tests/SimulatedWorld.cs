@@ -97,7 +97,7 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
 
     public LinkPlanServices Services => new()
     {
-        Azure = Azure, Links = this, Guests = this, PublicAddress = new SimulatedAddressService(this), Delay = (_, ct) => { ct.ThrowIfCancellationRequested(); return Task.CompletedTask; },
+        Azure = Azure, Access = this, Links = this, Guests = this, PublicAddress = new SimulatedAddressService(this), Delay = (_, ct) => { ct.ThrowIfCancellationRequested(); return Task.CompletedTask; },
         HostNetwork = new NetworkStepServices
         {
             Reader = this, Runner = this, Lock = this, Connection = this,

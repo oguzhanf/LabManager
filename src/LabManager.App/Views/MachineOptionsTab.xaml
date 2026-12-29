@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="LabManager.App.Views.MachineOptionsTab"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:design="using:LabManager.App.Design"
+    xmlns:hyperv="using:LabManager.HyperV"
+    IsTabStop="False" HorizontalContentAlignment="Stretch">
+
+    <design:ManageScope Area="Machines">
+        <StackPanel Spacing="28">
+            <StackPanel Spacing="14">
+                <design:SectionHeader Title="Together with the host" />
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <ComboBox x:Name="StartAction" Header="When the host starts" Width="230" />
+                    <NumberBox x:Name="StartDelay" Header="Wait before (seconds)" Minimum="0" Maximum="86400" Width="170"
+                               SpinButtonPlacementMode="Compact" />
+                </StackPanel>
+                <ComboBox x:Name="StopAction" Header="When the host shuts down" Width="230" />
+                <Button Content="Save" Click="OnSaveClick" />
+            </StackPanel>
+
+            <StackPanel Spacing="8">
+                <design:SectionHeader Title="Integration services" Description="What Hyper-V offers to the guest. A change applies at once." />
+                <ItemsControl x:Name="ServiceList">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="hyperv:IntegrationServiceInfo">
+                            <Grid ColumnSpacing="12" MinHeight="44">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="{x:Bind Name}" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Text="{x:Bind Status}" Style="{StaticResource LmCaptionStyle}" VerticalAlignment="Center" />
+                                <ToggleSwitch Grid.Column="2" IsOn="{x:Bind Enabled}" Tag="{x:Bind}" Toggled="OnServiceToggled" MinWidth="0"
+                                              OnContent="" OffContent="" AutomationProperties.Name="{x:Bind Name}" />
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </StackPanel>
+    </design:ManageScope>
+</UserControl>

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="LabManager.App.Controls.LabMap"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:LabManager.App.Controls"
+    xmlns:design="using:LabManager.App.Design"
+    IsTabStop="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+
+    <Border Style="{StaticResource LmPanelStyle}">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- morpho's WebAssembly layout engine in a web view. -->
+            <controls:MorphoGraphView x:Name="WebMap" />
+
+            <!-- Takes over where there is no WebView2 runtime or the engine does not start. -->
+            <controls:LabGraphView x:Name="NativeMap" Visibility="Collapsed" />
+
+            <!-- Colours and lines are the language of the map, so they are explained where they are used. -->
+            <Border Grid.Row="1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0" Padding="14,7,14,8">
+                <StackPanel Orientation="Horizontal" Spacing="18">
+                    <design:StatusPill IsQuiet="True" Kind="Success" Text="Running" />
+                    <design:StatusPill IsQuiet="True" Kind="Neutral" Text="Off" />
+                    <design:StatusPill IsQuiet="True" Kind="Caution" Text="Paused or saved" />
+                    <design:StatusPill IsQuiet="True" Kind="Critical" Text="Not on this host" />
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Rectangle Width="18" Height="11" RadiusX="3" RadiusY="3" StrokeThickness="1.5" VerticalAlignment="Center"
+                                   Stroke="{ThemeResource AccentFillColorDefaultBrush}" />
+                        <TextBlock Text="Lab" VerticalAlignment="Center" FontSize="12" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Rectangle Width="18" Height="11" RadiusX="3" RadiusY="3" StrokeThickness="1.5" VerticalAlignment="Center"
+                                   StrokeDashArray="3 2" Stroke="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Text="Network" VerticalAlignment="Center" FontSize="12" />
+                    </StackPanel>
+                    <TextBlock x:Name="FallbackText" Visibility="Collapsed" VerticalAlignment="Center" Style="{StaticResource LmCaptionStyle}"
+                               TextWrapping="NoWrap" Text="Simple drawing, because the web view did not start" />
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Border>
+</UserControl>

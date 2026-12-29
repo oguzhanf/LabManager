@@ -15,6 +15,7 @@ namespace LabManager.Hybrid.Plans;
 public sealed record LinkPlanServices
 {
     public required IAzureSession Azure { get; init; }
+    public required IAccessPolicy Access { get; init; }
     public required ILinkStore Links { get; init; }
     public required IGuestRunner Guests { get; init; }
 
@@ -65,7 +66,7 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
     {
         _services = services;
         _machines = new LinkMachines(services.Guests);
-        _hyperV = new HyperVOperations(services.HostNetwork.Runner);
+        _hyperV = new HyperVOperations(services.Access, services.HostNetwork.Runner);
     }
 
     private AzureReader Reader => _reader ?? throw new InvalidOperationException("The plan has no steps in Azure.");

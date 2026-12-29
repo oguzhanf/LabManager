@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using LabManager.Core.Capabilities;
 
 namespace LabManager.HyperV;
 
@@ -17,6 +18,9 @@ namespace LabManager.HyperV;
 /// Failed operations return a result with <see cref="HyperVOperationResult.Error"/>
 /// set rather than throwing; invalid arguments throw <see cref="ArgumentException"/>
 /// before anything is started.
+///
+/// Each operation needs the access level of its area. One that is refused fails like any other, and
+/// nothing is started.
 /// </summary>
 public sealed class HyperVOperations
 {
@@ -26,10 +30,26 @@ public sealed class HyperVOperations
     private static readonly TimeSpan Slow = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan Long = TimeSpan.FromMinutes(30);
 
+    /// <summary>
+    /// The operations that only read. Every other one needs Manage, so an operation that is added and forgotten
+    /// here is refused, not let through.
+    /// </summary>
+    private static readonly HashSet<string> Reading =
+    [
+        "GetRemovalPlan", "GetVmDetails", "ListCheckpoints", "ListVhds", "InspectVhd", "ListIntegrationServices", "ListHostAdapters",
+    ];
+
+    /// <summary>The operations on the host's switches. Every other one is about a machine.</summary>
+    private static readonly HashSet<string> OnNetwork = ["ListHostAdapters", "CreateSwitch", "ModifySwitch", "RemoveSwitch"];
+
+    private readonly IAccessPolicy _access;
     private readonly IHyperVProcessRunner _runner;
 
-    public HyperVOperations(IHyperVProcessRunner? runner = null) =>
+    public HyperVOperations(IAccessPolicy access, IHyperVProcessRunner? runner = null)
+    {
+        _access = access;
         _runner = runner ?? new PowerShellProcessRunner();
+    }
 
     // --- power ----------------------------------------------------------------
 
@@ -378,6 +398,11 @@ public sealed class HyperVOperations
         string operation, string body, IReadOnlyDictionary<string, object?> parameters, TimeSpan timeout,
         CancellationToken ct)
     {
+        var refusal = Reading.Contains(operation)
+            ? _access.WhyNot(AreaOf(operation), AccessLevel.View, "This")
+            : _access.WhyNot(AreaOf(operation), AccessLevel.Manage, "This change");
+        if (refusal is not null) return new HyperVOperationResult { Operation = operation, Error = refusal };
+
         var invocation = Build(operation, body, parameters, timeout);
 
         try
@@ -403,6 +428,9 @@ public sealed class HyperVOperations
             };
         }
     }
+
+    private static CapabilityArea AreaOf(string operation) =>
+        OnNetwork.Contains(operation) ? CapabilityArea.Network : CapabilityArea.Machines;
 
     private static Dictionary<string, object?> Params(params (string Key, object? Value)[] values) =>
         values.ToDictionary(v => v.Key, v => v.Value);

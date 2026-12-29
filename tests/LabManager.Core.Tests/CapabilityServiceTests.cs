@@ -43,6 +43,23 @@ public class CapabilityServiceTests
     }
 
     [Fact]
+    public async Task OnlyTheCause_NeedsAttention_AndOnlyWhereTheUserWantsChanges()
+    {
+        static CapabilityReport Missing() => CapabilityReport.NeedsSetup("Missing.");
+        var service = Service(MemoryAccessStore.Policy((CapabilityArea.Guests, AccessLevel.View)),
+            Capability("cause", CapabilityArea.Labs, Missing),
+            Capability("blocked", CapabilityArea.Labs, Ready, "cause"),
+            Capability("only-viewed", CapabilityArea.Guests, Missing),
+            new CapabilityProvider(
+                new CapabilityDefinition { Id = "optional", Title = "Optional", Area = CapabilityArea.Labs, IsOptional = true },
+                _ => Task.FromResult(Missing())));
+
+        await service.CheckAllAsync();
+
+        Assert.Equal(["cause"], service.NeedAttention.Select(s => s.Definition.Id));
+    }
+
+    [Fact]
     public async Task ACheckThatThrowsOrHangs_IsUnknown_AndNeverReady()
     {
         var service = new CapabilityService(

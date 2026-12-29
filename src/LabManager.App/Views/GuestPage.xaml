@@ -3,6 +3,7 @@
     x:Class="LabManager.App.Views.GuestPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:design="using:LabManager.App.Design"
     xmlns:views="using:LabManager.App.Views">
 
     <Grid Margin="{StaticResource PageContentMargin}" RowSpacing="12">
@@ -12,129 +13,142 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <StackPanel Spacing="2">
-            <TextBlock Text="Guest access" Style="{StaticResource TitleTextBlockStyle}" />
-            <TextBlock Style="{StaticResource CaptionTextBlockStyle}"
-                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                       TextWrapping="Wrap"
-                       Text="Run scripts inside running VMs over PowerShell Direct (Windows) or ssh (Linux). Nothing runs until you click a button, and the exact script is shown first." />
+        <design:PageHeader x:Name="Header" Title="Guest access" IsBusy="True"
+                           Summary="Run scripts inside running machines, over PowerShell Direct for Windows and SSH for Linux. Nothing runs until you say so.">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Content="Check all" Click="OnCheckAllClick" ToolTipService.ToolTip="Looks which machines can be reached. Only reads." />
+                <Button Style="{StaticResource LmIconButtonStyle}" Click="OnRefreshClick"
+                        AutomationProperties.Name="Refresh" ToolTipService.ToolTip="Refresh">
+                    <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                </Button>
+            </StackPanel>
+        </design:PageHeader>
+
+        <StackPanel Grid.Row="1" Spacing="8">
+            <design:AccessNotice Area="Guests" />
+            <views:HostNotice />
         </StackPanel>
 
-        <InfoBar x:Name="StatusBar" Grid.Row="1" IsOpen="False" IsClosable="True" />
+        <design:SidePane x:Name="Side" Grid.Row="2" DetailWidth="520" IsDetailWide="True">
+            <Border Style="{StaticResource LmPanelStyle}">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <ListView x:Name="MachineList" SelectionMode="Extended" SelectionChanged="OnMachineSelected"
+                              ItemContainerStyle="{StaticResource LmRowContainerStyle}" AutomationProperties.Name="Running machines">
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="views:GuestItem">
+                                <Grid Padding="16,9,16,10" ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="1">
+                                        <TextBlock Text="{x:Bind Name}" Style="{StaticResource LmStrongStyle}" />
+                                        <TextBlock Text="{x:Bind Subtitle, Mode=OneWay}" Style="{StaticResource LmCaptionStyle}" TextWrapping="NoWrap"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                    <design:StatusPill Grid.Column="1" Look="{x:Bind Look, Mode=OneWay}" IsQuiet="True" VerticalAlignment="Center" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <design:EmptyState x:Name="Nothing" Glyph="&#xE756;" Title="No machine is running" Visibility="Collapsed"
+                                       Message="Start a machine to run something in it." />
+                    <design:ManageScope Grid.Row="1" Area="Guests">
+                        <Button x:Name="BulkButton" Click="OnEnableSshClick" HorizontalAlignment="Stretch" Margin="12" Visibility="Collapsed" />
+                    </design:ManageScope>
+                </Grid>
+            </Border>
 
-        <Grid Grid.Row="2" ColumnSpacing="12">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="340" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
+            <design:SidePane.Detail>
+                <design:DetailPane x:Name="Pane" CloseRequested="OnCloseRequested">
+                    <design:DetailPane.Status>
+                        <design:StatusPill x:Name="ReadyPill" />
+                    </design:DetailPane.Status>
+                    <design:DetailPane.Toolbar>
+                        <SelectorBar SelectionChanged="OnTabChanged" x:Name="Tabs" Margin="-12,0,-12,0">
+                            <SelectorBarItem x:Name="ScriptTab" Text="Script" IsSelected="True" />
+                            <SelectorBarItem x:Name="FileTab" Text="File" />
+                            <SelectorBarItem x:Name="AccountTab" Text="Account" />
+                            <SelectorBarItem x:Name="ConnectTab" Text="SSH and console" />
+                        </SelectorBar>
+                    </design:DetailPane.Toolbar>
 
-            <Grid RowSpacing="8">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                    <Button Content="Refresh" Click="OnRefreshClick" />
-                    <Button Content="Check access" Click="OnCheckAllClick"
-                            ToolTipService.ToolTip="Read-only: VM state, integration services, guest OS" />
-                </StackPanel>
-                <ListView x:Name="VmList" Grid.Row="1" SelectionMode="Extended"
-                          SelectionChanged="OnVmSelectionChanged">
-                    <ListView.ItemTemplate>
-                        <DataTemplate x:DataType="views:GuestVmItem">
-                            <StackPanel Spacing="2" Padding="0,6,0,6">
-                                <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold" />
-                                <TextBlock Text="{x:Bind LabName}"
-                                           Style="{StaticResource CaptionTextBlockStyle}"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock Text="{x:Bind Status, Mode=OneWay}"
-                                           Style="{StaticResource CaptionTextBlockStyle}"
-                                           TextWrapping="Wrap" />
+                    <StackPanel Spacing="20">
+                        <InfoBar x:Name="BlockedBar" IsOpen="True" IsClosable="False" Severity="Warning" Visibility="Collapsed" />
+
+                        <design:ManageScope x:Name="ScriptPanel" Area="Guests">
+                            <StackPanel Spacing="10">
+                                <TextBox x:Name="ScriptBox" AcceptsReturn="True" TextWrapping="NoWrap" MinHeight="150" MaxHeight="340"
+                                         FontFamily="Consolas" FontSize="13" TextChanged="OnScriptChanged" AutomationProperties.Name="Script"
+                                         PlaceholderText="PowerShell for a Windows guest, a shell command for a Linux guest"
+                                         ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Auto" />
+                                <TextBlock x:Name="PreviewText" Style="{StaticResource LmCaptionStyle}" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="RunButton" Content="Run in the guest" Style="{StaticResource AccentButtonStyle}" Click="OnRunClick" />
+                                    <Button x:Name="CancelButton" Content="Cancel" Click="OnCancelClick" Visibility="Collapsed" />
+                                </StackPanel>
                             </StackPanel>
-                        </DataTemplate>
-                    </ListView.ItemTemplate>
-                </ListView>
-                <Button x:Name="BulkEnableButton" Grid.Row="2" Content="Enable OpenSSH on selected VMs"
-                        HorizontalAlignment="Stretch" IsEnabled="False" Click="OnEnableSshClick" />
-            </Grid>
+                        </design:ManageScope>
 
-            <ScrollViewer Grid.Column="1">
-                <StackPanel x:Name="DetailPanel" Spacing="14" Visibility="Collapsed">
-                    <TextBlock x:Name="DetailHeader" Style="{StaticResource SubtitleTextBlockStyle}" />
+                        <design:ManageScope x:Name="FilePanel" Area="Guests" Visibility="Collapsed">
+                            <StackPanel Spacing="12">
+                                <TextBlock Text="Copies a file from this host into a Windows guest." Style="{StaticResource LmSecondaryStyle}" />
+                                <TextBox x:Name="SourceBox" Header="File on this host" PlaceholderText="C:\Tools\setup.msi" />
+                                <TextBox x:Name="DestinationBox" Header="Path in the guest" PlaceholderText="C:\Temp\setup.msi" />
+                                <Button x:Name="PushButton" Content="Copy" Style="{StaticResource AccentButtonStyle}" Click="OnPushClick" />
+                            </StackPanel>
+                        </design:ManageScope>
 
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="Credential" FontWeight="SemiBold" />
-                        <TextBlock x:Name="CredentialInUse" TextWrapping="Wrap"
-                                   Style="{StaticResource CaptionTextBlockStyle}"
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <Grid ColumnSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="180" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <ComboBox x:Name="ScopeBox" HorizontalAlignment="Stretch" SelectedIndex="0">
-                                <ComboBoxItem Content="This VM" />
-                                <ComboBoxItem Content="Its lab" />
-                                <ComboBoxItem Content="Default (any VM)" />
+                        <StackPanel x:Name="AccountPanel" Spacing="12" Visibility="Collapsed">
+                            <TextBlock x:Name="AccountText" TextWrapping="Wrap" />
+                            <ComboBox x:Name="ScopeBox" Header="Store an account for" MinWidth="260" SelectedIndex="0">
+                                <ComboBoxItem Content="This machine" />
+                                <ComboBoxItem Content="Every machine of its lab" />
+                                <ComboBoxItem Content="Every machine without its own" />
                             </ComboBox>
-                            <TextBox x:Name="UserBox" Grid.Column="1" PlaceholderText="User, e.g. Administrator or DOMAIN\user" />
-                            <PasswordBox x:Name="PasswordBoxControl" Grid.Column="2" PlaceholderText="Password" />
-                        </Grid>
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button Content="Save credential" Click="OnSaveCredentialClick" />
-                            <Button Content="Delete credential" Click="OnDeleteCredentialClick" />
-                            <Button x:Name="ImportButton" Content="Import lab installation credential"
-                                    Click="OnImportCredentialClick"
-                                    ToolTipService.ToolTip="Copies the plaintext installation user from the lab's Machines.xml into Credential Manager" />
+                            <TextBox x:Name="UserBox" Header="User" PlaceholderText="Administrator or DOMAIN\user" MaxWidth="360" HorizontalAlignment="Left" Width="360" />
+                            <PasswordBox x:Name="PasswordInput" Header="Password" MaxWidth="360" HorizontalAlignment="Left" Width="360" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button Content="Save" Style="{StaticResource AccentButtonStyle}" Click="OnSaveAccountClick" />
+                                <Button Content="Delete" Click="OnDeleteAccountClick" />
+                                <Button x:Name="ImportButton" Content="Take from the lab definition" Click="OnImportAccountClick"
+                                        ToolTipService.ToolTip="Copies the installation account, which is in plain text in the lab definition, into the Windows Credential Manager" />
+                            </StackPanel>
+                            <TextBlock Text="Accounts are kept in the Windows Credential Manager of your user. The password is never shown."
+                                       Style="{StaticResource LmCaptionStyle}" />
+                        </StackPanel>
+
+                        <StackPanel x:Name="ConnectPanel" Spacing="20" Visibility="Collapsed">
+                            <design:ManageScope Area="Guests">
+                                <StackPanel Spacing="8">
+                                    <design:SectionHeader Title="SSH" Description="Installs OpenSSH in the guest if it is missing, opens port 22 and installs the key of Lab Manager" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button Content="Turn on SSH…" Click="OnEnableSshClick" />
+                                        <Button Content="Open a terminal" Click="OnOpenSshClick" />
+                                        <Button Content="Forget its host key" Click="OnForgetKeyClick"
+                                                ToolTipService.ToolTip="Use this after the guest was installed again. The next connection then trusts the new key." />
+                                    </StackPanel>
+                                </StackPanel>
+                            </design:ManageScope>
+                            <StackPanel Spacing="8">
+                                <design:SectionHeader Title="Console" Description="Shows the screen of the machine, also while it has no network" />
+                                <Button Content="Open the console" Click="OnOpenConsoleClick" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <StackPanel x:Name="OutputPanel" Spacing="8" Visibility="Collapsed">
+                            <TextBlock Text="Output" Style="{StaticResource LmColumnHeaderStyle}" />
+                            <TextBox x:Name="OutputBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap" MinHeight="120" MaxHeight="360"
+                                     FontFamily="Consolas" FontSize="12" AutomationProperties.Name="Output"
+                                     ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Auto" />
                         </StackPanel>
                     </StackPanel>
-
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="Script" FontWeight="SemiBold" />
-                        <TextBox x:Name="ScriptBox" AcceptsReturn="True" TextWrapping="NoWrap" MinHeight="120"
-                                 FontFamily="Consolas" PlaceholderText="PowerShell for Windows guests, a shell command for Linux guests"
-                                 TextChanged="OnScriptChanged" />
-                        <TextBlock x:Name="PreviewText" TextWrapping="Wrap"
-                                   Style="{StaticResource CaptionTextBlockStyle}"
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button x:Name="RunButton" Content="Run in guest" Style="{StaticResource AccentButtonStyle}"
-                                    Click="OnRunClick" />
-                            <Button x:Name="CancelButton" Content="Cancel" IsEnabled="False" Click="OnCancelClick" />
-                        </StackPanel>
-                        <TextBox x:Name="OutputBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
-                                 MinHeight="140" MaxHeight="320" FontFamily="Consolas"
-                                 ScrollViewer.VerticalScrollBarVisibility="Auto"
-                                 ScrollViewer.HorizontalScrollBarVisibility="Auto" />
-                    </StackPanel>
-
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="Push a file (Windows guests)" FontWeight="SemiBold" />
-                        <Grid ColumnSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <TextBox x:Name="SourceBox" PlaceholderText="Host file, e.g. C:\Tools\setup.msi" />
-                            <TextBox x:Name="DestinationBox" Grid.Column="1" PlaceholderText="Guest path, e.g. C:\Temp\setup.msi" />
-                            <Button Grid.Column="2" Content="Push" Click="OnPushClick" />
-                        </Grid>
-                    </StackPanel>
-
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="Access" FontWeight="SemiBold" />
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button Content="Enable OpenSSH" Click="OnEnableSshClick" />
-                            <Button Content="Open SSH terminal" Click="OnOpenSshClick" />
-                            <Button Content="Open console (vmconnect)" Click="OnOpenConsoleClick" />
-                            <Button Content="Forget ssh host key pin" Click="OnForgetPinClick" />
-                        </StackPanel>
-                    </StackPanel>
-                </StackPanel>
-            </ScrollViewer>
-        </Grid>
+                </design:DetailPane>
+            </design:SidePane.Detail>
+        </design:SidePane>
     </Grid>
 </Page>

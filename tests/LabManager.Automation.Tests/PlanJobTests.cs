@@ -49,12 +49,6 @@ public class PlanJobTests : IDisposable
 
     private static readonly IAccessPolicy Allowed = new FixedAccess(AccessLevel.Manage);
 
-    private sealed class FixedAccess(AccessLevel level) : IAccessPolicy
-    {
-        public AccessLevel GetLevel(CapabilityArea area) => level;
-        public event EventHandler<AccessLevelChangedEventArgs>? Changed { add { } remove { } }
-    }
-
     private ChangePlan Plan(Func<FolderPlan, FolderPlan>? configure = null, string scope = "test:one", bool withSecret = false)
     {
         var payload = new FolderPlan { Folder = _world };

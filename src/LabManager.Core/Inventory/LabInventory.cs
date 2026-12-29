@@ -393,7 +393,7 @@ public static class LabInventoryBuilder
 
         if (deployed == 0)
             return (LabHealth.NotDeployed,
-                $"All {machines.Count} defined machines are missing from this host. " +
+                (machines.Count == 1 ? "Its machine is" : $"All {machines.Count} machines are") + " missing from this host. " +
                 "The lab was removed, or was defined but never installed. " +
                 "Install it again, or delete the definition if it is no longer wanted.");
 
@@ -404,7 +404,7 @@ public static class LabInventoryBuilder
             var more = missing.Count > 5 ? $" and {missing.Count - 5} more" : "";
 
             return (LabHealth.PartiallyDeployed,
-                $"{missing.Count} of {machines.Count} machines are missing from this host: {named}{more}. " +
+                $"{missing.Count} of {machines.Count} machines {(missing.Count == 1 ? "is" : "are")} missing from this host: {named}{more}. " +
                 "Use \"Install remaining\" to create them.");
         }
 

@@ -15,7 +15,7 @@ public class HyperVOperationsLiveTests
     [LiveHostFact]
     public async Task ListHostAdapters_RunsEndToEnd()
     {
-        var result = await new HyperVOperations().ListHostAdaptersAsync();
+        var result = await new HyperVOperations(new FixedAccess(LabManager.Core.Capabilities.AccessLevel.View)).ListHostAdaptersAsync();
 
         Assert.True(result.Success, result.Error);
         Assert.NotNull(result.GetData<List<System.Text.Json.JsonElement>>());
@@ -26,7 +26,7 @@ public class HyperVOperationsLiveTests
     {
         var vm = FirstVm();
 
-        var result = await new HyperVOperations().GetVmDetailsAsync(vm.Id);
+        var result = await new HyperVOperations(new FixedAccess(LabManager.Core.Capabilities.AccessLevel.View)).GetVmDetailsAsync(vm.Id);
 
         Assert.True(result.Success, result.Error);
         using var doc = System.Text.Json.JsonDocument.Parse(result.DataJson!);
@@ -41,7 +41,7 @@ public class HyperVOperationsLiveTests
     {
         var vm = FirstVm();
 
-        var result = await new HyperVOperations().GetRemovalPlanAsync(vm.Id);
+        var result = await new HyperVOperations(new FixedAccess(LabManager.Core.Capabilities.AccessLevel.View)).GetRemovalPlanAsync(vm.Id);
 
         Assert.True(result.Success, result.Error);
         Assert.Contains("Disks", result.DataJson);
@@ -51,7 +51,7 @@ public class HyperVOperationsLiveTests
     [LiveHostFact]
     public async Task UnknownVmId_ComesBackAsAnError()
     {
-        var result = await new HyperVOperations().ListCheckpointsAsync(Guid.NewGuid().ToString());
+        var result = await new HyperVOperations(new FixedAccess(LabManager.Core.Capabilities.AccessLevel.View)).ListCheckpointsAsync(Guid.NewGuid().ToString());
 
         Assert.False(result.Success);
         Assert.False(string.IsNullOrWhiteSpace(result.Error));

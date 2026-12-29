@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="LabManager.App.Design.ActionButtons"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    IsTabStop="False">
+
+    <StackPanel Orientation="Horizontal" Spacing="4">
+        <Button x:Name="MainButton" Click="OnMainClick" VerticalAlignment="Center" />
+        <Button x:Name="MoreButton" Click="OnMoreClick" Style="{StaticResource LmIconButtonStyle}" VerticalAlignment="Center"
+                AutomationProperties.Name="More actions" ToolTipService.ToolTip="More actions">
+            <FontIcon Glyph="&#xE712;" FontSize="14" />
+        </Button>
+    </StackPanel>
+</UserControl>

@@ -132,6 +132,9 @@ public sealed class PowerShellProcessRunner : IHyperVProcessRunner
             StandardInputEncoding = new UTF8Encoding(false),
         };
 
+        // Inherited from PowerShell 7, this hides the modules of Windows PowerShell. It rebuilds its own.
+        psi.Environment.Remove("PSModulePath");
+
         foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-NoLogo", "-ExecutionPolicy", "Bypass", "-EncodedCommand" })
             psi.ArgumentList.Add(arg);
 

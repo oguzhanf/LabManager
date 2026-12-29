@@ -1,3 +1,4 @@
+using LabManager.Core.Capabilities;
 using LabManager.Core.Graph;
 using LabManager.Core.Inventory;
 using LabManager.Core.LabStore;
@@ -411,10 +412,10 @@ public class ReviewFixTests
 
         try
         {
-            Assert.Throws<InvalidOperationException>(() => LabDefinitionDeleter.Delete(outside, root));
-            Assert.Throws<InvalidOperationException>(() => LabDefinitionDeleter.Delete(root, root));
+            Assert.Throws<InvalidOperationException>(() => LabDefinitionDeleter.Delete(outside, root, MemoryAccessStore.Policy()));
+            Assert.Throws<InvalidOperationException>(() => LabDefinitionDeleter.Delete(root, root, MemoryAccessStore.Policy()));
             Assert.Throws<InvalidOperationException>(() =>
-                LabDefinitionDeleter.Delete(Path.Combine(root, "..", Path.GetFileName(outside)), root));
+                LabDefinitionDeleter.Delete(Path.Combine(root, "..", Path.GetFileName(outside)), root, MemoryAccessStore.Policy()));
 
             Assert.True(Directory.Exists(outside));
             Assert.True(Directory.Exists(root));
@@ -447,7 +448,11 @@ public class ReviewFixTests
 
         try
         {
-            LabDefinitionDeleter.Delete(target, root);
+            Assert.Throws<AccessDeniedException>(() =>
+                LabDefinitionDeleter.Delete(target, root, MemoryAccessStore.Policy((CapabilityArea.Labs, AccessLevel.View))));
+            Assert.True(Directory.Exists(target));
+
+            LabDefinitionDeleter.Delete(target, root, MemoryAccessStore.Policy());
 
             Assert.False(Directory.Exists(target));
             Assert.True(File.Exists(Path.Combine(other, "Lab.xml")));

@@ -25,19 +25,19 @@ public sealed record StrataSetup
         }
         catch (JsonException ex)
         {
-            throw new FormatException("The Strata setup document is not valid JSON.", ex);
+            throw new FormatException("The setup document of the model server is not valid JSON.", ex);
         }
 
         using (document)
         {
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
-                throw new FormatException("The Strata setup document is not a JSON object.");
+                throw new FormatException("The setup document of the model server is not a JSON object.");
 
             var baseUrl = Str(root, "base_url");
             var model = Str(root, "model");
-            if (baseUrl.Length == 0) throw new FormatException("The Strata setup document has no base_url.");
-            if (model.Length == 0) throw new FormatException("The Strata setup document has no model.");
+            if (baseUrl.Length == 0) throw new FormatException("The setup document of the model server has no base_url.");
+            if (model.Length == 0) throw new FormatException("The setup document of the model server has no model.");
 
             var apiKey = Str(root, "api_key");
             if (apiKey.Length == 0 && root.TryGetProperty("authentication", out var auth))
@@ -166,8 +166,8 @@ public static class EndpointPolicy
     }
 
     public static string ChangeMessage(EndpointPin from, EndpointPin to) =>
-        $"Strata endpoint changed from {Describe(from)} to {Describe(to)}. " +
-        "Nothing was sent. Open the Assistant connection settings and confirm the new endpoint to continue.";
+        $"The model server changed from {Describe(from)} to {Describe(to)}. " +
+        "Nothing was sent. Open Connection on the Assistant page and confirm the new address to continue.";
 
     private static string Describe(EndpointPin p) => $"{p.BaseOrigin} (setup {p.SetupOrigin})";
 }
@@ -245,13 +245,13 @@ public sealed class StrataConnectionProvider(
         if (!hasFullOverride)
         {
             if (string.IsNullOrWhiteSpace(s.SetupUrl))
-                throw new StrataEndpointException("No assistant endpoint is configured. Set a setup URL, or an override base URL, model and API key, in the assistant connection settings.");
-            var setupUri = EndpointPolicy.Require(s.SetupUrl, "Strata setup URL");
+                throw new StrataEndpointException("No model is set up yet. Open Connection on the Assistant page and enter a setup address, or the address, model and API key of a server.");
+            var setupUri = EndpointPolicy.Require(s.SetupUrl, "setup address");
             var setup = await setupClient.FetchAsync(s.SetupUrl, ct).ConfigureAwait(false);
             LastSetup = setup;
 
             var resolved = Resolve(s, key, setup); // refuses a base_url on another host than the setup URL
-            var baseUri = EndpointPolicy.Require(resolved.BaseUrl, "Strata base URL");
+            var baseUri = EndpointPolicy.Require(resolved.BaseUrl, "model address");
 
             // With an override base URL, setup's base_url is never contacted, so it is not pinned.
             if (!hasOverrideUrl) CheckAndPin(setupUri, baseUri);
@@ -259,7 +259,7 @@ public sealed class StrataConnectionProvider(
         }
 
         var full = Resolve(s, key, null);
-        EndpointPolicy.Require(full.BaseUrl, "Strata base URL");
+        EndpointPolicy.Require(full.BaseUrl, "model address");
         return _cached = full;
     }
 
@@ -289,8 +289,8 @@ public sealed class StrataConnectionProvider(
             && !EndpointPolicy.SameHost(setupUri, baseUri))
         {
             throw new StrataEndpointException(
-                $"Strata /setup returned base_url {EndpointPolicy.Origin(baseUri)}, which is on a different host than " +
-                $"the setup URL ({EndpointPolicy.Origin(setupUri)}). The key was not sent.");
+                $"The setup document names the address {EndpointPolicy.Origin(baseUri)}, which is on a different host than " +
+                $"the setup address ({EndpointPolicy.Origin(setupUri)}). The key was not sent.");
         }
 
         return new StrataConnection

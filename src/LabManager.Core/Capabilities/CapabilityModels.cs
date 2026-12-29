@@ -104,6 +104,9 @@ public sealed record CapabilityDefinition
 
     /// <summary>Position inside its area.</summary>
     public int Order { get; init; }
+
+    /// <summary>True for something many users do without. It is then not reported as needing attention.</summary>
+    public bool IsOptional { get; init; }
 }
 
 /// <summary>
