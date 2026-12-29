@@ -103,7 +103,8 @@ public class LinkMapTests : IDisposable
 
         var gateway = graph.Graph.Nodes.Single(n => n.Id == tunnel.ToId);
         Assert.Equal((GraphNodeKind.Gateway, GraphPlatform.Azure, LinkMap.PageTag), (gateway.Kind, gateway.Platform, gateway.PageTag));
-        Assert.Contains(graph.Graph.Edges, e => e.ToId == gateway.Id && graph.Graph.Nodes.Single(n => n.Id == e.FromId) is { Kind: GraphNodeKind.Switch, Label: "vnet-hub" });
+        var network = graph.Graph.Nodes.Single(n => n.Id == graph.Graph.Edges.Single(e => e.ToId == gateway.Id && e.Kind != GraphEdgeKind.Tunnel).FromId);
+        Assert.Equal((GraphNodeKind.Switch, "vnet-hub", $"{AzureRange}"), (network.Kind, network.Label, string.Join(", ", network.Subnets)));
     }
 
     [Fact]

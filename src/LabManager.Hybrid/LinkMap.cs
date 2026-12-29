@@ -75,7 +75,7 @@ public sealed class LinkMap : IGraphContributor
                 nodes.TryAdd(networkId, new GraphNode
                 {
                     Id = networkId, Kind = GraphNodeKind.Switch, Platform = GraphPlatform.Azure, Label = ResourceIds.NameOf(azure.VirtualNetworkId),
-                    PageTag = PageTag, PageParameter = entry.Link.Id.ToString(),
+                    Subnets = [.. azure.Networks.Select(n => n.ToString())], PageTag = PageTag, PageParameter = entry.Link.Id.ToString(),
                     Details = [new("Resource group", ResourceIds.GroupOf(azure.VirtualNetworkId)), new("Region", azure.Location)],
                 });
             }
