@@ -176,7 +176,7 @@ public static class NetworkDiagnosis
                 yield return new NetworkFinding
                 {
                     Id = $"lab.address:{lab.SwitchName}",
-                    About = [HostAddresses.SwitchKey(lab.SwitchName)],
+                    About = [HostAddresses.SwitchKey(lab.SwitchName), .. now.AdaptersOn(hostSwitch).Select(i => $"adapter:{i.Id}")],
                     Severity = FindingSeverity.Problem,
                     Title = $"This host has no address in the network of {name}.",
                     Detail = "It cannot reach the machines of the lab, and AutomatedLab cannot set them up." + (lab.Definition.UseNat ? " The machines do not reach other networks either." : ""),
@@ -534,7 +534,7 @@ public static class NetworkDiagnosis
         if (!now.Knows(HostNetworkParts.NameRules)) yield break;
 
         static NetworkRepair Ask(LabDomain domain) =>
-            new($"Ask {string.Join(", ", domain.Servers)} for {domain.Name}", v => FromLab(v, domain.LabName, () => HostNetworkPlanner.SetNameRule(v.Network, domain.Name, domain.Servers)));
+            new($"Use the DNS servers of '{domain.LabName}'", v => FromLab(v, domain.LabName, () => HostNetworkPlanner.SetNameRule(v.Network, domain.Name, domain.Servers)));
 
         foreach (var rule in now.NameRules.Where(r => r.IsOurs))
         {

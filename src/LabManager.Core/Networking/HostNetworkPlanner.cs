@@ -118,7 +118,7 @@ public static partial class HostNetworkPlanner
 
     private static IEnumerable<string> FindUnreachableThroughNat(HostNetwork now, Ipv4Prefix range) =>
         now.Routes
-            .Where(r => r.NextHop is not null && !r.IsDefault && range.Contains(r.Destination)
+            .Where(r => !now.IsOwnNetwork(r) && !r.IsDefault && range.Contains(r.Destination)
                         && now.FindInterface(r.InterfaceId) is { } adapter && !now.IsInternal(adapter))
             .Select(r => $"Machines behind NAT cannot reach {r.Destination}, because it is inside the NAT range {range}.");
 
@@ -220,7 +220,7 @@ public static partial class HostNetworkPlanner
             {
                 blockers.Add($"This host has several routes to {destination}. Delete the ones that are not needed first.");
             }
-            else if (route.NextHop is null)
+            else if (now.IsOwnNetwork(route))
             {
                 blockers.Add($"This host is in {destination} itself, through '{name}'. A route would not be used.");
             }
@@ -326,8 +326,8 @@ public static partial class HostNetworkPlanner
                 .Where(x => x.Network.Overlaps(network))
                 .Select(x => $"{network} overlaps {x.Network}, where this host is through '{x.Adapter.Name}'. It could then no longer tell the two networks apart."));
 
-            problems.AddRange(now.Routes.Where(r => r.Destination == network && r.NextHop is not null)
-                .Select(r => $"This host reaches {network} through the router {r.NextHop} already."));
+            problems.AddRange(now.Routes.Where(r => r.Destination == network && !now.IsOwnNetwork(r))
+                .Select(r => $"This host reaches {network} through {(r.NextHop is { } hop ? $"the router {hop}" : $"'{now.FindInterface(r.InterfaceId)?.Name}'")} already."));
         }
 
         return problems.Distinct().ToList();

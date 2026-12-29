@@ -18,6 +18,13 @@ public class AddressPlanTests
         Routes = [.. network.Routes, new HostRoute { Destination = P(destination), NextHop = A(hop), InterfaceId = IdOf(adapter) }],
     };
 
+    /// <summary>A VPN connection sends networks through its adapter without naming a router.</summary>
+    private static HostNetwork WithVpn(HostNetwork network, params string[] destinations) => network with
+    {
+        Interfaces = [.. network.Interfaces, Adapter("Contoso VPN", "10.99.0.5/32", HostInterfaceKind.Other, index: 40)],
+        Routes = [.. network.Routes, .. destinations.Select(d => new HostRoute { Destination = P(d), InterfaceId = IdOf("Contoso VPN") })],
+    };
+
     // ---- who uses what ----
 
     [Fact]
@@ -117,6 +124,24 @@ public class AddressPlanTests
         Assert.Equal(isConflict, Assert.Single(Plan(WithRoute(Lab1, destination, "192.168.1.254")).Overlaps, o => o.Second.Network == "switch:lab1").IsConflict);
 
     [Fact]
+    public void ALabInTheNetworkBehindAVpn_IsAConflict_AlthoughTheRouteNamesNoRouter()
+    {
+        var overlap = Assert.Single(Plan(WithVpn(Lab1, "192.168.100.0/24")).Overlaps);
+
+        Assert.True(overlap.IsConflict);
+        Assert.Contains("the network behind 'Contoso VPN' (192.168.100.0/24)", overlap.Text);
+    }
+
+    [Fact]
+    public void TheAddressOfThisHostInAVpn_IsAPartOfTheNetworkBehindIt()
+    {
+        var plan = Plan(WithVpn(Lab1, "10.99.0.0/16"));
+
+        Assert.Empty(plan.Overlaps);
+        Assert.DoesNotContain(plan.Claims, c => c.Range == P("10.99.0.5/32"));
+    }
+
+    [Fact]
     public void ALabThatCoversTheDnsServerOfTheHost_IsAConflict()
     {
         var now = Lab1.WithSwitch("lab2", "10.6.0.1/24");
@@ -150,12 +175,25 @@ public class AddressPlanTests
     }
 
     [Fact]
+    public void AVpnThatTakesAllTraffic_LeavesPrivateAddressesFree()
+    {
+        // Two halves win over the default route. The third route is the way to the VPN server itself.
+        var plan = Plan(WithRoute(WithVpn(Lab1, "0.0.0.0/1", "128.0.0.0/1"), "203.0.113.9/32", "192.168.1.1"));
+
+        Assert.Empty(plan.Overlaps);
+        Assert.Equal("192.168.64.0/24", plan.FindFree().ToString());
+    }
+
+    [Fact]
     public void APlannedNetwork_CanBeCheckedBeforeItExists()
     {
         AddressClaim Planned(string range) => new() { Network = "switch:new", Range = P(range), Owner = "the new lab" };
 
         Assert.Empty(Plan(Lab1).Check(Planned("192.168.90.0/24")));
-        Assert.Contains("the new lab (192.168.0.0/23)", Assert.Single(Plan(Lab1).Check(Planned("192.168.0.0/23"))).Text);
+        Assert.Contains("The new lab (192.168.0.0/23)", Assert.Single(Plan(Lab1).Check(Planned("192.168.0.0/23"))).Text);
+
+        // One line, although the network is there as defined and as it is.
+        Assert.Single(Plan(new NetworkOverview(Lab1, Deployed(Lab("lab1", "192.168.100.0/24")))).Check(Planned("192.168.100.0/25")));
     }
 
     // ---- contributions of other features ----

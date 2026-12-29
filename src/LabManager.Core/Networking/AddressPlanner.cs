@@ -13,8 +13,9 @@ public interface IAddressPlanContributor
     CapabilityArea Area { get; }
 
     /// <summary>
-    /// The networks as they are now. Throw when they cannot be read: an empty answer means that there are none, and
-    /// then their addresses count as free.
+    /// The networks as the feature knows them. It is asked with every reading of this host, and the pages wait for the
+    /// answer, so refresh what you know in the background. Throw when nothing is known: an empty answer means that
+    /// there are none, and then their addresses count as free.
     /// </summary>
     Task<AddressContribution> ContributeAsync(CancellationToken cancellationToken);
 }
@@ -90,7 +91,11 @@ public static partial class HostAddresses
             var switchName = network.FindSwitch(adapter.SwitchId)?.Name
                 ?? (NameOnSwitch().Match(adapter.Name) is { Success: true } match ? match.Groups[1].Value : null);
 
-            claims.AddRange(adapter.Addresses.Where(a => a.Origin != AddressOrigin.LinkLocal && !system.Contains(a.Address.Network)).Select(a => new AddressClaim
+            // In a VPN, this host is one computer in the network behind it.
+            var behind = network.Routes.Where(r => r.InterfaceId == adapter.Id && LeadsToNetwork(network, r)).Select(r => r.Destination).ToList();
+
+            claims.AddRange(adapter.Addresses.Where(a => a.Origin != AddressOrigin.LinkLocal && !system.Contains(a.Address.Network)
+                && !behind.Any(b => b.Contains(a.Address.Network))).Select(a => new AddressClaim
             {
                 Network = switchName is null ? $"adapter:{adapter.Id}" : SwitchKey(switchName),
                 Range = a.Address.Network,
@@ -142,15 +147,20 @@ public static partial class HostAddresses
             PageTag = PageTag,
         }));
 
-        claims.AddRange(network.Routes.Where(r => !r.IsDefault && r.NextHop is not null).Select(r => new AddressClaim
+        claims.AddRange(network.Routes.Where(r => LeadsToNetwork(network, r)).Select(r =>
         {
-            Network = $"route:{r.Destination}",
-            Range = r.Destination,
-            Owner = "the network behind a route",
-            Description = $"Through {(overview.FindMachine(r.NextHop!.Value) is { } machine ? $"'{machine.Name}' ({r.NextHop})" : r.NextHop.ToString())}"
-                + $" on '{network.FindInterface(r.InterfaceId)?.Name}'",
-            Use = AddressUse.Remote,
-            PageTag = PageTag,
+            var adapter = network.FindInterface(r.InterfaceId)?.Name ?? "an adapter that is gone";
+
+            return new AddressClaim
+            {
+                Network = $"route:{r.Destination}",
+                Range = r.Destination,
+                Owner = r.NextHop is null ? $"the network behind '{adapter}'" : "the network behind a route",
+                Description = r.NextHop is not { } hop ? $"Through '{adapter}'"
+                    : $"Through {(overview.FindMachine(hop) is { } machine ? $"'{machine.Name}' ({hop})" : hop.ToString())} on '{adapter}'",
+                Use = AddressUse.Remote,
+                PageTag = PageTag,
+            };
         }));
 
         // A DNS server in another building: a lab with its address would take it away from this host.
@@ -173,4 +183,12 @@ public static partial class HostAddresses
             Avoid = network.Peers.Select(p => p.Address).Where(IsElsewhere).Select(a => Ipv4Prefix.Containing(a, 32)).Distinct().ToList(),
         };
     }
+
+    /// <summary>
+    /// Leaves out the default route, also when a VPN connection has split it into 0.0.0.0/1 and 128.0.0.0/1, and the
+    /// way to a single computer on the Internet, such as the server of that VPN. Neither says who uses an address.
+    /// </summary>
+    private static bool LeadsToNetwork(HostNetwork network, HostRoute route) =>
+        !network.IsOwnNetwork(route) && route.Destination.Length >= 8
+        && (route.Destination.Length < 32 || Ipv4Space.Private.Any(p => p.Contains(route.Destination)));
 }

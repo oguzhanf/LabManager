@@ -208,6 +208,11 @@ public class HostNetworkPlannerTests
         };
         Assert.Contains("'Contoso VPN'", Blocker(HostNetworkPlanner.SetRoute(vpn, P("10.1.0.0/16"), A("192.168.100.4"))));
 
+        // Most VPN connections name no router. That does not mean that this host is in the network itself.
+        var direct = vpn with { Routes = vpn.Routes.Select(r => r.Destination == P("10.1.0.0/16") ? r with { NextHop = null } : r).ToList() };
+        Assert.Contains("a VPN connection already sends 10.1.0.0/16 through 'Contoso VPN'", Blocker(HostNetworkPlanner.SetRoute(direct, P("10.1.0.0/16"), A("192.168.100.4"))));
+        Assert.Contains("through 'Contoso VPN' already", Blocker(HostNetworkPlanner.SetHostAddress(direct, "lab1", Ipv4HostAddress.Parse("10.1.0.1/16"))));
+
         // Also when the VPN program saved it. Its adapter is left alone too.
         var saved = vpn with { Routes = vpn.Routes.Select(r => r.Destination == P("10.1.0.0/16") ? r with { IsSaved = true } : r).ToList() };
         Assert.Contains("'Contoso VPN'", Blocker(HostNetworkPlanner.SetRoute(saved, P("10.1.0.0/16"), A("192.168.100.4"))));

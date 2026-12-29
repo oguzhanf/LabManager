@@ -103,12 +103,14 @@ public sealed class AddressPlan
 
         foreach (var link in contributions.SelectMany(c => c.Links)) Join(link);
 
-        Overlaps = Claims
-            .SelectMany((first, i) => Claims.Skip(i + 1).Select(second => Compare(first, second)).OfType<AddressOverlap>())
-            // One line for two networks, also when both sides have several claims with these addresses.
+        Overlaps = Summarize(Claims.SelectMany((first, i) => Claims.Skip(i + 1).Select(second => Compare(first, second))));
+    }
+
+    /// <summary>One entry for two networks, also when both sides have several claims with these addresses.</summary>
+    private static List<AddressOverlap> Summarize(IEnumerable<AddressOverlap?> overlaps) =>
+        overlaps.OfType<AddressOverlap>()
             .DistinctBy(o => (string.Join('\n', new[] { o.First.Network, o.Second.Network }.Order(StringComparer.OrdinalIgnoreCase)), o.Range, o.IsConflict))
             .OrderByDescending(o => o.IsConflict).ToList();
-    }
 
     /// <summary>Every range in use, in the order of the addresses.</summary>
     public IReadOnlyList<AddressClaim> Claims { get; }
@@ -120,8 +122,7 @@ public sealed class AddressPlan
     public IReadOnlyList<string> Problems { get; }
 
     /// <summary>What a network would collide with that is not in the plan yet.</summary>
-    public IReadOnlyList<AddressOverlap> Check(AddressClaim planned) =>
-        Claims.Select(c => Compare(planned, c)).OfType<AddressOverlap>().OrderByDescending(o => o.IsConflict).ToList();
+    public IReadOnlyList<AddressOverlap> Check(AddressClaim planned) => Summarize(Claims.Select(c => Compare(planned, c)));
 
     /// <summary>
     /// The next free network, or null when there is no room. It overlaps nothing in any zone, so it can also be
@@ -141,29 +142,30 @@ public sealed class AddressPlan
         return (a.Use, b.Use) switch
         {
             (AddressUse.Container, AddressUse.Network) when IsSameZone(a, b) && !a.Holds.Contains(b.Network, StringComparer.OrdinalIgnoreCase) =>
-                new(a, b, true, $"The range of {a.Owner} ({a.Range}) also covers {Name(b)}, which does not belong in it."),
+                Say(a, b, true, $"The range of {a.Owner} ({a.Range}) also covers {Name(b)}, which does not belong in it."),
 
             // The smaller range wins. A network of the host itself is no use when something takes a part of it away.
             (AddressUse.Remote, AddressUse.Network) when IsSameZone(a, b) && b.Range.Contains(a.Range) =>
-                new(a, b, true, $"{Name(b)} covers {Name(a)}. Only one of them can have these addresses."),
+                Say(a, b, true, $"{Name(b)} covers {Name(a)}. Only one of them can have these addresses."),
 
             (AddressUse.Remote, AddressUse.Network) when IsSameZone(a, b) =>
-                new(a, b, false, $"{Name(b)} uses addresses of {Name(a)}. This host does not reach computers there that have the same addresses."),
+                Say(a, b, false, $"{Name(b)} uses addresses of {Name(a)}. This host does not reach computers there that have the same addresses."),
 
             (AddressUse.Network, AddressUse.Network) when IsSameZone(a, b) =>
-                new(a, b, true, $"{Name(a)} and {Name(b)} use the same addresses. This host reaches only one of them."),
+                Say(a, b, true, $"{Name(a)} and {Name(b)} use the same addresses. This host reaches only one of them."),
 
             (AddressUse.Network, AddressUse.Network) when IsLinked(a, b) =>
-                new(a, b, true, $"{Name(a)} and {Name(b)} are linked and use the same addresses, so they cannot reach each other."),
+                Say(a, b, true, $"{Name(a)} and {Name(b)} are linked and use the same addresses, so they cannot reach each other."),
 
             (AddressUse.Network, AddressUse.Network) =>
-                new(a, b, false, $"{Name(a)} and {Name(b)} use the same addresses. Both work, but they cannot be linked until one of them gets other addresses."),
+                Say(a, b, false, $"{Name(a)} and {Name(b)} use the same addresses. Both work, but they cannot be linked until one of them gets other addresses."),
 
             _ => null,
         };
 
         static int Rank(AddressClaim claim) => claim.Use switch { AddressUse.Container => 0, AddressUse.Remote => 1, _ => 2 };
         static string Name(AddressClaim claim) => $"{claim.Owner} ({claim.Range})";
+        static AddressOverlap Say(AddressClaim a, AddressClaim b, bool isConflict, string text) => new(a, b, isConflict, char.ToUpperInvariant(text[0]) + text[1..]);
     }
 
     private static bool IsSameZone(AddressClaim a, AddressClaim b) => string.Equals(a.Zone, b.Zone, StringComparison.OrdinalIgnoreCase);

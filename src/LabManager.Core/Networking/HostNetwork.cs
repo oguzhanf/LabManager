@@ -173,6 +173,14 @@ public sealed record HostNetwork
     /// <summary>True for the host's adapter on a switch without a physical adapter, where only machines are.</summary>
     public bool IsInternal(HostInterface adapter) =>
         FindSwitch(adapter.SwitchId)?.Type == SwitchType.Internal;
+
+    /// <summary>
+    /// True for a route that only says which network an adapter is in. A route through a VPN connection names no router
+    /// either, and leads somewhere else all the same.
+    /// </summary>
+    public bool IsOwnNetwork(HostRoute route) =>
+        route.NextHop is null
+        && (FindInterface(route.InterfaceId) is not { Kind: HostInterfaceKind.Other } adapter || adapter.Addresses.Any(a => a.Address.Network == route.Destination));
 }
 
 /// <summary>What kind of computer this is, as far as networking differs.</summary>
