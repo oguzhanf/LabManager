@@ -1,3 +1,4 @@
+using LabManager.App.Features;
 using LabManager.Automation;
 using LabManager.Core.Capabilities;
 using LabManager.Core.LabStore;
@@ -41,6 +42,12 @@ internal static class Backend
 
     /// <summary>A theme to use instead of the one Windows is set to.</summary>
     public static Microsoft.UI.Xaml.ApplicationTheme? Theme => null;
+
+    /// <summary>Features that only a sample-data build has.</summary>
+    public static IReadOnlyList<FeatureModule> ExtraFeatures => [];
+
+    /// <summary>Lets a sample-data build take pictures of the window.</summary>
+    public static void OnWindowOpened(Microsoft.UI.Xaml.Window window) { }
 
     /// <summary>Makes the state folder safe to use. Runs before anything else touches it.</summary>
     public static SecureStateRoot.EnsureResult PrepareState() => SecureStateRoot.Ensure();

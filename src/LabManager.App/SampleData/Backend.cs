@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
+using LabManager.App.Features;
+using LabManager.App.SampleData;
 using LabManager.Automation;
 using LabManager.Core.Capabilities;
 using LabManager.Core.LabStore;
@@ -13,7 +15,7 @@ namespace LabManager.App.Services;
 /// The backend of a build with -p:SampleData=true: made-up labs, nothing real behind them, and every change
 /// refused. Compiled instead of Services/Backend.cs.
 ///
-/// Command line: <c>--page Labs --param lab1 --theme dark</c>.
+/// Command line: <c>--page LabDetail --param lab1 --theme dark --size 1500x960</c>.
 /// </summary>
 internal static class Backend
 {
@@ -48,6 +50,19 @@ internal static class Backend
         "light" => ApplicationTheme.Light,
         _ => null,
     };
+
+    public static IReadOnlyList<FeatureModule> ExtraFeatures { get; } = [new GalleryFeature()];
+
+    public static void OnWindowOpened(Window window)
+    {
+        if (Argument("--size")?.Split('x') is [var width, var height])
+        {
+            var scale = window.Content.XamlRoot?.RasterizationScale ?? 1;
+            window.AppWindow.ResizeClient(new((int)(int.Parse(width) * scale), (int)(int.Parse(height) * scale)));
+        }
+
+        SampleScreenshots.Watch(window);
+    }
 
     public static SecureStateRoot.EnsureResult PrepareState()
     {

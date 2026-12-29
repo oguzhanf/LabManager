@@ -43,11 +43,18 @@ from `FeatureModule` and overrides what it adds:
 | `CreateCapabilityProviders` | Live readiness checks |
 | `AddAssistantTools` | Assistant tools |
 | `SettingsSections` | Blocks on the Settings page |
+| `GetPaletteItems` | Resources and actions that the search box in the title bar finds (Ctrl+K) |
 | `CreateGraphContributors` | Nodes and edges on the overview map |
 | `PlanExecutors` | The code that applies the feature's change plans |
 
 `AppServices` assembles these. Module constructors must do nothing, because the process of a plan job creates
 every module and has no window.
+
+Pages are built from the shared controls and styles in [Design system](design-system.md). A section of the menu
+with one page is one item. A section with several opens to show them.
+
+What the pages show about this host is read once for all of them: `App.Host` has the labs and machines, `App.Jobs`
+has the jobs. Both keep themselves up to date and raise `Updated` on the UI thread.
 
 ## Capabilities and access levels
 
@@ -126,4 +133,5 @@ Releases for new versions of itself; this is a setting.
 `dotnet build src/LabManager.App -p:SampleData=true` builds the app with made-up labs. It needs no administrator
 rights, Hyper-V, AutomatedLab or Azure, and it cannot change the machine. Everything that reads or changes the
 machine is created in `Services/Backend.cs`; this build compiles `SampleData/Backend.cs` in its place. Release,
-CI and publish builds refuse the switch. `tools/sample-screenshots.ps1` saves a picture of each page.
+CI and publish builds refuse the switch. `tools/sample-screenshots.ps1` saves a picture of each page. The app draws
+the picture itself, so no visible desktop is needed.

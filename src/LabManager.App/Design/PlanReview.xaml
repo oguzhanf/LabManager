@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="LabManager.App.Design.PlanReview"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:design="using:LabManager.App.Design"
+    IsTabStop="False">
+
+    <StackPanel Spacing="16">
+        <TextBlock x:Name="SummaryText" Style="{StaticResource LmSecondaryStyle}" />
+
+        <Border Style="{StaticResource LmInsetStyle}" Padding="16,12,16,12">
+            <Grid ColumnSpacing="24">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Spacing="6">
+                    <TextBlock Text="Changes" Style="{StaticResource LmCaptionStyle}" />
+                    <ItemsControl x:Name="CountList">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal" Spacing="6" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="design:StatusLook">
+                                <design:StatusPill Look="{x:Bind}" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+                <StackPanel x:Name="TimePanel" Grid.Column="1" Spacing="4">
+                    <TextBlock Text="Takes about" Style="{StaticResource LmCaptionStyle}" />
+                    <TextBlock x:Name="TimeText" Style="{StaticResource LmStrongStyle}" />
+                </StackPanel>
+                <StackPanel x:Name="CostPanel" Grid.Column="2" Spacing="4">
+                    <TextBlock Text="Costs about" Style="{StaticResource LmCaptionStyle}" />
+                    <TextBlock x:Name="CostText" Style="{StaticResource LmStrongStyle}" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Blockers, a level that is too low, and warnings. -->
+        <StackPanel x:Name="ProblemPanel" Spacing="8" />
+
+        <StackPanel Spacing="8">
+            <design:SectionHeader Title="What happens" Description="In this order. Each step is checked before and after it runs." />
+            <ItemsControl x:Name="StepList">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Spacing="6" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="design:PlanStepItem">
+                        <Border Style="{StaticResource LmPanelStyle}">
+                            <Grid ColumnSpacing="12" Padding="12,10,14,11">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="104" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <design:StatusPill Look="{x:Bind Look}" VerticalAlignment="Top" />
+
+                                <StackPanel Grid.Column="1" Spacing="6">
+                                    <StackPanel Spacing="1">
+                                        <TextBlock Text="{x:Bind Title}" TextWrapping="Wrap" />
+                                        <TextBlock Text="{x:Bind Where}" Style="{StaticResource LmCaptionStyle}" />
+                                    </StackPanel>
+
+                                    <ItemsControl ItemsSource="{x:Bind Changes}" Visibility="{x:Bind design:Show.If(HasChanges)}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="design:PlanChangeItem">
+                                                <Grid ColumnSpacing="12">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="150" />
+                                                        <ColumnDefinition Width="*" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Text="{x:Bind Name}" Style="{StaticResource LmCaptionStyle}" VerticalAlignment="Center" />
+                                                    <TextBlock Grid.Column="1" Style="{StaticResource LmMonoStyle}" TextWrapping="Wrap"
+                                                               IsTextSelectionEnabled="True">
+                                                        <Run Text="{x:Bind Before}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /><Run Text="{x:Bind After}" />
+                                                    </TextBlock>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+
+                                    <Grid ColumnSpacing="8" Visibility="{x:Bind design:Show.IfAny(Risk)}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <design:StatusPill Look="{x:Bind Risk}" VerticalAlignment="Top" />
+                                        <TextBlock Grid.Column="1" Text="{x:Bind RiskNote}" Style="{StaticResource LmCaptionStyle}"
+                                                   Margin="0,3,0,0" />
+                                    </Grid>
+                                </StackPanel>
+
+                                <TextBlock Grid.Column="2" Text="{x:Bind Time}" Style="{StaticResource LmCaptionStyle}" Margin="0,2,0,0" />
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </StackPanel>
+
+        <StackPanel x:Name="CostSection" Spacing="8">
+            <design:SectionHeader x:Name="CostHeader" Title="Estimated cost" />
+            <design:FactList x:Name="CostList" />
+            <TextBlock x:Name="CostNotIncluded" Style="{StaticResource LmCaptionStyle}" />
+        </StackPanel>
+
+        <StackPanel x:Name="SecretPanel" Spacing="12" />
+
+        <StackPanel x:Name="ConfirmPanel" Spacing="8">
+            <TextBlock x:Name="ConfirmText" TextWrapping="Wrap" />
+            <TextBox x:Name="ConfirmBox" TextChanged="OnInputChanged" HorizontalAlignment="Left" Width="320" />
+        </StackPanel>
+    </StackPanel>
+</UserControl>

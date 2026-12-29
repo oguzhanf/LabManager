@@ -25,6 +25,34 @@ public sealed record PlanJobView
     public PlanResult? Result { get; init; }
 
     /// <summary>
+    /// How much of the plan is done (0 to 1). Steps count by how long they are expected to take, so a plan is
+    /// not shown as nearly finished while its one long step has yet to run.
+    /// </summary>
+    public double Fraction
+    {
+        get
+        {
+            double done = 0, all = 0;
+
+            foreach (var (step, result) in Plan.Steps.Zip(Steps))
+            {
+                if (step.Action == ChangeAction.NoChange) continue;
+
+                var weight = Math.Max(1, step.ExpectedDuration?.TotalSeconds ?? 60);
+                all += weight;
+                done += weight * result.Status switch
+                {
+                    StepStatus.Applied or StepStatus.AlreadyApplied => 1,
+                    StepStatus.Running => Math.Clamp(CurrentFraction ?? 0, 0, 1),
+                    _ => 0,
+                };
+            }
+
+            return all == 0 ? 1 : done / all;
+        }
+    }
+
+    /// <summary>
     /// Builds the view, or returns null when these are not the records of a plan job.
     /// </summary>
     /// <param name="isRunning">

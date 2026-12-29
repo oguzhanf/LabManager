@@ -16,8 +16,9 @@ public sealed class OperationsFeature : FeatureModule
         new()
         {
             Tag = "Jobs", Title = "Jobs", PageType = typeof(JobsPage),
-            Section = NavigationSection.Operations, Order = 10, Glyph = "\uE9F5",
+            Section = NavigationSection.Operations, Order = 10, Glyph = "\uE9D5",
             Description = "Long operations, running and finished",
+            Keywords = ["log", "progress", "history", "cancel"],
         },
         new()
         {
