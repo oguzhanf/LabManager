@@ -59,7 +59,13 @@ internal static class SampleLink
 
     private static readonly Dictionary<string, string> Tags = new() { [LinkTags.Name] = "lab1 to hub" };
 
-    public static HostNetwork HostWithNat { get; } = Host.WithSwitch("lab1", "192.168.100.1/24").WithNat("LabManager-NAT", "192.168.0.0/16");
+    public static HostNetwork HostWithNat { get; } = Host.WithSwitch("lab1", "192.168.100.1/24").WithNat("LabManager-NAT", "192.168.0.0/16") with
+    {
+        Machines = [OnHost(ScriptSandbox.Machine), OnHost(Dc)],
+    };
+
+    public static HostVirtualMachine OnHost(MachineRef machine) =>
+        new() { Id = machine.Id.ToString("D").ToUpperInvariant(), Name = machine.Name, State = VmState.Running, Generation = 2 };
 
     private static NetworkFacts Network { get; } = new()
     {

@@ -109,6 +109,9 @@ internal sealed class ArmSimulator : HttpMessageHandler
         return resource;
     }
 
+    /// <summary>Someone deletes a resource outside of the app.</summary>
+    public void Remove(string id) => _resources.Remove(id);
+
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
         Task.FromResult(Send(request, ct));
 

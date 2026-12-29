@@ -40,6 +40,7 @@ internal sealed class SimulatedMachine(MachineRef machine, string? switchId, str
     public bool RoleNeedsRestart { get; set; }
     public bool WaitsForRestart { get; set; }
     public bool HasSiteToSite { get; set; }
+    public bool IsServiceStopped { get; set; }
     public bool IsDnsServer { get; init; }
 
     /// <summary>Why no script can run in it, or null.</summary>
@@ -200,6 +201,7 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
 
             case MachineScripts.TurnOnSiteToSite:
                 m.HasSiteToSite = true;
+                m.IsServiceStopped = false;
                 return new { restoredNat = false };
 
             case MachineScripts.NewKeyPair:
@@ -267,7 +269,7 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
 
     private static object Describe(SimulatedMachine m)
     {
-        var runs = m.HasVpnRole && !m.WaitsForRestart && m.HasSiteToSite;
+        var runs = m is { HasVpnRole: true, WaitsForRestart: false, HasSiteToSite: true, IsServiceStopped: false };
 
         return new
         {
@@ -293,6 +295,15 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
         Network.Interfaces.SelectMany(i => i.Addresses).Any(a => a.Address.Address.ToString() == m.DefaultGateway)
         && m.Adapters.SelectMany(a => a.Addresses).Any(a => Network.NatNetworks.Any(n => n.Range is { } range && range.Contains(Ipv4HostAddress.Parse(a).Address)));
 
+    /// <summary>Every interface dials again, as Windows does when a link was lost.</summary>
+    public void Redial()
+    {
+        foreach (var machine in Machines)
+            foreach (var tunnel in machine.Interfaces.Values) Dial(machine, tunnel);
+        foreach (var id in Azure.Arm.Ids.Where(i => i.Contains("/connections/")))
+            Azure.Arm[id]!["properties"]!["connectionStatus"] = Machines.Any(m => m.Interfaces.Values.Any(i => i.IsConnected)) ? "Connected" : "NotConnected";
+    }
+
     private void Dial(SimulatedMachine m, SimulatedInterface tunnel)
     {
         var arm = Azure.Arm;
@@ -303,10 +314,23 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
             : Find("connections", c => ((string)publicIp["properties"]!["ipConfiguration"]!["id"]!).StartsWith((string)c["properties"]!["virtualNetworkGateway1"]!["id"]!));
         var localGateway = connection is null ? null : arm[(string)connection["properties"]!["localNetworkGateway2"]!["id"]!];
 
-        tunnel.LastError = !ReachesInternet(m) || (string?)localGateway?["properties"]!["gatewayIpAddress"] != PublicAddress ? 809
-            : arm.Keys[(string)connection!["id"]!] != tunnel.Key ? 13801 : 0;
-        tunnel.IsConnected = tunnel.LastError == 0;
+        var policy = connection?["properties"]!["ipsecPolicies"] is JsonArray { Count: > 0 } policies ? policies[0] : null;
+
+        tunnel.LastError = !ReachesInternet(m) || (string?)localGateway?["properties"]!["gatewayIpAddress"] != PublicAddress || IsDown(connection) ? 809
+            : (string?)connection!["properties"]!["connectionMode"] == "InitiatorOnly" ? 1225
+            : (string?)connection["properties"]!["connectionProtocol"] == "IKEv1" ? 13880
+            : ((string?)policy?["dhGroup"] ?? "DHGroup2") != (tunnel.Encryption?.GetProperty("DHGroup").GetString() is "Group14" ? "DHGroup14" : "DHGroup2") ? 13868
+            : arm.Keys[(string)connection["id"]!] != tunnel.Key ? 13801 : 0;
+        tunnel.IsConnected = tunnel.LastError == 0 && !m.IsServiceStopped;
         if (tunnel.IsConnected) connection!["properties"]!["connectionStatus"] = "Connected";
+    }
+
+    /// <summary>A gateway that failed, or whose subnet has a security group, does not answer.</summary>
+    private bool IsDown(JsonObject? connection)
+    {
+        var gateway = Azure.Arm[(string?)connection?["properties"]!["virtualNetworkGateway1"]!["id"] ?? ""];
+        var subnet = Azure.Arm[Hub.Network]!["properties"]!["subnets"]!.AsArray().FirstOrDefault(s => (string?)s!["name"] == "GatewaySubnet");
+        return (string?)gateway?["properties"]!["provisioningState"] != "Succeeded" || subnet?["properties"]!["networkSecurityGroup"] is not null;
     }
 
     /// <summary>The conditional forwarders of DNS servers in Azure, by zone.</summary>
@@ -403,11 +427,14 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
 
     public string StorePath => "";
 
+    /// <summary>The network in the definition of 'lab1'.</summary>
+    public string LabRange { get; set; } = "192.168.100.0/24";
+
     public IReadOnlyList<Lab> ReadAllLabs() =>
     [
         new Lab
         {
-            Name = "lab1", DirectoryPath = "", Networks = [new VirtualNetworkDefinition { Name = "lab1", AddressSpace = "192.168.100.0/24" }],
+            Name = "lab1", DirectoryPath = "", Networks = [new VirtualNetworkDefinition { Name = "lab1", AddressSpace = LabRange }],
             Machines = [.. Machines.Where(m => m.Ref.Lab == "lab1").Select(m => new LabMachine { Name = m.Ref.Name })],
         },
         new Lab

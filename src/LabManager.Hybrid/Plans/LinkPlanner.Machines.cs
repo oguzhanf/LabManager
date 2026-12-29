@@ -282,6 +282,10 @@ public sealed partial class LinkPlanner
     {
         if (current.IsEncryptionUnclear) return !current.IsConnected && Allows(LinkAspects.Interface);
 
+        // What Windows says about an attempt counts more than what should fit.
+        if (!current.IsConnected && VpnErrors.KindOf(current.LastError) == VpnErrorKind.DifferentEncryption && Allows(LinkAspects.Interface))
+            return !SameEncryption(current.Encryption, _link.Encryption ?? EncryptionSettings.AzureDefault);
+
         return Encryption.Compare(_link.Encryption, current.Encryption, out _) switch
         {
             EncryptionFit.DoesNotFit => true,

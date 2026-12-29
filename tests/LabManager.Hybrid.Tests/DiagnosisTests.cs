@@ -1,0 +1,360 @@
+using System.Text.Json.Nodes;
+using LabManager.Core.Models;
+using LabManager.Core.Networking;
+using LabManager.Core.Plans;
+using LabManager.Core.Tests;
+using LabManager.Hybrid.Diagnosis;
+using LabManager.Hybrid.Model;
+using LabManager.Hybrid.Plans;
+using static LabManager.Core.Tests.SampleNetwork;
+using static LabManager.Hybrid.Tests.SampleLink;
+
+namespace LabManager.Hybrid.Tests;
+
+/// <summary>What the diagnosis concludes from facts.</summary>
+public class LinkDiagnoserTests
+{
+    private static LinkCheck Check(LinkFacts facts, string id, LinkDefinition? link = null) => LinkDiagnoser.Diagnose(link ?? Link, facts).Checks.Single(c => c.Id == id);
+
+    private static LinkFacts Down(LinkFacts facts, long error = 809, AttemptProgress attempt = AttemptProgress.Unknown) => facts
+        .WithInterface(i => i with { State = "Disconnected", LastError = error })
+        .With((GatewayMachineFacts m) => m with { LastAttempt = attempt })
+        .With((ConnectionFacts c) => c with { Status = "NotConnected" });
+
+    [Fact]
+    public void AHealthyLinkBehindNat_HasNoFinding()
+    {
+        var diagnosis = LinkDiagnoser.Diagnose(Link, Healthy);
+
+        Assert.True(diagnosis.IsConnected);
+        Assert.All(diagnosis.Checks, c => Assert.True(c.Result is CheckResult.Fine or CheckResult.NotUsed, $"{c.Id}: {c.Result} {c.Text}"));
+        Assert.Equal("The tunnel is up, and no problem was found.", diagnosis.Summary);
+        Assert.Equal(LinkAspects.None, diagnosis.Repair);
+        Assert.Equal("'lab1-GW1' reaches the internet through the NAT of this host.", diagnosis.Checks.Single(c => c.Id == "way-out").Text);
+    }
+
+    [Fact]
+    public void WhatCouldNotBeLookedAt_IsSaid_AndNeverCountsAsFine()
+    {
+        var facts = Healthy with
+        {
+            Machine = Reading.Unknown<GatewayMachineFacts>("Running a script in 'lab1-GW1' needs Manage access to Guest access, which is set to View."),
+            PublicAddress = Reading.Of(new PublicAddressFacts { Addresses = [A("198.51.100.7")], Source = PublicAddressSource.Host }), LabMachines = [],
+        };
+
+        var diagnosis = LinkDiagnoser.Diagnose(Link, facts);
+
+        // Azure says that the tunnel is up, so the parts that this proves are fine.
+        Assert.True(diagnosis.IsConnected);
+        Assert.Equal(["machine", "way-out", "vpn-service", "interface", "encryption", "ranges", "lab-routes"], diagnosis.Checks.Where(c => c.Result == CheckResult.NotChecked).Select(c => c.Id));
+        Assert.False(diagnosis.IsComplete);
+        Assert.Equal("The tunnel is up. No problem was found, but 7 checks could not be made.", diagnosis.Summary);
+        Assert.Contains("needs Manage access to Guest access", diagnosis.Checks.Single(c => c.Id == "machine").Text);
+
+        var azure = Healthy with { Connection = Reading.Unknown<ConnectionFacts>("Sign in to Azure first."), LocalGateway = Reading.Unknown<LocalGatewayFacts>("Sign in to Azure first.") };
+        Assert.Equal((CheckResult.NotChecked, "Sign in to Azure first."), (Check(azure, "azure-end").Result, Check(azure, "azure-end").Text));
+    }
+
+    // ---- where the packets stop ----
+
+    [Fact]
+    public void SilenceFromAzure_IsFollowedToWhereThePacketsStop()
+    {
+        HostFacts Host(params int[] passed) => new() { Network = HostWithNat, NatPorts = passed };
+
+        var inTheLab = Check(Down(Healthy, 13805, AttemptProgress.NoAnswerOn500).With((HostFacts _) => Host()), "ports");
+        Assert.Contains("the packets do not even leave this host", inTheLab.Text);
+        Assert.Contains("Allow UDP 500 in the firewall of 'lab1-GW1'", inTheLab.Advice);
+
+        var behindTheHost = Check(Down(Healthy, 13805, AttemptProgress.NoAnswerOn4500).With((HostFacts _) => Host(500, 4500)), "ports");
+        Assert.Equal("Azure does not answer on UDP 4500.", behindTheHost.Text);
+        Assert.Contains(behindTheHost.Evidence, e => e.Contains("has sent packets to the gateway in Azure on UDP 500 and 4500"));
+
+        var rule = "Rule 'DenyUdp' of the security group 'nsg-host' blocks UDP 4500 from this host.";
+        var inAzure = Check(Down(Healthy).With((HostFacts h) => h with { IsInAzure = true, Azure = new AzureHostFacts { MachineId = "m", Blocks = [rule] } }), "ports");
+        Assert.Equal((CheckResult.Problem, rule), (inAzure.Result, inAzure.Text));
+    }
+
+    [Fact]
+    public void AnAnswerFromAzure_ProvesThePorts_AndAWrongAddressMakesThemUnknown()
+    {
+        Assert.Equal(CheckResult.Fine, Check(Down(Healthy, 13801), "ports").Result);
+        Assert.Equal(CheckResult.Fine, Check(Down(Healthy, 0, AttemptProgress.Answered), "ports").Result);
+
+        // Azure does not answer an address it does not know, so the ports are not to blame.
+        var moved = Down(Healthy) with { PublicAddress = Reading.Of(new PublicAddressFacts { Addresses = [A("198.51.100.20")], Source = PublicAddressSource.Machine }) };
+        Assert.Equal(CheckResult.NotChecked, Check(moved, "ports").Result);
+        Assert.Equal("public-address", LinkDiagnoser.Diagnose(Link, moved).Cause!.Id);
+    }
+
+    // ---- causes that only the user can solve ----
+
+    [Fact]
+    public void AMachineThatIsOffOrGone_IsTheCause()
+    {
+        HostVirtualMachine machine = new() { Id = ScriptSandbox.Machine.Id.ToString("D"), Name = "lab1-GW1", State = VmState.Off };
+        LinkFacts With(params HostVirtualMachine[] machines) => Healthy.WithHost(HostWithNat with { Parts = HostNetworkParts.Machines, Machines = machines }) with
+        {
+            Machine = Reading.Unknown<GatewayMachineFacts>("It is not running."), Connection = Reading.Of(Healthy.Connection.Value! with { Status = "NotConnected" }),
+        };
+
+        Assert.Equal("The gateway machine 'lab1-GW1' is not running (Off).", LinkDiagnoser.Diagnose(Link, With(machine)).Cause!.Text);
+        Assert.Contains("no longer exists", LinkDiagnoser.Diagnose(Link, With()).Cause!.Text);
+    }
+
+    [Fact]
+    public void AnAddressThatChangesFromRequestToRequest_CannotBeRepairedHere()
+    {
+        var facts = Down(Healthy) with { PublicAddress = Reading.Of(new PublicAddressFacts { Addresses = [A("198.51.100.7"), A("198.51.100.8")], Source = PublicAddressSource.Machine }) };
+
+        var check = Check(facts, "public-address");
+
+        Assert.Equal((CheckResult.Problem, LinkAspects.None), (check.Result, check.Repair));
+        Assert.Contains("one address that stays", check.Advice);
+    }
+
+    [Fact]
+    public void ADnsNameThatLeadsElsewhere_IsNamed()
+    {
+        var facts = Down(Healthy).With((LocalGatewayFacts l) => l with { Address = null, DnsName = "lab.contoso.com" }) with
+        {
+            DnsNameAddress = Reading.Of(new PublicAddressFacts { Addresses = [A("198.51.100.99")], Source = PublicAddressSource.Entered }),
+        };
+
+        Assert.Equal("The name lab.contoso.com leads to 198.51.100.99, but the public address is 198.51.100.7.", Check(facts, "public-address").Text);
+    }
+
+    [Fact]
+    public void ARealOverlap_NamesBothRanges_AndNoPlanPretendsToSolveIt()
+    {
+        var check = Check(Healthy.With((NetworkFacts n) => n with { AddressSpace = [AzureRange, P("192.168.100.0/26")] }), "overlap");
+
+        Assert.Equal((CheckResult.Problem, LinkAspects.None), (check.Result, check.Repair));
+        Assert.Contains("192.168.100.0/24 (the lab network 'lab1') overlaps 192.168.100.0/26 (the virtual network 'vnet-hub')", check.Text);
+    }
+
+    [Fact]
+    public void AHostInAzureWithoutAnAddressOfItsOwn_IsAWarningOnly()
+    {
+        var facts = Healthy.With((HostFacts h) => h with { IsInAzure = true, Azure = new AzureHostFacts { MachineId = "m", WayOut = AzureWayOut.Default } });
+
+        Assert.Equal(CheckResult.Warning, Check(facts, "way-out").Result);
+        Assert.Null(LinkDiagnoser.Diagnose(Link, facts).Cause);
+    }
+
+    [Fact]
+    public void ANetworkThatOnlyAsksTheLabForNames_IsAWarning_BecauseAzureCannotMaintainTheGateway()
+    {
+        Assert.Equal(CheckResult.Warning, Check(Healthy.With((NetworkFacts n) => n with { DnsServers = ["192.168.100.10"] }), "network-dns").Result);
+        Assert.Equal(CheckResult.Fine, Check(Healthy.With((NetworkFacts n) => n with { DnsServers = ["192.168.100.10", "10.0.1.5"] }), "network-dns").Result);
+    }
+
+    [Fact]
+    public void ADnsServerInAzureThatCannotBeAsked_IsNamed()
+    {
+        var link = Link with { Names = new NameResolution { Lab = [new LabForwarder(Dc, "azure.contoso.com", [A("10.0.1.5")])] } };
+        var group = SimulatedAzure.Id("networkSecurityGroups", "nsg-dns");
+        var facts = (Healthy with { LabMachines = [DcFacts with { Forwarders = [new ForwarderFacts("azure.contoso.com", ["10.0.1.5"])] }] })
+            .With((NetworkFacts n) => n with { Subnets = [n.Subnets[0] with { SecurityGroupId = group }, .. n.Subnets.Skip(1)] })
+            .With((AccessFacts a) => a with
+            {
+                SecurityGroups = [new SecurityGroupFacts { Id = group, Name = "nsg-dns", Rules = [new SecurityRuleFacts { Name = "DenyDns", Priority = 200, IsInbound = true, Allows = false, Protocol = "Udp", Sources = ["*"], Destinations = ["*"], SourcePorts = ["*"], DestinationPorts = ["53"] }] }],
+            });
+
+        Assert.Equal("Rule 'DenyDns' of the security group 'nsg-dns' blocks DNS requests from 192.168.100.0/24 to 10.0.1.5.", Check(facts, "names", link).Text);
+        Assert.Contains("no range of the virtual network", Check(facts, "names", link with { Names = new NameResolution { Lab = [new LabForwarder(Dc, "azure.contoso.com", [A("172.16.0.5")])] } }).Evidence.Concat([Check(facts, "names", link with { Names = new NameResolution { Lab = [new LabForwarder(Dc, "azure.contoso.com", [A("172.16.0.5")])] } }).Text]).Aggregate((a, b) => a + b));
+    }
+
+    [Fact]
+    public void AUsersOwnRouter_IsJudgedByWhatAzureKnows()
+    {
+        var link = Link with { HyperV = Link.HyperV with { Gateway = null } };
+        var facts = Healthy.With((ConnectionFacts c) => c with { Status = "NotConnected" }) with
+        {
+            Machine = Reading.Of<GatewayMachineFacts>(null), PublicAddress = Reading.Of(new PublicAddressFacts { Addresses = [A("198.51.100.20")], Source = PublicAddressSource.Host }),
+        };
+
+        var diagnosis = LinkDiagnoser.Diagnose(link, facts);
+
+        Assert.DoesNotContain(diagnosis.Checks, c => c.Id is "machine" or "vpn-service" or "interface" or "lab-routes" or "ports");
+        Assert.Equal(CheckResult.Warning, diagnosis.Checks.Single(c => c.Id == "public-address").Result);
+        Assert.Contains("Compare the settings of your router", diagnosis.Cause!.Advice);
+    }
+
+    [Fact]
+    public void ATunnelThatNothingExplains_SaysSo_WithWhatWindowsLogged()
+    {
+        var facts = Down(Healthy, 720).With((GatewayMachineFacts m) => m with { LastAttempt = AttemptProgress.Answered, Events = [new VpnEventFacts(20271, Now, "The connection was\r\nclosed.")] });
+
+        var cause = LinkDiagnoser.Diagnose(Link, facts).Cause!;
+
+        Assert.Equal((LinkDiagnosis.TunnelId, "The tunnel is down, and no check explains it."), (cause.Id, cause.Text));
+        Assert.Contains(cause.Evidence, e => e.EndsWith("The connection was closed. (event 20271)"));
+        Assert.Contains("Windows: Windows reports the error 720.", cause.Evidence);
+    }
+
+    [Fact]
+    public void ARepair_KeepsWhatSomeoneChangedInAzure()
+    {
+        // Someone resized the gateway and added a range since the link was made.
+        var facts = Healthy.With((GatewayFacts g) => g with { Size = "VpnGw2AZ" }).With((LocalGatewayFacts l) => l with { Networks = [LabRange, P("192.168.120.0/24")] });
+
+        var wanted = LinkDiagnoser.Diagnose(Link, facts).Wanted;
+
+        Assert.Equal("VpnGw2AZ", wanted.Azure.GatewaySize);
+        Assert.Equal([LabRange, P("192.168.120.0/24")], wanted.HyperV.Networks);
+        Assert.DoesNotContain(LinkPlanner.Plan(Request(facts, KnownLink, wanted)).Changing(), id => id.StartsWith("azure:"));
+    }
+}
+
+/// <summary>Breaks a working link in every way that a plan can repair, and repairs it.</summary>
+public class LinkRepairTests : IDisposable
+{
+    private readonly SimulatedWorld _world = new();
+    private ArmSimulator Arm => _world.Azure.Arm;
+    private SimulatedInterface Tunnel => _world.Gateway.Interfaces["Azure-hub"];
+
+    public void Dispose() => _world.Dispose();
+
+    public static TheoryData<string, string> Causes => new()
+    {
+        { "the public address changed", "public-address" },
+        { "the keys differ", "shared-key" },
+        { "the VPN role is gone", "vpn-service" },
+        { "the service is stopped", "vpn-service" },
+        { "the interface is gone", "interface" },
+        { "the interface connects to another address", "interface" },
+        { "a lab network is missing in Azure", "ranges" },
+        { "an Azure range is missing in the tunnel", "ranges" },
+        { "a lab machine lost its route", "lab-routes" },
+        { "the encryption settings differ", "encryption" },
+        { "Windows does not have Azure's encryption", "encryption" },
+        { "the connection uses IKEv1", "connection" },
+        { "only Azure may start", "connection" },
+        { "the host's NAT is gone", "way-out" },
+        { "the machine has no default gateway", "way-out" },
+        { "a range that no lab uses overlaps", "overlap" },
+        { "the gateway failed", "gateway" },
+        { "a security group is on the GatewaySubnet", "gateway-subnet" },
+        { "a route table and a rule block the lab", "azure-access" },
+        { "a forwarder is gone", "names" },
+        { "the connection was deleted", "azure-end" },
+        { "the lab was built again with another network", "ranges" },
+    };
+
+    private void Break(string what)
+    {
+        JsonNode Properties(string id) => Arm[id]!["properties"]!;
+        JsonNode Subnet(string name) => Properties(Hub.Network)["subnets"]!.AsArray().Single(s => (string)s!["name"]! == name)!["properties"]!;
+
+        switch (what)
+        {
+            case "the public address changed": _world.PublicAddress = "198.51.100.20"; break;
+            case "the keys differ": Tunnel.Key = "another-key-of-this-test"; break;
+            case "the VPN role is gone": _world.Gateway.HasVpnRole = _world.Gateway.HasSiteToSite = false; _world.Gateway.Interfaces.Clear(); break;
+            case "the service is stopped": _world.Gateway.IsServiceStopped = true; break;
+            case "the interface is gone": _world.Gateway.Interfaces.Clear(); break;
+            case "the interface connects to another address": Tunnel.Destination = "203.0.113.250"; break;
+            case "a lab network is missing in Azure": Properties(Hub.LocalGateway)["localNetworkAddressSpace"]!["addressPrefixes"] = new JsonArray("192.168.77.0/24"); break;
+            case "an Azure range is missing in the tunnel": Tunnel.Routes = []; break;
+            case "a lab machine lost its route": _world.Dc.Routes.Clear(); break;
+            case "the encryption settings differ":
+                Properties(Hub.Gateway)["sku"]!["name"] = "VpnGw1AZ";
+                Properties(Hub.Connection)["ipsecPolicies"] = Policy("AES256", "DHGroup14");
+                break;
+            case "Windows does not have Azure's encryption":
+                Properties(Hub.Gateway)["sku"]!["name"] = "VpnGw1AZ";
+                Properties(Hub.Connection)["ipsecPolicies"] = Policy("GCMAES256", "DHGroup14");
+                break;
+            case "the connection uses IKEv1": Properties(Hub.Connection)["connectionProtocol"] = "IKEv1"; break;
+            case "only Azure may start": Properties(Hub.Connection)["connectionMode"] = "InitiatorOnly"; break;
+            case "the host's NAT is gone": _world.Network = _world.Network with { NatNetworks = [] }; break;
+            case "the machine has no default gateway": _world.Gateway.DefaultGateway = null; break;
+            case "a range that no lab uses overlaps": Properties(Hub.LocalGateway)["localNetworkAddressSpace"]!["addressPrefixes"] = new JsonArray("192.168.100.0/24", "10.0.4.0/24"); break;
+            case "the gateway failed": Properties(Hub.Gateway)["provisioningState"] = "Failed"; break;
+            case "a security group is on the GatewaySubnet":
+                Arm.Add("networkSecurityGroups", "nsg-all", """{ "location": "westeurope", "properties": {} }""");
+                Subnet("GatewaySubnet")["networkSecurityGroup"] = new JsonObject { ["id"] = SimulatedAzure.Id("networkSecurityGroups", "nsg-all") };
+                break;
+            case "a route table and a rule block the lab":
+                Arm.Add("networkSecurityGroups", "nsg-web", """
+                    { "location": "westeurope", "properties": { "securityRules": [ { "name": "DenyAll", "properties": { "priority": 4000, "direction": "Inbound", "access": "Deny", "protocol": "*",
+                      "sourceAddressPrefix": "*", "sourcePortRange": "*", "destinationAddressPrefix": "*", "destinationPortRange": "*" } } ] } }
+                    """);
+                Arm.Add("routeTables", "rt-web", """
+                    { "location": "westeurope", "properties": { "disableBgpRoutePropagation": true, "routes": [ { "name": "to-firewall", "properties": { "addressPrefix": "192.168.100.0/24", "nextHopType": "VirtualAppliance", "nextHopIpAddress": "10.0.0.4" } } ] } }
+                    """);
+                Subnet("machines")["networkSecurityGroup"] = new JsonObject { ["id"] = SimulatedAzure.Id("networkSecurityGroups", "nsg-web") };
+                Subnet("machines")["routeTable"] = new JsonObject { ["id"] = SimulatedAzure.Id("routeTables", "rt-web") };
+                break;
+            case "a forwarder is gone": _world.Dc.Forwarders.Clear(); break;
+            case "the connection was deleted": Arm.Remove(Hub.Connection); break;
+            case "the lab was built again with another network":
+                _world.LabRange = "192.168.150.0/24";
+                _world.Network = Host.WithSwitch("lab1", "192.168.150.1/24").WithNat("LabManager-NAT", "192.168.0.0/16");
+                foreach (var machine in _world.Machines)
+                {
+                    machine.Adapters[0] = machine.Adapters[0] with { Addresses = [machine.Adapters[0].Addresses[0].Replace(".100.", ".150.")] };
+                    machine.DefaultGateway = "192.168.150.1";
+                    machine.Routes.Clear();
+                }
+                break;
+            default: throw new ArgumentException(what);
+        }
+    }
+
+    private static JsonArray Policy(string ike, string group) => new(new JsonObject
+    {
+        ["saLifeTimeSeconds"] = 27000, ["saDataSizeKilobytes"] = 102400000, ["ipsecEncryption"] = "GCMAES256", ["ipsecIntegrity"] = "GCMAES256",
+        ["ikeEncryption"] = ike, ["ikeIntegrity"] = "SHA256", ["dhGroup"] = group, ["pfsGroup"] = "None",
+    });
+
+    private async Task<(LinkDiagnosis Diagnosis, LinkFacts Facts)> DiagnoseAsync()
+    {
+        var link = _world.Links[Link.Id].Link;
+        var facts = await _world.ReadAsync(link);
+        return (LinkDiagnoser.Diagnose(link, facts), facts);
+    }
+
+    [Theory]
+    [MemberData(nameof(Causes))]
+    public async Task ACause_IsFound_AndAfterTheRepairTheLinkIsHealthy(string what, string cause)
+    {
+        var link = Link with { Names = new NameResolution { Lab = [new LabForwarder(Dc, "azure.contoso.com", [A("10.0.1.5")])] } };
+        Assert.True((await _world.RunAsync(await _world.PlanAsync(link))).Succeeded);
+
+        Break(what);
+        _world.Redial();
+        var (diagnosis, facts) = await DiagnoseAsync();
+
+        Assert.True(cause == diagnosis.Cause?.Id, $"{diagnosis.Cause?.Id}: {diagnosis.Summary}");
+        Assert.NotEqual(LinkAspects.None, diagnosis.Cause!.Repair);
+
+        var plan = LinkPlanner.Plan(Request(facts, _world.Links[Link.Id], diagnosis.Wanted) with { Aspects = diagnosis.Repair });
+        Assert.Empty(plan.Blockers);
+        var result = await _world.RunAsync(plan);
+        Assert.True(result.Succeeded, result.Error);
+
+        var (after, _) = await DiagnoseAsync();
+        Assert.True(after.IsConnected);
+        Assert.Empty(after.Problems.Select(p => $"{p.Id}: {p.Text}"));
+    }
+
+    [Theory]
+    [InlineData(LinkAspects.Key, "shared-key")]
+    [InlineData(LinkAspects.Gateway, "gateway")]
+    public async Task WhatShouldChangeAlthoughTheLinkWorks_IsAWarning(LinkAspects repair, string id)
+    {
+        await _world.LinkedAsync();
+        if (id == "shared-key") Arm.Keys[Hub.Connection] = Tunnel.Key = "Somepass1";
+        else Arm[Hub.Gateway]!["properties"]!["sku"]!["name"] = "VpnGw1";
+
+        var (diagnosis, facts) = await DiagnoseAsync();
+        var check = diagnosis.Checks.Single(c => c.Id == id);
+
+        Assert.Equal((CheckResult.Warning, repair), (check.Result, check.Repair));
+        Assert.Null(diagnosis.Cause);
+        Assert.True((await _world.RunAsync(LinkPlanner.Plan(Request(facts, _world.Links[Link.Id], diagnosis.Wanted) with { Aspects = check.Repair }))).Succeeded);
+        Assert.Equal(CheckResult.Fine, (await DiagnoseAsync()).Diagnosis.Checks.Single(c => c.Id == id).Result);
+    }
+}

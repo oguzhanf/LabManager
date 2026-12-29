@@ -23,15 +23,6 @@ public class RemovalTests : IDisposable
     private static ChangePlan Plan(LinkFacts facts, LinkRecord? known = null, params LinkRecord[] others) =>
         RemovalPlanner.Plan(new RemovalRequest { Known = known ?? KnownLink, Facts = facts, OtherLinks = others, Now = Now });
 
-    /// <summary>The healthy link, on a host that knows its machines.</summary>
-    private static LinkFacts Running => Healthy.WithHost(HostWithNat with
-    {
-        Parts = HostNetworkParts.Machines | HostNetworkParts.Routes | HostNetworkParts.NameRules,
-        Machines = [Machine(ScriptSandbox.Machine), Machine(Dc)],
-    });
-
-    private static Core.Models.HostVirtualMachine Machine(MachineRef m) =>
-        new() { Id = m.Id.ToString("D").ToUpperInvariant(), Name = m.Name, State = Core.Models.VmState.Running, Generation = 2 };
 
     [Fact]
     public async Task ARemovedLink_LeavesTheNetworkAndTheLabAsTheyWere()
@@ -118,7 +109,7 @@ public class RemovalTests : IDisposable
     [Fact]
     public void AGatewayThatWasThereBefore_Stays_AndThePlanSaysWhatItCosts()
     {
-        var plan = Plan(Running, KnownLink with { Owned = [.. KnownLink.Owned.Where(o => o.Kind != OwnedKind.AzureSubnet && o.Id != Hub.Gateway && o.Id != Hub.PublicIp)] });
+        var plan = Plan(Healthy, KnownLink with { Owned = [.. KnownLink.Owned.Where(o => o.Kind != OwnedKind.AzureSubnet && o.Id != Hub.Gateway && o.Id != Hub.PublicIp)] });
 
         Assert.DoesNotContain(plan.Changing(), id => id is "azure:delete:vpn-gateway" or "azure:delete:public-ip-address" or "azure:delete:subnet");
         Assert.Contains("The VPN gateway 'vpngw-hub' was there before this link, so it stays. It keeps costing about 29.93 USD a month with its public IP address.", plan.Warnings);
@@ -132,7 +123,7 @@ public class RemovalTests : IDisposable
         {
             Link = Link with { Id = Guid.NewGuid(), Name = "lab9 to hub", Azure = Link.Azure with { ConnectionId = Hub.Connection + "-9" } }, Owned = [new(OwnedKind.AzureResource, Hub.Connection + "-9")],
         };
-        var facts = Running with { OtherLinks = [new OtherLinkFacts { ConnectionId = Hub.Connection + "-9", Name = "cn-lab9" }] };
+        var facts = Healthy with { OtherLinks = [new OtherLinkFacts { ConnectionId = Hub.Connection + "-9", Name = "cn-lab9" }] };
 
         var plan = Plan(facts, null, other);
 
@@ -151,7 +142,7 @@ public class RemovalTests : IDisposable
     [Fact]
     public void PointToSiteUsers_KeepTheGateway()
     {
-        var plan = Plan(Running.With((GatewayFacts g) => g with { HasPointToSite = true }));
+        var plan = Plan(Healthy.With((GatewayFacts g) => g with { HasPointToSite = true }));
 
         Assert.DoesNotContain("azure:delete:vpn-gateway", plan.Changing());
         Assert.Contains(plan.Warnings, w => w.Contains("point-to-site"));
@@ -165,7 +156,7 @@ public class RemovalTests : IDisposable
             Names = new NameResolution { Lab = [new LabForwarder(Dc, "azure.contoso.com", [A("10.0.1.5")])], AzureAdapters = [new AzureAdapterDns(WebAdapter, [A("192.168.100.10")])] },
         };
         var known = KnownLink with { Link = link, Owned = [new(OwnedKind.LabForwarder, "azure.contoso.com", Dc), new(OwnedKind.AzureAdapterDns, WebAdapter, Value: "")] };
-        var facts = (Running with { LabMachines = [DcFacts with { Forwarders = [new ForwarderFacts("azure.contoso.com", ["10.0.1.77"])] }] })
+        var facts = (Healthy with { LabMachines = [DcFacts with { Forwarders = [new ForwarderFacts("azure.contoso.com", ["10.0.1.77"])] }] })
             .With((AccessFacts a) => a with { Adapters = [new AzureAdapterFacts { Id = WebAdapter, Name = "nic-web1", SubnetId = "s", DnsServers = ["10.0.1.77"] }] });
 
         var plan = Plan(facts, known);
@@ -180,14 +171,14 @@ public class RemovalTests : IDisposable
     [Fact]
     public void AMachineThatIsGone_NeedsNothing_AndOneThatIsOffIsNamed()
     {
-        var gone = Plan(Running.WithHost(HostWithNat with { Parts = HostNetworkParts.Machines, Machines = [] }) with
+        var gone = Plan(Healthy.WithHost(HostWithNat with { Parts = HostNetworkParts.Machines, Machines = [] }) with
         {
             Machine = Reading.Unknown<GatewayMachineFacts>("'lab1-GW1' does not exist on this host."), LabMachines = [],
         });
         Assert.DoesNotContain(CapabilityArea.Guests, gone.Areas);
         Assert.DoesNotContain(gone.Warnings, w => w.Contains("lab1"));
 
-        var off = Plan(Running with
+        var off = Plan(Healthy with
         {
             Machine = Reading.Unknown<GatewayMachineFacts>("'lab1-GW1' is not running (Off)."), LabMachines = [DcFacts with { NotRead = "It is not running." }],
         });
@@ -200,7 +191,7 @@ public class RemovalTests : IDisposable
     [Fact]
     public void AnAzureEndThatCannotBeRead_BlocksTheRemoval_BecauseItCostsMoney()
     {
-        var plan = Plan(Running with { Gateway = Reading.Unknown<GatewayFacts>("Sign in to Azure first."), PublicIp = Reading.Unknown<PublicIpFacts>("Sign in to Azure first.") });
+        var plan = Plan(Healthy with { Gateway = Reading.Unknown<GatewayFacts>("Sign in to Azure first."), PublicIp = Reading.Unknown<PublicIpFacts>("Sign in to Azure first.") });
 
         Assert.Contains("Sign in to Azure first.", Assert.Single(plan.Blockers));
     }
