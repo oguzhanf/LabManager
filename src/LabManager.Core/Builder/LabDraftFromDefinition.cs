@@ -1,5 +1,6 @@
 using LabManager.Core.Inventory;
 using LabManager.Core.Models;
+using LabManager.Core.Networking;
 
 namespace LabManager.Core.Builder;
 
@@ -8,10 +9,10 @@ namespace LabManager.Core.Builder;
 /// state) into a <see cref="LabDraft"/>, so the lab builder can edit it.
 ///
 /// Every machine the lab defines becomes an <see cref="MachineDraft.IsExisting"/> machine.
-/// For a deployed machine the draft shows what the VM really has (processors, memory); for
+/// For a deployed machine the draft shows what the VM really has (processors, memory, or its size in Azure); for
 /// one that is defined but not deployed it shows what the definition says.
 /// Networks come from the lab's own network definitions and are marked existing:
-/// modify mode never creates, changes or deletes a switch.
+/// modify mode never creates, changes or deletes a switch. The networks of an Azure lab are its subnets.
 /// </summary>
 public static class LabDraftFromDefinition
 {
@@ -31,6 +32,14 @@ public static class LabDraftFromDefinition
         };
 
         foreach (var name in definition.DomainNames) draft.Domains.Add(name);
+
+        if (definition.Platform == LabPlatform.Azure)
+        {
+            draft.Azure = ToAzure(lab);
+            AddSubnets(draft, definition.Networks);
+            foreach (var machine in lab.Machines.Where(m => m.Definition is not null)) draft.Machines.Add(ToAzureDraft(machine, draft));
+            return draft;
+        }
 
         foreach (var network in definition.Networks)
         {
@@ -56,6 +65,63 @@ public static class LabDraftFromDefinition
 
         return draft;
     }
+
+    // ---- Azure ----
+
+    private static AzureDraft ToAzure(LabOverview lab)
+    {
+        var definition = lab.Definition;
+        var settings = definition.Azure ?? new AzureLabSettings();
+        var options = definition.Machines.Select(m => m.AzureProperties).ToList();
+        var shutdown = lab.Machines.Select(m => m.Azure?.Shutdown).FirstOrDefault(s => s is { IsEnabled: true });
+
+        return new AzureDraft
+        {
+            SubscriptionId = settings.SubscriptionId,
+            SubscriptionName = settings.SubscriptionName,
+            Region = settings.Location,
+            AddressSpace = definition.Networks.Select(n => n.AddressSpace).FirstOrDefault(a => a.Length > 0) ?? "",
+            AllowedAddresses = [.. options.SelectMany(o => o.GetValueOrDefault("LoadBalancerAllowedIp", "").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                .Distinct(StringComparer.OrdinalIgnoreCase)],
+            DiskType = options.Select(o => o.GetValueOrDefault("StorageSku", "")).FirstOrDefault(s => s.Length > 0) ?? "Standard_LRS",
+            ShutdownTime = shutdown?.Time,
+            ShutdownTimeZone = shutdown?.TimeZoneId ?? TimeZoneInfo.Local.Id,
+            LabId = Guid.TryParse(definition.LabManagerId, out var id) ? id : Guid.Empty,
+        };
+    }
+
+    private static void AddSubnets(LabDraft draft, IReadOnlyList<VirtualNetworkDefinition> networks)
+    {
+        foreach (var network in networks)
+        {
+            // Without subnets of its own, AutomatedLab gives the whole network to one named "default".
+            IReadOnlyList<AzureSubnetDefinition> subnets = network.AzureSubnets.Count > 0 ? network.AzureSubnets : [new("default", network.AddressSpace)];
+            foreach (var subnet in subnets)
+                draft.Networks.Add(new NetworkDraft
+                {
+                    Name = draft.FindNetwork(subnet.Name) is null ? subnet.Name : $"{network.Name}/{subnet.Name}",
+                    IsExisting = true,
+                    AddressSpace = subnet.AddressSpace,
+                    VirtualNetwork = network.Name,
+                });
+        }
+    }
+
+    private static MachineDraft ToAzureDraft(MachineOverview overview, LabDraft draft)
+    {
+        var machine = ToDraft(overview);
+        machine.AzureSize = overview.Azure?.Size ?? overview.Definition!.AzureProperties.GetValueOrDefault("RoleSize", "");
+
+        // The definition names the virtual network. Which subnet it is follows from the address.
+        foreach (var nic in machine.Nics)
+            nic.Network = draft.Networks.FirstOrDefault(n => n.VirtualNetwork.Equals(nic.Network, StringComparison.OrdinalIgnoreCase)
+                && Ipv4Prefix.TryParse(n.AddressSpace, out var subnet)
+                && Ipv4Prefix.TryParseHost(nic.Ipv4, out var address, out _) && subnet.Contains(address))?.Name ?? nic.Network;
+
+        return machine;
+    }
+
+    // ---- Machines ----
 
     private static MachineDraft ToDraft(MachineOverview overview)
     {

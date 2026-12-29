@@ -81,7 +81,7 @@ public sealed class LabStoreReader : ILabStore
                 VmPath = labDoc?.Root?.Element("Target")?.Attribute("Path")?.Value ?? "",
                 DefaultVirtualizationEngine = engine,
                 Azure = ReadAzureSettings(labDoc),
-                LabManagerId = ReadItems(labDoc?.Root?.Element("Notes")).GetValueOrDefault("LabManagerLabId", ""),
+                LabManagerId = ReadItems(labDoc?.Root?.Element("Notes")).GetValueOrDefault(LabNotes.LabId, ""),
             };
         }
         catch (Exception ex)

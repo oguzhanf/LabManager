@@ -6,7 +6,10 @@ namespace LabManager.Core.Builder;
 /// <summary>What happens to an existing machine's new size.</summary>
 public enum ResizeDisposition
 {
-    /// <summary>The VM is off: Hyper-V Set-VM applies the size, and the lab definition is updated.</summary>
+    /// <summary>
+    /// The size is applied, and the lab definition is updated. A machine on this host is off. One in Azure can be on:
+    /// it is stopped for the change and started again.
+    /// </summary>
     ApplyNow,
 
     /// <summary>The VM is on (or paused, or saved): Hyper-V refuses a processor or memory change. Nothing is changed until it is off.</summary>
@@ -22,13 +25,18 @@ public sealed record PlannedRemoval(string Name, bool HasVm);
 public sealed record PlannedResize(
     string Name, int FromProcessors, int ToProcessors, int FromMemoryMb, int ToMemoryMb, ResizeDisposition Disposition)
 {
+    /// <summary>For a machine in Azure: its size now and the new one. They decide processors and memory.</summary>
+    public string FromAzureSize { get; init; } = "";
+    public string ToAzureSize { get; init; } = "";
+
     public bool IsPending => Disposition == ResizeDisposition.PendingUntilOff;
 
     public string Describe()
     {
         var parts = new List<string>();
-        if (FromProcessors != ToProcessors) parts.Add($"{FromProcessors} to {ToProcessors} vCPU");
-        if (FromMemoryMb != ToMemoryMb) parts.Add($"{FromMemoryMb} MB to {ToMemoryMb} MB memory");
+        if (ToAzureSize.Length > 0) parts.Add($"{FromAzureSize} to {ToAzureSize}");
+        else if (FromProcessors != ToProcessors) parts.Add($"{FromProcessors} to {ToProcessors} vCPU");
+        if (ToAzureSize.Length == 0 && FromMemoryMb != ToMemoryMb) parts.Add($"{FromMemoryMb} MB to {ToMemoryMb} MB memory");
 
         var text = $"{Name}: {string.Join(", ", parts)}";
         return Disposition switch
@@ -54,8 +62,14 @@ public sealed record ModifyContext
     /// <summary>Machines whose name more than one VM on the host carries. Which VM would go is ambiguous.</summary>
     public IReadOnlyCollection<string> CollidingMachines { get; init; } = [];
 
-    /// <summary>True when part of the lab is not on Hyper-V. This plan could not change that part, or see it.</summary>
+    /// <summary>True when the lab is neither on this host alone nor in Azure alone. This plan could not change every part, or see it.</summary>
     public bool HasPartsElsewhere { get; init; }
+
+    /// <summary>
+    /// True when nobody knows which machines exist: Hyper-V or Azure did not answer. A machine that is there would
+    /// then look as if only its definition had to change.
+    /// </summary>
+    public bool IsStateUnknown { get; init; }
 
     /// <summary>Every IPv4 address the lab's guests report, so a new machine never takes one that is in use.</summary>
     public IReadOnlyCollection<string> LiveAddresses { get; init; } = [];
@@ -66,9 +80,10 @@ public sealed record ModifyContext
         DuplicateOf = lab.DuplicateOf,
         SharedMachines = lab.Machines.Where(m => m.IsSharedAcrossLabs).Select(m => m.Name).ToList(),
         CollidingMachines = lab.Machines.Where(m => m.HostNameCollision).Select(m => m.Name).ToList(),
-        HasPartsElsewhere = !lab.Definition.IsHyperVOnly,
+        HasPartsElsewhere = !lab.Definition.IsHyperVOnly && !lab.Definition.IsAzureOnly,
+        IsStateUnknown = lab.Health == LabHealth.Unknown,
         LiveAddresses = lab.Machines
-            .SelectMany(m => m.Host?.GuestIpAddresses ?? [])
+            .SelectMany(m => m.Host?.GuestIpAddresses ?? (m.Azure?.PrivateAddress is { } address ? [address] : []))
             .Where(IpAddressRules.IsUsableIpv4)
             .Distinct()
             .ToList(),
@@ -79,6 +94,9 @@ public sealed record ModifyContext
 public sealed record LabModifyPlan
 {
     public required string LabName { get; init; }
+
+    /// <summary>The lab before the change, with the networks that new machines join.</summary>
+    public required LabDraft Lab { get; init; }
 
     /// <summary>New machines, with every automatic address on an existing network made explicit.</summary>
     public IReadOnlyList<MachineDraft> Add { get; init; } = [];
@@ -136,7 +154,10 @@ public static class LabModifyPlanner
                   "Modify the original lab instead.", "lab");
 
         if (context.HasPartsElsewhere)
-            Error($"'{baseline.Name}' is not a Hyper-V lab, so it cannot be modified here.", "lab");
+            Error($"'{baseline.Name}' has parts that are neither on this host nor in one resource group in Azure, so it cannot be modified here.", "lab");
+
+        if (context.IsStateUnknown)
+            Error($"It is not known which machines of '{baseline.Name}' exist. {(baseline.Azure is null ? "Hyper-V did not answer." : "Read Azure again first.")}", "lab");
 
         var baselineByName = baseline.Machines.ToDictionary(m => m.ExistingName, StringComparer.OrdinalIgnoreCase);
         var kept = draft.Machines.Where(m => m.IsExisting).ToList();
@@ -156,13 +177,18 @@ public static class LabModifyPlanner
 
             CheckLockedFields(original, machine, Error);
 
-            if (machine.Processors == original.Processors && machine.MemoryMb == original.MemoryMb) continue;
+            var inAzure = baseline.Azure is not null;
+            if (inAzure ? machine.AzureSize.Equals(original.AzureSize, StringComparison.OrdinalIgnoreCase)
+                : machine.Processors == original.Processors && machine.MemoryMb == original.MemoryMb) continue;
 
             resize.Add(new PlannedResize(
                 original.ExistingName, original.Processors, machine.Processors, original.MemoryMb, machine.MemoryMb,
                 !original.IsDeployed ? ResizeDisposition.DefinitionOnly
-                : original.HostState == VmState.Off ? ResizeDisposition.ApplyNow
-                : ResizeDisposition.PendingUntilOff));
+                : inAzure || original.HostState == VmState.Off ? ResizeDisposition.ApplyNow
+                : ResizeDisposition.PendingUntilOff)
+            {
+                FromAzureSize = inAzure ? original.AzureSize : "", ToAzureSize = inAzure ? machine.AzureSize : "",
+            });
 
             if (context.SharedMachines.Contains(original.ExistingName, StringComparer.OrdinalIgnoreCase))
                 Warn($"'{original.ExistingName}' is also defined by another lab. Resizing it changes the VM that lab uses too.", original.ExistingName);
@@ -197,13 +223,13 @@ public static class LabModifyPlanner
         var validation = LabDraftValidator.ValidateModification(draft, host, options);
         var all = validation.Issues.Concat(issues).ToList();
 
-        // Explicit addresses last: needs the validated networks, and a clone so the draft stays as edited.
-        var addClones = added.Select(Clone).ToList();
-        AssignAddresses(baseline, draft, addClones, context, all);
+        // Explicit addresses last: needs the validated networks, and works on copies so the draft stays as edited.
+        var addClones = DraftAddresses.Assign(draft, added, baseline.Machines.Concat(kept), context.LiveAddresses, all);
 
         return new LabModifyPlan
         {
             LabName = baseline.Name,
+            Lab = baseline,
             Add = addClones,
             Remove = remove,
             Resize = resize,
@@ -292,102 +318,13 @@ public static class LabModifyPlanner
         }
     }
 
-    // ---- Addresses ----
-
-    /// <summary>
-    /// Gives every automatic address of a new machine on a network with an address space an
-    /// explicit one, chosen to avoid every address the lab's machines plan or really use.
-    /// AutomatedLab's own allocator would normally do this, but it can only avoid addresses it
-    /// has recorded as issued, and that record is not always complete in older lab files.
-    /// </summary>
-    private static void AssignAddresses(
-        LabDraft baseline, LabDraft draft, List<MachineDraft> added, ModifyContext context, List<ValidationIssue> issues)
-    {
-        var used = new HashSet<uint>();
-
-        void Take(string text)
-        {
-            var slash = text.IndexOf('/');
-            if (Cidr.TryParseAddress(slash >= 0 ? text[..slash] : text, out var address)) used.Add(address);
-        }
-
-        foreach (var nic in baseline.Machines.Concat(draft.Machines.Where(m => m.IsExisting)).SelectMany(m => m.Nics))
-        {
-            Take(nic.Ipv4);
-            Take(nic.Gateway);
-        }
-
-        foreach (var nic in added.SelectMany(m => m.Nics).Where(n => n.Addressing == NicAddressing.Static))
-        {
-            Take(nic.Ipv4);
-            Take(nic.Gateway);
-        }
-
-        foreach (var live in context.LiveAddresses) Take(live);
-
-        foreach (var nic in added.SelectMany(m => m.Nics).Where(n => n.Addressing == NicAddressing.Auto))
-        {
-            var network = draft.FindNetwork(nic.Network);
-            if (network is null || network.AddressSpace.Length == 0 || !Cidr.TryParse(network.AddressSpace, out var space)) continue;
-            if (space.Prefix > 30) continue;
-
-            // .1 to .3 are left to the host adapter, a router and whatever AutomatedLab reserves.
-            var first = space.NetworkAddress + 4;
-            uint? chosen = null;
-            for (var candidate = first; candidate < space.Broadcast; candidate++)
-            {
-                if (used.Contains(candidate)) continue;
-                chosen = candidate;
-                break;
-            }
-
-            if (chosen is not { } address)
-            {
-                issues.Add(new(IssueSeverity.Error, $"Network '{network.Name}' has no free address left for a new machine.", network.Name));
-                continue;
-            }
-
-            used.Add(address);
-            nic.Addressing = NicAddressing.Static;
-            nic.Ipv4 = $"{Cidr.Format(address)}/{space.Prefix}";
-        }
-    }
-
-    private static MachineDraft Clone(MachineDraft source)
-    {
-        var copy = new MachineDraft
-        {
-            Name = source.Name,
-            Os = source.Os,
-            OsVersion = source.OsVersion,
-            Processors = source.Processors,
-            MemoryMb = source.MemoryMb,
-            DynamicMemory = source.DynamicMemory,
-            MinMemoryMb = source.MinMemoryMb,
-            MaxMemoryMb = source.MaxMemoryMb,
-            DiskGb = source.DiskGb,
-            DomainName = source.DomainName,
-        };
-
-        foreach (var role in source.Roles)
-            copy.Roles.Add(new RoleDraft { Name = role.Name, Properties = new Dictionary<string, string>(role.Properties, StringComparer.Ordinal) });
-
-        foreach (var nic in source.Nics)
-            copy.Nics.Add(new NicDraft
-            {
-                Network = nic.Network, Addressing = nic.Addressing, Ipv4 = nic.Ipv4, Gateway = nic.Gateway, Dns = nic.Dns,
-            });
-
-        return copy;
-    }
-
     /// <summary>One line per change, for the confirmation dialog and the job log.</summary>
     public static IReadOnlyList<string> Describe(LabModifyPlan plan)
     {
         var lines = new List<string>();
 
         foreach (var m in plan.Add)
-            lines.Add(FormattableString.Invariant($"Add {m.Name}: {m.Os}, {m.Processors} vCPU, {m.MemoryMb} MB")
+            lines.Add((m.AzureSize.Length > 0 ? $"Add {m.Name}: {m.Os}, {m.AzureSize}" : FormattableString.Invariant($"Add {m.Name}: {m.Os}, {m.Processors} vCPU, {m.MemoryMb} MB"))
                 + (m.Roles.Count > 0 ? $", roles {string.Join("/", m.Roles.Select(r => r.Name))}" : ""));
 
         foreach (var r in plan.Remove)

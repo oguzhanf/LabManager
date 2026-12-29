@@ -35,6 +35,7 @@ public static class LabDraftJson
             draft.Domains ??= [];
             draft.Networks ??= [];
             draft.Machines ??= [];
+            if (draft.Azure is { } azure) azure.AllowedAddresses ??= [];
             foreach (var m in draft.Machines)
             {
                 m.Roles ??= [];

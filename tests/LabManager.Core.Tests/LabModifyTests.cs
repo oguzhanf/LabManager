@@ -291,7 +291,7 @@ public class LabModifyTests
         var m = AddNew(draft, "SRV02");
         m.DiskGb = 40;
 
-        var script = LabScriptGenerator.GenerateAdd([m]);
+        var script = LabScriptGenerator.GenerateAdd([m], new LabDraft());
 
         Assert.Contains("Add-LabMachineDefinition @machine", script);
         Assert.Contains("Name            = 'SRV02'", script);
@@ -308,7 +308,7 @@ public class LabModifyTests
     {
         var m = new MachineDraft { Name = "a'b", Os = Os };
 
-        var script = LabScriptGenerator.GenerateAdd([m]);
+        var script = LabScriptGenerator.GenerateAdd([m], new LabDraft());
 
         Assert.Contains("'a''b'", script);
     }

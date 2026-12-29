@@ -38,6 +38,12 @@ public sealed record HostCapacity
 
     /// <summary>File and folder names in LabSources\ISOs and LabSources\SoftwarePackages. Null when unknown.</summary>
     public IReadOnlyCollection<string>? LabSourcesMedia { get; init; }
+
+    /// <summary>For a lab in Azure: names of the resource groups its subscription has. Empty when unknown.</summary>
+    public IReadOnlyCollection<string> ResourceGroups { get; init; } = [];
+
+    /// <summary>For a lab in Azure: the ranges of the virtual networks its subscription has, with their names. Empty when unknown.</summary>
+    public IReadOnlyCollection<(string Name, string Range)> VirtualNetworks { get; init; } = [];
 }
 
 public sealed record ValidationResult(IReadOnlyList<ValidationIssue> Issues, int MachineCount, int TotalProcessors, long TotalStartupMemoryBytes)
@@ -104,13 +110,15 @@ public static partial class LabDraftValidator
         void Warn(string message, string? subject = null) => issues.Add(new(IssueSeverity.Warning, message, subject));
 
         CheckLab(draft, host, installationPassword, modify is not null, Error, Warn);
-        CheckNetworks(draft, host, modify is not null, Error);
+        if (draft.Azure is { } azure) CheckSubnets(draft, azure, host, modify is not null, Error, Warn);
+        else CheckNetworks(draft, host, modify is not null, Error);
         if (modify is null) CheckDomains(draft, Error, Warn);
 
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        // A VM that this change deletes first no longer blocks a new machine of the same name.
-        var hostVms = new HashSet<string>(host.ExistingVmNames, StringComparer.OrdinalIgnoreCase);
+        // A VM that this change deletes first no longer blocks a new machine of the same name. In Azure a name only
+        // has to be unique in the lab's resource group, so the machines on this host do not count.
+        var hostVms = new HashSet<string>(draft.Azure is null ? host.ExistingVmNames : [], StringComparer.OrdinalIgnoreCase);
         if (modify is not null) hostVms.ExceptWith(modify.RemovedMachines);
 
         foreach (var machine in draft.Machines)
@@ -125,6 +133,7 @@ public static partial class LabDraftValidator
 
         CheckForest(draft, modify is not null, Error, Warn);
         CheckAddresses(draft, Error);
+        if (draft.Azure is not null) CheckReservedAddresses(draft, Error);
 
         if (draft.Machines.Count == 0)
             Error(modify is null
@@ -136,7 +145,7 @@ public static partial class LabDraftValidator
         var counted = modify is null ? draft.Machines : draft.Machines.Where(m => !m.IsExisting).ToList();
         var processors = counted.Sum(m => m.Processors) + (modify?.AdditionalProcessors ?? 0);
         var memory = counted.Sum(m => (long)m.MemoryMb) * 1024 * 1024 + (modify?.AdditionalMemoryBytes ?? 0);
-        CheckCapacity(draft, counted, host, processors, memory, Error, Warn);
+        if (draft.Azure is null) CheckCapacity(draft, counted, host, processors, memory, Error, Warn);
 
         return new ValidationResult(issues, draft.Machines.Count, processors, memory);
     }
@@ -148,6 +157,7 @@ public static partial class LabDraftValidator
     private static void CheckExistingMachine(MachineDraft m, string subject, HashSet<string> names, Action<string, string?> error)
     {
         if (m.Name.Length > 0 && !names.Add(m.Name)) error($"Two machines are named '{m.Name}'.", subject);
+        if (m.AzureSize.Length > 0) return; // The size decides the rest, and Azure checks it.
 
         if (m.Processors is < 1 or > 64) error($"{subject}: processors must be between 1 and 64.", subject);
         if (m.MemoryMb is < 128 or > 128 * 1024) error($"{subject}: memory must be between 128 MB and 128 GB.", subject);
@@ -174,6 +184,12 @@ public static partial class LabDraftValidator
 
         if (password is null || password.Length < 8)
             error("The administrator password must be at least 8 characters.", "lab");
+
+        if (draft.Azure is { } azure)
+        {
+            CheckAzureLab(draft, azure, host, password ?? "", error, warn);
+            return;
+        }
 
         if (draft.VmPath.Length > 0)
         {
@@ -271,23 +287,11 @@ public static partial class LabDraftValidator
             error($"{subject} has no operating system.", subject);
         else if (m.Os.Any(char.IsControl))
             error($"{subject}: the operating system name contains control characters.", subject);
-        else if (host.OperatingSystems.Count > 0 && !host.OperatingSystems.Contains(m.Os, StringComparer.OrdinalIgnoreCase))
+        else if (draft.Azure is null && host.OperatingSystems.Count > 0 && !host.OperatingSystems.Contains(m.Os, StringComparer.OrdinalIgnoreCase))
             error($"{subject}: '{m.Os}' is not in the ISO catalogue on this host.", subject);
 
-        if (m.Processors is < 1 or > 64) error($"{subject}: processors must be between 1 and 64.", subject);
-
-        const int minMb = 128, maxMb = 128 * 1024;
-        if (m.MemoryMb is < minMb or > maxMb) error($"{subject}: memory must be between 128 MB and 128 GB.", subject);
-
-        if (m.DynamicMemory)
-        {
-            if (m.MinMemoryMb is < minMb or > maxMb || m.MaxMemoryMb is < minMb or > maxMb)
-                error($"{subject}: dynamic memory limits must be between 128 MB and 128 GB.", subject);
-            else if (m.MinMemoryMb > m.MemoryMb || m.MemoryMb > m.MaxMemoryMb)
-                error($"{subject}: dynamic memory needs minimum <= startup <= maximum.", subject);
-        }
-
-        if (m.DiskGb is < 0 or > 64000) error($"{subject}: the data disk size must be between 0 and 64000 GB.", subject);
+        if (draft.Azure is not null) CheckAzureMachine(m, subject, error, warn);
+        else CheckHardware(m, subject, error);
 
         if (m.DomainName.Length > 0 && !draft.Domains.Contains(m.DomainName, StringComparer.OrdinalIgnoreCase))
             error($"{subject} is in domain '{m.DomainName}', which the lab does not define.", subject);
@@ -320,9 +324,28 @@ public static partial class LabDraftValidator
                     error($"{subject}: role property '{key}' holds a secret and cannot be put in a script.", subject);
             }
 
-            if (host.LabSourcesMedia is { } media && !RoleDefaults.HasMedia(role.Name, media))
+            var comesWithImage = draft.Azure is not null && AzureImages.SqlRoleOf(m) == role.Name;
+            if (host.LabSourcesMedia is { } media && !comesWithImage && !RoleDefaults.HasMedia(role.Name, media))
                 warn($"{subject}: role {role.Name} needs installation media that was not found in LabSources.", subject);
         }
+    }
+
+    private static void CheckHardware(MachineDraft m, string subject, Action<string, string?> error)
+    {
+        if (m.Processors is < 1 or > 64) error($"{subject}: processors must be between 1 and 64.", subject);
+
+        const int minMb = 128, maxMb = 128 * 1024;
+        if (m.MemoryMb is < minMb or > maxMb) error($"{subject}: memory must be between 128 MB and 128 GB.", subject);
+
+        if (m.DynamicMemory)
+        {
+            if (m.MinMemoryMb is < minMb or > maxMb || m.MaxMemoryMb is < minMb or > maxMb)
+                error($"{subject}: dynamic memory limits must be between 128 MB and 128 GB.", subject);
+            else if (m.MinMemoryMb > m.MemoryMb || m.MemoryMb > m.MaxMemoryMb)
+                error($"{subject}: dynamic memory needs minimum <= startup <= maximum.", subject);
+        }
+
+        if (m.DiskGb is < 0 or > 64000) error($"{subject}: the data disk size must be between 0 and 64000 GB.", subject);
     }
 
     private static void CheckForest(LabDraft draft, bool modify, Action<string, string?> error, Action<string, string?> warn)

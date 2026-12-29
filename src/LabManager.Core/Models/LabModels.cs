@@ -56,6 +56,13 @@ public static class LabPlatforms
     }
 }
 
+/// <summary>Names of the notes Lab Manager adds to a lab definition. AutomatedLab keeps them and does not use them.</summary>
+public static class LabNotes
+{
+    /// <summary>See <see cref="Lab.LabManagerId"/>.</summary>
+    public const string LabId = "LabManagerLabId";
+}
+
 /// <summary>A lab as described by its on-disk AutomatedLab definition.</summary>
 public sealed class Lab
 {
@@ -76,6 +83,12 @@ public sealed class Lab
         Platform == LabPlatform.HyperV && Azure is null
         && Machines.All(m => m.Platform == LabPlatform.HyperV)
         && Networks.All(n => n.Platform == LabPlatform.HyperV);
+
+    /// <summary>True when every part of the lab is in one resource group in Azure.</summary>
+    public bool IsAzureOnly =>
+        Platform == LabPlatform.Azure && Azure is { SubscriptionId.Length: > 0, ResourceGroup.Length: > 0 }
+        && Machines.All(m => m.Platform == LabPlatform.Azure)
+        && Networks.All(n => n.Platform == LabPlatform.Azure);
 
     /// <summary>
     /// The ID Lab Manager gave the lab when it created it in Azure. The lab's resource groups carry it as a tag.

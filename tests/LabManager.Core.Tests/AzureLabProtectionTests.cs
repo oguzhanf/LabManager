@@ -295,15 +295,21 @@ public sealed class AzureLabProtectionTests : IDisposable
     // ---- Modify ----
 
     [Fact]
-    public void ModifyLab_RefusesAnAzureLab()
+    public void ModifyLab_RefusesALabThatIsPartlyInAzure()
     {
-        var lab = LabInventoryBuilder.Build([Read("azlab1")], []).Labs.Single();
+        var definition = HyperVLab("lab1", "dc1", "web1");
+        var mixed = new Lab
+        {
+            Name = "lab1", DirectoryPath = definition.DirectoryPath,
+            Machines = [.. definition.Machines, new LabMachine { Name = "az1", Platform = LabPlatform.Azure }],
+        };
+        var lab = LabInventoryBuilder.Build([mixed], [Vm("dc1"), Vm("web1")]).Labs.Single();
         var draft = LabDraftFromDefinition.Create(lab);
         draft.RemoveMachines([draft.Machines[1]]);
 
         var plan = LabModifyPlanner.Plan(LabDraftFromDefinition.Create(lab), draft, new HostCapacity(), ModifyContext.From(lab));
 
         Assert.False(plan.CanApply);
-        Assert.Contains(plan.Errors, e => e.Message.Contains("not a Hyper-V lab"));
+        Assert.Contains(plan.Errors, e => e.Message.Contains("neither on this host nor in one resource group in Azure"));
     }
 }

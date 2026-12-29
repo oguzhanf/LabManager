@@ -157,7 +157,7 @@ public sealed class NewLabViewModel
             try
             {
                 ScriptPreview = Plan.Add.Count > 0
-                    ? LabScriptGenerator.GenerateAdd(Plan.Add)
+                    ? LabScriptGenerator.GenerateAdd(Plan.Add, Plan.Lab)
                     : lines.Count > 0 ? string.Join(Environment.NewLine, lines) : "No changes yet. Add or remove a machine, or change a machine's processors or memory.";
             }
             catch (ArgumentException ex)
