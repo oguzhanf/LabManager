@@ -9,8 +9,6 @@ namespace LabManager.Hybrid.Plans;
 /// <summary>Collects the steps of a link plan with their operations, and makes the plan out of them.</summary>
 internal sealed class PlanDraft
 {
-    /// <summary>The kind of every link plan. The executor is registered under it.</summary>
-    public const string Kind = "hybrid.link";
 
     private readonly List<ChangeStep> _steps = [];
     private readonly Dictionary<string, LinkOperation> _operations = new(StringComparer.Ordinal);
@@ -64,7 +62,7 @@ internal sealed class PlanDraft
         var plan = new ChangePlan
         {
             Id = Guid.NewGuid(),
-            Kind = Kind,
+            Kind = LinkPlanner.Kind,
             Areas = FindAreas(),
             Scope = ScopeOf(link),
             Title = title,
@@ -116,10 +114,10 @@ internal sealed class PlanDraft
     private List<CapabilityArea> FindAreas()
     {
         var areas = new List<CapabilityArea> { CapabilityArea.Hybrid };
-        if (_operations.Values.Any(o => o.UsesAzure)) areas.Add(CapabilityArea.Azure);
+        if (Has<AzureOperation>()) areas.Add(CapabilityArea.Azure);
         if (_network.Count > 0) areas.Add(CapabilityArea.Network);
-        if (_operations.Values.Any(o => o.UsesHyperV)) areas.Add(CapabilityArea.Machines);
-        if (_operations.Values.Any(o => o.UsesGuest)) areas.Add(CapabilityArea.Guests);
+        if (Has<AddGatewayAdapter>() || Has<RemoveGatewayAdapter>()) areas.Add(CapabilityArea.Machines);
+        if (Has<GuestOperation>()) areas.Add(CapabilityArea.Guests);
         return areas;
     }
 }

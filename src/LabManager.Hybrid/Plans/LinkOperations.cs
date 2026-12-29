@@ -57,34 +57,23 @@ public sealed record LinkPlanPayload
 [JsonDerivedType(typeof(ConnectTunnel), "connectTunnel")]
 [JsonDerivedType(typeof(RemoveVpnInterface), "removeVpnInterface")]
 [JsonDerivedType(typeof(SetMachineRoutes), "setMachineRoutes")]
-[JsonDerivedType(typeof(RemoveMachineRoute), "removeMachineRoute")]
+[JsonDerivedType(typeof(RemoveMachineRoutes), "removeMachineRoutes")]
 [JsonDerivedType(typeof(SetLabForwarder), "setLabForwarder")]
 [JsonDerivedType(typeof(RemoveLabForwarder), "removeLabForwarder")]
-public abstract record LinkOperation
-{
-    /// <summary>True when it runs a script in a machine on this host.</summary>
-    [JsonIgnore] public virtual bool UsesGuest => false;
+public abstract record LinkOperation;
 
-    /// <summary>True when it changes something in Azure.</summary>
-    [JsonIgnore] public virtual bool UsesAzure => false;
+public abstract record AzureOperation : LinkOperation;
 
-    /// <summary>True when it changes a virtual machine from the outside.</summary>
-    [JsonIgnore] public virtual bool UsesHyperV => false;
-}
-
-public abstract record AzureOperation : LinkOperation
-{
-    public override bool UsesAzure => true;
-}
-
-public abstract record GuestOperation : LinkOperation
-{
-    public override bool UsesGuest => true;
-}
+/// <summary>A change that runs a script in a machine on this host.</summary>
+public abstract record GuestOperation(MachineRef Machine) : LinkOperation;
 
 // --- Lab Manager's own list ---------------------------------------------------------
 
-public sealed record SaveLink(LinkRecord Record) : LinkOperation;
+/// <param name="BasedOn">
+/// When the record the plan started from was last changed, or null when there was none. If it was changed again since
+/// then, saving this one would lose that change.
+/// </param>
+public sealed record SaveLink(LinkRecord Record, DateTimeOffset? BasedOn) : LinkOperation;
 
 public sealed record ForgetLink(Guid LinkId) : LinkOperation;
 
@@ -157,6 +146,12 @@ public sealed record SetConnection : AzureOperation
 
     public required string Mark { get; init; }
     public required bool Create { get; init; }
+
+    /// <summary>
+    /// Deletes an existing connection first when it uses an older version of the key exchange. Azure cannot change
+    /// the version, and Windows only has IKEv2.
+    /// </summary>
+    public bool ReplaceOldVersion { get; init; }
 }
 
 public sealed record ReplaceKey(string ConnectionId, KeySource Key) : AzureOperation;
@@ -185,35 +180,33 @@ public sealed record SetAzureForwarder(string MachineId, string Zone, IReadOnlyL
 public sealed record RemoveAzureForwarder(string MachineId, string Zone) : AzureOperation;
 
 /// <summary>Deletes a resource, a subnet, a route or a rule. It is gone afterwards, whoever deleted it.</summary>
-public sealed record DeleteAzureResource(string Id) : AzureOperation;
+/// <param name="Mark">
+/// The link its tag named when the plan was made, or null when it had no such tag. One with another tag was made anew
+/// since then and is not deleted.
+/// </param>
+public sealed record DeleteAzureResource(string Id, string? Mark) : AzureOperation;
 
 // --- The gateway machine -----------------------------------------------------------------
 
 /// <summary>Gives the gateway machine an adapter in the network of another lab.</summary>
-public sealed record AddGatewayAdapter(MachineRef Machine, string SwitchId, string SwitchName, Ipv4HostAddress Address) : GuestOperation
-{
-    public override bool UsesHyperV => true;
-}
+public sealed record AddGatewayAdapter(MachineRef Machine, string SwitchId, string SwitchName, Ipv4HostAddress Address) : GuestOperation(Machine);
 
-public sealed record RemoveGatewayAdapter(MachineRef Machine, string SwitchId) : LinkOperation
-{
-    public override bool UsesHyperV => true;
-}
+public sealed record RemoveGatewayAdapter(MachineRef Machine, string SwitchId) : LinkOperation;
 
 /// <summary>
 /// Sets the default gateway, and is complete when the machine is seen on the internet with the planned address. So
 /// nothing is created in Azure for a machine that cannot get there.
 /// </summary>
 /// <param name="Router">Null when the machine has its default gateway already.</param>
-public sealed record OpenWayOut(MachineRef Machine, Ipv4Address? Router, Ipv4Address? SeenAs) : GuestOperation;
+/// <param name="Replaces">The default gateway that is replaced, or null when it has none.</param>
+public sealed record OpenWayOut(MachineRef Machine, Ipv4Address? Router, Ipv4Address? Replaces, Ipv4Address? SeenAs) : GuestOperation(Machine);
 
-public sealed record InstallVpnRole(MachineRef Machine) : GuestOperation;
+public sealed record InstallVpnRole(MachineRef Machine) : GuestOperation(Machine);
 
-public sealed record TurnOnVpn(MachineRef Machine) : GuestOperation;
+public sealed record TurnOnVpn(MachineRef Machine) : GuestOperation(Machine);
 
-public sealed record SetVpnInterface : GuestOperation
+public sealed record SetVpnInterface(MachineRef Machine) : GuestOperation(Machine)
 {
-    public required MachineRef Machine { get; init; }
     public required string Name { get; init; }
 
     /// <summary>The gateway to connect to. Its address is looked up when the step runs, because a new one has none yet.</summary>
@@ -231,18 +224,18 @@ public sealed record SetVpnInterface : GuestOperation
     public bool Replace { get; init; }
 }
 
-public sealed record ConnectTunnel(MachineRef Machine, string InterfaceName, string ConnectionId) : GuestOperation;
+public sealed record ConnectTunnel(MachineRef Machine, string InterfaceName) : GuestOperation(Machine);
 
-public sealed record RemoveVpnInterface(MachineRef Machine, string InterfaceName) : GuestOperation;
+public sealed record RemoveVpnInterface(MachineRef Machine, string InterfaceName) : GuestOperation(Machine);
 
 // --- Lab machines ---------------------------------------------------------------------------
 
 /// <param name="Replaces">The next hop of routes that may be replaced, or null when there are none.</param>
 public sealed record SetMachineRoutes(
-    MachineRef Machine, IReadOnlyList<Ipv4Prefix> Ranges, Ipv4Address NextHop, Ipv4Address? Replaces) : GuestOperation;
+    MachineRef Machine, IReadOnlyList<Ipv4Prefix> Ranges, Ipv4Address NextHop, Ipv4Address? Replaces) : GuestOperation(Machine);
 
-public sealed record RemoveMachineRoute(MachineRef Machine, Ipv4Prefix Range, Ipv4Address NextHop) : GuestOperation;
+public sealed record RemoveMachineRoutes(MachineRef Machine, IReadOnlyList<Ipv4Prefix> Ranges, Ipv4Address NextHop) : GuestOperation(Machine);
 
-public sealed record SetLabForwarder(MachineRef Server, string Zone, IReadOnlyList<Ipv4Address> Servers) : GuestOperation;
+public sealed record SetLabForwarder(MachineRef Machine, string Zone, IReadOnlyList<Ipv4Address> Servers) : GuestOperation(Machine);
 
-public sealed record RemoveLabForwarder(MachineRef Server, string Zone) : GuestOperation;
+public sealed record RemoveLabForwarder(MachineRef Machine, string Zone) : GuestOperation(Machine);

@@ -1,8 +1,6 @@
 using System.Net;
 using System.Text.Json.Nodes;
 using Azure;
-using Azure.ResourceManager.Network;
-using Azure.ResourceManager.Network.Models;
 using LabManager.Core.Networking;
 using LabManager.Hybrid.Cloud;
 using LabManager.Hybrid.Model;
@@ -305,26 +303,39 @@ public class AzureWriterTests
     public async Task ASlowChange_IsFollowedToItsEnd_AndAFailureHasItsReason()
     {
         Hub.AddNetwork(_azure.Arm, withGatewaySubnet: true);
-        var data = new VirtualNetworkGatewayData
-        {
-            Location = SimulatedAzure.Region,
-            GatewayType = VirtualNetworkGatewayType.Vpn,
-            VpnType = VpnType.RouteBased,
-            Sku = new VirtualNetworkGatewaySku { Name = VirtualNetworkGatewaySkuName.Basic, Tier = VirtualNetworkGatewaySkuTier.Basic },
-        };
-        data.IPConfigurations.Add(new VirtualNetworkGatewayIPConfiguration
-        {
-            Name = "default", SubnetId = new($"{Hub.Network}/subnets/GatewaySubnet"),
-        });
+        Hub.AddGateway(_azure.Arm);
+        static void Resize(JsonObject gateway) => gateway["properties"]!["sku"]!["name"] = "VpnGw2AZ";
 
-        await Writer.CreateAsync(Hub.Gateway, data, _progress.Add, default);
+        await Writer.ChangeAsync(Hub.Gateway, Resize, _progress.Add, default);
 
         Assert.Equal("Succeeded", AzureWriter.StateOf(_azure.Arm[Hub.Gateway]));
         Assert.StartsWith("Azure: InProgress", _progress[0]);
 
         _azure.Arm.FailLater["vpngw-hub"] = "The subnet has no free address.";
-        var error = await Assert.ThrowsAsync<AzureOperationException>(() => Writer.CreateAsync(Hub.Gateway, data, null, default));
+        var error = await Assert.ThrowsAsync<AzureOperationException>(() => Writer.ChangeAsync(Hub.Gateway, Resize, null, default));
         Assert.Equal("Azure could not complete the change to 'vpngw-hub': The subnet has no free address. (OperationFailed)", error.Message);
+    }
+
+    [Fact]
+    public async Task AShortOutageWhileWaiting_IsNoFailure_AndALongOneIs()
+    {
+        Hub.AddNetwork(_azure.Arm, withGatewaySubnet: true);
+        Hub.AddGateway(_azure.Arm);
+        var looks = 0;
+        _azure.Arm.BeforeRequest = request =>
+        {
+            if (!request.Contains("/operations/")) return;
+            if (++looks < 5) _azure.Arm.Refuse["/operations/"] = (HttpStatusCode.ServiceUnavailable, "ServiceUnavailable", "The service is unavailable.");
+            else _azure.Arm.Refuse.Clear();
+        };
+        static void Resize(JsonObject gateway) => gateway["properties"]!["sku"]!["name"] = "VpnGw2AZ";
+
+        await Writer.ChangeAsync(Hub.Gateway, Resize, _progress.Add, default);
+
+        Assert.Contains(_progress, p => p.Contains("no answer at the moment"));
+
+        looks = int.MinValue;
+        await Assert.ThrowsAsync<RequestFailedException>(() => Writer.ChangeAsync(Hub.Gateway, Resize, null, default));
     }
 
     [Fact]

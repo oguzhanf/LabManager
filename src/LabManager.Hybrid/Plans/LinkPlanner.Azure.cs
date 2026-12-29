@@ -348,28 +348,30 @@ public sealed partial class LinkPlanner
 
         if (current is not null)
         {
-            // Azure cannot change the version of the key exchange on an existing connection.
-            var isOldVersion = !current.Protocol.Equals("IKEv2", StringComparison.OrdinalIgnoreCase);
-            if (isOldVersion)
+            // Windows only has IKEv2, so a tunnel of such a connection to a gateway machine never worked.
+            if (_link.HyperV.Gateway is not null && !current.Protocol.Equals("IKEv2", StringComparison.OrdinalIgnoreCase))
             {
-                _draft.Add("azure:connection-old", ChangeAction.Delete, InAzure("Connection", id), $"Delete the connection '{name}', which uses {current.Protocol}",
-                    new DeleteAzureResource(id), [new("Key exchange", current.Protocol, null)], TimeSpan.FromMinutes(2), "Create it again.", isDestructive: true);
-            }
-            else
-            {
-                var changes = new List<PropertyChange>();
-                if (!SameEncryption(current.Encryption, encryption))
-                    changes.Add(new("Encryption", current.Encryption?.ToString() ?? "Azure's default", encryption?.ToString() ?? "Azure's default"));
-                if (!current.Mode.Equals("Default", StringComparison.OrdinalIgnoreCase) && !current.Mode.Equals("ResponderOnly", StringComparison.OrdinalIgnoreCase))
-                    changes.Add(new("Who may start the connection", current.Mode == "InitiatorOnly" ? "only Azure" : current.Mode, "both ends"));
-                if (current.UsesPolicySelectors) changes.Add(new("Policy-based traffic selectors", "on", "off"));
-                if (changes.Count == 0) return;
-
-                _draft.Add("azure:connection", ChangeAction.Update, InAzure("Connection", id), $"Change the connection '{name}'",
-                    operation with { Create = false }, changes, TimeSpan.FromMinutes(2), "Set the values as they were.");
+                _draft.Add("azure:connection", ChangeAction.Update, InAzure("Connection", id), $"Replace the connection '{name}' by one that uses IKEv2",
+                    operation with { ReplaceOldVersion = true },
+                    [new("Key exchange", current.Protocol, "IKEv2"), PropertyChange.Secret("Shared key", existsNow: true)],
+                    TimeSpan.FromMinutes(4), "The old connection and its key are not kept.", isReversible: false);
+                _createsConnection = true;
                 _tunnelChanges = true;
                 return;
             }
+
+            var changes = new List<PropertyChange>();
+            if (!SameEncryption(current.Encryption, encryption))
+                changes.Add(new("Encryption", current.Encryption?.ToString() ?? "Azure's default", encryption?.ToString() ?? "Azure's default"));
+            if (!current.Mode.Equals("Default", StringComparison.OrdinalIgnoreCase) && !current.Mode.Equals("ResponderOnly", StringComparison.OrdinalIgnoreCase))
+                changes.Add(new("Who may start the connection", current.Mode == "InitiatorOnly" ? "only Azure" : current.Mode, "both ends"));
+            if (current.UsesPolicySelectors) changes.Add(new("Policy-based traffic selectors", "on", "off"));
+            if (changes.Count == 0) return;
+
+            _draft.Add("azure:connection", ChangeAction.Update, InAzure("Connection", id), $"Change the connection '{name}'",
+                operation with { Create = false }, changes, TimeSpan.FromMinutes(2), "Set the values as they were.");
+            _tunnelChanges = true;
+            return;
         }
 
         _draft.Add("azure:connection", ChangeAction.Create, InAzure("Connection", id), $"Create the connection '{name}'", operation,
@@ -378,6 +380,7 @@ public sealed partial class LinkPlanner
             PropertyChange.Secret("Shared key", existsNow: false),
         ], TimeSpan.FromMinutes(2), "Remove the link.");
         Own(new OwnedItem(OwnedKind.AzureResource, id));
+        _createsConnection = true;
         _tunnelChanges = true;
     }
 
@@ -396,7 +399,8 @@ public sealed partial class LinkPlanner
 
         var existing = new (string? Id, IReadOnlyDictionary<string, string>? Tags)[]
         {
-            (_facts.Connection.Value?.Id, _facts.Connection.Value?.Tags),
+            // One that this plan makes again gets the tag with that.
+            (_createsConnection ? null : _facts.Connection.Value?.Id, _facts.Connection.Value?.Tags),
             (_facts.LocalGateway.Value?.Id, _facts.LocalGateway.Value?.Tags),
             (Gateway?.Id, Gateway?.Tags),
             // Its own tags are not read. They follow the gateway.
@@ -404,7 +408,7 @@ public sealed partial class LinkPlanner
         };
 
         var unmarked = existing
-            .Where(r => r.Id is not null && Owns(r.Id) && !_draft.Has<DeleteAzureResource>())
+            .Where(r => r.Id is not null && Owns(r.Id))
             .Where(r => r.Tags?.GetValueOrDefault(LinkTags.Name) != _link.Name)
             .Select(r => r.Id!).ToList();
         if (unmarked.Count == 0) return;

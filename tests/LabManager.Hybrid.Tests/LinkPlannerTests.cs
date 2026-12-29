@@ -30,7 +30,7 @@ public class LinkPlannerTests
         [
             "link", "machine:vpn-role", "machine:vpn-service",
             "azure:gateway-subnet", "azure:public-ip", "azure:gateway", "azure:local-gateway", "azure:connection",
-            "machine:interface", "machine:connect", Dc1Routes,
+            "machine:interface", Dc1Routes, "machine:connect",
         ], plan.Changing());
         Assert.Empty(plan.Blockers);
         Assert.Null(PlanGuard.FindDefect(plan));
@@ -71,7 +71,8 @@ public class LinkPlannerTests
             Connection = Reading.Of<ConnectionFacts>(null), LocalGateway = Reading.Of<LocalGatewayFacts>(null),
         });
 
-        Assert.Equal(["link", "azure:local-gateway", "azure:connection", "machine:connect"], plan.Changing());
+        // The new connection has a new key, so the interface that is there needs it as well.
+        Assert.Equal(["link", "azure:local-gateway", "azure:connection", "machine:interface", "machine:connect"], plan.Changing());
         Assert.Contains(plan.Steps, s => s is { Id: "azure:gateway", Action: ChangeAction.NoChange });
         Assert.Null(plan.Cost);
 
@@ -92,7 +93,7 @@ public class LinkPlannerTests
         Assert.Empty(plan.Blockers);
         Assert.Equal(["link", "nat", "machine:way-out", "machine:vpn-role"], plan.Changing().Take(4));
         Assert.Equal([CapabilityArea.Hybrid, CapabilityArea.Azure, CapabilityArea.Network, CapabilityArea.Guests], plan.Areas);
-        Assert.Equal(new OpenWayOut(ScriptSandbox.Machine, A("192.168.100.1"), A("198.51.100.7")), plan.Payload().Operations["machine:way-out"]);
+        Assert.Equal(new OpenWayOut(ScriptSandbox.Machine, A("192.168.100.1"), null, A("198.51.100.7")), plan.Payload().Operations["machine:way-out"]);
         Assert.IsType<NatChange>(plan.Payload().Network["nat"]);
         Assert.Null(plan.Payload().SeenAddress);
     }
@@ -299,13 +300,15 @@ public class LinkPlannerTests
     }
 
     [Fact]
-    public void AnOldKeyExchange_MeansANewConnection_WhichTheUserHasToConfirm()
+    public void AnOldKeyExchange_MeansANewConnectionWithANewKey_UnlessTheUsersOwnRouterEndsTheTunnel()
     {
-        var plan = Plan(Healthy.With((ConnectionFacts c) => c with { Protocol = "IKEv1", Status = "NotConnected" }), KnownLink);
+        var old = Healthy.With((ConnectionFacts c) => c with { Protocol = "IKEv1", Status = "NotConnected" });
 
-        Assert.Equal(["azure:connection-old", "azure:connection", "machine:connect"], plan.Changing());
-        Assert.True(plan.IsDestructive);
-        Assert.Equal("lab1 to hub", plan.ConfirmationName);
+        Assert.Equal(["azure:connection", "machine:interface", "machine:connect"], Plan(old, KnownLink).Changing());
+        Assert.True(Assert.IsType<SetConnection>(Plan(old, KnownLink).Payload().Operations["azure:connection"]).ReplaceOldVersion);
+
+        var router = Link with { HyperV = Link.HyperV with { Gateway = null } };
+        Assert.DoesNotContain("azure:connection", Plan(old, KnownLink with { Link = router }, router).Changing());
     }
 
     [Fact]
@@ -355,7 +358,7 @@ public class LinkPlannerTests
         var plan = LinkPlanner.Plan(Request(facts, KnownLink, wanted) with { UsedAddresses = [A("192.168.110.253")] });
 
         Assert.Empty(plan.Blockers);
-        Assert.Equal(["link", "machine:adapter:lab2", "azure:local-gateway", "machine:connect", $"routes:{second.Machine.Id:N}"], plan.Changing());
+        Assert.Equal(["link", "machine:adapter:lab2", "azure:local-gateway", $"routes:{second.Machine.Id:N}", "machine:connect"], plan.Changing());
         Assert.Contains(CapabilityArea.Machines, plan.Areas);
 
         var address = Assert.IsType<AddGatewayAdapter>(plan.Payload().Operations["machine:adapter:lab2"]).Address;

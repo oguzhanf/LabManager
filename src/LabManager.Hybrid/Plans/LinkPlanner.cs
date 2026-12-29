@@ -80,6 +80,9 @@ public sealed record LinkPlanRequest
 /// </summary>
 public sealed partial class LinkPlanner
 {
+    /// <summary>The kind of every link plan. The executor is registered under it.</summary>
+    public const string Kind = "hybrid.link";
+
     private const string ThisHost = "This host";
 
     /// <summary>Azure's own DNS. As the last server it still answers when the tunnel is down.</summary>
@@ -98,6 +101,7 @@ public sealed partial class LinkPlanner
     private readonly Dictionary<Ipv4Prefix, Ipv4Address> _newAddresses = [];
 
     private bool _tunnelChanges;
+    private bool _createsConnection;
 
     private LinkPlanner(LinkPlanRequest request)
     {
@@ -135,6 +139,7 @@ public sealed partial class LinkPlanner
         PlanAzureAccess(network);
         PlanNames();
         PlanHost();
+        PlanConnecting();
         SaveRecord();
 
         return Build();
@@ -142,8 +147,11 @@ public sealed partial class LinkPlanner
 
     private ChangePlan Build()
     {
-        var needsKey = _request.Key == KeySource.Entered && (_draft.Has<ReplaceKey>() || (_draft.Has<SetConnection>() && _facts.Connection.IsAbsent));
-        var seen = _link.HyperV.PublicEndpoint is { Source: PublicAddressSource.Machine, Address: { } address } && !_draft.Has<OpenWayOut>() ? address : (Ipv4Address?)null;
+        var needsKey = _request.Key == KeySource.Entered && (_draft.Has<ReplaceKey>() || _createsConnection);
+
+        // Only where the address is written into Azure, and not when a step of the plan looks for it itself.
+        var seen = _draft.Has<SetLocalGateway>() && !_draft.Has<OpenWayOut>() && _link.HyperV.PublicEndpoint is { Source: PublicAddressSource.Machine } endpoint
+            ? endpoint.Address : null;
 
         return _draft.Build(_link, _request.Title, _request.Summary, _request.Prices, seen, _request.Now,
             needsKey ? [new PlanSecret(SharedKeys.SecretName, "Shared key for the VPN connection, at least 16 characters")] : null);
@@ -352,12 +360,12 @@ public sealed partial class LinkPlanner
             Link = _link, Owned = _owned, CreatedAt = known?.CreatedAt ?? _request.Now, ChangedAt = _request.Now,
         };
 
-        if (known is not null && PlanJson.ToElement(known with { ChangedAt = _request.Now }).ToString() == PlanJson.ToElement(record).ToString()) return;
+        if (known?.HasSameContentAs(record with { ChangedAt = known.ChangedAt }) == true) return;
         if (known is null && !_draft.HasChanges) return;
 
         _draft.AddFirst("link", known is null ? ChangeAction.Create : ChangeAction.Update, new PlanResource("Link", _link.Name, Location: "Lab Manager"),
             known is null ? $"Add '{_link.Name}' to the links that Lab Manager knows" : $"Remember the new settings of '{_link.Name}'",
-            new SaveLink(record), "Remove the link.");
+            new SaveLink(record, known?.ChangedAt), "Remove the link.");
     }
 
     // --- Helpers -------------------------------------------------------------------------------------------------

@@ -1,4 +1,3 @@
-using System.ClientModel.Primitives;
 using System.Text.Json.Nodes;
 using Azure;
 using Azure.Core;
@@ -24,16 +23,32 @@ internal sealed class AzureWriter(ArmClient client, Func<TimeSpan, CancellationT
 
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(10);
 
+    /// <summary>15 minutes at one attempt every ten seconds.</summary>
+    private const int BusyAttempts = 90;
+
+    /// <summary>Five minutes, on top of what the client itself tries again.</summary>
+    private const int MostUnanswered = 30;
+
     private readonly ArmJson _arm = new(client);
     private readonly Func<TimeSpan, CancellationToken, Task> _delay = delay ?? Task.Delay;
 
     /// <summary>The resource as Azure sends it, or null when it does not exist.</summary>
     public Task<JsonObject?> GetAsync(string id, CancellationToken ct) => _arm.GetAsync(id, ct);
 
-    /// <summary>Creates a resource from one of the SDK's data types.</summary>
-    public Task CreateAsync<T>(string id, T data, Action<string>? report, CancellationToken ct, TimeSpan? limit = null)
-        where T : IPersistableModel<T> =>
-        PutAsync(id, ModelReaderWriter.Write(data, new ModelReaderWriterOptions("W")), ifMatch: null, report, ct, limit);
+    /// <summary>Changes a resource, or creates it when it does not exist.</summary>
+    /// <param name="start">What a new resource has besides the change: its region and its tag.</param>
+    public async Task SetAsync(
+        string id, JsonObject start, Action<JsonObject> change, Action<string>? report, CancellationToken ct, TimeSpan? limit = null)
+    {
+        if (await GetAsync(id, ct) is not null)
+        {
+            await ChangeAsync(id, change, report, ct, limit);
+            return;
+        }
+
+        change(start);
+        await PutAsync(id, BinaryData.FromString(start.ToJsonString()), ifMatch: null, report, ct, limit);
+    }
 
     /// <summary>
     /// Changes a resource that exists. Azure refuses it when someone else changed the resource after it was read
@@ -64,7 +79,7 @@ internal sealed class AzureWriter(ArmClient client, Func<TimeSpan, CancellationT
     {
         try
         {
-            await FollowAsync(await _arm.SendAsync(RequestMethod.Delete, _arm.UriOf(id), ct), id, report, ct, limit);
+            await FollowAsync(await SendAsync(RequestMethod.Delete, _arm.UriOf(id), report, ct), id, report, ct, limit);
         }
         catch (RequestFailedException ex) when (ArmJson.MeansAbsent(ex))
         {
@@ -74,6 +89,25 @@ internal sealed class AzureWriter(ArmClient client, Func<TimeSpan, CancellationT
         await WaitUntilGoneAsync(id, report, ct, limit);
     }
 
+    /// <summary>Sets the key of a connection. It is in the body of the request only.</summary>
+    public async Task SetSharedKeyAsync(string connectionId, string key, Action<string>? report, CancellationToken ct)
+    {
+        var body = new JsonObject { ["value"] = key };
+        var response = await SendAsync(RequestMethod.Put, _arm.UriOf($"{connectionId}/sharedkey"), report, ct, BinaryData.FromString(body.ToJsonString()));
+        await FollowAsync(response, connectionId, report, ct, limit: null);
+    }
+
+    /// <summary>Sets one tag of a resource and leaves its others alone.</summary>
+    public Task SetTagAsync(string id, string name, string value, CancellationToken ct)
+    {
+        var body = new JsonObject
+        {
+            ["operation"] = "Merge",
+            ["properties"] = new JsonObject { ["tags"] = new JsonObject { [name] = value } },
+        };
+        return SendAsync(RequestMethod.Patch, _arm.UriOf($"{id}/providers/Microsoft.Resources/tags/default", "2021-04-01"), null, ct, BinaryData.FromString(body.ToJsonString()));
+    }
+
     /// <summary>Runs one phase of the migration of a gateway to a Standard public IP: "prepare", "execute", "commit".</summary>
     public async Task MigrateGatewayAsync(string id, string phase, Action<string>? report, CancellationToken ct, TimeSpan limit)
     {
@@ -81,7 +115,7 @@ internal sealed class AzureWriter(ArmClient client, Func<TimeSpan, CancellationT
             ? BinaryData.FromString("""{"migrationType":"UpgradeDeploymentToStandardIP"}""")
             : null;
 
-        var response = await _arm.SendAsync(RequestMethod.Post, _arm.UriOf($"{id}/{phase}Migration", MigrationVersion), ct, body);
+        var response = await SendAsync(RequestMethod.Post, _arm.UriOf($"{id}/{phase}Migration", MigrationVersion), report, ct, body);
         await FollowAsync(response, id, report, ct, limit);
     }
 
@@ -107,7 +141,28 @@ internal sealed class AzureWriter(ArmClient client, Func<TimeSpan, CancellationT
 
     private async Task PutAsync(
         string id, BinaryData body, string? ifMatch, Action<string>? report, CancellationToken ct, TimeSpan? limit) =>
-        await FollowAsync(await _arm.SendAsync(RequestMethod.Put, _arm.UriOf(id), ct, body, ifMatch), id, report, ct, limit);
+        await FollowAsync(await SendAsync(RequestMethod.Put, _arm.UriOf(id), report, ct, body, ifMatch), id, report, ct, limit);
+
+    /// <summary>
+    /// Sends a change, and again while Azure is busy with an earlier one. A gateway and everything connected to it
+    /// take one change at a time.
+    /// </summary>
+    private async Task<Response> SendAsync(
+        RequestMethod method, Uri uri, Action<string>? report, CancellationToken ct, BinaryData? body = null, string? ifMatch = null)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await _arm.SendAsync(method, uri, ct, body, ifMatch);
+            }
+            catch (RequestFailedException ex) when (attempt < BusyAttempts && ex.ErrorCode is "AnotherOperationInProgress" or "RetryableError" or "InUseByAnotherOperation")
+            {
+                report?.Invoke("Azure is still busy with an earlier change");
+                await _delay(PollInterval, ct);
+            }
+        }
+    }
 
     /// <summary>
     /// Waits for the end of the operation that a response started. The operation itself says why it failed, which
@@ -145,8 +200,24 @@ internal sealed class AzureWriter(ArmClient client, Func<TimeSpan, CancellationT
         string id, Action<string>? report, CancellationToken ct, TimeSpan? limit, Func<Task<string?>> look)
     {
         var longest = limit ?? TimeSpan.FromMinutes(30);
+        var unanswered = 0;
 
-        for (var waited = TimeSpan.Zero; await look() is { } state; waited += PollInterval)
+        // Azure goes on working while nobody looks, so a short time without an answer is no failure.
+        async Task<string?> LookAsync()
+        {
+            try
+            {
+                var state = await look();
+                unanswered = 0;
+                return state;
+            }
+            catch (RequestFailedException ex) when (ex.Status is 0 or 408 or 429 or >= 500 && ++unanswered <= MostUnanswered)
+            {
+                return "no answer at the moment";
+            }
+        }
+
+        for (var waited = TimeSpan.Zero; await LookAsync() is { } state; waited += PollInterval)
         {
             if (waited >= longest)
                 throw new TimeoutException(

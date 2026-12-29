@@ -66,6 +66,20 @@ public sealed partial class LinkPlanner
                 continue;
             }
 
+            if (machine.Adapters.FirstOrDefault(a => string.Equals(a.SwitchId, hostSwitch.Id, StringComparison.OrdinalIgnoreCase)) is { } unset)
+            {
+                _draft.Block($"'{unset.Name}' of '{gateway.Name}' is connected to the switch '{hostSwitch.Name}', but has no address in {range}. " +
+                             $"Give it one in Windows, for example {address}, and plan again.");
+                continue;
+            }
+
+            if (_facts.Host.Value?.Network.Machines.FirstOrDefault(m => Guid.TryParse(m.Id, out var id) && id == gateway.Id) is { Generation: 1, IsRunning: true })
+            {
+                _draft.Block($"'{gateway.Name}' is a generation 1 machine, and Hyper-V cannot add an adapter to it while it runs. " +
+                             $"Turn it off, add an adapter on the switch '{hostSwitch.Name}', give it the address {address} and plan again.");
+                continue;
+            }
+
             _newAddresses[range] = address;
             _draft.Add($"machine:adapter:{lab.Name.ToLowerInvariant()}", ChangeAction.Create, OnHost("Network adapter", gateway.Name),
                 $"Connect '{gateway.Name}' to the network '{lab.Name}'",
@@ -141,14 +155,14 @@ public sealed partial class LinkPlanner
 
         _draft.Add("machine:way-out", ChangeAction.Update, OnHost("Machine", gateway.Name),
             isSet ? $"Check that '{gateway.Name}' reaches the internet" : $"Let '{gateway.Name}' reach the internet through this host",
-            new OpenWayOut(gateway, isSet ? null : shared.Router, seenAs),
+            new OpenWayOut(gateway, isSet ? null : shared.Router, isSet ? null : machine.DefaultGateway, seenAs),
             new PropertyChange?[]
             {
                 isSet ? null : new("Default gateway", machine.DefaultGateway?.ToString(), shared.Router.ToString()),
                 seenAs is null ? null : new("Seen on the internet as", null, seenAs.ToString()),
             }.OfType<PropertyChange>(),
             TimeSpan.FromMinutes(1), isSet ? null : "Set the default gateway as it was.");
-        if (!isSet) Own(new OwnedItem(OwnedKind.MachineRoute, "0.0.0.0/0", gateway, shared.Router.ToString()));
+
     }
 
     private void PlanVpnService(MachineRef gateway, GatewayMachineFacts machine)
@@ -180,16 +194,19 @@ public sealed partial class LinkPlanner
 
     // --- The tunnel --------------------------------------------------------------------------------------
 
+    private const LinkAspects TunnelAspects =
+        LinkAspects.Interface | LinkAspects.Key | LinkAspects.Connection | LinkAspects.LocalGateway | LinkAspects.VpnService | LinkAspects.Gateway;
+
     private void PlanTunnel()
     {
         if (_link.HyperV.Gateway is not { } gateway || Machine is not { IsWindowsServer: true } machine) return;
-        if (!Allows(LinkAspects.Interface | LinkAspects.Key | LinkAspects.Connection | LinkAspects.LocalGateway | LinkAspects.VpnService | LinkAspects.Gateway)) return;
+        if (!Allows(TunnelAspects)) return;
 
         // Without the service its interfaces cannot be read. The step then compares and corrects when it runs.
         var isKnown = machine.Service is { IsSiteToSiteOn: true, IsRunning: true };
         var current = machine.FindInterface(_link.HyperV.InterfaceName);
 
-        var newKey = Allows(LinkAspects.Key);
+        var newKey = Allows(LinkAspects.Key) || _createsConnection;
         var changes = new List<PropertyChange>();
         EncryptionSettings? encryption = null;
         var replace = false;
@@ -232,9 +249,9 @@ public sealed partial class LinkPlanner
             var name = _link.HyperV.InterfaceName;
             _draft.Add("machine:interface", current is null && isKnown ? ChangeAction.Create : ChangeAction.Update, OnHost("VPN interface", $"{name} in {gateway.Name}"),
                 current is null ? $"Create the VPN interface '{name}' in '{gateway.Name}'" : $"Change the VPN interface '{name}' in '{gateway.Name}'",
-                new SetVpnInterface
+                new SetVpnInterface(gateway)
                 {
-                    Machine = gateway, Name = name, GatewayId = Gateway?.Id ?? _link.Azure.GatewayId, Routes = _azureRanges, Replace = replace,
+                    Name = name, GatewayId = Gateway?.Id ?? _link.Azure.GatewayId, Routes = _azureRanges, Replace = replace,
                     Encryption = replace ? wantedEncryption : encryption,
                     KeyOf = newKey || current is null || replace ? _link.Azure.ConnectionId : null,
                 },
@@ -242,11 +259,19 @@ public sealed partial class LinkPlanner
             _tunnelChanges = true;
         }
         Own(new OwnedItem(OwnedKind.VpnInterface, _link.HyperV.InterfaceName, gateway));
+    }
 
-        if (_tunnelChanges || _draft.Has<TurnOnVpn>() || current is not { IsConnected: true })
-            _draft.Add("machine:connect", ChangeAction.Update, OnHost("Tunnel", _link.Name), "Connect the tunnel",
-                new ConnectTunnel(gateway, _link.HyperV.InterfaceName, _link.Azure.ConnectionId),
-                [new("State", current?.State ?? "not there", "Connected")], TimeSpan.FromMinutes(5));
+    /// <summary>Comes last. If the tunnel does not come up, everything else is in place and only that is left to repair.</summary>
+    private void PlanConnecting()
+    {
+        if (_link.HyperV.Gateway is not { } gateway || Machine is not { IsWindowsServer: true } machine || !Allows(TunnelAspects)) return;
+
+        var current = machine.FindInterface(_link.HyperV.InterfaceName);
+        if (!_tunnelChanges && !_draft.Has<TurnOnVpn>() && current is { IsConnected: true }) return;
+
+        _draft.Add("machine:connect", ChangeAction.Update, OnHost("Tunnel", _link.Name), "Connect the tunnel",
+            new ConnectTunnel(gateway, _link.HyperV.InterfaceName),
+            [new("State", current?.State ?? "not there", "Connected")], TimeSpan.FromMinutes(5));
     }
 
     /// <summary>

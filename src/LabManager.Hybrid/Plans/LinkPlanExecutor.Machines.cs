@@ -1,0 +1,281 @@
+using LabManager.Core.Models;
+using LabManager.Core.Networking;
+using LabManager.Core.Plans;
+using LabManager.Hybrid.Diagnosis;
+using LabManager.Hybrid.Machines;
+using LabManager.Hybrid.Model;
+
+namespace LabManager.Hybrid.Plans;
+
+/// <summary>The steps in machines on this host.</summary>
+public sealed partial class LinkPlanExecutor
+{
+    private const string DefaultRoute = "0.0.0.0/0";
+
+    /// <summary>With 45 seconds for each, about five minutes. Azure can need a few until a new connection answers.</summary>
+    private const int ConnectAttempts = 6;
+
+    private static readonly TimeSpan Pause = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan RestartLimit = TimeSpan.FromMinutes(20);
+
+    // --- Looking -----------------------------------------------------------------------------
+
+    private async Task<StepCheck> CheckMachineAsync(GuestOperation operation, CancellationToken ct)
+    {
+        switch (operation)
+        {
+            case AddGatewayAdapter add:
+                var added = await FindAdaptersAsync(add.Machine, add.SwitchId, ct) ?? throw IsGone(add.Machine);
+                return Judge(added.Count > 0 && (await _machines.ReadGatewayAsync(add.Machine, null, ct)).Addresses.Contains(add.Address));
+
+            case OpenWayOut open:
+                if (await _machines.FindPublicAddressAsync(open.Machine, _services.PublicAddress, ct) is not { } seen)
+                    return StepCheck.NotApplied($"'{open.Machine.Name}' does not reach the internet.");
+                EnsureAddress(open.Machine, seen, open.SeenAs);
+                return StepCheck.Applied($"Seen on the internet as {seen.Single}");
+
+            case InstallVpnRole:
+                return Judge((await ReadServiceAsync(operation, ct)) is { MissingFeatures.Count: 0, NeedsRestart: false });
+
+            case TurnOnVpn:
+                return Judge((await ReadServiceAsync(operation, ct)) is { IsSiteToSiteOn: true, IsRunning: true, StartsByItself: true });
+
+            case SetVpnInterface set:
+                return await CheckInterfaceAsync(set, ct);
+
+            case ConnectTunnel connect:
+                var tunnel = (await _machines.ReadGatewayAsync(connect.Machine, null, ct)).FindInterface(connect.InterfaceName);
+                return tunnel is not { IsConnected: true } ? StepCheck.NotApplied(tunnel is null ? "" : VpnErrors.Explain(tunnel.LastError))
+                    : _mustReconnect ? StepCheck.NotApplied("It still runs with the settings from before.")
+                    : StepCheck.Applied("Connected");
+
+            case SetMachineRoutes set:
+                var machine = await _machines.ReadMachineAsync(set.Machine, set.Ranges, ct);
+                return Judge(set.Ranges.All(range => machine.Routes.Any(r => r.Destination == range && r.NextHop == set.NextHop && r.SurvivesRestart)));
+
+            case SetLabForwarder set:
+                return Judge((await _machines.ReadForwarderAsync(set.Machine, set.Zone, ct)).SequenceEqual(set.Servers.Select(s => s.ToString())));
+
+            // What was in a machine is gone when the machine is.
+            case RemoveVpnInterface or RemoveMachineRoutes or RemoveLabForwarder when !await ExistsAsync(operation.Machine, ct):
+                return StepCheck.Applied($"'{operation.Machine.Name}' no longer exists");
+
+            case RemoveVpnInterface remove:
+                return Judge((await _machines.ReadGatewayAsync(remove.Machine, null, ct)).FindInterface(remove.InterfaceName) is null);
+
+            case RemoveMachineRoutes remove:
+                return Judge(!(await _machines.ReadMachineAsync(remove.Machine, remove.Ranges, ct)).Routes.Any(r => r.NextHop == remove.NextHop));
+
+            case RemoveLabForwarder remove:
+                return Judge((await _machines.ReadForwarderAsync(remove.Machine, remove.Zone, ct)).Count == 0);
+
+            default:
+                throw NotKnown(operation);
+        }
+    }
+
+    private async Task<VpnServiceFacts> ReadServiceAsync(GuestOperation operation, CancellationToken ct) =>
+        (await _machines.ReadGatewayAsync(operation.Machine, null, ct)).Service;
+
+    private async Task<StepCheck> CheckInterfaceAsync(SetVpnInterface set, CancellationToken ct)
+    {
+        if ((await _machines.ReadGatewayAsync(set.Machine, null, ct)).FindInterface(set.Name) is not { } current) return StepCheck.NotApplied();
+
+        var gateway = await RequireGatewayAsync(set.GatewayId, ct);
+        var differences = new List<string>();
+
+        if (current.Destinations is not [var only] || only != gateway.PublicAddress) differences.Add("address of the gateway");
+        if (!current.Routes.ToHashSet().SetEquals(set.Routes)) differences.Add("routes");
+        if (!current.IsEnabled) differences.Add("enabled");
+        if (!current.StaysConnected) differences.Add("stays connected");
+        if (!current.UsesSharedKey || !current.Protocol.Equals("IKEv2", StringComparison.OrdinalIgnoreCase)) differences.Add("protocol");
+
+        // What Windows does not show counts as set when this run set it.
+        if (set.Encryption is { } wanted && !(current.IsEncryptionUnclear && _isInterfaceSet)
+            && (current.IsEncryptionUnclear || Encryption.Compare(wanted, current.Encryption, out _) != EncryptionFit.Fits))
+            differences.Add("encryption");
+
+        // A tunnel that is up has the right key, unless this run replaced it.
+        if (set.KeyOf is not null && !_isInterfaceSet && (_isKeyNew || !current.IsConnected)) differences.Add("shared key");
+
+        return differences.Count == 0 ? StepCheck.Applied() : StepCheck.NotApplied($"Not as planned: {string.Join(", ", differences)}.");
+    }
+
+    private async Task<StepCheck> CheckRemovedAdapterAsync(RemoveGatewayAdapter remove, CancellationToken ct) =>
+        Judge(await FindAdaptersAsync(remove.Machine, remove.SwitchId, ct) is not { Count: > 0 });
+
+    // --- Changing --------------------------------------------------------------------------------
+
+    private async Task ApplyMachineAsync(GuestOperation operation, PlanContext context, CancellationToken ct)
+    {
+        switch (operation)
+        {
+            case AddGatewayAdapter add:
+                await AddAdapterAsync(add, ct);
+                break;
+
+            case OpenWayOut open:
+                if (open.Router is { } router) await _machines.SetRouteAsync(open.Machine, Ipv4Prefix.Parse(DefaultRoute), router, open.Replaces, ct);
+
+                // Windows needs a moment until traffic flows through a new NAT.
+                for (var attempt = 1; attempt < 6 && (await CheckMachineAsync(open, ct)).State != StepCheckState.Applied; attempt++)
+                {
+                    _report($"Waiting for '{open.Machine.Name}' to reach the internet");
+                    await _services.Delay(Pause, ct);
+                }
+                break;
+
+            case InstallVpnRole install:
+                _report($"Installing Routing and Remote Access in '{install.Machine.Name}'");
+                if (await _machines.InstallRoleAsync(install.Machine, ct)) await RestartAsync(install.Machine, ct);
+                break;
+
+            case TurnOnVpn turnOn:
+                _report($"Turning on site-to-site VPN in '{turnOn.Machine.Name}'");
+                if (await _machines.TurnOnSiteToSiteAsync(turnOn.Machine, ct))
+                    context.Log($"Turning on site-to-site VPN had removed NAT settings of '{turnOn.Machine.Name}'. They were put back.");
+                _mustReconnect = true;
+                break;
+
+            case SetVpnInterface set:
+                await SetInterfaceAsync(set, ct);
+                break;
+
+            case ConnectTunnel connect:
+                await ConnectAsync(connect, ct);
+                break;
+
+            case SetMachineRoutes set:
+                foreach (var range in set.Ranges) await _machines.SetRouteAsync(set.Machine, range, set.NextHop, set.Replaces, ct);
+                break;
+
+            case SetLabForwarder set:
+                await _machines.SetForwarderAsync(set.Machine, set.Zone, set.Servers, ct);
+                break;
+
+            case RemoveVpnInterface remove:
+                await _machines.RemoveInterfaceAsync(remove.Machine, remove.InterfaceName, ct);
+                break;
+
+            case RemoveMachineRoutes remove:
+                foreach (var range in remove.Ranges) await _machines.RemoveRouteAsync(remove.Machine, range, remove.NextHop, ct);
+                break;
+
+            case RemoveLabForwarder remove:
+                await _machines.RemoveForwarderAsync(remove.Machine, remove.Zone, ct);
+                break;
+
+            default:
+                throw NotKnown(operation);
+        }
+    }
+
+    private async Task AddAdapterAsync(AddGatewayAdapter add, CancellationToken ct)
+    {
+        if (await FindAdaptersAsync(add.Machine, add.SwitchId, ct) is { Count: 0 })
+        {
+            _report($"Adding a network adapter to '{add.Machine.Name}'");
+            var result = await _hyperV.AddNicAsync(add.Machine.Id.ToString("D"), add.SwitchName, add.SwitchId, ct: ct);
+            if (!result.Success) throw new InvalidOperationException($"'{add.Machine.Name}' did not get a network adapter. {result.Error}");
+        }
+
+        // Hyper-V gives the adapter its MAC address, and Windows then finds it. Both take a few seconds.
+        await RetryAsync(attempts: 12, TimeSpan.FromSeconds(5), async () =>
+        {
+            var adapter = (await FindAdaptersAsync(add.Machine, add.SwitchId, ct))?.FirstOrDefault(a => a.MacAddress.Any(c => c is not ('0' or '-' or ':')))
+                ?? throw new GuestException(HyperV.Guest.GuestErrorCode.ScriptFailed, $"The new network adapter of '{add.Machine.Name}' has no MAC address yet.");
+            await _machines.SetAddressAsync(add.Machine, adapter.MacAddress.Replace("-", "").Replace(":", "").ToUpperInvariant(), add.Address.Address, add.Address.Network.Length, ct);
+            return true;
+        }, ct);
+    }
+
+    private async Task RemoveAdapterAsync(RemoveGatewayAdapter remove, CancellationToken ct)
+    {
+        var adapters = await FindAdaptersAsync(remove.Machine, remove.SwitchId, ct) ?? [];
+        if (adapters.Count > 1)
+            throw new InvalidOperationException($"'{remove.Machine.Name}' has several network adapters on this switch, and it is not known which one belongs to the link. Remove it on the machine's page.");
+
+        foreach (var adapter in adapters)
+        {
+            var result = await _hyperV.RemoveNicAsync(remove.Machine.Id.ToString("D"), adapter.Id, ct);
+            if (!result.Success) throw new InvalidOperationException($"The network adapter of '{remove.Machine.Name}' was not removed. {result.Error}");
+        }
+    }
+
+    private async Task SetInterfaceAsync(SetVpnInterface set, CancellationToken ct)
+    {
+        var gateway = await RequireGatewayAsync(set.GatewayId, ct);
+        if (gateway.PublicAddress is not { } address)
+            throw new InvalidOperationException($"The VPN gateway '{gateway.Name}' has no public address.");
+
+        // An interface that has to be made again loses its key with everything else.
+        var current = (await _machines.ReadGatewayAsync(set.Machine, null, ct)).FindInterface(set.Name);
+        var replace = set.Replace && current is not null && (!current.UsesSharedKey || !current.Protocol.Equals("IKEv2", StringComparison.OrdinalIgnoreCase));
+
+        _report($"Setting the VPN interface '{set.Name}' in '{set.Machine.Name}'");
+        var key = set.KeyOf is { } connection ? await KeyOfAsync(connection, ct) : null;
+        await _machines.SetInterfaceAsync(set.Machine, new VpnInterfaceSettings(set.Name, address, set.Routes, set.Encryption, replace), key, ct);
+        _isInterfaceSet = true;
+        _mustReconnect = true;
+    }
+
+    private async Task ConnectAsync(ConnectTunnel connect, CancellationToken ct)
+    {
+        ConnectResult? result = null;
+
+        for (var attempt = 1; attempt <= ConnectAttempts; attempt++)
+        {
+            if (result is not null) await _services.Delay(Pause, ct);
+            _report(result is null ? "Connecting" : $"Connecting, attempt {attempt} of {ConnectAttempts}. {VpnErrors.Explain(result.LastError, result.Problem)}");
+
+            result = await _machines.ConnectAsync(connect.Machine, connect.InterfaceName, _mustReconnect, ct);
+            _mustReconnect = false;
+            if (result.IsConnected) return;
+        }
+
+        throw new InvalidOperationException(
+            $"Everything is set up, but the tunnel does not connect. {VpnErrors.Explain(result!.LastError, result.Problem)} The diagnosis of the link looks for the cause.");
+    }
+
+    /// <summary>
+    /// Restarts a machine and waits until it answers again. Its start time tells that it is really back, because it
+    /// still answers for a while after the restart was asked for.
+    /// </summary>
+    private async Task RestartAsync(MachineRef machine, CancellationToken ct)
+    {
+        var before = await _machines.ReadBootTimeAsync(machine, ct);
+        await _machines.RestartAsync(machine, ct);
+
+        for (var waited = TimeSpan.Zero; waited < RestartLimit; waited += Pause)
+        {
+            _report($"'{machine.Name}' restarts to finish the installation, {waited.TotalMinutes:0} minutes so far");
+            await _services.Delay(Pause, ct);
+
+            try
+            {
+                // Windows calculates the start time, so it can differ by a second or two without a restart.
+                if (await _machines.ReadBootTimeAsync(machine, ct) > before.AddSeconds(20)) return;
+            }
+            catch (GuestException)
+            {
+                // Not back yet.
+            }
+        }
+
+        throw new TimeoutException($"'{machine.Name}' did not come back within {RestartLimit.TotalMinutes:0} minutes after its restart. Run the plan again when it is running.");
+    }
+
+    // --- This host's machines ---------------------------------------------------------------------------
+
+    /// <summary>The adapters of a machine on a switch, or null when the machine does not exist.</summary>
+    private async Task<IReadOnlyList<HostNetworkAdapter>?> FindAdaptersAsync(MachineRef machine, string switchId, CancellationToken ct) =>
+        (await FindOnHostAsync(machine, ct))?.NetworkAdapters.Where(a => a.SwitchId.Equals(switchId, StringComparison.OrdinalIgnoreCase)).ToList();
+
+    private async Task<bool> ExistsAsync(MachineRef machine, CancellationToken ct) => await FindOnHostAsync(machine, ct) is not null;
+
+    private async Task<HostVirtualMachine?> FindOnHostAsync(MachineRef machine, CancellationToken ct) =>
+        (await _services.HostNetwork.Reader.ReadAsync(HostNetworkParts.Machines, ct)).Machines
+            .FirstOrDefault(m => Guid.TryParse(m.Id, out var id) && id == machine.Id);
+
+    private static PlanOutOfDateException IsGone(MachineRef machine) => new($"'{machine.Name}' no longer exists on this host. Make a new plan.");
+}

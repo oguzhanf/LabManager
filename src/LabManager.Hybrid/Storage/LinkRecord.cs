@@ -1,3 +1,4 @@
+using LabManager.Core.Plans;
 using LabManager.Hybrid.Model;
 
 namespace LabManager.Hybrid.Storage;
@@ -57,4 +58,7 @@ public sealed record LinkRecord
 
     public bool Owns(OwnedKind kind, string id) =>
         Owned.Any(o => o.Kind == kind && string.Equals(o.Id, id, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Compares what is in the two records. The equality of records would compare their lists by reference.</summary>
+    public bool HasSameContentAs(LinkRecord other) => PlanJson.ToElement(this).GetRawText() == PlanJson.ToElement(other).GetRawText();
 }

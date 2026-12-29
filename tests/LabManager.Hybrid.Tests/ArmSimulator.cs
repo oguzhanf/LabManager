@@ -86,6 +86,9 @@ internal sealed class ArmSimulator : HttpMessageHandler
     /// <summary>What a script in an Azure machine writes. Gets the machine's name and the script.</summary>
     public Func<string, string, string> RunCommand { get; set; } = (_, _) => "";
 
+    /// <summary>The Data parameter of the script that is running in an Azure machine.</summary>
+    public string LastRunCommandData { get; private set; } = "";
+
     /// <summary>The permissions of the account.</summary>
     public JsonArray Permissions { get; set; } = [new JsonObject { ["actions"] = new JsonArray("*"), ["notActions"] = new JsonArray() }];
 
@@ -293,6 +296,7 @@ internal sealed class ArmSimulator : HttpMessageHandler
 
             case "runcommand":
                 var script = string.Join('\n', (body!["script"] as JsonArray ?? []).Select(l => (string?)l));
+                LastRunCommandData = (string?)(body["parameters"] as JsonArray)?.FirstOrDefault()?["value"] ?? "";
                 return Json(new JsonObject
                 {
                     ["value"] = new JsonArray(
