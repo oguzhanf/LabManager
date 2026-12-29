@@ -14,6 +14,12 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
   </ItemGroup>
 
+  <!-- Microsoft's typed models, for checking the JSON of the network plans. They use the same API versions as ArmTypes. -->
+  <ItemGroup>
+    <PackageReference Include="Azure.ResourceManager.Network" Version="1.11.0" />
+    <PackageReference Include="Azure.ResourceManager.PrivateDns" Version="1.2.1" />
+  </ItemGroup>
+
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>

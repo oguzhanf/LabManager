@@ -99,10 +99,11 @@ public sealed class ArmApi
 
     /// <summary>Creates or replaces a resource and waits until Azure has finished.</summary>
     /// <param name="onlyIfUnchanged">The ETag the resource must still have.</param>
+    /// <param name="query">More query parameters: "syncRemoteAddressSpace=true".</param>
     public Task PutAsync(
         string resourceId, JsonObject body, CancellationToken cancellationToken = default,
-        string? onlyIfUnchanged = null, Action<string, double?>? onProgress = null) =>
-        ChangeAsync(RequestMethod.Put, resourceId, "", body, onlyIfUnchanged, onProgress, "", cancellationToken);
+        string? onlyIfUnchanged = null, Action<string, double?>? onProgress = null, string query = "") =>
+        ChangeAsync(RequestMethod.Put, resourceId, "", body, onlyIfUnchanged, onProgress, query, cancellationToken);
 
     /// <summary>Changes single values of a resource and waits until Azure has finished.</summary>
     public Task PatchAsync(

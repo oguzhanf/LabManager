@@ -24,7 +24,7 @@ public sealed class AzureMachinePlans(IAzureSession session, AzureLimits limits,
     {
         var plan = new ArmPlanBuilder(session.Current, $"Change the size of '{machine.Name}'", ArmId.MapNode(machine.Id));
         plan.Cost = prices.Estimate([await AddResizeAsync(plan, machine, newSize, cancellationToken)]);
-        await LockCheck.AddAsync(plan, limits, cancellationToken);
+        await PlanCheck.AddAsync(plan, limits, cancellationToken);
         return plan.Build();
     }
 
@@ -98,7 +98,7 @@ public sealed class AzureMachinePlans(IAzureSession session, AzureLimits limits,
     {
         var plan = new ArmPlanBuilder(session.Current, $"Delete '{machine.Name}'", ArmId.MapNode(machine.Id)) { ConfirmationName = machine.Name };
         await AddDeleteAsync(plan, machine, cancellationToken);
-        await LockCheck.AddAsync(plan, limits, cancellationToken);
+        await PlanCheck.AddAsync(plan, limits, cancellationToken);
         return plan.Build();
     }
 
@@ -184,7 +184,7 @@ public sealed class AzureMachinePlans(IAzureSession session, AzureLimits limits,
             machines.Count == 1 ? ArmId.MapNode(machines[0].Id) : "azure:shutdown");
 
         await AddShutdownAsync(plan, machines, time, timeZoneId ?? TimeZoneInfo.Local.Id, cancellationToken);
-        await LockCheck.AddAsync(plan, limits, cancellationToken);
+        await PlanCheck.AddAsync(plan, limits, cancellationToken);
         return plan.Build();
     }
 

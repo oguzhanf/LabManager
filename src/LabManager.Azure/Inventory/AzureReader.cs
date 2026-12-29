@@ -163,6 +163,7 @@ public static class AzureReader
         RemoteNetworkId = json.Text("properties.remoteVirtualNetwork.id"),
         PeeringState = json.Text("properties.peeringState"),
         IsInSync = json.Text("properties.peeringSyncLevel") is "" or "FullyInSync",
+        HasOldRanges = ArmPlanExecutor.HasOldRanges(json),
         AllowsForwardedTraffic = json.Flag("properties.allowForwardedTraffic"),
         SharesItsGateway = json.Flag("properties.allowGatewayTransit"),
         UsesRemoteGateway = json.Flag("properties.useRemoteGateways"),
@@ -183,6 +184,7 @@ public static class AzureReader
         Destinations = OneOrMany(json, "properties.destinationAddressPrefix", "properties.destinationAddressPrefixes"),
         Ports = OneOrMany(json, "properties.destinationPortRange", "properties.destinationPortRanges"),
         Description = json.Text("properties.description"),
+        UsesApplicationGroups = json.Items("properties.sourceApplicationSecurityGroups").Count + json.Items("properties.destinationApplicationSecurityGroups").Count > 0,
     });
 
     private static AzureRouteTable ToRouteTable(JsonObject json) => With(json, new AzureRouteTable

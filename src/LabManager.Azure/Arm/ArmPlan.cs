@@ -15,6 +15,9 @@ public enum ArmOperation
 
     /// <summary>Registers a resource provider in the subscription.</summary>
     Register,
+
+    /// <summary>Tells a peering about the present address ranges of the other network.</summary>
+    Sync,
 }
 
 /// <summary>What one step of a plan does to one resource.</summary>
@@ -82,6 +85,8 @@ public sealed class ArmPlanBuilder(AzureSessionInfo session, string title, strin
     public string? ConfirmationName { get; set; }
 
     public IReadOnlyList<ChangeStep> Steps => _steps;
+
+    internal IReadOnlyList<ArmChange> Changes => _changes;
 
     public ArmPlanBuilder Create(string resourceId, JsonObject body, params PropertyChange[] shown) =>
         Add(new ChangeStep
@@ -194,6 +199,34 @@ public sealed class ArmPlanBuilder(AzureSessionInfo session, string title, strin
         }, new ArmChange { StepId = "", ResourceId = id, Operation = ArmOperation.Register });
     }
 
+    /// <summary>
+    /// Each side of a peering keeps a copy of the other network's address ranges. When these change, it has to read
+    /// them again.
+    /// </summary>
+    public ArmPlanBuilder Sync(string peeringId) =>
+        Add(new ChangeStep
+        {
+            Id = StepId("sync", peeringId),
+            Action = ChangeAction.Update,
+            Resource = Describe(peeringId, ""),
+            Title = $"Bring {Mention(peeringId)} up to date",
+            Changes = [new("Address ranges of the other network", "As they were", "As they are now")],
+            IsDestructive = false,
+            IsReversible = true,
+            ReversalNote = "Nothing is lost.",
+        }, new ArmChange { StepId = "", ResourceId = peeringId, Operation = ArmOperation.Sync });
+
+    /// <summary>
+    /// Deletes a resource and creates it again, for what Azure cannot repair in place. Once the new one is there, the
+    /// deletion is not needed any more.
+    /// </summary>
+    public ArmPlanBuilder Replace(string resourceId, JsonObject live, JsonObject body, string lost, IReadOnlyList<PropertyChange> shown, params string[] identity)
+    {
+        Delete(resourceId, live, lost, null, identity);
+        _changes[^1] = _changes[^1] with { Prepares = StepId("create", resourceId) };
+        return Create(resourceId, body, [.. shown]);
+    }
+
     private ArmPlanBuilder Add(ChangeStep step, ArmChange change)
     {
         _steps.Add(step);
@@ -245,11 +278,9 @@ public sealed class ArmPlanBuilder(AzureSessionInfo session, string title, strin
     /// <summary>"the subnet 'servers' in 'hub'"</summary>
     internal static string Mention(string resourceId)
     {
-        var name = TypeName(resourceId);
-        var type = new global::Azure.Core.ResourceIdentifier(resourceId).ResourceType.Type;
-        var plain = name.StartsWith("NAT", StringComparison.Ordinal) || name.StartsWith("DNS", StringComparison.Ordinal) || name.StartsWith("VPN", StringComparison.Ordinal)
-            ? name : char.ToLowerInvariant(name[0]) + name[1..];
-        return type.Contains('/')
+        var type = ArmId.TypeOf(resourceId);
+        var plain = ArmTypes.NameInText(type);
+        return type.Count(c => c == '/') > 1
             ? $"the {plain} '{ArmId.NameOf(resourceId)}' in '{ArmId.NameOf(ArmId.ParentOf(resourceId))}'"
             : $"the {plain} '{ArmId.NameOf(resourceId)}'";
     }

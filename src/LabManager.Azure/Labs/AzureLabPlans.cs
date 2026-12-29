@@ -68,7 +68,7 @@ public sealed class AzureLabPlans(IAzureSession session, AzureLimits limits, Azu
         }
 
         if (costs.Count > 0) arm.Cost = prices.Estimate(costs);
-        await LockCheck.AddAsync(arm, limits, cancellationToken);
+        await PlanCheck.AddAsync(arm, limits, cancellationToken);
 
         var plan = arm.Build();
         var payload = PlanJson.FromElement<ArmPlanPayload>(plan.Payload!.Value);

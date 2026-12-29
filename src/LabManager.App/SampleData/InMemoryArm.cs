@@ -174,7 +174,7 @@ internal sealed partial class InMemoryArm : HttpMessageHandler
         if (GroupPath().Match(path) is { Success: true } group && !_resources.ContainsKey(group.Value))
             return Refuse(HttpStatusCode.NotFound, "ResourceGroupNotFound", $"Resource group '{group.Groups[1].Value}' could not be found.");
 
-        Store(path, body!, "Succeeded");
+        Store(path, body!, "Succeeded", synchronizes: query["syncRemoteAddressSpace"] == "true");
         return Finish(existing is null ? HttpStatusCode.Created : HttpStatusCode.OK, () => SetState(path, "Succeeded"), () => SetState(path, "Updating"), path);
     }
 
@@ -317,7 +317,8 @@ internal sealed partial class InMemoryArm : HttpMessageHandler
         return parts.Length < 3 ? ("", "", "") : (string.Join('/', parts[..^2]), parts[^2], parts[^1]);
     }
 
-    private void Store(string id, JsonObject resource, string state)
+    /// <param name="synchronizes">For a peering: it reads the address ranges of the other network again.</param>
+    private void Store(string id, JsonObject resource, string state, bool synchronizes = false)
     {
         resource = resource.DeepClone().AsObject();
         var type = TypeOf(id);
@@ -333,12 +334,15 @@ internal sealed partial class InMemoryArm : HttpMessageHandler
             var owner = Find(parent) ?? throw new InvalidOperationException($"'{parent}' does not exist.");
             if (owner["properties"]![childType] is not JsonArray list) owner["properties"]![childType] = list = [];
             var index = list.ToList().FindIndex(c => string.Equals(c?["name"]?.GetValue<string>(), name, StringComparison.OrdinalIgnoreCase));
+            var level = index < 0 || synchronizes ? null : list[index]?["properties"]?["peeringSyncLevel"]?.DeepClone();
             if (index < 0) list.Add(resource);
             else list[index] = resource;
             owner["etag"] = NewTag();
-            if (childType.Equals("virtualNetworkPeerings", StringComparison.OrdinalIgnoreCase)) Connect(parent, resource);
+            if (childType.Equals("virtualNetworkPeerings", StringComparison.OrdinalIgnoreCase)) Connect(parent, resource, level);
             return;
         }
+
+        var ranges = Find(id)?["properties"]?["addressSpace"]?.ToJsonString();
 
         if (type.Equals("Microsoft.Network/virtualNetworks", StringComparison.OrdinalIgnoreCase) && !properties.ContainsKey("subnets")
             && Find(id)?["properties"]?["subnets"] is { } subnets)
@@ -354,6 +358,14 @@ internal sealed partial class InMemoryArm : HttpMessageHandler
             }
 
         _resources[id] = resource;
+        if (ranges is not null && ranges != properties["addressSpace"]?.ToJsonString()) AgePeerings(id);
+    }
+
+    /// <summary>The networks peered with this one use its old address ranges until somebody synchronizes them.</summary>
+    private void AgePeerings(string id)
+    {
+        foreach (var own in Peerings(id)) own["properties"]!["peeringSyncLevel"] = "RemoteNotInSync";
+        foreach (var other in _resources.Keys.ToList().SelectMany(Peerings).Where(p => LeadsTo(p, id))) other["properties"]!["peeringSyncLevel"] = "LocalNotInSync";
     }
 
     private void SetState(string id, string state)
@@ -363,14 +375,16 @@ internal sealed partial class InMemoryArm : HttpMessageHandler
         resource["etag"] = NewTag();
     }
 
-    /// <summary>A peering works once both networks have one to the other.</summary>
-    private void Connect(string networkId, JsonObject peering)
+    /// <summary>A peering works once both networks have one to the other. One whose other side was deleted never does again.</summary>
+    /// <param name="level">What it had before, when the request does not synchronize it.</param>
+    private void Connect(string networkId, JsonObject peering, JsonNode? level)
     {
         var back = Peerings(peering["properties"]?["remoteVirtualNetwork"]?["id"]?.GetValue<string>() ?? "").FirstOrDefault(p => LeadsTo(p, networkId));
-        peering["properties"]!["peeringState"] = back is null ? "Initiated" : "Connected";
-        peering["properties"]!["peeringSyncLevel"] = back is null ? "RemoteNotInSync" : "FullyInSync";
-        if (back is null) return;
-        back["properties"]!["peeringState"] = "Connected";
+        var works = back is not null && back["properties"]!["peeringState"]?.GetValue<string>() != "Disconnected";
+        peering["properties"]!["peeringState"] = works ? "Connected" : "Initiated";
+        peering["properties"]!["peeringSyncLevel"] = level ?? (works ? "FullyInSync" : "RemoteNotInSync");
+        if (!works || level is not null) return;
+        back!["properties"]!["peeringState"] = "Connected";
         back["properties"]!["peeringSyncLevel"] = "FullyInSync";
     }
 

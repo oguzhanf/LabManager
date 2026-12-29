@@ -69,8 +69,11 @@ public sealed record AzurePeering : AzureResource
     /// <summary>"Connected", "Initiated" while the other side is missing, or "Disconnected" when it was deleted.</summary>
     public string PeeringState { get; init; } = "";
 
-    /// <summary>False when the address space of a network changed after they were peered.</summary>
+    /// <summary>False when the address ranges of one of the networks changed after they were peered.</summary>
     public bool IsInSync { get; init; } = true;
+
+    /// <summary>This side is the one that does not know the present ranges of the other network.</summary>
+    public bool HasOldRanges { get; init; }
 
     public bool AllowsForwardedTraffic { get; init; }
     public bool SharesItsGateway { get; init; }
@@ -98,6 +101,9 @@ public sealed record AzureSecurityRule : AzureResource
     /// <summary>Ports and ranges at the destination: "443", "5985-5986" or "*".</summary>
     public IReadOnlyList<string> Ports { get; init; } = [];
     public string Description { get; init; } = "";
+
+    /// <summary>It names application security groups instead of addresses. The app shows such a rule and does not change it.</summary>
+    public bool UsesApplicationGroups { get; init; }
 }
 
 public sealed record AzureRouteTable : AzureResource

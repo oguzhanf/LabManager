@@ -70,6 +70,7 @@ public sealed class ArmPlanExecutor : IPlanExecutor
             ArmOperation.Register => CheckRegistration(live),
             ArmOperation.Create => CheckCreate(step, change, live),
             ArmOperation.Update => CheckUpdate(step, change, live),
+            ArmOperation.Sync => CheckSync(step, change, live),
             _ => CheckDelete(step, change, live),
         };
 
@@ -86,7 +87,8 @@ public sealed class ArmPlanExecutor : IPlanExecutor
 
     private StepCheck CheckCreate(ChangeStep step, ArmChange change, JsonObject? live)
     {
-        if (live is null) return StepCheck.NotApplied();
+        // A peering whose other side was deleted has every value that is wanted and never works again.
+        if (live is null || live.Text("properties.peeringState") == "Disconnected") return StepCheck.NotApplied();
 
         var difference = ArmJson.FindDifference(change.Body, live);
         if (difference is not null && !_created.Contains(step.Id))
@@ -116,6 +118,24 @@ public sealed class ArmPlanExecutor : IPlanExecutor
         return change.AtReview is { } atReview && !ArmJson.Has(live, atReview)
             ? throw new PlanOutOfDateException($"'{step.Resource.Name}' is not the {step.Resource.Kind.ToLowerInvariant()} you reviewed.")
             : StepCheck.NotApplied();
+    }
+
+    private static StepCheck CheckSync(ChangeStep step, ArmChange change, JsonObject? live) =>
+        live is null ? throw new PlanOutOfDateException($"The peering '{step.Resource.Name}' does not exist any more.")
+        : HasOldRanges(live) ? StepCheck.NotApplied()
+        : FromState(live, change.ResourceId);
+
+    /// <summary>
+    /// True when a side of a peering still uses address ranges the other network does not have any more. Azure keeps
+    /// both lists on it: the ranges that are connected, and those the other network has now.
+    /// </summary>
+    internal static bool HasOldRanges(JsonNode? peering)
+    {
+        var used = peering.Texts("properties.remoteAddressSpace.addressPrefixes");
+        var current = peering.Texts("properties.remoteVirtualNetworkAddressSpace.addressPrefixes");
+        return used.Count > 0 && current.Count > 0
+            ? !used.Order(StringComparer.Ordinal).SequenceEqual(current.Order(StringComparer.Ordinal))
+            : peering.Text("properties.peeringSyncLevel") is "LocalNotInSync" or "LocalAndRemoteNotInSync"; // "local" is this side
     }
 
     private static StepCheck CheckRegistration(JsonObject? provider) => provider.Text("registrationState").ToLowerInvariant() switch
@@ -185,6 +205,13 @@ public sealed class ArmPlanExecutor : IPlanExecutor
 
             case ArmOperation.Power:
                 await Api.PostAsync(change.ResourceId, change.Start ? "start" : "deallocate", cancellationToken, onProgress: context.ReportProgress);
+                break;
+
+            case ArmOperation.Sync:
+                var peering = await Api.GetAsync(change.ResourceId, cancellationToken)
+                    ?? throw new PlanOutOfDateException($"The peering '{step.Resource.Name}' does not exist any more.");
+                await Api.PutAsync(change.ResourceId, ForUpdate(peering, ArmTypes.Find(change.ResourceId)), cancellationToken,
+                    onProgress: context.ReportProgress, query: "syncRemoteAddressSpace=true");
                 break;
 
             case ArmOperation.Register:

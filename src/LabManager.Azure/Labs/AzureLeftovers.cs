@@ -248,7 +248,7 @@ public sealed class AzureLeftovers(
         else if (leftover.Kind == LeftoverKind.Lab) await AddGroupAsync(plan, api, azure, leftover, cancellationToken);
         else await AddPartsAsync(plan, api, azure, leftover, cancellationToken);
 
-        await LockCheck.AddAsync(plan, limits, cancellationToken);
+        await PlanCheck.AddAsync(plan, limits, cancellationToken);
         return plan.Build();
     }
 
