@@ -72,6 +72,10 @@ public sealed partial class GalleryPage : Page
 
     private void ShowRunningJob() => Progress.JobId ??= App.Jobs.Running.FirstOrDefault()?.JobId;
 
+    private void OnNoticeClick(object sender, RoutedEventArgs e) =>
+        App.Notify(InfoBarSeverity.Error, "Failed", "Install lab2: the ISO for 'Windows 11 Enterprise' was not found.",
+            "Open job", () => App.NavigateTo("Jobs"));
+
     private async void OnReviewClick(object sender, RoutedEventArgs e) =>
         Progress.JobId = await PlanFlow.ReviewAndApplyAsync(XamlRoot, Plan()) ?? Progress.JobId;
 

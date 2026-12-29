@@ -46,6 +46,9 @@ public sealed class InventoryService(ILabStore labStore, IHyperVInventory hyperV
     private string? _stateSignature;
     private int _polling;
 
+    /// <summary>What the guests last reported, so a new load does not lose the addresses until they are read again.</summary>
+    private IReadOnlyDictionary<string, IReadOnlyList<string>> _addresses = new Dictionary<string, IReadOnlyList<string>>();
+
     public string LabStorePath => _labStore.StorePath;
 
     /// <summary>
@@ -201,7 +204,10 @@ public sealed class InventoryService(ILabStore labStore, IHyperVInventory hyperV
         }
     }
 
-    /// <summary>Loads labs and live state, without the slow guest address pass.</summary>
+    /// <summary>
+    /// Loads labs and live state, without the slow guest address pass. Running machines keep the addresses they
+    /// were last seen with.
+    /// </summary>
     public Task<InventoryResult> LoadAsync(CancellationToken cancellationToken = default) =>
         Task.Run(() =>
         {
@@ -242,11 +248,14 @@ public sealed class InventoryService(ILabStore labStore, IHyperVInventory hyperV
             lock (_watchLock)
                 _stateSignature = machinesKnown ? StateSignature(machines) : "unavailable";
 
+            // Without the VM list nothing can be called missing: the build marks
+            // every machine's state unknown instead of "not on this host".
+            var overview = LabInventoryBuilder.Build(labs, machines, switches, hostInfo, machinesKnown);
+            var running = machines.Where(m => m.State == VmState.Running).Select(m => m.Id).ToHashSet();
+
             return new InventoryResult
             {
-                // Without the VM list nothing can be called missing: the build marks
-                // every machine's state unknown instead of "not on this host".
-                Overview = LabInventoryBuilder.Build(labs, machines, switches, hostInfo, machinesKnown),
+                Overview = WithAddresses(overview, _addresses.Where(a => running.Contains(a.Key)).ToDictionary()),
                 HyperVError = hyperVError,
                 LabStoreError = labStoreError,
             };
@@ -273,24 +282,20 @@ public sealed class InventoryService(ILabStore labStore, IHyperVInventory hyperV
                 return overview;
             }
 
-            if (addresses.Count == 0) return overview;
-
             cancellationToken.ThrowIfCancellationRequested();
-
-            var labs = overview.Labs
-                .Select(lab => lab with
-                {
-                    Machines = lab.Machines.Select(m => Attach(m, addresses)).ToList(),
-                })
-                .ToList();
-
-            return overview with
-            {
-                Labs = labs,
-                UnmanagedMachines = overview.UnmanagedMachines
-                    .Select(m => Attach(m, addresses)).ToList(),
-            };
+            _addresses = addresses;
+            return WithAddresses(overview, addresses);
         }, cancellationToken);
+
+    private static HostOverview WithAddresses(
+        HostOverview overview, IReadOnlyDictionary<string, IReadOnlyList<string>> addresses) =>
+        addresses.Count == 0 ? overview : overview with
+        {
+            Labs = overview.Labs
+                .Select(lab => lab with { Machines = lab.Machines.Select(m => Attach(m, addresses)).ToList() })
+                .ToList(),
+            UnmanagedMachines = overview.UnmanagedMachines.Select(m => Attach(m, addresses)).ToList(),
+        };
 
     private static MachineOverview Attach(
         MachineOverview machine, IReadOnlyDictionary<string, IReadOnlyList<string>> addresses)

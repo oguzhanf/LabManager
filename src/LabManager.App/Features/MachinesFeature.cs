@@ -1,5 +1,7 @@
 using LabManager.Agent.Tools;
+using LabManager.App.Design;
 using LabManager.App.Services;
+using LabManager.App.Shell;
 using LabManager.App.Views;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Features;
@@ -20,4 +22,18 @@ public sealed class MachinesFeature : FeatureModule
 
     public override void AddAssistantTools(ToolRegistry registry, IAgentHost host) =>
         BuiltInTools.AddMachineTools(registry, host, new AppVmActions());
+
+    public override IEnumerable<PaletteItem> GetPaletteItems() =>
+        (App.Host.Current?.DistinctMachines ?? []).Select(machine =>
+            new PaletteItem(machine.Name, "Machine", "\uE977", () => App.NavigateTo("Machines", machine.Name))
+            {
+                Area = CapabilityArea.Machines,
+                Detail = string.Join(", ", new[]
+                {
+                    Status.Of(machine.State, machine.IsMissing).Text,
+                    machine.LabName.Length > 0 ? machine.LabName : "in no lab",
+                    machine.DisplayIpAddress ?? "",
+                }.Where(p => p.Length > 0)),
+                Keywords = machine.RoleNames,
+            });
 }

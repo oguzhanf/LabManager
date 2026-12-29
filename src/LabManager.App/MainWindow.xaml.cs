@@ -1,16 +1,29 @@
 using LabManager.App.Services;
+using LabManager.App.Shell;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Features;
+using Microsoft.UI.Input;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Animation;
-using Microsoft.Windows.AppNotifications;
-using Microsoft.Windows.AppNotifications.Builder;
 
 namespace LabManager.App;
 
+/// <summary>The shell: the menu, the page on screen, the way back, and the search box. Messages are in Notices.</summary>
 public sealed partial class MainWindow : Window
 {
+    /// <summary>Sections with more pages than this start closed, so the menu fits on the screen.</summary>
+    private const int MostPagesShownOpen = 4;
+
+    private sealed record OpenPage(FeaturePage Page, object? Parameter);
+
+    private readonly Stack<OpenPage> _history = new();
+
+    /// <summary>The page on screen. It has no menu item of its own when it was opened from another page.</summary>
+    private OpenPage? _open;
+
     public MainWindow()
     {
         InitializeComponent();
@@ -20,136 +33,43 @@ public sealed partial class MainWindow : Window
 
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1500, 960));
+        if (AppWindow.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.PreferredMinimumWidth = 720;
+            presenter.PreferredMinimumHeight = 520;
+        }
 
         if (Backend.IsSample) AppTitleBar.Subtitle = "Sample data";
         if (Backend.Theme is { } theme)
-            AppWindow.TitleBar.PreferredTheme = theme == ApplicationTheme.Dark
-                ? Microsoft.UI.Windowing.TitleBarTheme.Dark
-                : Microsoft.UI.Windowing.TitleBarTheme.Light;
+            AppWindow.TitleBar.PreferredTheme = theme == ApplicationTheme.Dark ? TitleBarTheme.Dark : TitleBarTheme.Light;
+
+        // The title bar gives its content only the room the content asks for, so the box cannot stretch by itself.
+        Root.SizeChanged += (_, e) => SearchBox.Width = Math.Clamp(e.NewSize.Width - 640, 180, 460);
 
         BuildMenu();
         if (Backend.StartPage is { } start) NavigateTo(start.Tag, start.Parameter);
         if (_open is null) OpenFirstPage();
+
+        StartNotices();
         AppServices.Access.Changed += OnAccessChanged;
-
-        if (App.StateRootError is not null)
-        {
-            SecurityBar.Severity = InfoBarSeverity.Error;
-            SecurityBar.Title = "State folder not secure";
-            SecurityBar.Message = App.StateRootError;
-            SecurityBar.IsOpen = true;
-        }
-        else if (App.StateRootNotice is not null)
-        {
-            SecurityBar.Severity = InfoBarSeverity.Warning;
-            SecurityBar.Title = "An untrusted state folder was set aside";
-            SecurityBar.Message = App.StateRootNotice;
-            SecurityBar.IsOpen = true;
-        }
-
-        if (App.StateRootQuarantineNotice is not null)
-        {
-            QuarantineBar.Message = App.StateRootQuarantineNotice;
-            QuarantineBar.IsOpen = true;
-        }
-
-        RegisterToasts();
-        App.AutoUpdate.Updated += OnAutomatedLabUpdated;
-        App.AppUpdate.UpdateAvailable += OnAppUpdateAvailable;
+        VisibilityChanged += (_, e) => App.Host.Watch(DispatcherQueue, e.Visible);
         Closed += (_, _) =>
         {
-            App.AutoUpdate.Updated -= OnAutomatedLabUpdated;
-            App.AppUpdate.UpdateAvailable -= OnAppUpdateAvailable;
             AppServices.Access.Changed -= OnAccessChanged;
-            App.AutoUpdate.Stop();
-            App.AppUpdate.Stop();
-            if (_toastsRegistered)
-            {
-                try { AppNotificationManager.Default.Unregister(); } catch (Exception) { }
-            }
+            App.Host.Watch(DispatcherQueue, visible: false);
+            StopNotices();
         };
     }
 
-    private bool _toastsRegistered;
+    // ---- Menu ----
 
-    private void OnOpenQuarantineFolder(object sender, RoutedEventArgs e)
-    {
-        if (App.StateRootQuarantineFolder is not { } folder) return;
-
-        try { System.Diagnostics.Process.Start("explorer.exe", $"\"{folder}\""); }
-        catch (Exception ex) { App.Log($"Could not open {folder}: {ex.Message}"); }
-    }
-
-    /// <summary>
-    /// Toasts are best effort: an unpackaged, elevated app often cannot register
-    /// for them. The status-bar InfoBar is the guaranteed notification.
-    /// </summary>
-    private void RegisterToasts()
-    {
-        try
-        {
-            AppNotificationManager.Default.Register();
-            _toastsRegistered = true;
-        }
-        catch (Exception ex)
-        {
-            App.Log($"Toast notifications unavailable: {ex.Message}");
-        }
-    }
-
-    /// <summary>Automatic install is off: tell the user, who installs from the bar.</summary>
-    private void OnAppUpdateAvailable(string version) =>
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            AppUpdateBar.Title = "Lab Manager update available";
-            AppUpdateBar.Message = $"Version {version} is available (you have {AppUpdateService.CurrentVersion}).";
-            AppUpdateBar.IsOpen = true;
-        });
-
-    private async void OnInstallAppUpdate(object sender, RoutedEventArgs e)
-    {
-        AppUpdateBar.IsOpen = false;
-        await App.AppUpdate.InstallAsync();
-
-        // Still running: it did not start (a job is running, or it failed). Say why.
-        AppUpdateBar.Message = App.AppUpdate.Status;
-        AppUpdateBar.IsOpen = true;
-    }
-
-    private void OnAutomatedLabUpdated(string from, string to)
-    {
-        var message = $"AutomatedLab updated {from} → {to}";
-
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            UpdateBar.Title = "AutomatedLab updated";
-            UpdateBar.Message = $"{message}. The worker now runs the new version.";
-            UpdateBar.IsOpen = true;
-        });
-
-        if (!_toastsRegistered) return;
-
-        try
-        {
-            var toast = new AppNotificationBuilder()
-                .AddText("Lab Manager")
-                .AddText(message)
-                .BuildNotification();
-            AppNotificationManager.Default.Show(toast);
-        }
-        catch (Exception ex)
-        {
-            App.Log($"Could not show the update toast: {ex.Message}");
-        }
-    }
-
-    /// <summary>The page on screen. It has no menu item of its own when it was opened from another page.</summary>
-    private FeaturePage? _open;
-
-    private IEnumerable<NavigationViewItem> MenuItems =>
+    private IEnumerable<NavigationViewItem> TopItems =>
         Nav.MenuItems.Concat(Nav.FooterMenuItems).OfType<NavigationViewItem>();
 
-    /// <summary>Fills the menu with the pages of the areas that are not off. A section with several pages gets a heading.</summary>
+    /// <summary>
+    /// Fills the menu with the pages of the areas that are not off. A section with several pages becomes one
+    /// item that opens to show them.
+    /// </summary>
     private void BuildMenu()
     {
         Nav.MenuItems.Clear();
@@ -157,40 +77,91 @@ public sealed partial class MainWindow : Window
 
         foreach (var (section, pages) in AppServices.Catalog.GetMenu(AppServices.Access))
         {
-            var target = section.Section == NavigationSection.Settings ? Nav.FooterMenuItems : Nav.MenuItems;
-            if (pages.Count > 1) target.Add(new NavigationViewItemHeader { Content = section.Title });
+            var target = section.IsFooter ? Nav.FooterMenuItems : Nav.MenuItems;
+            var items = pages.Select(page => ItemFor(page, section)).ToList();
 
-            foreach (var page in pages)
+            if (items.Count == 1 || section.IsFlat)
             {
-                var item = new NavigationViewItem
-                {
-                    Content = page.Title,
-                    Tag = page.Tag,
-                    Icon = new FontIcon { Glyph = page.Glyph.Length > 0 ? page.Glyph : section.Glyph },
-                };
-                if (page.Description.Length > 0) ToolTipService.SetToolTip(item, page.Description);
-                target.Add(item);
+                foreach (var item in items) target.Add(item);
+                continue;
             }
+
+            var parent = new NavigationViewItem
+            {
+                Content = section.Title,
+                Icon = new FontIcon { Glyph = section.Glyph },
+                SelectsOnInvoked = false,
+                IsExpanded = items.Count <= MostPagesShownOpen,
+            };
+            foreach (var item in items) parent.MenuItems.Add(item);
+            target.Add(parent);
         }
     }
 
-    private void OpenFirstPage() =>
-        Open(AppServices.Catalog.GetMenu(AppServices.Access)[0].Pages[0], null);
-
-    private void Open(FeaturePage page, object? parameter)
+    private static NavigationViewItem ItemFor(FeaturePage page, SectionInfo section)
     {
-        // First, so the selection handler below sees that the page is already on its way.
-        _open = page;
-        SelectMenuItem();
-        ContentFrame.Navigate(page.PageType, parameter, new EntranceNavigationTransitionInfo());
+        var item = new NavigationViewItem
+        {
+            Content = page.Title,
+            Tag = page.Tag,
+            Icon = new FontIcon { Glyph = page.Glyph.Length > 0 ? page.Glyph : section.Glyph },
+        };
+        if (page.Description.Length > 0) ToolTipService.SetToolTip(item, page.Description);
+        return item;
     }
 
-    /// <summary>Selects the item of the open page, or of the page it was opened from.</summary>
+    /// <summary>Selects the item of the open page, or of the page it was opened from, and opens the section it is in.</summary>
     private void SelectMenuItem()
     {
-        var menuPage = AppServices.Catalog.MenuPageFor(_open!.Tag);
-        Nav.SelectedItem = MenuItems.FirstOrDefault(i => Equals(i.Tag, menuPage?.Tag));
+        var tag = AppServices.Catalog.MenuPageFor(_open!.Page.Tag)?.Tag;
+
+        foreach (var top in TopItems)
+        {
+            var children = top.MenuItems.OfType<NavigationViewItem>().ToList();
+            var item = Equals(top.Tag, tag) ? top : children.FirstOrDefault(c => Equals(c.Tag, tag));
+            if (item is null) continue;
+
+            // With the pane closed, an open section would show as a menu over the page.
+            if (item != top && Nav.IsPaneOpen) top.IsExpanded = true;
+            Nav.SelectedItem = item;
+            return;
+        }
+
+        Nav.SelectedItem = null;
     }
+
+    private void OnNavigationSelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    {
+        if (args.SelectedItem is not NavigationViewItem { Tag: string tag }) return;
+        if (AppServices.Catalog.FindPage(tag) is not { } page) return;
+
+        // Selected to follow a page that is already open, not by the user.
+        if (_open is not null && AppServices.Catalog.MenuPageFor(_open.Page.Tag) == page) return;
+
+        Open(new OpenPage(page, null));
+    }
+
+    private void OnNavigationItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
+    {
+        if (args.InvokedItemContainer is not NavigationViewItem item) return;
+
+        if (item.Tag is not string tag)
+        {
+            // A section. It opens or closes by itself. Entering it also shows its first page.
+            var pages = item.MenuItems.OfType<NavigationViewItem>().ToList();
+            if (Nav.IsPaneOpen && !pages.Contains(Nav.SelectedItem)) NavigateTo((string)pages[0].Tag, null);
+        }
+        else if (ReferenceEquals(sender.SelectedItem, item)
+                 && AppServices.Catalog.FindPage(tag) is { } page
+                 && _open?.Page != page)
+        {
+            // Clicking the item that is already selected raises no selection change. From a page without an
+            // item of its own, such as a lab's detail page, that click must still go back to the list.
+            Open(new OpenPage(page, null));
+        }
+    }
+
+    private void OnPaneToggleRequested(TitleBar sender, object args) => Nav.IsPaneOpen = !Nav.IsPaneOpen;
 
     /// <summary>An area was turned off or on: the menu changes, and an open page of an area that is now off closes.</summary>
     private void OnAccessChanged(object? sender, AccessLevelChangedEventArgs e) =>
@@ -199,33 +170,24 @@ public sealed partial class MainWindow : Window
             if (e.OldLevel != AccessLevel.Off && e.NewLevel != AccessLevel.Off) return;
 
             BuildMenu();
-            if (AppServices.Access.CanView(_open!.Area)) SelectMenuItem();
+            if (AppServices.Access.CanView(_open!.Page.Area)) SelectMenuItem();
             else OpenFirstPage();
         });
 
-    private void OnNavigationSelectionChanged(
-        NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    // ---- Pages ----
+
+    private void OpenFirstPage() =>
+        Open(new OpenPage(AppServices.Catalog.GetMenu(AppServices.Access)[0].Pages[0], null));
+
+    private void Open(OpenPage next, bool isBack = false)
     {
-        if (args.SelectedItem is not NavigationViewItem { Tag: string tag }) return;
-        if (AppServices.Catalog.FindPage(tag) is not { } page) return;
+        if (!isBack && _open is not null && _open != next) _history.Push(_open);
 
-        // Selected to follow a page that is already open, not by the user.
-        if (_open is not null && AppServices.Catalog.MenuPageFor(_open.Tag) == page) return;
-
-        Open(page, null);
-    }
-
-    /// <summary>
-    /// Clicking the menu item that is already selected raises no selection change. From a page without an item
-    /// of its own, such as a lab's detail page, that click must still go back to the list.
-    /// </summary>
-    private void OnNavigationItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
-    {
-        if (args.InvokedItemContainer is NavigationViewItem { Tag: string tag } item
-            && ReferenceEquals(sender.SelectedItem, item)
-            && AppServices.Catalog.FindPage(tag) is { } page
-            && _open != page)
-            Open(page, null);
+        // First, so the selection handler sees that the page is already on its way.
+        _open = next;
+        SelectMenuItem();
+        AppTitleBar.IsBackButtonEnabled = _history.Count > 0;
+        ContentFrame.Navigate(next.Page.PageType, next.Parameter, new EntranceNavigationTransitionInfo());
     }
 
     /// <summary>
@@ -241,6 +203,67 @@ public sealed partial class MainWindow : Window
         }
 
         if (AppServices.Catalog.FindPage(tag) is { } page && AppServices.Access.CanView(page.Area))
-            Open(page, parameter);
+            Open(new OpenPage(page, parameter));
+    }
+
+    private void GoBack()
+    {
+        while (_history.TryPop(out var previous))
+        {
+            // Its area may have been turned off since.
+            if (!AppServices.Access.CanView(previous.Page.Area)) continue;
+
+            Open(previous, isBack: true);
+            return;
+        }
+
+        AppTitleBar.IsBackButtonEnabled = false;
+    }
+
+    private void OnBackRequested(TitleBar sender, object args) => GoBack();
+
+    private void OnBackKey(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        GoBack();
+        args.Handled = true;
+    }
+
+    private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.GetCurrentPoint(null).Properties.PointerUpdateKind != PointerUpdateKind.XButton1Pressed) return;
+        GoBack();
+        e.Handled = true;
+    }
+
+    // ---- Search ----
+
+    private void OnSearchKey(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        SearchBox.Focus(FocusState.Keyboard);
+        args.Handled = true;
+    }
+
+    private void OnSearchFocused(object sender, RoutedEventArgs e) => ShowResults();
+
+    private void OnSearchTextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+    {
+        if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput) ShowResults();
+    }
+
+    private void ShowResults()
+    {
+        var found = Palette.Find(SearchBox.Text);
+        SearchBox.ItemsSource = found.Count > 0 ? found : [new PaletteItem("Nothing found", "", "\uE721", () => { })];
+        SearchBox.IsSuggestionListOpen = true;
+    }
+
+    private void OnSearchSubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
+    {
+        if ((args.ChosenSuggestion as PaletteItem ?? Palette.Find(args.QueryText).FirstOrDefault()) is not { } item) return;
+
+        SearchBox.Text = "";
+        SearchBox.IsSuggestionListOpen = false;
+        ContentFrame.Focus(FocusState.Programmatic);
+        item.Run();
     }
 }

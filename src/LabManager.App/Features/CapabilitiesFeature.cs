@@ -10,8 +10,9 @@ public sealed class CapabilitiesFeature : FeatureModule
         new()
         {
             Tag = "Capabilities", Title = "Capabilities", PageType = typeof(CapabilitiesPage),
-            Section = NavigationSection.Capabilities, Glyph = "\uE9CE",
-            Description = "Everything this app can do",
+            Section = NavigationSection.Capabilities, Glyph = "\uE9D9",
+            Description = "What works on this computer, and what the app may do",
+            Keywords = ["access level", "permissions", "readiness", "requirements", "setup"],
         },
     ];
 }

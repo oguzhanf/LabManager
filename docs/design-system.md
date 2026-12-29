@@ -70,4 +70,9 @@ word tell them apart. A new colour goes into all three themes; a test checks tha
 - One main action per page and per row. Everything else goes into a menu, destructive actions last.
 - Do not give a XAML type a public property whose type has `required` members, such as `ChangePlan`. The XAML
   compiler generates code that creates the type, and that code does not compile. Make the property internal.
-- `App.Jobs` knows every job and raises `Updated` on the UI thread. Do not add another timer for jobs.
+- `App.Jobs` knows every job, and `App.Host` every lab and machine of this host. Show what they have at once, and
+  again on `Updated`. Do not add another timer or load your own copy.
+- The window tells the user how a job ended, whichever page started it. A page does not repeat that. It listens to
+  `JobProgress.Finished` or `App.Jobs.Finished` when it has something to reload.
+- `App.Notify` shows a short message over any page. Use an `InfoBar` on the page for what stays true.
+- Override `FeatureModule.GetPaletteItems` so that Ctrl+K finds your resources and actions.

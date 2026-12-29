@@ -1,5 +1,6 @@
 using LabManager.Agent.Tools;
 using LabManager.App.Services;
+using LabManager.App.Shell;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Features;
 using LabManager.Core.Graph;
@@ -30,6 +31,12 @@ public abstract class FeatureModule
     /// field. Name the area of each tool: the agent loop enforces that area's access level.
     /// </summary>
     public virtual void AddAssistantTools(ToolRegistry registry, IAgentHost host) { }
+
+    /// <summary>
+    /// What the search box finds besides the pages: resources and actions. Runs on the UI thread for every
+    /// letter the user types, so return what is already known and do not load anything.
+    /// </summary>
+    public virtual IEnumerable<PaletteItem> GetPaletteItems() => [];
 
     /// <summary>What the feature shows on the overview map. Read once, at start-up.</summary>
     public virtual IReadOnlyList<IGraphContributor> CreateGraphContributors() => [];

@@ -37,6 +37,9 @@ public sealed class JobMonitor
     /// <summary>Raised after each read: every second while a job runs, every few seconds otherwise.</summary>
     public event Action? Updated;
 
+    /// <summary>Raised once for each job that was seen running and no longer is.</summary>
+    public event Action<JobSnapshot>? Finished;
+
     public JobSnapshot? Find(string? jobId) => Jobs.FirstOrDefault(j => j.JobId == jobId);
 
     /// <summary>The job that is working on a lab right now, or null.</summary>
@@ -64,6 +67,7 @@ public sealed class JobMonitor
         }
 
         _reading = true;
+        var wereRunning = Running.Select(j => j.JobId).ToHashSet();
         try
         {
             do
@@ -86,5 +90,12 @@ public sealed class JobMonitor
 
         if (_timer is not null) _timer.Interval = Running.Any() ? WhileAJobRuns : WhileIdle;
         Updated?.Invoke();
+
+        foreach (var job in Jobs.Where(j => j.IsFinished && wereRunning.Contains(j.JobId)).ToList())
+        {
+            // It probably changed a lab or a machine.
+            _ = App.Host.RefreshAsync();
+            Finished?.Invoke(job);
+        }
     }
 }
