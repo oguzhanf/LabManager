@@ -1,0 +1,60 @@
+using LabManager.Hybrid.Model;
+
+namespace LabManager.Hybrid.Storage;
+
+public enum OwnedKind
+{
+    /// <summary>A gateway, public IP, local network gateway or connection.</summary>
+    AzureResource,
+
+    /// <summary>A range that was added to a virtual network. <see cref="OwnedItem.Id"/> is the network.</summary>
+    AzureAddressRange,
+
+    AzureSubnet,
+    AzureRoute,
+    AzureSecurityRule,
+
+    /// <summary>A conditional forwarder in an Azure machine. <see cref="OwnedItem.Value"/> is the zone.</summary>
+    AzureForwarder,
+
+    /// <summary>The DNS servers of an adapter in Azure. <see cref="OwnedItem.Value"/> has the ones it had before.</summary>
+    AzureAdapterDns,
+
+    /// <summary>The VPN interface in the gateway machine.</summary>
+    VpnInterface,
+
+    /// <summary>A route in a lab machine to the range in <see cref="OwnedItem.Id"/>, by way of <see cref="OwnedItem.Value"/>.</summary>
+    MachineRoute,
+
+    /// <summary>A conditional forwarder on a DNS server in the lab.</summary>
+    LabForwarder,
+
+    /// <summary>A network adapter that was added to the gateway machine.</summary>
+    MachineAdapter,
+
+    /// <summary>A route or name rule on this host.</summary>
+    Host,
+}
+
+/// <summary>Something the app made for a link, so removing the link can take it away again and nothing else.</summary>
+/// <param name="Id">What it is: a resource id, a range, a zone or a name.</param>
+/// <param name="Machine">The machine it is in, or null when it is in Azure or on this host.</param>
+public sealed record OwnedItem(OwnedKind Kind, string Id, MachineRef? Machine = null, string? Value = null);
+
+/// <summary>What Lab Manager remembers about a link. It never holds the shared key.</summary>
+public sealed record LinkRecord
+{
+    public required LinkDefinition Link { get; init; }
+
+    /// <summary>
+    /// Everything the app made or took over for this link. It is written down before anything is made, so an entry
+    /// can be about something that does not exist (yet).
+    /// </summary>
+    public IReadOnlyList<OwnedItem> Owned { get; init; } = [];
+
+    public required DateTimeOffset CreatedAt { get; init; }
+    public required DateTimeOffset ChangedAt { get; init; }
+
+    public bool Owns(OwnedKind kind, string id) =>
+        Owned.Any(o => o.Kind == kind && string.Equals(o.Id, id, StringComparison.OrdinalIgnoreCase));
+}
