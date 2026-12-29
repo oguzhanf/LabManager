@@ -3,7 +3,6 @@ using System.Management;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 using LabManager.Core.Models;
 using LabManager.Core.Networking;
 using Microsoft.Win32;
@@ -17,8 +16,11 @@ namespace LabManager.HyperV.Networking;
 /// seconds each to load.
 /// </summary>
 /// <param name="inventory">Reads the virtual machines, when they are asked for.</param>
-public sealed class HostNetworkReader(IHyperVInventory inventory) : IHostNetworkReader
+/// <param name="connection">Tests whether the host's own network answers, when that is asked for.</param>
+public sealed class HostNetworkReader(IHyperVInventory inventory, IHostConnection? connection = null) : IHostNetworkReader
 {
+    private readonly IHostConnection _connection = connection ?? new HostConnection();
+
     private const string Network = @"root\StandardCimv2";
     private const string HyperV = @"root\virtualization\v2";
 
@@ -38,9 +40,13 @@ public sealed class HostNetworkReader(IHyperVInventory inventory) : IHostNetwork
         // A container network is found through the host's address in its range, and so is its switch.
         if ((parts & HostNetworkParts.SystemNetworks) != 0) parts |= HostNetworkParts.Switches | HostNetworkParts.Adapters;
 
+        // The router and the DNS servers to test.
+        if ((parts & HostNetworkParts.Connection) != 0) parts |= HostNetworkParts.Routes | HostNetworkParts.Adapters;
+
         var rows = new HostNetworkRows();
         var problems = new ConcurrentBag<HostNetworkProblem>();
         IReadOnlyList<HostPortInUse> ports = [];
+        IReadOnlyList<HostPeer> peers = [];
         IReadOnlyList<HostService> services = [];
         IReadOnlyList<HostVirtualMachine> machines = [];
 
@@ -66,18 +72,21 @@ public sealed class HostNetworkReader(IHyperVInventory inventory) : IHostNetwork
                 ReadPart(HostNetworkParts.NameRules, "The name resolution rules", () => ReadNameRules(rows)),
                 ReadPart(HostNetworkParts.SystemNetworks, "The networks of Windows features", () => ReadSystemNetworks(rows)),
                 ReadPart(HostNetworkParts.Services, "The network services", () => services = ServiceNames.Select(ServiceStates.Read).ToList()),
+                ReadPart(HostNetworkParts.Peers, "The open connections", () => peers = ReadPeers()),
                 ReadPart(HostNetworkParts.Machines, "The virtual machines", () => machines = inventory.GetVirtualMachines()))
             .WaitAsync(cancellationToken);
 
-        var network = HostNetworkAssembler.Assemble(rows);
+        var network = HostNetworkAssembler.Assemble(rows) with { Platform = ReadPlatform() };
 
         return network with
         {
             ReadAt = DateTimeOffset.Now,
             Parts = parts,
-            Platform = ReadPlatform(),
             NameRulesComeFromPolicy = KeyExists(PolicyNameRules),
             PortsInUse = ports,
+            Peers = peers,
+            KnowsRemoteUser = !network.Platform.IsRemoteSession || (peers.Any(p => p.IsRemoteDesktop) && RemoteSession.UsesTheRemoteDesktopPort()),
+            Connection = (parts & HostNetworkParts.Connection) == 0 ? null : await _connection.TestAsync(network, cancellationToken),
             Services = services,
             Machines = machines,
             Problems = [.. problems.OrderBy(p => p.Part), .. network.Problems],
@@ -193,6 +202,31 @@ public sealed class HostNetworkReader(IHyperVInventory inventory) : IHostNetwork
         return [.. Convert(PortProtocol.Tcp, properties.GetActiveTcpListeners()), .. Convert(PortProtocol.Udp, properties.GetActiveUdpListeners())];
     }
 
+    // ---- open connections ----
+
+    private static List<HostPeer> ReadPeers()
+    {
+        var properties = IPGlobalProperties.GetIPGlobalProperties();
+        var listening = properties.GetActiveTcpListeners().Select(l => l.Port).ToHashSet();
+
+        return ToPeers(properties.GetActiveTcpConnections()
+            .Where(c => c.State == TcpState.Established)
+            .Select(c => (c.LocalEndPoint, c.RemoteEndPoint)), listening, RemoteSession.Port);
+    }
+
+    /// <param name="listening">The ports of this host that others connect to.</param>
+    internal static List<HostPeer> ToPeers(
+        IEnumerable<(IPEndPoint Local, IPEndPoint Remote)> connections, IReadOnlySet<int> listening, int remoteDesktopPort) =>
+        connections
+            .Where(c => c.Remote.AddressFamily == AddressFamily.InterNetwork && !c.Remote.Address.Equals(c.Local.Address) && !IPAddress.IsLoopback(c.Remote.Address))
+            .Select(c => new HostPeer
+            {
+                Address = Ipv4Address.Parse(c.Remote.Address.ToString()),
+                ServicePort = listening.Contains(c.Local.Port) ? null : c.Remote.Port,
+                IsRemoteDesktop = c.Local.Port == remoteDesktopPort,
+            })
+            .Distinct().OrderBy(p => p.Address).ToList();
+
     private static void ReadNameRules(HostNetworkRows rows)
     {
         static List<NameRuleRow> Read(string path, bool fromPolicy)
@@ -247,15 +281,10 @@ public sealed class HostNetworkReader(IHyperVInventory inventory) : IHostNetwork
             // "WinNT" is a client, "ServerNT" and "LanmanNT" are servers.
             IsServer = product?.GetValue("ProductType") is string type && type != "WinNT",
             IsVirtualMachine = virtualModels.Any(m => model.Contains(m, StringComparison.OrdinalIgnoreCase)),
-            IsRemoteSession = GetSystemMetrics(RemoteSession) != 0,
+            IsRemoteSession = RemoteSession.IsActive,
             DomainName = IPGlobalProperties.GetIPGlobalProperties().DomainName,
         };
     }
-
-    private const int RemoteSession = 0x1000;
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern int GetSystemMetrics(int index);
 
     private static bool KeyExists(string path)
     {

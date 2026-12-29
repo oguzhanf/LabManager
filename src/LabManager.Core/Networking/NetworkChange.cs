@@ -15,12 +15,19 @@ namespace LabManager.Core.Networking;
 [JsonDerivedType(typeof(PortMappingChange), "port")]
 [JsonDerivedType(typeof(RouteChange), "route")]
 [JsonDerivedType(typeof(NameRuleChange), "nameRule")]
+[JsonDerivedType(typeof(Ipv4Change), "ipv4")]
 public abstract record NetworkChange
 {
     /// <summary>Where the review says that the items live.</summary>
     protected const string ThisHost = "This host";
 
-    /// <summary>What <see cref="Check"/> and <see cref="CanCutOffHost"/> need to know.</summary>
+    /// <summary>
+    /// What the review said about the connection of this host. The planner sets it, and the executor does not go
+    /// further than the review.
+    /// </summary>
+    public CutOffNotice Notice { get; init; }
+
+    /// <summary>What <see cref="Check"/> and <see cref="FindRisks"/> need to know.</summary>
     public abstract HostNetworkParts GetParts();
 
     /// <summary>Compares the live state with both sides of the change.</summary>
@@ -34,8 +41,23 @@ public abstract record NetworkChange
     /// <summary>The change that undoes this one, or null when nothing can.</summary>
     public abstract NetworkChange? Reverse();
 
-    /// <summary>True when the host itself can lose its connection, or part of it, through this change.</summary>
-    public virtual bool CanCutOffHost(HostNetwork now) => false;
+    /// <summary>
+    /// What this host, or someone who uses it remotely, can lose through the change. Empty for a change that does
+    /// not touch the connection of the host.
+    /// </summary>
+    public virtual IReadOnlyList<CutOffRisk> FindRisks(HostNetwork now) => [];
+
+    /// <summary>
+    /// The computers that this host is connected with and will reach in another way after the change. Each of them
+    /// has to answer afterwards.
+    /// </summary>
+    public virtual IReadOnlyList<HostPeer> FindDiverted(HostNetwork now) => [];
+
+    /// <summary>For a change of the adapter that connects this host.</summary>
+    internal static CutOffRisk LosesConnection { get; } = new("This host can lose its own network connection.");
+
+    /// <summary>How long a connection can be away before the change is undone.</summary>
+    public static readonly TimeSpan ConnectionReturnTime = TimeSpan.FromSeconds(90);
 
     protected static ChangeAction ActionFor(object? before, object? after) =>
         before is null ? ChangeAction.Create : after is null ? ChangeAction.Delete : ChangeAction.Update;

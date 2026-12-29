@@ -192,6 +192,91 @@ public class NetworkScriptTests
         Assert.Equal(["Add .contoso.com,contoso.com 192.168.100.10 'Lab Manager: contoso.com' 'Created by Lab Manager'", "Remove {old}", "Clear"], calls);
     }
 
+    // ---- adapters of the host ----
+
+    /// <summary>An adapter with index 5 that has an address and a default route from DHCP.</summary>
+    private const string AddressStandIns = """
+        $global:Addresses = New-Object System.Collections.ArrayList
+        function global:HaveAddress($Store, $IPAddress, $Origin) { $null = $global:Addresses.Add([pscustomobject]@{ Store = $Store; IPAddress = $IPAddress; PrefixLength = 24; PrefixOrigin = $Origin; AddressState = 'Preferred' }) }
+        HaveAddress 'ActiveStore' '192.168.1.10' 'Dhcp'
+        $global:Routes = New-Object System.Collections.ArrayList
+        $null = $global:Routes.Add([pscustomobject]@{ Store = 'ActiveStore'; DestinationPrefix = '0.0.0.0/0'; NextHop = '192.168.1.1'; InterfaceIndex = [uint32]5 })
+        $null = $global:Routes.Add([pscustomobject]@{ Store = 'ActiveStore'; DestinationPrefix = '0.0.0.0/0'; NextHop = '10.0.0.1'; InterfaceIndex = [uint32]7 })
+        function global:Set-NetIPInterface([uint32]$InterfaceIndex, $AddressFamily, $Dhcp) { Say "Dhcp $Dhcp" }
+        function global:Get-NetIPAddress([uint32]$InterfaceIndex, $AddressFamily, $IPAddress, $PolicyStore) {
+            if ($IPAddress -and $IPAddress -eq $global:Taken) { $global:Asked++; return [pscustomobject]@{ AddressState = $(if ($global:Asked -lt 3) { 'Tentative' } else { 'Duplicate' }) } }
+            $global:Addresses.ToArray() | Where-Object { $_.Store -eq $PolicyStore -and (-not $IPAddress -or $_.IPAddress -eq $IPAddress) }
+        }
+        function global:Remove-NetIPAddress($InputObject, [switch]$Confirm) { RequireObject $InputObject 'Remove-NetIPAddress'; Say "Remove $($InputObject.IPAddress) $($InputObject.Store)"; $global:Addresses.Remove($InputObject) }
+        function global:New-NetIPAddress([uint32]$InterfaceIndex, $AddressFamily, $IPAddress, [byte]$PrefixLength) {
+            if ($IPAddress -eq $global:Refuse) { throw 'The object already exists.' }
+            Say "Add $IPAddress/$PrefixLength"
+            foreach ($store in 'ActiveStore', 'PersistentStore') { HaveAddress $store $IPAddress 'Manual' }
+        }
+        function global:Get-NetRoute($AddressFamily, $PolicyStore) { $global:Routes.ToArray() | Where-Object { $_.Store -eq $PolicyStore } }
+        function global:Remove-NetRoute($InputObject, [switch]$Confirm) { RequireObject $InputObject 'Remove-NetRoute'; Say "Remove route $($InputObject.NextHop) $($InputObject.Store)"; $global:Routes.Remove($InputObject) }
+        function global:New-NetRoute([uint32]$InterfaceIndex, $AddressFamily, $DestinationPrefix, $NextHop) {
+            Say "Add route $NextHop"
+            foreach ($store in 'ActiveStore', 'PersistentStore') { $null = $global:Routes.Add([pscustomobject]@{ Store = $store; DestinationPrefix = $DestinationPrefix; NextHop = $NextHop; InterfaceIndex = $InterfaceIndex }) }
+        }
+
+        """;
+
+    private static object Ipv4(bool dhcp, string? gateway = null, params string[] addresses) => new { UseDhcp = dhcp, Addresses = addresses, Gateway = gateway };
+
+    [Fact]
+    public async Task SetIpv4_CanKeepTheAddressThatCameFromDhcp_AndLeavesOtherAdaptersAlone()
+    {
+        var (calls, result) = await RunAsync(AddressStandIns, NetworkScripts.SetIpv4,
+            new { InterfaceIndex = 5, After = Ipv4(false, "192.168.1.1", "192.168.1.10/24"), Before = Ipv4(true) });
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(["Dhcp Disabled", "Remove 192.168.1.10 ActiveStore", "Remove route 192.168.1.1 ActiveStore", "Add 192.168.1.10/24", "Add route 192.168.1.1"], calls);
+    }
+
+    [Fact]
+    public async Task SetIpv4_ChangesOnlyWhatDiffers()
+    {
+        // Set by hand before: one address and a saved gateway.
+        const string byHand = """
+            $global:Addresses[0].PrefixOrigin = 'Manual'
+            HaveAddress 'PersistentStore' '192.168.1.10' 'Manual'
+            $null = $global:Routes.Add([pscustomobject]@{ Store = 'PersistentStore'; DestinationPrefix = '0.0.0.0/0'; NextHop = '192.168.1.1'; InterfaceIndex = [uint32]5 })
+
+            """;
+
+        var (calls, _) = await RunAsync(AddressStandIns + byHand, NetworkScripts.SetIpv4,
+            new { InterfaceIndex = 5, After = Ipv4(false, "192.168.1.1", "192.168.1.10/24", "192.168.1.11/24"), Before = (object?)null });
+
+        Assert.Equal(["Dhcp Disabled", "Add 192.168.1.11/24"], calls);
+
+        var (toDhcp, _) = await RunAsync(AddressStandIns + byHand, NetworkScripts.SetIpv4,
+            new { InterfaceIndex = 5, After = Ipv4(true), Before = (object?)null });
+
+        Assert.Equal(
+            ["Remove 192.168.1.10 PersistentStore", "Remove 192.168.1.10 ActiveStore", "Remove route 192.168.1.1 PersistentStore", "Remove route 192.168.1.1 ActiveStore", "Dhcp Enabled"],
+            toDhcp);
+
+        // In use, but not saved: it would be gone after a restart.
+        var (saved, _) = await RunAsync(AddressStandIns + "$global:Addresses[0].PrefixOrigin = 'Manual'\n", NetworkScripts.SetIpv4,
+            new { InterfaceIndex = 5, After = Ipv4(false, null, "192.168.1.10/24"), Before = (object?)null });
+
+        Assert.Equal(["Dhcp Disabled", "Remove 192.168.1.10 ActiveStore", "Remove route 192.168.1.1 ActiveStore", "Add 192.168.1.10/24"], saved);
+    }
+
+    [Theory]
+    [InlineData("$global:Refuse", "The object already exists.")]
+    [InlineData("$global:Taken", "Another computer on this network has the address 192.168.1.99 already.")]
+    public async Task SetIpv4_PutsTheEarlierSettingsBack_WhenTheNewAddressCannotBeUsed(string problem, string message)
+    {
+        var (calls, result) = await RunAsync(AddressStandIns + $"{problem} = '192.168.1.99'\n", NetworkScripts.SetIpv4,
+            new { InterfaceIndex = 5, After = Ipv4(false, null, "192.168.1.99/24"), Before = Ipv4(true) });
+
+        Assert.Equal("Dhcp Enabled", calls[^1]);
+        Assert.Equal(calls.Count(c => c.StartsWith("Add 192.168.1.99")) * 2, calls.Count(c => c.StartsWith("Remove 192.168.1.99")));
+        Assert.Equal($"{message} The earlier address was put back.", result.Error);
+    }
+
     /// <summary>Every script of the class, so a new one is covered without a change here.</summary>
     public static IEnumerable<object[]> Scripts() =>
         typeof(NetworkScripts).GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)

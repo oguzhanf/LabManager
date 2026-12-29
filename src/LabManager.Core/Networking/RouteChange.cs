@@ -27,7 +27,8 @@ public sealed record RouteChange : NetworkChange
 
     private RouteSettings Target => After ?? Before ?? throw new InvalidOperationException("The change names no route.");
 
-    public override HostNetworkParts GetParts() => HostNetworkParts.Routes | HostNetworkParts.Adapters | HostNetworkParts.Switches;
+    public override HostNetworkParts GetParts() =>
+        HostNetworkParts.Routes | HostNetworkParts.Adapters | HostNetworkParts.Switches | HostNetworkParts.Peers;
 
     public override StepCheck Check(HostNetwork now)
     {
@@ -95,17 +96,33 @@ public sealed record RouteChange : NetworkChange
 
     public override NetworkChange Reverse() => new RouteChange { Before = After, After = Before };
 
-    /// <summary>
-    /// The default route, or a route that takes a DNS server of the host away from the network it is reached
-    /// through now.
-    /// </summary>
-    public override bool CanCutOffHost(HostNetwork now)
+    /// <summary>The routes of the host after the change.</summary>
+    private List<HostRoute> Predict(HostNetwork now)
     {
-        if (now.FindConnection() is not { } connection) return false;
+        var routes = now.Routes.Where(r => Before is null || !IsSamePath(r, Before, now)).ToList();
 
+        if (After is not null)
+            routes.Add(new HostRoute
+            {
+                Destination = After.Destination,
+                NextHop = After.NextHop,
+                InterfaceId = After.Interface.Find(now)?.Id ?? "",
+                Metric = After.Metric,
+                IsSaved = true,
+            });
+
+        return routes;
+    }
+
+    public override IReadOnlyList<HostPeer> FindDiverted(HostNetwork now) => new RouteRisks(now, Predict(now)).FindDiverted();
+
+    public override IReadOnlyList<CutOffRisk> FindRisks(HostNetwork now)
+    {
         var destination = Target.Destination;
-        return destination.Length == 0 || connection.DnsServers.Any(server =>
-            destination.Contains(server)
-            && !connection.Addresses.Any(a => a.Address.Network.Contains(server) && a.Address.Network.Length >= destination.Length));
+        var risks = new RouteRisks(now, Predict(now))
+            .Find(destination.Length == 0 ? "The default route" : $"The route to {destination}", [destination]);
+
+        // The router of a new default route can answer and still lead nowhere.
+        return destination.Length == 0 ? [LosesConnection, .. risks] : risks.ToList();
     }
 }

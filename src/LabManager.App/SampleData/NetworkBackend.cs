@@ -14,7 +14,8 @@ internal static class NetworkBackend
     public static IHostNetworkReader Reader { get; } = new SampleNetworkReader();
 
     /// <summary>The runner refuses every change.</summary>
-    public static NetworkStepServices StepServices { get; } = new() { Reader = Reader, Runner = Backend.HyperVRunner };
+    public static NetworkStepServices StepServices { get; } =
+        new() { Reader = Reader, Runner = Backend.HyperVRunner };
 }
 
 internal sealed class SampleNetworkReader : IHostNetworkReader
@@ -121,6 +122,13 @@ internal sealed class SampleNetworkReader : IHostNetworkReader
             new HostService(HostService.HostNetworkService, HostServiceState.Running),
             new HostService(HostService.ConnectionSharing, HostServiceState.Running),
             new HostService(HostService.DhcpServer, HostServiceState.NotInstalled),
+        ],
+        Connection = new ConnectionTest(Gateway: true, Dns: true),
+        Peers =
+        [
+            // A server in another building: a route for all of 10.0.0.0/8 would take it away.
+            new HostPeer { Address = A("10.60.4.12"), ServicePort = 443 },
+            new HostPeer { Address = A("192.168.1.20"), ServicePort = 445 },
         ],
     };
 }

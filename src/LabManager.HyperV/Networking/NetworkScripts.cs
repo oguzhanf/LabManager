@@ -144,6 +144,72 @@ internal static class NetworkScripts
         }
         """;
 
+    // ---- adapters of the host ----
+
+    /// <summary>
+    /// After: what to set. Before: what to put back when that fails, or null. Both have UseDhcp, Addresses as
+    /// "address/length" and Gateway.
+    /// </summary>
+    internal const string SetIpv4 = """
+        $index = [uint32]$P.InterfaceIndex
+        function Set-LmIpv4($wanted) {
+            if (-not $wanted.UseDhcp) { Set-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4 -Dhcp Disabled }
+
+            # Windows has every address twice: the one in use, and a saved one that comes back after a restart. One
+            # from DHCP is only in use, and has to go before the same address can be set by hand.
+            $stores = 'PersistentStore', 'ActiveStore'
+            $kept = @($wanted.Addresses)
+            foreach ($store in $stores) {
+                $set = @(Get-NetIPAddress -InterfaceIndex $index -AddressFamily IPv4 -PolicyStore $store -ErrorAction SilentlyContinue |
+                    Where-Object { [string]$_.PrefixOrigin -eq 'Manual' } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
+                $kept = @($kept | Where-Object { $set -contains $_ })
+            }
+            foreach ($store in $stores) {
+                foreach ($address in @(Get-NetIPAddress -InterfaceIndex $index -AddressFamily IPv4 -PolicyStore $store -ErrorAction SilentlyContinue)) {
+                    if ($kept -notcontains "$($address.IPAddress)/$($address.PrefixLength)") { Remove-NetIPAddress -InputObject $address -Confirm:$false }
+                }
+            }
+
+            $saved = $false
+            foreach ($store in $stores) {
+                $defaults = @(Get-NetRoute -AddressFamily IPv4 -PolicyStore $store -ErrorAction SilentlyContinue | Where-Object {
+                    $_.DestinationPrefix -eq '0.0.0.0/0' -and [uint32]$_.InterfaceIndex -eq $index })
+                foreach ($route in $defaults) {
+                    if ($wanted.Gateway -and $route.NextHop -eq $wanted.Gateway -and ($store -eq 'PersistentStore' -or $saved)) { $saved = $true }
+                    else { Remove-NetRoute -InputObject $route -Confirm:$false }
+                }
+            }
+
+            if ($wanted.UseDhcp) { Set-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4 -Dhcp Enabled }
+
+            foreach ($text in @($wanted.Addresses)) {
+                if ($kept -contains $text) { continue }
+                $address, $length = $text -split '/'
+                $null = New-NetIPAddress -InterfaceIndex $index -AddressFamily IPv4 -IPAddress $address -PrefixLength ([byte]$length)
+
+                # Windows first asks the network whether another computer has the address. Without a network it stays tentative.
+                $end = (Get-Date).AddSeconds(8)
+                do {
+                    $state = [string](Get-NetIPAddress -InterfaceIndex $index -AddressFamily IPv4 -IPAddress $address -PolicyStore ActiveStore).AddressState
+                    if ($state -eq 'Duplicate') { throw "Another computer on this network has the address $address already." }
+                    if ($state -eq 'Tentative') { Start-Sleep -Milliseconds 250 }
+                } while ($state -eq 'Tentative' -and (Get-Date) -lt $end)
+            }
+            if ($wanted.Gateway -and -not $saved) {
+                $null = New-NetRoute -InterfaceIndex $index -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -NextHop $wanted.Gateway
+            }
+        }
+        try {
+            Set-LmIpv4 $P.After
+        } catch {
+            $problem = $_.Exception.Message
+            if (-not $P.Before) { throw }
+            try { Set-LmIpv4 $P.Before }
+            catch { throw "$problem The earlier address could not be put back: $($_.Exception.Message)" }
+            throw "$problem The earlier address was put back."
+        }
+        """;
+
     // ---- name resolution ----
 
     /// <summary>Remove: ids of rules. Add: a rule, or null. The new rule comes first, so a failure loses nothing.</summary>

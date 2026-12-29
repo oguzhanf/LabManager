@@ -10,22 +10,23 @@ public sealed record NetworkStepServices
 {
     public required IHostNetworkReader Reader { get; init; }
     public required IHyperVProcessRunner Runner { get; init; }
+
     public IHostNetworkLock Lock { get; init; } = new MachineWideLock();
     public IHostConnection Connection { get; init; } = new HostConnection();
 
     /// <summary>How long Windows can take until a change shows, for example a new adapter.</summary>
     public TimeSpan SettleTime { get; init; } = TimeSpan.FromSeconds(20);
 
-    /// <summary>How long the host can be without its connection before the change is undone.</summary>
-    public TimeSpan ConnectionTime { get; init; } = TimeSpan.FromSeconds(90);
+    /// <summary>How long a connection can be away before the change is undone. The review names this time.</summary>
+    public TimeSpan ConnectionTime { get; init; } = NetworkChange.ConnectionReturnTime;
 
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(1);
 }
 
 /// <summary>
 /// Applies the network steps of a plan and checks them against the live state. The executor of another feature gives
-/// it the <see cref="NetworkPlanPart.Changes"/> from its own payload, and passes on every step it
-/// <see cref="Handles"/>.
+/// it the <see cref="NetworkPlanPart.Changes"/> from its own payload, calls <see cref="PrepareAsync"/> before the first
+/// step, and passes on every step it <see cref="Handles"/>.
 ///
 /// Reading, changing and checking happens under a lock for the whole computer, so plans of different features cannot
 /// get in each other's way. When another plan got there first, the change is either already made or no longer fits,
@@ -37,6 +38,21 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
 
     /// <summary>True when a step of the plan is one of the changes given to this executor.</summary>
     public bool Handles(ChangeStep step) => changes.ContainsKey(step.Id);
+
+    /// <summary>
+    /// For <see cref="IPlanExecutor.PrepareAsync"/>. When the review said that a change is undone if a connection is
+    /// lost, this makes sure that a loss would be noticed. Otherwise it stops the plan before anything has changed.
+    /// </summary>
+    public async Task PrepareAsync(CancellationToken cancellationToken)
+    {
+        var promised = changes.Values.Where(c => c.Notice == CutOffNotice.WillBeUndone).ToList();
+        if (promised.Count == 0) return;
+
+        var now = await services.Reader.ReadAsync(
+            promised.Aggregate(HostNetworkParts.None, (parts, change) => parts | change.GetParts()), cancellationToken);
+
+        foreach (var change in promised) await FindContactsAsync(change, now, cancellationToken);
+    }
 
     /// <summary>For <see cref="IPlanExecutor.CheckAsync"/>.</summary>
     public async Task<StepCheck> CheckAsync(ChangeStep step, CancellationToken cancellationToken)
@@ -62,18 +78,54 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (change.CanCutOffHost(now)) await RunGuardedAsync(change, now, context);
-        else await RunAsync(change, now);
+        if (change.FindRisks(now).Count == 0)
+        {
+            await RunAsync(change, now);
+            return;
+        }
+
+        if (change.Notice == CutOffNotice.None)
+            throw new PlanOutOfDateException("This change can interrupt a connection of this host by now, which the review did not say.");
+
+        var contacts = await FindContactsAsync(change, now, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        await RunGuardedAsync(change, now, contacts, context);
     }
 
-    /// <summary>Makes a change that can cut off the host, and undoes it when the connection does not come back.</summary>
-    private async Task RunGuardedAsync(NetworkChange change, HostNetwork now, PlanContext context)
-    {
-        var before = await services.Connection.TestAsync(now);
-        if (!before.Works)
-            context.Log("Neither the router nor a DNS server of this host answered before the change. " +
-                        "So a lost connection would not be noticed, and the change would not be undone.", PlanLogLevel.Warning);
+    /// <summary>What answers this host before a change, and so has to answer after it.</summary>
+    /// <param name="Servers">Computers that answer a test and that the change makes the host reach in another way.</param>
+    /// <param name="RemoteUsers">
+    /// The same for computers from where this host is used through Remote Desktop. Few of them answer a test, but
+    /// their connection ends when nothing of this host gets there any more.
+    /// </param>
+    private sealed record Contacts(ConnectionTest Network, IReadOnlyList<HostPeer> Servers, IReadOnlyList<HostPeer> RemoteUsers);
 
+    /// <exception cref="InvalidOperationException">
+    /// The review said that the change is undone when a connection is lost, and a loss would not be noticed.
+    /// </exception>
+    private async Task<Contacts> FindContactsAsync(NetworkChange change, HostNetwork now, CancellationToken cancellationToken)
+    {
+        var diverted = change.FindDiverted(now);
+        var network = services.Connection.TestAsync(now, cancellationToken);
+        var answers = await Task.WhenAll(diverted.Select(p => services.Connection.AnswersAsync(p, cancellationToken)));
+
+        var contacts = new Contacts(await network, diverted.Where((_, i) => answers[i]).ToList(), diverted.Where(p => p.IsRemoteDesktop).ToList());
+        if (change.Notice != CutOffNotice.WillBeUndone) return contacts;
+
+        // All of them are reached in the same new way, so one that answers is enough.
+        var silent = diverted.Where(p => p.IsServer).Select(p => p.Address).Distinct().ToList();
+        var problem = !contacts.Network.Works ? "Neither the router nor a DNS server of this host answers a test."
+            : silent.Count > 0 && contacts.Servers.Count == 0 ? $"This change affects the connection with {string.Join(", ", silent.Take(3))}, which does not answer a test."
+            : null;
+
+        return problem is null
+            ? contacts
+            : throw new InvalidOperationException($"{problem} So a lost connection would not be noticed, and the change could not be undone. It was not made.");
+    }
+
+    /// <summary>Makes a change that can cut off the host, and undoes it when a connection does not come back.</summary>
+    private async Task RunGuardedAsync(NetworkChange change, HostNetwork now, Contacts before, PlanContext context)
+    {
         ExceptionDispatchInfo? failure = null;
         try
         {
@@ -84,19 +136,20 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
             failure = ExceptionDispatchInfo.Capture(ex);
         }
 
-        if (!before.Works || await ComesBackAsync(before, context))
+        context.ReportProgress("Checking that this host still has its connections.");
+        if (await WaitForContactsAsync(before) is not { } loss)
         {
             failure?.Throw();
             return;
         }
 
         var reason = (failure is null ? "" : failure.SourceException.Message + " ")
-            + $"This host lost its network connection for {services.ConnectionTime.TotalSeconds:0} seconds";
+            + $"{loss} did not come back within {services.ConnectionTime.TotalSeconds:0} seconds";
 
         if (change.Reverse() is not { } undo)
             throw new InvalidOperationException($"{reason}, and this change cannot be undone by itself.");
 
-        context.ReportProgress("The connection did not come back. Undoing the change.");
+        context.ReportProgress($"{loss} did not come back. Undoing the change.");
         try
         {
             await RunAsync(undo, await services.Reader.ReadAsync(undo.GetParts()));
@@ -109,20 +162,39 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
         throw new InvalidOperationException($"{reason}, so the change was undone.");
     }
 
-    private async Task<bool> ComesBackAsync(ConnectionTest before, PlanContext context)
+    /// <summary>Names what is still lost when the time is over, or returns null as soon as everything is back.</summary>
+    private async Task<string?> WaitForContactsAsync(Contacts before)
     {
-        context.ReportProgress("Checking that this host still has its network connection.");
         var end = DateTime.UtcNow + services.ConnectionTime;
 
         while (true)
         {
-            var now = await services.Reader.ReadAsync(HostNetworkParts.Adapters | HostNetworkParts.Routes);
-            if ((await services.Connection.TestAsync(now)).IsAsGoodAs(before)) return true;
-            if (DateTime.UtcNow >= end) return false;
+            // Windows lists a dead Remote Desktop connection until it gives up sending, which can take a minute. So
+            // when one is at stake, only the last look tells.
+            var isLast = DateTime.UtcNow >= end;
+            if (isLast || before.RemoteUsers.Count == 0)
+            {
+                var loss = await FindLossAsync(before);
+                if (loss is null || isLast) return loss;
+            }
+
             await Task.Delay(services.PollInterval);
         }
     }
 
+    private async Task<string?> FindLossAsync(Contacts before)
+    {
+        var now = await services.Reader.ReadAsync(HostNetworkParts.Adapters | HostNetworkParts.Routes | HostNetworkParts.Peers);
+        var network = services.Connection.TestAsync(now);
+        var answers = await Task.WhenAll(before.Servers.Select(p => services.Connection.AnswersAsync(p)));
+
+        if (!(await network).IsAsGoodAs(before.Network)) return "The network connection of this host";
+
+        if (before.RemoteUsers.FirstOrDefault(u => !now.Peers.Any(p => p.IsRemoteDesktop && p.Address == u.Address)) is { } user)
+            return $"The Remote Desktop session from {user.Address}";
+
+        return before.Servers.Where((_, i) => !answers[i]).FirstOrDefault() is { } server ? $"The connection with {server.Address}" : null;
+    }
     /// <summary>Makes the change and waits until Windows shows it.</summary>
     private async Task RunAsync(NetworkChange change, HostNetwork now)
     {
@@ -132,6 +204,7 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
             PortMappingChange port => SetPortMappingAsync(port, now),
             RouteChange route => SetRouteAsync(route, now),
             NameRuleChange rule => SetNameRuleAsync(rule, now),
+            Ipv4Change address => SetIpv4Async(address, now),
             _ => throw new NotSupportedException($"This version of Lab Manager cannot apply '{change.GetType().Name}'."),
         });
 
@@ -217,6 +290,26 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
                 DisplayName = $"Lab Manager: {change.Domain}",
                 Comment = NameRule.OwnComment,
             },
+        });
+    }
+
+    private Task SetIpv4Async(Ipv4Change change, HostNetwork now)
+    {
+        static object ToParameter(Ipv4Settings settings) => new
+        {
+            settings.UseDhcp,
+            Addresses = settings.Addresses.Select(a => a.ToString()),
+            Gateway = settings.Gateway?.ToString(),
+        };
+
+        var adapter = change.Interface.Find(now)!;
+
+        return RunScriptAsync("SetIpv4", NetworkScripts.SetIpv4, new
+        {
+            InterfaceIndex = adapter.Index,
+            After = ToParameter(change.After),
+            // From the plan and not from the live state, which an interrupted change can have left half done.
+            Before = change.Before is null ? null : ToParameter(change.Before),
         });
     }
 
