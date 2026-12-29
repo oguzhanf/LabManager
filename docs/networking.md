@@ -47,8 +47,15 @@ Host Compute Network API directly, because the PowerShell modules for the same d
 - `NetworkOverview` joins the network with the labs and machines, and answers what uses a switch, an address or a
   NAT network.
 
-In the app, use `NetworkMonitor.Shared`. It has the overview, the address plan and the findings of the last look,
-and it follows the host.
+In the app, use `NetworkMonitor.Shared`. It has the overview, the address plan and the findings of the last reading,
+and it follows the host from its first use on.
+
+- `Current` is what is known, and null before the first reading. `Look` returns the same, and reads again in the
+  background when that is old. Home and the map use it, because nothing tells the app when someone changes a route or
+  a NAT network by other means.
+- `Updated` is for pages: on the UI thread, after every reading. `Changed` is for everything else: on any thread, and
+  only after a reading that succeeded.
+- `PlanAsync` makes a plan on a new reading, which also tests the connection of this host.
 
 ## What is left alone
 

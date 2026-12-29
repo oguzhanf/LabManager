@@ -76,29 +76,28 @@ public sealed class NetworkFeature : FeatureModule
             };
     }
 
-    public override IEnumerable<AttentionItem> GetAttentionItems()
-    {
-        NetworkMonitor.Shared.Watch();
-
-        return (NetworkMonitor.Shared.Current?.Findings ?? [])
+    public override IEnumerable<AttentionItem> GetAttentionItems() =>
+        (NetworkMonitor.Shared.Look()?.Findings ?? [])
             .Where(f => f.Severity is FindingSeverity.Problem or FindingSeverity.Warning)
             .Select(f => new AttentionItem(
                 f.Severity == FindingSeverity.Problem ? AttentionLevel.Problem : AttentionLevel.Warning,
                 f.Title, f.Detail, f.Repairs.Count > 0 ? "Fix" : "Open", "NetworkHealth", f.Id));
-    }
 
     public override IReadOnlyList<PlanExecutorRegistration> PlanExecutors =>
         [new(HostNetworkPlan.Kind, () => new HostNetworkPlanExecutor(NetworkBackend.StepServices))];
 
-    /// <summary>Shows what was last seen, because the map asks every few seconds. Only the first time there is nothing yet.</summary>
+    /// <summary>The gateways of this host as they were last seen. The map asks again after each reading.</summary>
     private sealed class Map : IGraphContributor
     {
         public CapabilityArea Area => CapabilityArea.Network;
 
-        public async Task<GraphContribution> ContributeAsync(HostOverview overview, CancellationToken cancellationToken)
+        public event Action? Changed
         {
-            var state = NetworkMonitor.Shared.Current ?? await NetworkMonitor.Shared.GetAsync(cancellationToken);
-            return NetworkMap.Build(state.Overview, overview);
+            add => NetworkMonitor.Shared.Changed += value;
+            remove => NetworkMonitor.Shared.Changed -= value;
         }
+
+        public Task<GraphContribution> ContributeAsync(HostOverview overview, CancellationToken cancellationToken) =>
+            Task.FromResult(NetworkMonitor.Shared.Look() is { } state ? NetworkMap.Build(state.Overview, overview) : GraphContribution.Empty);
     }
 }
