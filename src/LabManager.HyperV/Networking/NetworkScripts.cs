@@ -1,0 +1,163 @@
+namespace LabManager.HyperV.Networking;
+
+/// <summary>
+/// The PowerShell text of every change to host networking. The rules are those of <see cref="HyperVScripts"/>: each
+/// script is a constant, parameters arrive as JSON on stdin in <c>$P</c>, and the result is one marked line.
+///
+/// One more rule: Remove-NetRoute, Remove-NetIPAddress and Remove-NetNat remove everything when they get no filter.
+/// So nothing is ever piped into them. A script finds the objects first and passes them one by one with -InputObject.
+/// </summary>
+internal static class NetworkScripts
+{
+    private const string Head = """
+        $ErrorActionPreference = 'Stop'
+        $ProgressPreference = 'SilentlyContinue'
+        [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        function Write-LmResult($Ok, $Data, $Err, $Detail) {
+            if ($Ok) { $o = @{ ok = $true; data = $Data } }
+            else { $o = @{ ok = $false; error = [string]$Err; detail = [string]$Detail } }
+            [Console]::Out.WriteLine('@@LM@@' + (ConvertTo-Json -InputObject $o -Compress -Depth 8))
+        }
+        try {
+            $P = [Console]::In.ReadToEnd() | ConvertFrom-Json
+            $global:LmResult = $null
+            $null = & {
+        """;
+
+    private const string Tail = """
+            }
+            Write-LmResult $true $global:LmResult
+            exit 0
+        } catch {
+            Write-LmResult $false $null $_.Exception.Message ($_ | Out-String)
+            exit 1
+        }
+        """;
+
+    internal static string Compose(string body) =>
+        Head + "\n" + string.Join("\n", body.Trim().Split('\n').Select(l => "        " + l.TrimEnd('\r'))) + "\n" + Tail + "\n";
+
+    // ---- NAT ----
+
+    private const string NatFunctions = """
+        function Add-LmMapping($natName, $m) {
+            $splat = @{
+                NatName = $natName
+                Protocol = $m.Protocol
+                ExternalIPAddress = $m.ExternalAddress
+                ExternalPort = [uint16]$m.ExternalPort
+                InternalIPAddress = $m.InternalAddress
+                InternalPort = [uint16]$m.InternalPort
+                RemoteExternalIPAddressPrefix = $m.RemoteRange
+            }
+            $null = Add-NetNatStaticMapping @splat
+        }
+
+        """;
+
+    /// <summary>
+    /// Remove: names. Create: a name and a range, or null. Mappings: what to add to NatName. Restore: the removed NAT
+    /// networks in full, to put back when the new one cannot be made.
+    /// </summary>
+    internal const string SetNat = NatFunctions + """
+        function Remove-LmNat($name) {
+            foreach ($nat in @(Get-NetNat | Where-Object { $_.Name -eq $name })) {
+                Remove-NetNat -InputObject $nat -Confirm:$false
+            }
+        }
+        foreach ($name in @($P.Remove)) { Remove-LmNat $name }
+        try {
+            if ($P.Create) { $null = New-NetNat -Name $P.Create.Name -InternalIPInterfaceAddressPrefix $P.Create.Range }
+            foreach ($m in @($P.Mappings)) { Add-LmMapping $P.NatName $m }
+        } catch {
+            $problem = $_.Exception.Message
+            if (@($P.Restore).Count -eq 0) { throw }
+            try {
+                if ($P.Create) { Remove-LmNat $P.Create.Name }
+                foreach ($nat in @($P.Restore)) {
+                    $null = New-NetNat -Name $nat.Name -InternalIPInterfaceAddressPrefix $nat.Range
+                    foreach ($m in @($nat.Mappings)) { Add-LmMapping $nat.Name $m }
+                }
+            } catch {
+                throw "$problem The earlier NAT network could not be put back: $($_.Exception.Message)"
+            }
+            throw "$problem The earlier NAT network was put back."
+        }
+        """;
+
+    /// <summary>Remove and Add: a port mapping, or null.</summary>
+    internal const string SetPortMapping = NatFunctions + """
+        if ($P.Remove) {
+            $found = @(Get-NetNatStaticMapping | Where-Object {
+                $_.NatName -eq $P.Remove.NatName -and
+                [int]$_.CimInstanceProperties['Protocol'].Value -eq [int]$P.Remove.ProtocolNumber -and
+                $_.ExternalIPAddress -eq $P.Remove.ExternalAddress -and
+                [int]$_.ExternalPort -eq [int]$P.Remove.ExternalPort })
+            foreach ($mapping in $found) { Remove-NetNatStaticMapping -InputObject $mapping -Confirm:$false }
+        }
+        if ($P.Add) {
+            try {
+                Add-LmMapping $P.Add.NatName $P.Add
+            } catch {
+                $problem = $_.Exception.Message
+                if (-not $P.Remove) { throw }
+                Add-LmMapping $P.Remove.NatName $P.Remove
+                throw "$problem The earlier port mapping was put back."
+            }
+        }
+        """;
+
+    // ---- routes ----
+
+    /// <summary>
+    /// Remove: routes with their adapter index. Add: a route, or null. New-NetRoute saves a route and also uses it
+    /// right away.
+    /// </summary>
+    internal const string SetRoute = """
+        function Add-LmRoute($r) {
+            $splat = @{
+                AddressFamily = 'IPv4'
+                DestinationPrefix = $r.Destination
+                InterfaceIndex = [uint32]$r.InterfaceIndex
+                NextHop = $r.NextHop
+                RouteMetric = [uint16]$r.Metric
+            }
+            $null = New-NetRoute @splat
+        }
+        foreach ($r in @($P.Remove)) {
+            foreach ($store in 'ActiveStore', 'PersistentStore') {
+                $found = @(Get-NetRoute -AddressFamily IPv4 -PolicyStore $store -ErrorAction SilentlyContinue | Where-Object {
+                    $_.DestinationPrefix -eq $r.Destination -and $_.NextHop -eq $r.NextHop -and
+                    [int]$_.InterfaceIndex -eq [int]$r.InterfaceIndex })
+                foreach ($route in $found) { Remove-NetRoute -InputObject $route -Confirm:$false }
+            }
+        }
+        if ($P.Add) {
+            try {
+                Add-LmRoute $P.Add
+            } catch {
+                $problem = $_.Exception.Message
+                if (@($P.Remove).Count -eq 0) { throw }
+                foreach ($r in @($P.Remove)) { Add-LmRoute $r }
+                throw "$problem The earlier route was put back."
+            }
+        }
+        """;
+
+    // ---- name resolution ----
+
+    /// <summary>Remove: ids of rules. Add: a rule, or null. The new rule comes first, so a failure loses nothing.</summary>
+    internal const string SetNameRule = """
+        if ($P.Add) {
+            $splat = @{
+                Namespace = [string[]]@($P.Add.Namespaces)
+                NameServers = [string[]]@($P.Add.Servers)
+                DisplayName = $P.Add.DisplayName
+                Comment = $P.Add.Comment
+            }
+            Add-DnsClientNrptRule @splat
+        }
+        foreach ($id in @($P.Remove)) { Remove-DnsClientNrptRule -Name $id -Force }
+        Clear-DnsClientCache
+        """;
+}

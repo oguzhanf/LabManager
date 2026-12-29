@@ -19,6 +19,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\LabManager.Core.Tests\SampleNetwork.cs" Link="SampleNetwork.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\LabManager.HyperV\LabManager.HyperV.csproj" />
     <ProjectReference Include="..\..\src\LabManager.Core\LabManager.Core.csproj" />
   </ItemGroup>
