@@ -8,6 +8,13 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Azure.ResourceManager.Compute" Version="1.19.1" />
+    <PackageReference Include="Azure.ResourceManager.Network" Version="1.18.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LabManager.Agent\LabManager.Agent.csproj" />
+    <ProjectReference Include="..\LabManager.Automation\LabManager.Automation.csproj" />
     <ProjectReference Include="..\LabManager.Azure\LabManager.Azure.csproj" />
     <ProjectReference Include="..\LabManager.Core\LabManager.Core.csproj" />
     <ProjectReference Include="..\LabManager.HyperV\LabManager.HyperV.csproj" />
