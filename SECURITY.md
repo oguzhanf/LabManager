@@ -13,7 +13,8 @@ the maintainer can respond. Please allow time for a fix before you disclose the 
 
 Lab Manager runs elevated and manages Hyper-V. Reports about the following are especially welcome:
 privilege escalation through the state folder or job files, leaks of secrets or API keys, bypass of the
-cleanup trust checks, and unconfirmed destructive actions by the assistant.
+cleanup trust checks, of an access level or of the review of a change plan, and unconfirmed destructive
+actions by the assistant.
 
 Vulnerabilities in AutomatedLab, Hyper-V or Windows belong to those projects.
 

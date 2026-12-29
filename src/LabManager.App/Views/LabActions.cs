@@ -2,6 +2,7 @@ using LabManager.App.Design;
 using LabManager.App.Services;
 using LabManager.Core.Builder;
 using LabManager.Core.Capabilities;
+using LabManager.Core.Graph;
 using LabManager.Core.Inventory;
 using LabManager.Core.LabStore;
 using LabManager.Core.Models;
@@ -34,7 +35,8 @@ internal static class LabActions
         ResourceAction Change(string text, string glyph, bool isEnabled, Func<Task> run, string hint = "") =>
             new(text, glyph, run, CapabilityArea.Labs) { IsEnabled = isEnabled, Hint = hint };
 
-        var open = ResourceAction.Open("Open", "\uE8A7", () => App.NavigateTo("LabDetail", lab.Name));
+        var open = ResourceAction.OpenPage("Open", "\uE8A7", "LabDetail", lab.Name);
+        var showOnMap = ResourceAction.OpenPage("Show on map", "\uE707", "Map", LabGraphBuilder.LabIdPrefix + lab.Name);
         var modify = ModifyOf(lab);
         var start = Change("Start", "\uE768", hasMachines && lab.RunningCount < lab.DeployedCount, () => RunAsync(lab, "StartLab"), "Starts its machines in the right order");
         var stop = Change("Stop", "\uE71A", hasMachines && lab.RunningCount > 0, () => RunAsync(lab, "StopLab"), "Shuts its machines down");
@@ -42,7 +44,7 @@ internal static class LabActions
             "Creates the machines that are not on this host");
 
         // The page of the lab shows Modify as a button of its own.
-        var more = isOpen ? new List<ResourceAction>() : [open, modify];
+        var more = isOpen ? new List<ResourceAction> { showOnMap } : [open, modify, showOnMap];
         more.AddRange(
         [
             start with { StartsGroup = true },
@@ -63,7 +65,7 @@ internal static class LabActions
             more.Add(Change("Delete definition only…", "\uE74D", idle, () => DeleteDefinitionAsync(lab, root),
                 "Deletes only the folder of this lab. No machine is touched.") with { StartsGroup = isCopy });
 
-        var main = App.Jobs.RunningOnLab(lab.Name) is { } job ? ResourceAction.Open("Open job", "\uE9D5", () => App.NavigateTo("Jobs", job.JobId))
+        var main = App.Jobs.RunningOnLab(lab.Name) is { } job ? ResourceAction.OpenPage("Open job", "\uE9D5", "Jobs", job.JobId)
             : canInstall ? install
             : isCopy || lab.Health == LabHealth.Unreadable ? null
             : lab.Machines.Count == 0 ? modify
@@ -73,7 +75,7 @@ internal static class LabActions
         return new ResourceActions(main, more);
     }
 
-    public static ResourceAction ModifyOf(LabOverview lab) => ResourceAction.Open("Modify…", "\uE70F", () => App.NavigateTo("ModifyLab", lab.Name)) with
+    public static ResourceAction ModifyOf(LabOverview lab) => ResourceAction.OpenPage("Modify…", "\uE70F", "ModifyLab", lab.Name) with
     {
         Area = CapabilityArea.Labs,
         IsEnabled = !IsBusy(lab) && lab.Health != LabHealth.Unreadable,
@@ -101,8 +103,8 @@ internal static class LabActions
             stop,
             .. machine.Host is { } host
                 ? [
-                    ResourceAction.Open("Open machine", "\uE977", () => App.NavigateTo("Machines", machine.Name)) with { StartsGroup = true },
-                    ResourceAction.Open("Guest access", "\uE756", () => App.NavigateTo("Guest", host.Name)),
+                    ResourceAction.OpenPage("Open machine", "\uE977", "Machines", machine.Name) with { StartsGroup = true },
+                    ResourceAction.OpenPage("Guest access", "\uE756", "Guest", host.Name),
                 ]
                 : Array.Empty<ResourceAction>(),
             Change("Remove from lab…", "\uE74D", true, () => RemoveMachineAsync(lab, machine, root), "Shows what changes before anything happens")

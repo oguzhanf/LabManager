@@ -33,10 +33,15 @@ public sealed partial class MorphoGraphView : UserControl
     private bool _initialising;
     private bool _failed;
     private LabGraph? _pending;
+    private string? _selectedId;
 
     public event EventHandler<string>? NodeSelected;
 
-    public MorphoGraphView() => InitializeComponent();
+    public MorphoGraphView()
+    {
+        InitializeComponent();
+        ActualThemeChanged += (_, _) => FollowTheme();
+    }
 
     /// <summary>False when the engine could not start and the caller should fall back.</summary>
     public bool IsAvailable { get; private set; }
@@ -79,6 +84,7 @@ public sealed partial class MorphoGraphView : UserControl
             core.Settings.AreBrowserAcceleratorKeysEnabled = false;
 
             core.WebMessageReceived += OnWebMessageReceived;
+            FollowTheme();
 
             Web.Source = new Uri($"https://{VirtualHost}/index.html");
 
@@ -130,6 +136,27 @@ public sealed partial class MorphoGraphView : UserControl
         return false;
     }
 
+    /// <summary>
+    /// The page takes light or dark from the web view, and the web view from Windows. The app can differ from
+    /// Windows, so it says which one it uses.
+    /// </summary>
+    private void FollowTheme()
+    {
+        if (Web.CoreWebView2 is { } core)
+            core.Profile.PreferredColorScheme = ActualTheme == ElementTheme.Dark
+                ? CoreWebView2PreferredColorScheme.Dark
+                : CoreWebView2PreferredColorScheme.Light;
+    }
+
+    /// <summary>Marks a node, or none.</summary>
+    public void Select(string? id)
+    {
+        _selectedId = id;
+        if (IsAvailable) Post(new { type = "select", selected = id });
+    }
+
+    private void Post(object message) => Web.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(message));
+
     /// <summary>Sends a graph to the renderer, queuing it if the page is not ready yet.</summary>
     public async Task RenderAsync(LabGraph graph)
     {
@@ -137,13 +164,7 @@ public sealed partial class MorphoGraphView : UserControl
 
         if (!IsAvailable) return;
 
-        var payload = JsonSerializer.Serialize(new
-        {
-            type = "graph",
-            graph = MorphoGraphAdapter.Build(graph),
-        });
-
-        Web.CoreWebView2.PostWebMessageAsJson(payload);
+        Post(new { type = "graph", graph = MorphoGraphAdapter.Build(graph), selected = _selectedId });
         _pending = null;
 
         App.Log($"Sent {graph.Nodes.Count} nodes and {graph.Edges.Count} edges to the morpho renderer.");
@@ -186,7 +207,11 @@ public sealed partial class MorphoGraphView : UserControl
 
                 case "nodeSelected":
                     if (root.TryGetProperty("id", out var id) && id.GetString() is { } nodeId)
+                    {
+                        _selectedId = nodeId;
                         NodeSelected?.Invoke(this, nodeId);
+                    }
+
                     break;
             }
         }

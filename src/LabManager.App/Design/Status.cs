@@ -1,5 +1,6 @@
 using LabManager.Automation;
 using LabManager.Core.Capabilities;
+using LabManager.Core.Graph;
 using LabManager.Core.Models;
 using LabManager.Core.Plans;
 
@@ -99,6 +100,14 @@ public static class Status
         StepStatus.Cancelled => new(StatusKind.Caution, "Stopped partway"),
         StepStatus.NotRun => new(StatusKind.Neutral, "Not run"),
         _ => new(StatusKind.Neutral, "Waiting"),
+    };
+
+    /// <summary>A VPN tunnel or a peering. The map says the same words.</summary>
+    public static StatusLook Of(GraphLinkState state) => state switch
+    {
+        GraphLinkState.Up => new(StatusKind.Success, "Connected"),
+        GraphLinkState.Down => new(StatusKind.Critical, "Not connected"),
+        _ => new(StatusKind.Neutral, "State not known"),
     };
 
     public static StatusLook Of(ChangeAction action) => action switch

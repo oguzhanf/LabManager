@@ -3,30 +3,71 @@
 // The layout is morpho's: LayoutEngine runs a Barnes-Hut multibody simulation in
 // WebAssembly. lab-layout.js runs it once per lab and shelf-packs the lab rectangles
 // (so lab boundaries never interleave); this file draws the result with lab
-// boundaries, dashed network boundaries per switch, and machine cards.
+// boundaries, dashed network boundaries per switch, machine and gateway cards, and
+// the tunnels between networks.
+//
+// Colours and signs are those of the app (Design/Tokens.xaml, Design/Status.cs), so a
+// state looks the same on the map as in a list.
 //
 // morpho is Copyright 2026 Google LLC, Apache License 2.0. See NOTICE.md.
 
 import { LayoutEngine } from './vendor/force_layout.js';
 import {
-  CARD, SWITCH_CARD, TAB_H, boundaryHull, computeLayout, makeEngineGraph, topologyKey,
+  CARD, GATEWAY_CARD, SWITCH_CARD, TAB_H, ZONE_TITLE_H, boundaryHull, computeLayout, makeEngineGraph, topologyKey,
 } from './lab-layout.js';
 
-const STATE_COLOURS = {
-  Running: '#2ca05a',
-  Off: '#828282',
-  Paused: '#dcaa28',
-  Saved: '#dcaa28',
-  Unknown: '#6f6f6f',
+const THEMES = {
+  light: {
+    dark: false,
+    ok: '#107c10', off: '#737373', caution: '#b87a00', critical: '#c42b1c', progress: '#0f6cbd',
+    lab: '#5c5cb8', azure: '#0f6cbd', backup: '#737373',
+    onColour: '#ffffff',
+    text: '#1a1a1a', muted: 'rgba(26,26,26,0.62)',
+    cardFill: 'rgba(255,255,255,0.98)', cardStroke: 'rgba(0,0,0,0.14)',
+    labelFill: 'rgba(255,255,255,0.97)',
+    zoneFill: 'rgba(0,0,0,0.022)', zoneStroke: 'rgba(0,0,0,0.1)',
+    networks: ['#1f8a7d', '#b8436f', '#8f7410', '#a85714', '#3b7ea8', '#7d52b5'],
+  },
+  dark: {
+    dark: true,
+    ok: '#54b054', off: '#9a9a9a', caution: '#eaa300', critical: '#e37d80', progress: '#479ef5',
+    lab: '#a8a8f0', azure: '#479ef5', backup: '#9a9a9a',
+    onColour: '#1a1a1a',
+    text: '#f0f0f0', muted: 'rgba(240,240,240,0.64)',
+    cardFill: 'rgba(52,52,55,0.98)', cardStroke: 'rgba(255,255,255,0.16)',
+    labelFill: 'rgba(38,38,41,0.97)',
+    zoneFill: 'rgba(255,255,255,0.03)', zoneStroke: 'rgba(255,255,255,0.12)',
+    networks: ['#4fc4b5', '#ea86ab', '#d6b84a', '#e39a5c', '#7fbbe0', '#bb97ea'],
+  },
 };
 
-const TRANSITION_COLOUR = '#3c82dc';
-const MISSING_COLOUR = '#ff4500';
-const LAB_COLOUR = '#3a6ea5';
-const BACKUP_COLOUR = '#7d7d85';
+// The app sets the scheme of the page to its own theme.
+const darkScheme = matchMedia('(prefers-color-scheme: dark)');
+const contrastScheme = matchMedia('(forced-colors: active)');
+const theme = () => contrastScheme.matches ? contrastTheme() : darkScheme.matches ? THEMES.dark : THEMES.light;
 
-// Network boundaries use a second family of hues, distinct from the lab blue.
-const NETWORK_HUES = ['#8a5cc2', '#2f9e8f', '#c24d7a', '#a88a1f', '#4f8fb8', '#b5651d'];
+/// With a contrast theme of Windows there are two colours, and the signs, words and line styles tell things apart.
+function contrastTheme() {
+  const probe = document.createElement('i');
+  document.body.append(probe);
+  const read = name => {
+    probe.style.color = name;
+    return '#' + getComputedStyle(probe).color.match(/\d+/g).slice(0, 3).map(v => Number(v).toString(16).padStart(2, '0')).join('');
+  };
+  const text = read('CanvasText');
+  const back = read('Canvas');
+  probe.remove();
+
+  return {
+    contrast: true, ok: text, off: text, caution: text, critical: text, progress: text,
+    lab: text, azure: text, backup: text, onColour: back, text, muted: text,
+    cardFill: back, cardStroke: text, labelFill: back, zoneFill: back, zoneStroke: text, networks: [text],
+  };
+}
+
+// The controls lie over the bottom of the canvas. A fitted picture stays above them.
+const HUD_H = 50;
+
 const NETWORK_PAD = 14;
 
 const HEALTH_SUFFIX = {
@@ -83,7 +124,11 @@ export async function start() {
 
   attachPointerHandlers();
   document.getElementById('settle').addEventListener('click', () => relayout(true));
-  document.getElementById('fit').addEventListener('click', fitToView);
+  document.getElementById('fit').addEventListener('click', () => fitToView());
+  document.getElementById('zoom-in').addEventListener('click', () => zoomBy(1.3));
+  document.getElementById('zoom-out').addEventListener('click', () => zoomBy(1 / 1.3));
+  for (const scheme of [darkScheme, contrastScheme])
+    scheme.addEventListener('change', () => { updateDomainLegend(); requestFrame(); });
 
   // Constructing an engine over a trivial graph proves the WASM module loaded.
   // force_layout.js only logs on failure, so this is how we detect it.
@@ -113,7 +158,7 @@ export function setGraph(next) {
   const key = topologyKey(next);
 
   if (layout && key === lastKey) {
-    updateStats();
+    updateDomainLegend();
     requestFrame();
     return;
   }
@@ -130,7 +175,25 @@ function relayout(forceFit) {
 
   if (!viewPlaced || forceFit || autoFit) fitToView();
 
-  updateStats();
+  updateDomainLegend();
+  requestFrame();
+}
+
+/// Marks a node, or none. Brings it into view when the user has moved away from it.
+export function select(id) {
+  if ((id ?? '') === selectedId) return;
+  selectedId = id ?? '';
+
+  const index = nodes.findIndex(n => n.id === selectedId);
+  if (index !== -1 && layout && viewPlaced) {
+    const x = layout.wx[index] * scale + offsetX;
+    const y = layout.wy[index] * scale + offsetY;
+    if (x < 0 || y < 0 || x > canvas.clientWidth || y > canvas.clientHeight) {
+      offsetX += canvas.clientWidth / 2 - x;
+      offsetY += canvas.clientHeight / 2 - y;
+    }
+  }
+
   requestFrame();
 }
 
@@ -155,7 +218,7 @@ function buildOverlays() {
     return {
       net,
       hull,
-      colour: NETWORK_HUES[index % NETWORK_HUES.length],
+      hue: index,
       tab: { x: top.x + 14, y: top.y - 22, w: 0, h: 20 },
       id: nodes[net.nodeIndex].id,
     };
@@ -220,14 +283,30 @@ function fitToView(userRequested = true) {
     return;
   }
 
-  scale = Math.max(0.05, Math.min(width / w, height / h, 1.2));
+  const free = Math.max(40, height - HUD_H);
+  scale = Math.max(0.05, Math.min(width / w, free / h, 1.2));
   offsetX = width / 2 - (x + w / 2) * scale;
-  offsetY = height / 2 - (y + h / 2) * scale;
+  offsetY = free / 2 - (y + h / 2) * scale;
   viewPlaced = true;
   if (userRequested) autoFit = true;
 
   requestFrame();
 }
+
+/// Zooms about a point on screen, so that what is there stays there.
+function zoomAt(x, y, factor) {
+  const next = Math.max(0.05, Math.min(scale * factor, 3));
+  const gx = (x - offsetX) / scale;
+  const gy = (y - offsetY) / scale;
+
+  autoFit = false;
+  scale = next;
+  offsetX = x - gx * scale;
+  offsetY = y - gy * scale;
+  requestFrame();
+}
+
+const zoomBy = factor => zoomAt(canvas.clientWidth / 2, (canvas.clientHeight - HUD_H) / 2, factor);
 
 const toWorldX = sx => (sx - offsetX) / scale;
 const toWorldY = sy => (sy - offsetY) / scale;
@@ -235,11 +314,11 @@ const toWorldY = sy => (sy - offsetY) / scale;
 // ---------------------------------------------------------------- hit testing
 
 function nodeSize(node) {
-  return node.kind === 'switch' ? SWITCH_CARD : CARD;
+  return node.kind === 'switch' ? SWITCH_CARD : node.kind === 'gateway' ? GATEWAY_CARD : CARD;
 }
 
 function isCard(node, index) {
-  return node.kind === 'machine' || (node.kind === 'switch' && layout.loose.includes(index));
+  return node.kind === 'machine' || node.kind === 'gateway' || (node.kind === 'switch' && layout.loose.includes(index));
 }
 
 /// Index of the card under a client point, or -1. Boundaries are tested separately.
@@ -412,19 +491,7 @@ function attachPointerHandlers() {
   canvas.addEventListener('wheel', event => {
     event.preventDefault();
 
-    const factor = Math.exp(-event.deltaY * 0.0015);
-    const next = Math.max(0.05, Math.min(scale * factor, 3));
-
-    // Zoom about the pointer so the graph does not slide away under the cursor.
-    const gx = (event.clientX - offsetX) / scale;
-    const gy = (event.clientY - offsetY) / scale;
-
-    autoFit = false;
-    scale = next;
-    offsetX = event.clientX - gx * scale;
-    offsetY = event.clientY - gy * scale;
-
-    requestFrame();
+    zoomAt(event.clientX, event.clientY, Math.exp(-event.deltaY * 0.0015));
   }, { passive: false });
 }
 
@@ -486,14 +553,7 @@ function draw() {
 
   if (!layout || nodes.length === 0) return;
 
-  const dark = matchMedia('(prefers-color-scheme: dark)').matches;
-  const colours = {
-    dark,
-    text: dark ? '#f0f0f0' : '#1a1a1a',
-    muted: dark ? 'rgba(240,240,240,0.62)' : 'rgba(26,26,26,0.6)',
-    cardFill: dark ? 'rgba(58,58,60,0.97)' : 'rgba(255,255,255,0.98)',
-    cardStroke: dark ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.14)',
-  };
+  const colours = theme();
 
   for (let i = 0; i < nodes.length; i++) {
     drawX[i] = layout.wx[i] * scale + offsetX;
@@ -504,15 +564,26 @@ function draw() {
   context.translate(offsetX, offsetY);
   context.scale(scale, scale);
 
+  drawZones(colours);
   drawLabBoundaries(colours);
   drawNetworkBoundaries(colours);
   drawRelations(colours);
   drawTethers(colours);
 
+  const tunnels = findTunnels();
+  for (const tunnel of tunnels) drawTunnel(tunnel, colours);
+
+  // Over the lines: a peering ends where the label of its network is.
+  drawNetworkLabels(colours);
+
   for (let i = 0; i < nodes.length; i++) {
     if (nodes[i].kind === 'machine') drawMachine(i, colours);
+    else if (nodes[i].kind === 'gateway') drawGateway(i, colours);
     else if (nodes[i].kind === 'switch' && layout.loose.includes(i)) drawLooseSwitch(i, colours);
   }
+
+  // Over the cards, because the state of a tunnel is what one looks for.
+  for (const tunnel of tunnels) drawTunnelLabel(tunnel, colours);
 
   context.restore();
 }
@@ -521,11 +592,29 @@ function draw() {
 /// stay crisp at any zoom.
 const px = value => value / scale;
 
+/// This computer on one side, Azure on the other.
+function drawZones(colours) {
+  for (const zone of layout.zones) {
+    roundedRect(zone.x, zone.y, zone.w, zone.h, 22);
+    context.fillStyle = zone.azure ? alpha(colours.azure, colours.dark ? 0.08 : 0.045) : colours.zoneFill;
+    context.fill();
+    context.strokeStyle = zone.azure ? alpha(colours.azure, 0.35) : colours.zoneStroke;
+    context.lineWidth = px(1);
+    context.stroke();
+
+    context.fillStyle = zone.azure ? colours.azure : colours.text;
+    context.font = '600 17px "Segoe UI", system-ui, sans-serif';
+    context.textAlign = 'left';
+    context.textBaseline = 'middle';
+    context.fillText(zone.name, zone.x + 24, zone.y + ZONE_TITLE_H / 2 + 6);
+  }
+}
+
 function drawLabBoundaries(colours) {
   for (const group of layout.groups) {
     const node = group.nodeIndex === -1 ? null : nodes[group.nodeIndex];
-    const backup = node?.health === 'DuplicateOfAnotherLab';
-    const colour = backup ? BACKUP_COLOUR : LAB_COLOUR;
+    const colour = group.nodeIndex === -1 || node.health === 'DuplicateOfAnotherLab' ? colours.backup
+      : group.azure ? colours.azure : colours.lab;
     const selected = node && node.id === selectedId;
     const hovered = node && hoverBoundary?.id === node.id;
 
@@ -544,44 +633,52 @@ function drawLabBoundaries(colours) {
     const tabW = Math.min(context.measureText(label).width + 22, Math.max(group.w - 8, 60));
 
     roundedRect(group.x + 0.5, group.y + 0.5, tabW, TAB_H - 4, 10);
-    context.fillStyle = group.nodeIndex === -1 ? '#5b5b63' : colour;
+    context.fillStyle = colour;
     context.fill();
 
-    context.fillStyle = '#ffffff';
+    context.fillStyle = colours.onColour;
     context.textAlign = 'left';
     context.textBaseline = 'middle';
     context.fillText(clip(label, tabW - 16), group.x + 11, group.y + (TAB_H - 4) / 2 + 1);
   }
 }
 
+const networkColour = (shape, colours) => colours.networks[shape.hue % colours.networks.length];
+
 function drawNetworkBoundaries(colours) {
   for (const shape of networkShapes) {
+    const colour = networkColour(shape, colours);
     const selected = shape.id === selectedId;
     const hovered = hoverBoundary?.id === shape.id;
 
     roundedPolygon(shape.hull, 16);
-    context.fillStyle = alpha(shape.colour, colours.dark ? 0.1 : 0.06);
+    context.fillStyle = alpha(colour, colours.dark ? 0.1 : 0.06);
     context.fill();
 
     context.setLineDash([px(8), px(5)]);
-    context.strokeStyle = alpha(shape.colour, selected || hovered ? 1 : 0.85);
+    context.strokeStyle = alpha(colour, selected || hovered ? 1 : 0.85);
     context.lineWidth = px(selected ? 3 : 1.6);
     context.stroke();
     context.setLineDash([]);
+  }
+}
 
+function drawNetworkLabels(colours) {
+  for (const shape of networkShapes) {
+    const colour = networkColour(shape, colours);
     const { tab } = shape;
     const node = nodes[shape.net.nodeIndex];
 
     roundedRect(tab.x, tab.y, tab.w, tab.h, 10);
-    context.fillStyle = colours.dark ? 'rgba(40,40,44,0.96)' : 'rgba(255,255,255,0.96)';
+    context.fillStyle = colours.labelFill;
     context.fill();
     context.setLineDash([px(4), px(3)]);
-    context.strokeStyle = shape.colour;
+    context.strokeStyle = colour;
     context.lineWidth = px(1.2);
     context.stroke();
     context.setLineDash([]);
 
-    context.fillStyle = shape.colour;
+    context.fillStyle = colour;
     context.font = '600 11px "Segoe UI", system-ui, sans-serif';
     context.textAlign = 'left';
     context.textBaseline = 'middle';
@@ -589,19 +686,20 @@ function drawNetworkBoundaries(colours) {
   }
 }
 
+const domainRelations = () => (data?.relations ?? []).filter(r => r.kind !== 'tunnel');
+
 /// One colour per domain, stable across redraws and shared by the lines, the card text and the legend.
-function domainColour(name, dark) {
+function domainColour(name, colours) {
+  if (colours.contrast) return colours.text;
   const hue = (hash(name.toLowerCase()) * 7) % 360;
-  return dark ? `hsl(${hue}, 65%, 66%)` : `hsl(${hue}, 60%, 38%)`;
+  return colours.dark ? `hsl(${hue}, 65%, 66%)` : `hsl(${hue}, 60%, 38%)`;
 }
 
 /// Relationships between machines, drawn under the cards: a domain controller to each machine in
 /// its domain (solid), and a parent domain's controller to a child domain's (dashed). Each line ends
 /// in an arrowhead at the member's card edge.
 function drawRelations(colours) {
-  const relations = data?.relations ?? [];
-
-  for (const relation of relations) {
+  for (const relation of domainRelations()) {
     const a = relation.from;
     const b = relation.to;
     if (a == null || b == null || a === b) continue;
@@ -616,7 +714,7 @@ function drawRelations(colours) {
     const tipX = x2 - dx * Math.min(k, 1);
     const tipY = y2 - dy * Math.min(k, 1);
 
-    const colour = domainColour(relation.label || 'domain', colours.dark);
+    const colour = domainColour(relation.label || 'domain', colours);
 
     context.save();
     context.strokeStyle = colour;
@@ -643,11 +741,127 @@ function drawRelations(colours) {
   }
 }
 
+// ---------------------------------------------------------------- tunnels
+
+/// What a tunnel ends at: the boundary of a network, the rectangle of a group, or a card.
+function outlineOf(index) {
+  const shape = networkShapes.find(s => s.net.nodeIndex === index);
+  if (shape) return shape.hull;
+
+  const size = nodeSize(nodes[index]);
+  const { x, y, w, h } = layout.groups.find(g => g.nodeIndex === index)
+    ?? { x: layout.wx[index] - size.w / 2, y: layout.wy[index] - size.h / 2, w: size.w, h: size.h };
+  return [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }];
+}
+
+const middleOf = outline => ({
+  x: outline.reduce((sum, p) => sum + p.x, 0) / outline.length,
+  y: outline.reduce((sum, p) => sum + p.y, 0) / outline.length,
+});
+
+/// Where a straight line from the middle of an outline to a point crosses the outline.
+function exitOf(outline, to) {
+  const from = middleOf(outline);
+  const dx = to.x - from.x, dy = to.y - from.y;
+
+  for (let i = 0; i < outline.length; i++) {
+    const a = outline[i], b = outline[(i + 1) % outline.length];
+    const ex = b.x - a.x, ey = b.y - a.y;
+    const cross = dx * ey - dy * ex;
+    if (cross === 0) continue;
+
+    const along = ((a.x - from.x) * ey - (a.y - from.y) * ex) / cross;
+    const onEdge = ((a.x - from.x) * dy - (a.y - from.y) * dx) / cross;
+    if (along > 0 && onEdge >= 0 && onEdge <= 1) return { x: from.x + along * dx, y: from.y + along * dy };
+  }
+
+  return from;
+}
+
+/// A curve between the facing edges of two outlines, so that it does not run across what is in them.
+function curveBetween(a, b) {
+  const start = exitOf(a, middleOf(b));
+  const end = exitOf(b, middleOf(a));
+  const dx = (end.x - start.x) * 0.45;
+  const dy = (end.y - start.y) * 0.45;
+
+  return Math.abs(dx) >= Math.abs(dy)
+    ? [start, { x: start.x + dx, y: start.y }, { x: end.x - dx, y: end.y }, end]
+    : [start, { x: start.x, y: start.y + dy }, { x: end.x, y: end.y - dy }, end];
+}
+
+const TUNNEL_STATES = {
+  Up: { sign: 'ok', word: 'connected' },
+  Down: { sign: 'critical', word: 'not connected' },
+};
+
+function findTunnels() {
+  return (data?.relations ?? []).filter(r => r.kind === 'tunnel' && r.from !== r.to).map(r => ({
+    label: r.label, curve: curveBetween(outlineOf(r.from), outlineOf(r.to)),
+    state: TUNNEL_STATES[r.state] ?? { sign: 'off', word: 'state not known' },
+  }));
+}
+
+function drawTunnel({ curve: [a, b, c, d], state }, colours) {
+  const colour = colours[state.sign];
+
+  const trace = () => {
+    context.beginPath();
+    context.moveTo(a.x, a.y);
+    context.bezierCurveTo(b.x, b.y, c.x, c.y, d.x, d.y);
+  };
+
+  // A wide pale line around the thin one keeps it readable across the boundaries it crosses.
+  trace();
+  context.strokeStyle = alpha(colour, 0.2);
+  context.lineWidth = px(10);
+  context.stroke();
+
+  trace();
+  if (state.sign !== 'ok') context.setLineDash([px(9), px(6)]);
+  context.strokeStyle = colour;
+  context.lineWidth = px(2.6);
+  context.stroke();
+  context.setLineDash([]);
+
+  for (const end of [a, d]) {
+    context.beginPath();
+    context.arc(end.x, end.y, px(4.5), 0, Math.PI * 2);
+    context.fillStyle = colour;
+    context.fill();
+  }
+}
+
+function drawTunnelLabel({ label, curve: [a, b, c, d], state }, colours) {
+  const colour = colours[state.sign];
+  const x = (a.x + 3 * b.x + 3 * c.x + d.x) / 8;
+  const y = (a.y + 3 * b.y + 3 * c.y + d.y) / 8;
+  const text = label ? `${label}: ${state.word}` : state.word;
+
+  context.font = '600 12px "Segoe UI", system-ui, sans-serif';
+  const w = context.measureText(text).width + 40;
+  const h = 26;
+
+  roundedRect(x - w / 2, y - h / 2, w, h, h / 2);
+  context.fillStyle = colours.labelFill;
+  context.fill();
+  context.strokeStyle = colour;
+  context.lineWidth = px(1.5);
+  context.stroke();
+
+  drawSign(x - w / 2 + 16, y, 7, state.sign, colours);
+  context.fillStyle = colours.text;
+  context.textAlign = 'left';
+  context.textBaseline = 'middle';
+  context.font = '600 12px "Segoe UI", system-ui, sans-serif';
+  context.fillText(text, x - w / 2 + 29, y + 0.5);
+}
+
 function drawTethers(colours) {
   if (tethers.length === 0) return;
 
   context.setLineDash([px(3), px(4)]);
-  context.strokeStyle = alpha(LAB_COLOUR, colours.dark ? 0.7 : 0.55);
+  context.strokeStyle = alpha(colours.lab, colours.dark ? 0.7 : 0.55);
   context.lineWidth = px(1.2);
 
   for (const { from, group } of tethers) {
@@ -661,74 +875,81 @@ function drawTethers(colours) {
 
     context.beginPath();
     context.arc(x, y, px(3), 0, Math.PI * 2);
-    context.fillStyle = alpha(LAB_COLOUR, 0.8);
+    context.fillStyle = alpha(colours.lab, 0.8);
     context.fill();
   }
 
   context.setLineDash([]);
 }
 
-function stateColour(node) {
-  if (node.missing) return MISSING_COLOUR;
-  return STATE_COLOURS[node.state] ?? (node.state && node.state !== 'Unknown' ? TRANSITION_COLOUR : STATE_COLOURS.Unknown);
+/// The sign of a machine's state: which colour, and which shape in it.
+function signOf(node) {
+  if (node.missing) return 'critical';
+
+  switch (node.state) {
+    case 'Running': return 'ok';
+    case 'Off': return 'off';
+    case 'Paused':
+    case 'Saved': return 'caution';
+    case 'Unknown':
+    case '': return 'unknown';
+    default: return 'progress';
+  }
 }
 
-/// Power-state icon: colour plus a glyph, so state does not rest on colour alone.
-function drawStateIcon(cx, cy, r, node) {
-  const colour = stateColour(node);
+/// A check, a line, a warning triangle, an exclamation mark: the same signs as in the lists of
+/// the app, so that a state does not rest on its colour alone.
+function drawSign(cx, cy, r, sign, colours) {
+  const colour = colours[sign] ?? colours.off;
+  context.fillStyle = colour;
+  context.strokeStyle = colour;
+  context.lineJoin = 'round';
 
   context.beginPath();
-  context.arc(cx, cy, r, 0, Math.PI * 2);
-
-  if (node.missing || node.state === 'Unknown') {
-    context.fillStyle = node.missing ? colour : 'rgba(130,130,130,0.25)';
-    context.fill();
-
-    context.fillStyle = node.missing ? '#ffffff' : '#8a8a8a';
-    context.font = `700 ${Math.round(r * 1.5)}px "Segoe UI", sans-serif`;
-    context.textAlign = 'center';
-    context.textBaseline = 'middle';
-    context.fillText(node.missing ? '!' : '?', cx, cy + 0.5);
-    return;
-  }
-
-  context.fillStyle = colour;
-  context.fill();
-
-  context.strokeStyle = '#ffffff';
-  context.fillStyle = '#ffffff';
-  context.lineWidth = 1.5;
-  context.lineCap = 'round';
-
-  if (node.state === 'Running') {
-    context.beginPath();
-    context.moveTo(cx - r * 0.25, cy - r * 0.45);
-    context.lineTo(cx + r * 0.5, cy);
-    context.lineTo(cx - r * 0.25, cy + r * 0.45);
+  if (sign === 'caution') {
+    context.moveTo(cx, cy - r * 0.85);
+    context.lineTo(cx + r, cy + r * 0.8);
+    context.lineTo(cx - r, cy + r * 0.8);
     context.closePath();
-    context.fill();
-  } else if (node.state === 'Off') {
-    context.beginPath();
-    context.arc(cx, cy + 0.5, r * 0.45, -Math.PI / 2 + 0.7, -Math.PI / 2 - 0.7 + Math.PI * 2);
+    context.lineWidth = r * 0.25;
     context.stroke();
-    context.beginPath();
-    context.moveTo(cx, cy - r * 0.6);
-    context.lineTo(cx, cy - r * 0.05);
-    context.stroke();
-  } else if (node.state === 'Paused' || node.state === 'Saved') {
-    context.fillRect(cx - r * 0.4, cy - r * 0.42, r * 0.28, r * 0.84);
-    context.fillRect(cx + r * 0.12, cy - r * 0.42, r * 0.28, r * 0.84);
   } else {
-    // Transitional states: an open arc, read as "in progress".
-    context.beginPath();
+    context.arc(cx, cy, r, 0, Math.PI * 2);
+  }
+  if (sign === 'unknown') context.globalAlpha *= 0.5;
+  context.fill();
+  if (sign === 'unknown') context.globalAlpha *= 2;
+
+  context.strokeStyle = colours.onColour;
+  context.fillStyle = colours.onColour;
+  context.lineWidth = r * 0.24;
+  context.lineCap = 'round';
+  context.beginPath();
+
+  if (sign === 'ok') {
+    context.moveTo(cx - r * 0.42, cy + r * 0.04);
+    context.lineTo(cx - r * 0.1, cy + r * 0.36);
+    context.lineTo(cx + r * 0.46, cy - r * 0.32);
+    context.stroke();
+  } else if (sign === 'off') {
+    context.moveTo(cx - r * 0.42, cy);
+    context.lineTo(cx + r * 0.42, cy);
+    context.stroke();
+  } else if (sign === 'progress') {
     context.arc(cx, cy, r * 0.5, 0.4, Math.PI * 1.6);
     context.stroke();
+  } else {
+    context.font = `700 ${Math.round(r * 1.4)}px "Segoe UI", sans-serif`;
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    context.fillText(sign === 'unknown' ? '?' : '!', cx, cy + (sign === 'caution' ? r * 0.2 : r * 0.08));
   }
 
   context.lineCap = 'butt';
 }
 
-function roleColours(role, dark) {
+function roleColours(role, { dark, contrast, text, onColour }) {
+  if (contrast) return { fill: text, text: onColour };
   const hue = hash(role) % 360;
   return {
     fill: dark ? `hsl(${hue}, 35%, 30%)` : `hsl(${hue}, 55%, 90%)`,
@@ -768,7 +989,7 @@ function drawRoleBadges(roles, x, y, maxRight, colours) {
       return;
     }
 
-    const tone = roleColours(roles[i], colours.dark);
+    const tone = roleColours(roles[i], colours);
     roundedRect(cursor, y, width, 14, 7);
     context.fillStyle = tone.fill;
     context.fill();
@@ -795,7 +1016,8 @@ function drawMachine(index, colours) {
   context.globalAlpha = node.missing ? 0.72 : 1;
   context.fill();
 
-  context.strokeStyle = node.missing ? MISSING_COLOUR : (selected || hovered ? LAB_COLOUR : colours.cardStroke);
+  const accent = isAzure(node) ? colours.azure : colours.lab;
+  context.strokeStyle = node.missing ? colours.critical : (selected || hovered ? accent : colours.cardStroke);
   context.lineWidth = px(node.missing || selected || hovered ? 2 : 1);
   if (node.unmanaged) context.setLineDash([px(4), px(3)]);
   context.stroke();
@@ -805,13 +1027,13 @@ function drawMachine(index, colours) {
   context.save();
   roundedRect(x, y, CARD.w, CARD.h, 8);
   context.clip();
-  context.fillStyle = stateColour(node);
+  context.fillStyle = colours[signOf(node)] ?? colours.off;
   context.fillRect(x, y, 4, CARD.h);
   context.restore();
 
   context.globalAlpha = 1;
 
-  drawStateIcon(x + 19, y + 17, 8, node);
+  drawSign(x + 19, y + 17, 8, signOf(node), colours);
 
   context.textAlign = 'left';
   context.textBaseline = 'middle';
@@ -820,16 +1042,16 @@ function drawMachine(index, colours) {
   context.font = '600 12px "Segoe UI", system-ui, sans-serif';
   const sharedMark = (node.labs?.length ?? 0) > 1 ? `  ×${node.labs.length}` : '';
   // Domains are shown only where relationships are drawn (a lab's own view), not on the overview.
-  const showDomains = (data?.relations?.length ?? 0) > 0;
+  const showDomains = domainRelations().length > 0;
   context.fillText(clip(node.label, CARD.w - 46 - (sharedMark ? 22 : 0) - (node.dc && showDomains ? 28 : 0)), x + 34, y + 17);
 
   // Domain controllers carry a "DC" tag in their domain's colour.
   if (showDomains && node.dc && node.domain && !sharedMark) {
-    const tone = domainColour(node.domain, colours.dark);
+    const tone = domainColour(node.domain, colours);
     roundedRect(x + CARD.w - 34, y + 9, 26, 15, 7);
     context.fillStyle = tone;
     context.fill();
-    context.fillStyle = colours.dark ? '#1a1a1a' : '#ffffff';
+    context.fillStyle = colours.onColour;
     context.font = '700 10px "Segoe UI", system-ui, sans-serif';
     context.textAlign = 'center';
     context.fillText('DC', x + CARD.w - 21, y + 17);
@@ -837,7 +1059,7 @@ function drawMachine(index, colours) {
   }
 
   if (sharedMark) {
-    context.fillStyle = LAB_COLOUR;
+    context.fillStyle = accent;
     context.font = '600 10px "Segoe UI", system-ui, sans-serif';
     context.textAlign = 'right';
     context.fillText(`×${node.labs.length}`, x + CARD.w - 8, y + 17);
@@ -850,7 +1072,7 @@ function drawMachine(index, colours) {
 
   if (showDomains && node.domain) {
     context.font = '600 10px "Segoe UI", system-ui, sans-serif';
-    context.fillStyle = domainColour(node.domain, colours.dark);
+    context.fillStyle = domainColour(node.domain, colours);
     context.textAlign = 'right';
     context.fillText(clip(node.domain, 60), x + CARD.w - 8, y + 37);
     context.textAlign = 'left';
@@ -859,6 +1081,57 @@ function drawMachine(index, colours) {
   drawRoleBadges(node.roles, x + 12, y + 47, x + CARD.w - 10, colours);
 
   context.restore();
+}
+
+/// Two arrows in opposite directions: traffic passes here in both.
+function drawGateway(index, colours) {
+  const node = nodes[index];
+  const { w, h } = GATEWAY_CARD;
+  const x = layout.wx[index] - w / 2;
+  const y = layout.wy[index] - h / 2;
+  const colour = isAzure(node) ? colours.azure : colours.lab;
+  const marked = node.id === selectedId || index === hoverIndex;
+
+  roundedRect(x, y, w, h, h / 2);
+  context.fillStyle = colours.cardFill;
+  context.fill();
+  context.strokeStyle = colour;
+  context.lineWidth = px(marked ? 3 : 1.6);
+  context.stroke();
+
+  const cx = x + h / 2;
+  const cy = y + h / 2;
+  context.beginPath();
+  context.arc(cx, cy, 14, 0, Math.PI * 2);
+  context.fillStyle = colour;
+  context.fill();
+
+  context.strokeStyle = colours.onColour;
+  context.lineWidth = 1.8;
+  context.lineCap = 'round';
+  context.lineJoin = 'round';
+  for (const [dy, side] of [[-3.5, 1], [3.5, -1]]) {
+    context.beginPath();
+    context.moveTo(cx - 7 * side, cy + dy);
+    context.lineTo(cx + 7 * side, cy + dy);
+    context.moveTo(cx + 3.5 * side, cy + dy - 3);
+    context.lineTo(cx + 7 * side, cy + dy);
+    context.lineTo(cx + 3.5 * side, cy + dy + 3);
+    context.stroke();
+  }
+  context.lineCap = 'butt';
+
+  context.textAlign = 'left';
+  context.textBaseline = 'middle';
+  context.fillStyle = colours.text;
+  context.font = '600 12px "Segoe UI", system-ui, sans-serif';
+  context.fillText(clip(node.label, w - h - 14), x + h + 1, cy - (node.ip ? 7 : 0));
+
+  if (node.ip) {
+    context.fillStyle = colours.muted;
+    context.font = '11px Consolas, ui-monospace, monospace';
+    context.fillText(clip(node.ip, w - h - 14), x + h + 1, cy + 8);
+  }
 }
 
 function drawLooseSwitch(index, colours) {
@@ -871,7 +1144,7 @@ function drawLooseSwitch(index, colours) {
   context.fillStyle = colours.cardFill;
   context.fill();
   context.setLineDash([px(5), px(3)]);
-  context.strokeStyle = selected || index === hoverIndex ? LAB_COLOUR : colours.cardStroke;
+  context.strokeStyle = selected || index === hoverIndex ? (isAzure(node) ? colours.azure : colours.lab) : colours.cardStroke;
   context.lineWidth = px(selected ? 2 : 1);
   context.stroke();
   context.setLineDash([]);
@@ -882,6 +1155,8 @@ function drawLooseSwitch(index, colours) {
   context.textBaseline = 'middle';
   context.fillText(clip(networkLabel(node), SWITCH_CARD.w - 20), layout.wx[index], layout.wy[index]);
 }
+
+const isAzure = node => node.platform === 'azure';
 
 /// Trims text to fit, since long role lists and names overflow easily.
 function clip(text, maxWidth) {
@@ -907,33 +1182,25 @@ export const inspect = {
   nodeCentre: index => ({ x: drawX[index], y: drawY[index] }),
   labRects: () => (layout?.groups ?? []).map(g => ({ name: g.name, x: g.x, y: g.y, w: g.w, h: g.h })),
   selected: () => selectedId,
+  zones: () => (layout?.zones ?? []).map(z => ({ name: z.name, x: z.x, y: z.y, w: z.w, h: z.h })),
+  tunnels: () => (layout ? findTunnels() : []).map(t => ({ label: t.label, word: t.state.word })),
 };
-
-function updateStats() {
-  const counts = { lab: 0, machine: 0, switch: 0 };
-  for (const node of nodes) counts[node.kind] = (counts[node.kind] ?? 0) + 1;
-
-  document.getElementById('stats').textContent =
-    `${counts.lab} labs · ${counts.machine} machines · ${counts.switch} switches · morpho layout`;
-
-  updateDomainLegend();
-}
 
 /// A legend for the domain lines: one coloured dot per domain. Hidden when nothing is related.
 function updateDomainLegend() {
   const legend = document.getElementById('domains');
   if (!legend) return;
 
-  const names = [...new Set((data?.relations ?? []).map(r => r.label).filter(Boolean))];
+  const names = [...new Set(domainRelations().map(r => r.label).filter(Boolean))];
   legend.hidden = names.length === 0;
   if (names.length === 0) return;
 
-  const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+  const colours = theme();
   legend.replaceChildren(document.createTextNode('Domain controller → member: '));
 
   for (const name of names) {
     const dot = document.createElement('span');
-    dot.style.cssText = `display:inline-block;width:9px;height:9px;border-radius:50%;margin:0 4px 0 8px;background:${domainColour(name, dark)}`;
+    dot.style.cssText = `display:inline-block;width:9px;height:9px;border-radius:50%;margin:0 4px 0 8px;background:${domainColour(name, colours)}`;
     legend.append(dot, document.createTextNode(name));
   }
 }

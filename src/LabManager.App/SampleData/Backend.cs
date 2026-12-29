@@ -28,8 +28,13 @@ internal static class Backend
     public const string Refusal = "This build shows sample data, so nothing was started or changed.";
 
     /// <summary>A path without a user name in it, because pages show it and screenshots are published.</summary>
+    /// <summary>
+    /// Emptied at every start. With <c>--instance</c> it is a folder of its own, so that sample builds of several
+    /// checkouts can run at the same time.
+    /// </summary>
     private static readonly string Root = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments), "LabManager.Sample");
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments),
+        "LabManager.Sample" + (Argument("--instance") is { } name && name.All(char.IsAsciiLetterOrDigit) ? $"-{name}" : ""));
 
     public static string StateDirectory { get; } = Path.Combine(Root, "State");
 
@@ -107,11 +112,20 @@ internal static class Backend
         return at >= 0 && at + 1 < args.Length ? args[at + 1] : null;
     }
 
-    /// <summary>Levels last until the app closes. Everything starts at Manage, so every button can be seen.</summary>
+    /// <summary>
+    /// Levels last until the app closes. Everything starts at Manage, so every button can be seen, except what
+    /// <c>--levels Azure=View,Cleanup=Off</c> says.
+    /// </summary>
     private sealed class MemoryLevels : IAccessLevelStore
     {
         private IReadOnlyDictionary<CapabilityArea, AccessLevel> _levels =
-            AreaCatalog.All.ToDictionary(a => a.Area, _ => AccessLevel.Manage);
+            AreaCatalog.All.ToDictionary(a => a.Area, a => Asked(a.Area));
+
+        private static AccessLevel Asked(CapabilityArea area) => (Argument("--levels") ?? "").Split(',')
+            .Select(part => part.Split('='))
+            .Where(part => part.Length == 2 && part[0].Equals(area.ToString(), StringComparison.OrdinalIgnoreCase))
+            .Select(part => Enum.Parse<AccessLevel>(part[1], ignoreCase: true))
+            .LastOrDefault(AccessLevel.Manage);
 
         public IReadOnlyDictionary<CapabilityArea, AccessLevel> Load() => _levels;
 
@@ -144,6 +158,7 @@ internal static class SampleWorld
         new("lab1-CA1", "lab1", "contoso.com", "lab1", "192.168.100.20", Server, 2, 4, VmState.Running, ["CaRoot"]),
         new("lab1-SQL1", "lab1", "contoso.com", "lab1", "192.168.100.30", Server, 4, 16, VmState.Running, ["SQLServer2022"]),
         new("lab1-WEB1", "lab1", "contoso.com", "lab1", "192.168.100.40", Server, 2, 4, VmState.Running, ["WebServer"], "192.168.100.87"),
+        new("lab1-RT1", "lab1", "contoso.com", "lab1", "192.168.100.4", Server, 2, 4, VmState.Running, ["Routing"]),
         new("lab1-CL1", "lab1", "contoso.com", "lab1", "192.168.100.50", Client, 2, 4, VmState.Off, []),
 
         new("lab2-DC1", "lab2", "fabrikam.com", "lab2", "192.168.110.10", Server, 2, 4, VmState.Running, ["RootDC"]),

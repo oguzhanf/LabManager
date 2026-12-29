@@ -2,22 +2,31 @@
 
 Lab Manager is a Windows desktop app (WinUI 3, .NET 10) that gives a friendly interface to
 [AutomatedLab](https://github.com/AutomatedLab/AutomatedLab) and Hyper-V. You see your labs, virtual
-machines and networks as a graph, and you build, run and clean up labs without writing deployment scripts.
+machines and networks on a map, and you build, run and clean up labs without writing deployment scripts.
 
 Lab Manager builds on AutomatedLab and requires it. AutomatedLab is created by the AutomatedLab
 community and is released under the MIT license. Lab Manager is not affiliated with that project.
 
-> Screenshots will be added in `docs/images/`.
+![Home: what needs attention, the labs, the running job and the state of each capability](docs/images/home.png)
 
 ## Features
 
+- **Home.** What needs your attention comes first, each item with the button that takes you to it. Below are the
+  labs, the running job and what works on this computer. Ctrl+K finds any page, lab, machine or action.
+- **Capabilities.** Every part of the app reports whether it works on this computer, what was found, what it depends
+  on, and how to fix it. The app can turn on Hyper-V, install AutomatedLab or add the OpenSSH client for you. You see
+  each step before anything changes.
+- **Access levels.** Set each area to Off, View or Manage. Off hides its pages and the assistant's tools for it, View
+  only reads, Manage allows changes. Areas that can cost money start at View. The services enforce the level, not only
+  the pages.
 - **Drag-and-drop lab builder.** Compose a lab from the ISOs and operating systems found on the host,
   pick roles for each machine, and attach networks, including existing virtual switches.
 - **Lab detail and Modify lab.** Open a lab to see its machines, networks and state. **Modify lab** reopens it in
   the builder so you can add or remove machines and networks. The app plans and applies only the difference.
-- **Lab and network graph.** All labs, machines and switches on the host appear in one graph with lab and
-  network boundaries, IP addresses, roles and live power state.
-- **Operate labs.** Start, stop, checkpoint, restore and export labs and machines.
+- **Map.** All labs, machines and switches on the host in one picture, with lab and network boundaries, IP
+  addresses, roles and live power state. Select anything to see its details and manage it.
+- **Operate labs and machines.** Start, stop, checkpoint, restore and export them. Change processors, memory, disks,
+  network adapters, firmware and checkpoints of any machine in one pane, beside the list, the lab or the map.
 - **AutomatedLab updates.** The app can install AutomatedLab and keep it up to date. A notice appears in the
   status bar when an update is installed.
 - **Cleanup.** Find stale labs and broken configuration, review the plan, then remove them. Trust checks
@@ -33,6 +42,10 @@ community and is released under the MIT license. Lab Manager is not affiliated w
   in Settings turns automatic install off, and the app then only tells you that an update exists. An update
   installs only when its SHA-256 matches and its signature is valid (see [Update signing](#update-signing)).
   The app never updates while a lab job runs.
+
+![A lab: its machines as a list and as a map](docs/images/lab.png)
+
+![Capabilities: what works on this computer, with the evidence and the access level of each area](docs/images/capabilities.png)
 
 ## Requirements
 
@@ -77,12 +90,24 @@ A copy you build with your own key updates only from releases that you sign. The
 
 Tests marked as live need a Hyper-V host and are skipped unless you set `LABMANAGER_LIVE_TESTS=1`.
 
+To try the app without labs or administrator rights, build it with sample data. That build cannot change the
+machine, and it can never be a release:
+
+```powershell
+dotnet build src/LabManager.App -p:SampleData=true
+tools/sample-screenshots.ps1 -Pages Home, Map, LabDetail:lab1 -NoBuild
+```
+
 ## Security model
 
 - State lives in `%ProgramData%\LabManager`. The folder is owned by Administrators with an admin-only
   access list. The app checks this at start-up and refuses to use a folder that does not match.
 - Jobs receive secrets in a request file inside that protected folder. The file is deleted after it is read.
   Secrets are never written to logs or put on a command line.
+- The access level of an area is checked by the service that makes the change, and again in the process of a job that
+  applies a plan. The levels are in the protected folder. When they cannot be read or trusted, nothing can be changed.
+- Changes to Windows features, Azure and VPN links are planned first and shown for review. A plan that deletes
+  something needs its name typed.
 - Cleanup and lab operations check that a lab file is trusted before acting on it, and refuse when they
   cannot decide.
 - SSH host keys of guests are pinned on first use.
@@ -90,8 +115,8 @@ Tests marked as live need a Hyper-V host and are skipped unless you set `LABMANA
   confirmation. Plain HTTP is accepted only for loopback and private network addresses.
 - AutomatedLab lab files can contain plain-text credentials and product keys. The app hides them by default.
 
-See [SECURITY.md](SECURITY.md) to report a vulnerability and [docs/architecture.md](docs/architecture.md)
-for the design.
+See [SECURITY.md](SECURITY.md) to report a vulnerability, [docs/architecture.md](docs/architecture.md)
+for the design and [docs/design-system.md](docs/design-system.md) for the look of the app.
 
 ## Reporting issues
 

@@ -22,7 +22,15 @@ public sealed partial class LabMap : UserControl
         NativeMap.NodeSelected += (_, node) => NodeSelected?.Invoke(this, node);
     }
 
+    /// <summary>The user clicked a node. The page says with <see cref="Select"/> what is selected now.</summary>
     public event EventHandler<GraphNode>? NodeSelected;
+
+    /// <summary>Marks a node, or none, and moves the web map there when it is out of sight.</summary>
+    public void Select(string? id)
+    {
+        WebMap.Select(id);
+        NativeMap.Select(id);
+    }
 
     /// <summary>
     /// Shows a graph. Cards keep their place and the user's zoom stays as long as only states and addresses change.

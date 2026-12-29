@@ -1,6 +1,7 @@
 using LabManager.App.Design;
 using LabManager.App.Services;
 using LabManager.Core.Capabilities;
+using LabManager.Core.Graph;
 using LabManager.Core.Inventory;
 using LabManager.Core.Models;
 using LabManager.HyperV;
@@ -35,11 +36,11 @@ internal static class MachineActions
 
     public static ResourceActions For(MachineOverview machine, Func<XamlRoot?> root)
     {
-        var openLab = ResourceAction.Open("Open lab", "\uE821", () => App.NavigateTo("LabDetail", machine.LabName));
-        var hasLab = machine.LabName.Length > 0;
+        List<ResourceAction> elsewhere = [ResourceAction.OpenPage("Show on map", "\uE707", "Map", LabGraphBuilder.MachineIdPrefix + machine.IdentityKey)];
+        if (machine.LabName.Length > 0) elsewhere.Insert(0, ResourceAction.OpenPage("Open lab", "\uE821", "LabDetail", machine.LabName));
 
         // Defined by a lab, but not on this host: there is nothing to act on.
-        if (machine.Host is not { } host) return new ResourceActions(null, hasLab ? [openLab] : []);
+        if (machine.Host is not { } host) return new ResourceActions(null, elsewhere);
 
         var name = machine.Name;
         var state = machine.State;
@@ -80,9 +81,9 @@ internal static class MachineActions
                 Power("Pause", "\uE769", running, "Pausing", "was paused", Ops.SuspendVmAsync, "Keeps it in memory") with { StartsGroup = true },
                 resume,
                 Power("Save", "\uE74E", running || paused, "Saving", "was saved", Ops.SaveVmAsync, "Writes its state to disk and stops it"),
-                ResourceAction.Open("Guest access", "\uE756", () => App.NavigateTo("Guest", host.Name))
+                ResourceAction.OpenPage("Guest access", "\uE756", "Guest", host.Name)
                     with { StartsGroup = true, Hint = "Run scripts, turn on SSH, open a terminal" },
-                .. hasLab ? [openLab] : Array.Empty<ResourceAction>(),
+                .. elsewhere,
                 Change("Rename…", "\uE8AC", true, () => RenameAsync(machine, root)) with { StartsGroup = true },
                 Change("Delete…", "\uE74D", state == VmState.Off, () => DeleteAsync(machine, root),
                     state == VmState.Off ? "" : "Turn the machine off first"),
