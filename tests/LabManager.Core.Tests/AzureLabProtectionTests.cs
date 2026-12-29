@@ -89,7 +89,6 @@ public sealed class AzureLabProtectionTests : IDisposable
         var machine = lab.Machines.Single(m => m.Name == "azlab1-WEB1");
         Assert.Equal(LabPlatform.Azure, machine.Platform);
         Assert.Equal("Standard_B2ms", machine.AzureProperties["RoleSize"]);
-        Assert.Equal("azlab1", lab.ResourceGroupOf(machine));
     }
 
     [Fact]

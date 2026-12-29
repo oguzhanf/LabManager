@@ -268,7 +268,8 @@ public static class LabGraphBuilder
 
         foreach (var machine in overview.DistinctMachines)
         {
-            var id = MachineIdPrefix + machine.IdentityKey;
+            // Other features connect to Azure resources by this id, see MachineOverview.IdentityKey.
+            var id = machine.Platform == LabPlatform.Azure ? machine.IdentityKey : MachineIdPrefix + machine.IdentityKey;
 
             nodes.Add(new GraphNode
             {

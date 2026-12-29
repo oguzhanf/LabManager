@@ -15,6 +15,9 @@ public sealed record MachineOverview
     /// <summary>The live VM. Null when the lab defines a machine that is not on the host.</summary>
     public HostVirtualMachine? Host { get; init; }
 
+    /// <summary>The machine in Azure. Null for a Hyper-V machine, and for one that is not there or was not read.</summary>
+    public AzureMachine? Azure { get; init; }
+
     /// <summary>The lab this machine belongs to. Empty for unmanaged VMs.</summary>
     public string LabName { get; init; } = "";
 
@@ -55,27 +58,33 @@ public sealed record MachineOverview
     /// Identifies the physical machine. Uses the Hyper-V id when deployed so the
     /// graph can collapse the same VM claimed by several labs into one node. A
     /// machine that is not on the host is keyed by name and scope: several labs can
-    /// define the same absent machine, and it must still be drawn once, while a
-    /// machine of that name in Azure is another machine.
+    /// define the same absent machine, and it must still be drawn once.
+    ///
+    /// A machine in Azure has the id of its node on the map, whether Azure was read
+    /// or not: "azure:" and the resource id in lower case.
     /// </summary>
-    public string IdentityKey => Host?.Id ??
-        (Scope.Length == 0 ? $"defined:{Definition?.ResourceName ?? Name}" : $"defined:{Scope}/{Definition?.ResourceName ?? Name}");
+    public string IdentityKey => Host?.Id ?? Platform switch
+    {
+        LabPlatform.HyperV => $"defined:{Definition?.ResourceName ?? Name}",
+        LabPlatform.Azure => $"azure:{Scope}/providers/microsoft.compute/virtualmachines/{Definition!.ResourceName}".ToLowerInvariant(),
+        _ => $"defined:{Scope}/{Name}",
+    };
 
     public string Name => Definition?.Name ?? Host?.Name ?? "";
 
     /// <summary>True when AutomatedLab defines this machine.</summary>
     public bool IsLabManaged => Definition is not null;
 
-    /// <summary>True when the machine exists on the Hyper-V host.</summary>
-    public bool IsDeployed => Host is not null;
+    /// <summary>True when the machine exists: on the Hyper-V host, or in Azure.</summary>
+    public bool IsDeployed => Host is not null || Azure is not null;
 
-    /// <summary>Defined by a lab but absent from the host.</summary>
+    /// <summary>Defined by a lab but absent from the host, or from Azure when it belongs there.</summary>
     public bool IsMissing => IsLabManaged && !IsDeployed && !HostStateUnknown;
 
     /// <summary>Present on the host but not part of any lab.</summary>
     public bool IsUnmanaged => !IsLabManaged && IsDeployed;
 
-    public VmState State => Host?.State ?? VmState.Unknown;
+    public VmState State => Host?.State ?? Azure?.State ?? VmState.Unknown;
 
     public IReadOnlyList<string> RoleNames =>
         Definition?.RoleNames.ToList() ?? [];
@@ -85,7 +94,7 @@ public sealed record MachineOverview
     /// the address AutomatedLab planned so a stopped machine still shows something.
     /// </summary>
     public string? DisplayIpAddress =>
-        Host?.PrimaryIpv4Address ?? Definition?.PlannedIpv4Address;
+        Host?.PrimaryIpv4Address ?? Azure?.PrivateAddress ?? Definition?.PlannedIpv4Address;
 
     /// <summary>True when any NIC's live address differs from its planned one (per NIC, see <see cref="AddressDrift"/>).</summary>
     public bool HasAddressDrift => AddressDrift.HasDrift(Definition, Host);
@@ -211,14 +220,19 @@ public static class LabInventoryBuilder
     /// False when Hyper-V could not be queried. <paramref name="hostMachines"/> is then
     /// ignored and every defined machine has unknown state, never "not deployed".
     /// </param>
+    /// <param name="azure">What was last read from Azure. Without it, machines there have unknown state.</param>
     public static HostOverview Build(
         IReadOnlyList<Lab> labs,
         IReadOnlyList<HostVirtualMachine> hostMachines,
         IReadOnlyList<HostVirtualSwitch>? switches = null,
         HyperVHostInfo? hostInfo = null,
-        bool hostStateKnown = true)
+        bool hostStateKnown = true,
+        AzureMachineView? azure = null)
     {
         if (!hostStateKnown) hostMachines = [];
+
+        var azureById = (azure?.Machines ?? []).GroupBy(m => m.Id, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
 
         // Hyper-V allows several VMs with one name. Keep all of them in a stable
         // order; the first is the one a definition binds to, the rest surface as
@@ -269,21 +283,31 @@ public static class LabInventoryBuilder
                     .Where(n => !string.Equals(n, lab.Name, StringComparison.OrdinalIgnoreCase))
                     .ToList();
 
+                var scope = lab.ScopeOf(definition);
+
                 return new MachineOverview
                 {
                     Definition = definition,
                     Host = host,
+                    Azure = definition.Platform == LabPlatform.Azure
+                        ? azureById.GetValueOrDefault($"{scope}/providers/Microsoft.Compute/virtualMachines/{definition.ResourceName}")
+                        : null,
                     LabName = lab.Name,
                     SharedWithLabs = shared,
-                    Scope = lab.ScopeOf(definition),
-                    HostStateUnknown = !onThisHost || !hostStateKnown,
+                    Scope = scope,
+                    HostStateUnknown = definition.Platform switch
+                    {
+                        LabPlatform.HyperV => !hostStateKnown,
+                        LabPlatform.Azure => !Covers(azure, lab),
+                        _ => true,
+                    },
                     HostNameCollision = collision,
                 };
             }).ToList();
 
             duplicateOf.TryGetValue(lab.Name, out var duplicates);
 
-            var (health, detail) = AssessHealth(lab, machines, hostStateKnown, duplicates ?? []);
+            var (health, detail) = AssessHealth(lab, machines, azure, duplicates ?? []);
 
             labOverviews.Add(new LabOverview
             {
@@ -371,12 +395,17 @@ public static class LabInventoryBuilder
     private static bool PreferredOriginal(string candidate, string other) =>
         CompareOriginals(candidate, other) < 0;
 
+    /// <summary>True when the lab's subscription was read, so that a machine that was not found does not exist.</summary>
+    private static bool Covers(AzureMachineView? azure, Lab lab) =>
+        azure is not null && lab.Azure is { SubscriptionId.Length: > 0 } settings
+        && settings.SubscriptionId.Equals(azure.SubscriptionId, StringComparison.OrdinalIgnoreCase);
+
     private static bool UsesOtherPlatform(Lab lab) =>
         lab.Platform == LabPlatform.Other || lab.Machines.Any(m => m.Platform == LabPlatform.Other)
         || lab.Networks.Any(n => n.Platform == LabPlatform.Other);
 
     private static (LabHealth Health, string Detail) AssessHealth(
-        Lab lab, IReadOnlyList<MachineOverview> machines, bool hostStateKnown,
+        Lab lab, IReadOnlyList<MachineOverview> machines, AzureMachineView? azure,
         IReadOnlyList<string> duplicateOf)
     {
         if (lab.ParseError is not null)
@@ -384,10 +413,22 @@ public static class LabInventoryBuilder
 
         // Before the machine count: an Azure lab without machines can still have networks there.
         if (!lab.IsHyperVOnly)
-            return (LabHealth.Unknown, UsesOtherPlatform(lab)
-                ? "This lab uses a platform Lab Manager does not manage, so it is not known which machines exist."
-                : "This lab uses Azure, and Azure has not been read, so it is not known which machines exist. " +
-                  "Nothing is reported as missing until Azure answers.");
+        {
+            if (UsesOtherPlatform(lab))
+                return (LabHealth.Unknown, "This lab uses a platform Lab Manager does not manage, so it is not known which machines exist.");
+
+            if (!Covers(azure, lab))
+                return (LabHealth.Unknown,
+                    (azure is null
+                        ? "This lab uses Azure, and Azure has not been read, so it is not known which machines exist. "
+                        : $"This lab is in the Azure subscription '{lab.Azure?.SubscriptionName}', and another one is selected. ") +
+                    "Nothing is reported as missing until that subscription answers.");
+
+            if (machines.Count == 0)
+                return azure!.ResourceGroups.Contains(lab.Azure!.ResourceGroup, StringComparer.OrdinalIgnoreCase)
+                    ? (LabHealth.Healthy, "This lab has networks in Azure and no machines.")
+                    : (LabHealth.NotDeployed, $"This lab defines no machines, and its resource group '{lab.Azure.ResourceGroup}' does not exist in Azure.");
+        }
 
         if (machines.Count == 0)
         {
@@ -406,7 +447,7 @@ public static class LabInventoryBuilder
             return (LabHealth.NoMachinesDefined, "This lab defines no machines.");
         }
 
-        if (!hostStateKnown)
+        if (machines.Any(m => m.HostStateUnknown))
             return (LabHealth.Unknown,
                 "Hyper-V could not be queried, so it is not known which machines exist. " +
                 "Nothing is reported as missing until the host answers.");
@@ -422,10 +463,11 @@ public static class LabInventoryBuilder
         }
 
         var deployed = machines.Count(m => m.IsDeployed);
+        var place = lab.IsHyperVOnly ? "this host" : machines.All(m => m.Platform == LabPlatform.Azure) ? "Azure" : "this host or Azure";
 
         if (deployed == 0)
             return (LabHealth.NotDeployed,
-                $"All {machines.Count} defined machines are missing from this host. " +
+                $"All {machines.Count} defined machines are missing from {place}. " +
                 "The lab was removed, or was defined but never installed. " +
                 "Install it again, or delete the definition if it is no longer wanted.");
 
@@ -436,7 +478,7 @@ public static class LabInventoryBuilder
             var more = missing.Count > 5 ? $" and {missing.Count - 5} more" : "";
 
             return (LabHealth.PartiallyDeployed,
-                $"{missing.Count} of {machines.Count} machines are missing from this host: {named}{more}. " +
+                $"{missing.Count} of {machines.Count} machines are missing from {place}: {named}{more}. " +
                 "Use \"Install remaining\" to create them.");
         }
 

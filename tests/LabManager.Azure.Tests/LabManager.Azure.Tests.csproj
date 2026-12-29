@@ -25,6 +25,11 @@
   <!-- The in-memory subscription of the sample-data build. The tests run against the same one. -->
   <ItemGroup>
     <Compile Include="..\..\src\LabManager.App\SampleData\InMemoryArm.cs" Link="InMemoryArm.cs" />
+    <Compile Include="..\..\src\LabManager.App\SampleData\SampleAzure.cs" Link="SampleAzure.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\LabManager.Core.Tests\AzureFixtures\**\*" CopyToOutputDirectory="PreserveNewest" LinkBase="AzureFixtures" />
   </ItemGroup>
 
 </Project>

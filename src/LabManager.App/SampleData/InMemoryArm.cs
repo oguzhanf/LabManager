@@ -93,6 +93,12 @@ internal sealed partial class InMemoryArm : HttpMessageHandler
         lock (_gate) return Find(id)?.DeepClone().AsObject();
     }
 
+    /// <summary>Copies of the resources below another one, such as the records of a DNS zone.</summary>
+    public IReadOnlyList<JsonObject> Children(string id)
+    {
+        lock (_gate) return [.. _resources.Where(r => r.Key.StartsWith(id + "/", StringComparison.OrdinalIgnoreCase)).Select(r => r.Value.DeepClone().AsObject())];
+    }
+
     public void Remove(string id)
     {
         lock (_gate) Drop(id);

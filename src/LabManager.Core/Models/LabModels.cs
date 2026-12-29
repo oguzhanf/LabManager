@@ -91,13 +91,10 @@ public sealed class Lab
     public string ScopeOf(LabMachine machine) => machine.Platform switch
     {
         LabPlatform.HyperV => "",
-        LabPlatform.Azure => $"azure:{Azure?.SubscriptionId}/{ResourceGroupOf(machine)}".ToLowerInvariant(),
+        // AutomatedLab takes a ResourceGroupName for a machine and ignores it: everything goes into the lab's group.
+        LabPlatform.Azure => $"/subscriptions/{Azure?.SubscriptionId}/resourceGroups/{Azure?.ResourceGroup}".ToLowerInvariant(),
         _ => $"other:{Name}".ToLowerInvariant(),
     };
-
-    /// <summary>The Azure resource group a machine is created in: its own, or the lab's.</summary>
-    public string ResourceGroupOf(LabMachine machine) =>
-        machine.AzureProperties.GetValueOrDefault("ResourceGroupName") is { Length: > 0 } own ? own : Azure?.ResourceGroup ?? "";
 
     public IReadOnlyList<LabMachine> Machines { get; init; } = [];
     public IReadOnlyList<VirtualNetworkDefinition> Networks { get; init; } = [];
