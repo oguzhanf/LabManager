@@ -14,9 +14,13 @@
 // What runs in Azure gets a zone of its own to the right of this computer, so a VPN
 // tunnel between the two is a line from one side to the other. An Azure resource group
 // is laid out like a lab, a virtual network like a switch.
+//
+// A gateway in no group has a line to each network it joins. These gateways have one row
+// below the groups, and the networks they lead to have the next. The lines go around the
+// groups, so none runs behind another card. LabGraphLayout.cs has its own rows for that.
 
 export const CARD = { w: 168, h: 66 };
-export const SWITCH_CARD = { w: 150, h: 34 };
+export const SWITCH_CARD = { w: 156, h: 44 };
 export const GATEWAY_CARD = { w: 156, h: 44 };
 export const LAB_PAD = 30;
 export const TAB_H = 28;
@@ -24,6 +28,9 @@ export const GAP = 40;
 export const ZONE_PAD = 30;
 export const ZONE_TITLE_H = 40;
 export const ZONE_GAP = 190;
+
+/// How far the boundary of a network is from its cards.
+export const NETWORK_PAD = 14;
 
 /// Places items left to right in the order given, starting a new shelf when the next
 /// would pass maxWidth. Returns [{id, x, y, w, h}] in the same order.
@@ -100,6 +107,70 @@ export function boundaryHull(indices, wx, wy, size, pad) {
   }
 
   return convexHull(corners);
+}
+
+/// The corners of a card.
+export function cardOutline(x, y, size) {
+  const hw = size.w / 2, hh = size.h / 2;
+  return [{ x: x - hw, y: y - hh }, { x: x + hw, y: y - hh }, { x: x + hw, y: y + hh }, { x: x - hw, y: y + hh }];
+}
+
+/// The lowest point of an outline at x.
+function bottomAt(outline, x) {
+  let y = -Infinity;
+  outline.forEach((a, i) => {
+    const b = outline[(i + 1) % outline.length];
+    if (a.x !== b.x && x >= Math.min(a.x, b.x) && x <= Math.max(a.x, b.x)) y = Math.max(y, a.y + (x - a.x) / (b.x - a.x) * (b.y - a.y));
+  });
+  return y;
+}
+
+/// The way of a line from the boundary of a network down to a gateway below the groups. It goes through the gaps
+/// between the groups: behind a card or across another group it would look as if it belonged to them.
+///
+/// shelves: the rows of groups, top down, [{bottom, groups: [{x, y, w, h}]}]. isMine says which groups the network is
+/// in, cards are the centres of everything in a group. lane moves the line a little, so that the lines of two
+/// gateways do not lie on each other.
+export function wayDown(outline, gateway, shelves, isMine, cards, lane) {
+  const own = shelves.findLastIndex(s => s.groups.some(isMine));
+  const below = shelf => shelf.bottom + GAP / 2 + lane;
+  const nearest = (xs, x) => xs.reduce((best, each) => Math.abs(each - x) < Math.abs(best - x) ? each : best);
+  const way = [{ x: gateway.x, y: gateway.y }];
+  let x = gateway.x;
+
+  // From the gateway upwards, past each shelf that lies between.
+  for (const shelf of shelves.slice(own + 1).reverse()) {
+    const { groups } = shelf;
+    const gaps = groups.map(g => g.x - GAP / 2 + lane);
+    gaps.push(groups.at(-1).x + groups.at(-1).w + GAP / 2 + lane);
+    const gap = nearest(gaps, x);
+    way.unshift({ x: gap, y: below(shelf) }, { x, y: below(shelf) });
+    x = gap;
+  }
+
+  // It leaves the network where nothing is in the way. A network of several labs can reach over other groups.
+  const shelf = shelves[own];
+  const left = Math.min(...outline.map(p => p.x)) + 24;
+  const right = Math.max(...outline.map(p => p.x)) - 24;
+  const exits = Array.from({ length: Math.floor((right - left) / 4) + 1 }, (_, i) => left + i * 4);
+  if (x > left && x < right) exits.push(x);
+  const others = shelves.flatMap(s => s.groups).filter(g => !isMine(g));
+  const free = exits.filter(at => {
+    const y = bottomAt(outline, at);
+    return !cards.some(c => Math.abs(c.x - at) < CARD.w / 2 + 8 && c.y + CARD.h / 2 > y && c.y - CARD.h / 2 < shelf.bottom)
+        && !others.some(g => at > g.x - 8 && at < g.x + g.w + 8 && g.y + g.h > y && g.y < shelf.bottom);
+  });
+  const exit = nearest(free.length > 0 ? free : exits, x);
+  way.unshift({ x: exit, y: bottomAt(outline, exit) }, { x: exit, y: below(shelf) }, { x, y: below(shelf) });
+
+  return withoutStops(way);
+}
+
+/// Leaves out points on the way that change nothing.
+function withoutStops(way) {
+  const isSame = (a, b) => Math.abs(a - b) < 0.5;
+  return way.filter((p, i) => i === 0 || i === way.length - 1
+    || !(isSame(way[i - 1].x, p.x) && isSame(p.x, way[i + 1].x)) && !(isSame(way[i - 1].y, p.y) && isSame(p.y, way[i + 1].y)));
 }
 
 /// Pushes cards apart until none overlap. morpho lays out points, not rectangles.
@@ -326,7 +397,8 @@ function findNetworkMembers(data, nodes) {
 ///   groups    [{key, name, nodeIndex, azure, x, y, w, h, members}] - lab rectangles
 ///   networks  [{nodeIndex, name, members}] - switches with at least one machine
 ///   loose     node indices of switches with no machine and gateways in no group
-///             (drawn as cards in a row)
+///             (drawn as cards in rows)
+///   lines     [{gateway, network, way: [{x, y}]}] - from gateways in no group to their networks
 ///   bounds    {x, y, w, h} of everything
 export function computeLayout(data, LayoutEngine) {
   const nodes = data.nodes ?? [];
@@ -379,10 +451,15 @@ export function computeLayout(data, LayoutEngine) {
   }
   nodes.forEach((n, i) => { if (n.kind === 'gateway' && !groupNode.has(n.cluster)) loose.push(i); });
 
+  const boundaries = new Map(networks.map(n => [n.nodeIndex, n.members]));
+  const joins = (data.relations ?? []).filter(r => r.kind === 'gateway').map(r => ({ network: r.from, gateway: r.to }));
+  const lines = [];
+
   // ---- One zone, or two side by side ----
 
   const hasAzure = nodes.some(isAzure);
   const zones = [];
+  const ways = [];
   const ordered = [];
   let left = 0, right = 0, bottom = 0;
 
@@ -424,10 +501,15 @@ export function computeLayout(data, LayoutEngine) {
 
     const items = sorted.map(g => ({ id: g.key, w: g.w, h: g.h }));
     const packed = shelfPack(items, suggestWidth(items, GAP), GAP);
+    const shelves = [];
     let w = 0, h = 0;
 
     sorted.forEach((g, index) => {
       const slot = packed[index];
+      if (index === 0 || slot.y !== packed[index - 1].y) shelves.push({ bottom: 0, groups: [] });
+      shelves.at(-1).groups.push(g);
+      shelves.at(-1).bottom = Math.max(shelves.at(-1).bottom, originY + slot.y + g.h);
+
       g.x = originX + slot.x; g.y = originY + slot.y;
       w = Math.max(w, slot.x + g.w);
       h = Math.max(h, slot.y + g.h);
@@ -445,21 +527,80 @@ export function computeLayout(data, LayoutEngine) {
       delete g.laid;
     });
 
-    // Switches and gateways that belong to no group, in rows below.
+    // Below the groups: the gateways of no group, then the networks without machines.
     const card = { w: Math.max(SWITCH_CARD.w, GATEWAY_CARD.w), h: Math.max(SWITCH_CARD.h, GATEWAY_CARD.h) };
-    const perRow = Math.max(1, Math.floor(Math.max(w, card.w) / (card.w + GAP / 2)));
-    const rowTop = h + (h > 0 ? GAP * 1.5 : 0);
+    const step = card.w + GAP / 2;
+    let top = h + (h > 0 ? GAP * 1.5 : 0);
+    let next = card.w / 2;
 
-    ownLoose.forEach((nodeIndex, i) => {
-      const x = card.w / 2 + (i % perRow) * (card.w + GAP / 2);
-      const y = rowTop + card.h / 2 + Math.floor(i / perRow) * (card.h + GAP / 2);
+    const place = (nodeIndex, x) => {
       wx[nodeIndex] = originX + x;
-      wy[nodeIndex] = originY + y;
+      wy[nodeIndex] = originY + top + card.h / 2;
       w = Math.max(w, x + card.w / 2);
-      h = Math.max(h, y + card.h / 2);
-    });
+      h = Math.max(h, top + card.h);
+      next = x + step;
+    };
 
+    // A row that is never broken. Each card goes where its lines lead, as far as its neighbours leave room.
+    const placeRow = (row, leadsTo) => {
+      next = card.w / 2;
+      row.map(nodeIndex => {
+        const xs = leadsTo(nodeIndex);
+        return { nodeIndex, x: xs.length > 0 ? xs.reduce((sum, x) => sum + x, 0) / xs.length - originX : Number.MAX_VALUE };
+      })
+        .sort((a, b) => a.x - b.x)
+        .forEach(({ nodeIndex, x }) => place(nodeIndex, x === Number.MAX_VALUE ? next : Math.max(next, x)));
+    };
+
+    const middleOf = members => (Math.min(...members.map(m => wx[m])) + Math.max(...members.map(m => wx[m]))) / 2;
+    const isJoined = nodeIndex => joins.some(j => j.network === nodeIndex);
+    const gateways = ownLoose.filter(i => nodes[i].kind === 'gateway');
+    const empty = ownLoose.filter(i => nodes[i].kind === 'switch');
+
+    if (gateways.length > 0) {
+      placeRow(gateways, i => joins.filter(j => j.gateway === i && boundaries.has(j.network)).map(j => middleOf(boundaries.get(j.network))));
+      top += card.h + GAP;
+    }
+
+    placeRow(empty.filter(isJoined), i => joins.filter(j => j.network === i).map(j => wx[j.gateway]));
+
+    // Networks without a line follow in the same row and may need more.
+    const width = Math.max(w, card.w);
+    for (const nodeIndex of empty.filter(i => !isJoined(i))) {
+      if (next > card.w / 2 && next + card.w / 2 > width) {
+        next = card.w / 2;
+        top += card.h + GAP / 2;
+      }
+      place(nodeIndex, next);
+    }
+
+    ways.push({ shelves, gateways, cards: sorted.flatMap(g => g.members).map(i => ({ x: wx[i], y: wy[i] })) });
     return { w, h, ordered: sorted };
+  }
+
+  // ---- Lines to the gateways of no group, when everything has its place ----
+
+  for (const { shelves, gateways, cards } of ways) {
+    gateways.sort((a, b) => wx[a] - wx[b]).forEach((gateway, i) => {
+      // Each gateway has a lane of its own in the gaps.
+      const lane = (i - (gateways.length - 1) / 2) * Math.min(7, 28 / gateways.length);
+      const x = wx[gateway];
+
+      for (const { network } of joins.filter(j => j.gateway === gateway)) {
+        const members = boundaries.get(network) ?? [];
+        const isMine = group => group.members.some(m => members.includes(m));
+        const middle = wy[gateway] + GATEWAY_CARD.h / 2 + GAP / 2 + lane;
+
+        // Not above the gateway: a network without machines, or one of the other zone.
+        const way = shelves.some(s => s.groups.some(isMine))
+          ? wayDown(boundaryHull(members, wx, wy, CARD, NETWORK_PAD), { x, y: wy[gateway] - GATEWAY_CARD.h / 2 }, shelves, isMine, cards, lane)
+          : withoutStops([
+            { x, y: wy[gateway] + GATEWAY_CARD.h / 2 }, { x, y: middle }, { x: wx[network], y: middle },
+            { x: wx[network], y: wy[network] - (members.length > 0 ? 0 : SWITCH_CARD.h / 2) },
+          ]);
+        lines.push({ network, gateway, way });
+      }
+    });
   }
 
   // A switch with a boundary sits where the boundary's label will be, near its members.
@@ -471,7 +612,7 @@ export function computeLayout(data, LayoutEngine) {
   // Network boundaries extend beyond the cards; make room in the bounds.
   const margin = 40;
   return {
-    wx, wy, zones, groups: ordered, networks, loose,
+    wx, wy, zones, groups: ordered, networks, loose, lines,
     bounds: { x: -margin, y: -margin - (hasAzure ? 0 : 24), w: right + 2 * margin, h: bottom + 2 * margin + (hasAzure ? 0 : 24) },
   };
 }
