@@ -13,6 +13,9 @@ public partial class App : Application
     public static void NavigateTo(string pageTag, object? parameter = null) =>
         ((App)Current)._window?.NavigateTo(pageTag, parameter);
 
+    /// <summary>Whether a page can be opened: its area is not off, and it is not the page on screen.</summary>
+    public static bool CanOpen(string pageTag) => ((App)Current)._window?.CanOpen(pageTag) == true;
+
     /// <summary>
     /// Shows a message on top of whatever page is open. Good news goes away by itself, bad news stays until it
     /// is closed. Works from any thread.

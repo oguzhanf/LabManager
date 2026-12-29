@@ -8,7 +8,7 @@
     IsTabStop="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
 
     <Border Style="{StaticResource LmPanelStyle}">
-        <Grid>
+        <Grid Background="{ThemeResource LmMapBackgroundBrush}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
@@ -21,7 +21,8 @@
             <controls:LabGraphView x:Name="NativeMap" Visibility="Collapsed" />
 
             <!-- Colours and lines are the language of the map, so they are explained where they are used. -->
-            <Border Grid.Row="1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0" Padding="14,7,14,8">
+            <Border Grid.Row="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0" Padding="14,7,14,8">
                 <StackPanel Orientation="Horizontal" Spacing="18">
                     <design:StatusPill IsQuiet="True" Kind="Success" Text="Running" />
                     <design:StatusPill IsQuiet="True" Kind="Neutral" Text="Off" />
@@ -29,7 +30,7 @@
                     <design:StatusPill IsQuiet="True" Kind="Critical" Text="Not on this host" />
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <Rectangle Width="18" Height="11" RadiusX="3" RadiusY="3" StrokeThickness="1.5" VerticalAlignment="Center"
-                                   Stroke="{ThemeResource AccentFillColorDefaultBrush}" />
+                                   Stroke="{ThemeResource LmHyperVBrush}" />
                         <TextBlock Text="Lab" VerticalAlignment="Center" FontSize="12" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" Spacing="6">

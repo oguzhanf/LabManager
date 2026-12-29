@@ -124,6 +124,47 @@ const moved = structuredClone(data);
 moved.nodes.push(machine('new-vm', 'beta', ['corp']));
 check(topologyKey(moved) !== topologyKey(data), 'adding a machine must change the topology key');
 
+// ---- Azure beside this computer ------------------------------------------------
+
+const azure = (id, label, kind, extra) => ({ id, label, kind, platform: 'azure', switches: [], labs: [], roles: [], state: 'Running', ...extra });
+const hybridNodes = [
+  { id: 'lab:lab1', label: 'lab1', kind: 'lab', cluster: 'lab1', platform: 'hyperv' },
+  machine('lab1-DC1', 'lab1', ['lab1']),
+  machine('lab1-WEB1', 'lab1', ['lab1']),
+  { id: 'switch:lab1', label: 'lab1', kind: 'switch', platform: 'hyperv', subnets: [] },
+  { id: 'hybrid:router', label: 'router1', kind: 'gateway', platform: 'hyperv', cluster: 'lab1', switches: [{ name: 'lab1', subnets: [] }] },
+  // The resource group, its network and one machine have the names of the lab, the switch and a machine here.
+  azure('azure:rg', 'lab1', 'lab', { cluster: 'azure:rg' }),
+  azure('azure:vm', 'lab1-DC1', 'machine', { cluster: 'azure:rg', switches: [{ name: 'lab1', subnets: [] }] }),
+  azure('azure:vnet', 'lab1', 'switch', { subnets: ['10.20.0.0/16'] }),
+  azure('azure:gw', 'vpngw-lab1', 'gateway', { cluster: 'azure:rg' }),
+  azure('azure:lone', 'natgw', 'gateway', {}),
+];
+const at = id => hybridNodes.findIndex(n => n.id === id);
+const hybrid = {
+  nodes: hybridNodes,
+  // The gateway is attached to its network by an edge, not by name.
+  netDriverCell: [at('azure:gw')], pinNet: [0], pinCell: [at('azure:vnet')],
+  relations: [{ from: at('hybrid:router'), to: at('azure:gw'), kind: 'tunnel', label: 'cn-lab1', state: 'Up' }],
+};
+const two = computeLayout(hybrid, LayoutEngine);
+
+check(layout.zones.length === 0, 'a host without Azure needs no zones');
+check(two.zones.map(z => z.name).join() === 'This computer,Azure', `expected two zones, got ${two.zones.map(z => z.name)}`);
+check(!intersects(two.zones[0], two.zones[1]), 'the zones overlap');
+hybridNodes.forEach((n, i) => {
+  const zone = two.zones[n.platform === 'azure' ? 1 : 0];
+  check(two.wx[i] > zone.x && two.wx[i] < zone.x + zone.w && two.wy[i] > zone.y && two.wy[i] < zone.y + zone.h,
+    `${n.id} is drawn outside its zone`);
+});
+
+check(two.groups.length === 2 && two.groups.every(g => g.name === 'lab1'), 'a lab and a resource group of one name must stay two groups');
+const membersOf = id => two.networks.find(n => n.nodeIndex === at(id))?.members.map(m => hybridNodes[m].id).sort().join();
+check(membersOf('switch:lab1') === 'hybrid:router,machine:lab1-DC1,machine:lab1-WEB1', `the local switch has the wrong members: ${membersOf('switch:lab1')}`);
+check(membersOf('azure:vnet') === 'azure:gw,azure:vm', `the virtual network has the wrong members: ${membersOf('azure:vnet')}`);
+check(two.loose.map(i => hybridNodes[i].id).join() === 'azure:lone', 'a gateway in no group should be loose');
+
+console.log(`zones      : ${two.zones.map(z => `${z.name}(${Math.round(z.w)}x${Math.round(z.h)})`).join(', ')}`);
 console.log(`groups     : ${layout.groups.map(g => `${g.name}(${Math.round(g.w)}x${Math.round(g.h)})`).join(', ')}`);
 console.log(`networks   : ${layout.networks.map(n => `${n.name}:${n.members.length}`).join(', ')}`);
 console.log(`bounds     : ${JSON.stringify(layout.bounds)}`);
