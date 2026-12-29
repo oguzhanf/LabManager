@@ -22,6 +22,10 @@ public sealed partial class MainWindow : Window
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1500, 960));
 
         if (Backend.IsSample) AppTitleBar.Subtitle = "Sample data";
+        if (Backend.Theme is { } theme)
+            AppWindow.TitleBar.PreferredTheme = theme == ApplicationTheme.Dark
+                ? Microsoft.UI.Windowing.TitleBarTheme.Dark
+                : Microsoft.UI.Windowing.TitleBarTheme.Light;
 
         BuildMenu();
         if (Backend.StartPage is { } start) NavigateTo(start.Tag, start.Parameter);

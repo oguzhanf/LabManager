@@ -47,7 +47,8 @@ public static class Dialogs
     }
 
     /// <summary>A plain yes/no question.</summary>
-    public static async Task<bool> ConfirmAsync(XamlRoot root, string title, string message, string confirmText)
+    public static async Task<bool> ConfirmAsync(
+        XamlRoot root, string title, string message, string confirmText, string closeText = "Cancel")
     {
         var dialog = new ContentDialog
         {
@@ -55,7 +56,7 @@ public static class Dialogs
             Title = title,
             Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
             PrimaryButtonText = confirmText,
-            CloseButtonText = "Cancel",
+            CloseButtonText = closeText,
             DefaultButton = ContentDialogButton.Close,
         };
 

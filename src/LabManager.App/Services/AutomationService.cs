@@ -41,6 +41,9 @@ public sealed class AutomationService : IAsyncDisposable
 
     public WorkerHost Host => _host;
 
+    /// <summary>A job was started or cancelled from this app. Raised on any thread.</summary>
+    public event Action? JobsChanged;
+
     /// <summary>True when a worker process is running, whether or not we are attached.</summary>
     public bool IsWorkerRunning => _host.IsWorkerAlive(_host.ReadLock());
 
@@ -117,13 +120,15 @@ public sealed class AutomationService : IAsyncDisposable
     /// its job id once the process has registered itself. The job outlives the app;
     /// its log is the source of truth.
     /// </summary>
-    public Task<string> StartJobAsync(
+    public async Task<string> StartJobAsync(
         string command,
         IReadOnlyDictionary<string, object?> parameters,
         CancellationToken cancellationToken = default)
     {
         GuardStateRoot();
-        return _jobs.StartJobAsync(command, parameters, cancellationToken);
+        var jobId = await _jobs.StartJobAsync(command, parameters, cancellationToken);
+        JobsChanged?.Invoke();
+        return jobId;
     }
 
     /// <summary>
@@ -131,14 +136,16 @@ public sealed class AutomationService : IAsyncDisposable
     /// unless every area the plan changes is at Manage and the approval fits the plan.
     /// </summary>
     /// <param name="secrets">Values for the plan's secrets. They go only into the protected request file.</param>
-    public Task<string> StartPlanJobAsync(
+    public async Task<string> StartPlanJobAsync(
         ChangePlan plan,
         PlanApproval approval,
         IReadOnlyDictionary<string, string>? secrets = null,
         CancellationToken cancellationToken = default)
     {
         GuardStateRoot();
-        return _jobs.StartPlanJobAsync(plan, approval, AppServices.Access, secrets, cancellationToken);
+        var jobId = await _jobs.StartPlanJobAsync(plan, approval, AppServices.Access, secrets, cancellationToken);
+        JobsChanged?.Invoke();
+        return jobId;
     }
 
     /// <summary>
@@ -157,10 +164,11 @@ public sealed class AutomationService : IAsyncDisposable
         _jobs.FollowAsync(jobId, cancellationToken);
 
     /// <summary>Stops a running job process and records it as cancelled.</summary>
-    public Task CancelJobAsync(string jobId)
+    public async Task CancelJobAsync(string jobId)
     {
         GuardStateRoot();
-        return _jobs.CancelAsync(jobId);
+        await _jobs.CancelAsync(jobId);
+        JobsChanged?.Invoke();
     }
 
     /// <summary>Job ids with a durable log, newest first.</summary>

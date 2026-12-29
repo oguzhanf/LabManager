@@ -78,6 +78,22 @@ public class JobStateTests
         Assert.Equal(T0.AddSeconds(30), job.Ended);
     }
 
+    [Theory]
+    [InlineData("InstallLab", """{"labName":"lab2"}""", "Install lab2", "lab2")]
+    [InlineData("StopLabVM", """{"labName":"lab1","machineName":"lab1-DC1"}""", "Stop lab1-DC1", "lab1")]
+    [InlineData("RunScript", """{"description":"Restart DNS"}""", "Script: Restart DNS", "")]
+    [InlineData("InstallLab", "{}", "InstallLab", "")] // an old log without parameters
+    [InlineData("FutureCommand", """{"labName":"lab1"}""", "FutureCommand", "lab1")]
+    public void AWorkerJob_IsNamedInTheUsersWords_AndKnowsItsLab(string command, string parameters, string title, string lab)
+    {
+        var job = Evaluate(Alive, Started() with
+        {
+            Command = command, Parameters = System.Text.Json.JsonDocument.Parse(parameters).RootElement,
+        });
+
+        Assert.Equal((title, lab), (job.Title, job.LabName));
+    }
+
     [Fact]
     public void LivenessIsAskedWithBothThePidAndTheRecordedStartTime()
     {

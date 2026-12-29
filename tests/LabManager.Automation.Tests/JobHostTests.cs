@@ -255,6 +255,24 @@ public class JobHostTests : IDisposable
         Assert.Equal(JobStatus.Interrupted, _jobs.ListSnapshots().Single().Status);
     }
 
+    [Fact]
+    public void AJobThatWasReadBefore_IsReadAgainWhenItsProcessEnds_AndWhenItsLogGrows()
+    {
+        var alive = true;
+        var jobs = new JobHost(_host, (_, _) => alive);
+        var jobId = Guid.NewGuid().ToString();
+        Directory.CreateDirectory(_host.JobDirectory);
+        File.WriteAllText(_host.GetJobLogPath(jobId), """{"type":"jobStarted","command":"InstallLab","pid":4242}""" + "\n");
+
+        Assert.Equal(JobStatus.Running, jobs.GetSnapshot(jobId).Status);
+
+        alive = false;
+        Assert.Equal(JobStatus.Interrupted, jobs.GetSnapshot(jobId).Status);
+
+        File.AppendAllText(_host.GetJobLogPath(jobId), """{"type":"result"}""" + "\n");
+        Assert.Equal(JobStatus.Succeeded, jobs.GetSnapshot(jobId).Status);
+    }
+
     [Theory]
     [InlineData("DeployLab")]
     [InlineData("InstallLab")]

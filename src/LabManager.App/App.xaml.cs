@@ -16,6 +16,9 @@ public partial class App : Application
 
     public static AutomationService Automation { get; } = new();
 
+    /// <summary>The state of every job, kept up to date for the pages.</summary>
+    public static JobMonitor Jobs { get; } = new(Automation);
+
     public static AutoUpdateService AutoUpdate { get; } = new(Automation);
 
     /// <summary>Updates Lab Manager itself from GitHub Releases.</summary>
@@ -96,6 +99,8 @@ public partial class App : Application
 
         _window = new MainWindow();
         _window.Activate();
+        Backend.OnWindowOpened(_window);
+        Jobs.Start(_window.DispatcherQueue);
 
         if (StateRootError is not null || Backend.IsSample) return;
 

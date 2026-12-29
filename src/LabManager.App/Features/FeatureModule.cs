@@ -1,4 +1,5 @@
 using LabManager.Agent.Tools;
+using LabManager.App.Services;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Features;
 using LabManager.Core.Graph;
@@ -53,5 +54,6 @@ public static class FeatureModules
         new AssistantFeature(),
         new CapabilitiesFeature(),
         new SettingsFeature(),
+        .. Backend.ExtraFeatures,
     ];
 }

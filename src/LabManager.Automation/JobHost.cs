@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -40,8 +41,8 @@ public sealed class JobHost
 
     private readonly SemaphoreSlim _startingPlan = new(1, 1);
 
-    // Finished jobs never change, so their snapshots are cached by path and size.
-    private readonly Dictionary<string, (long Length, JobSnapshot Snapshot)> _finished = [];
+    // A log only grows, so what was read from it holds until it does. Several readers use this at once.
+    private readonly ConcurrentDictionary<string, (long Length, JobSnapshot Snapshot)> _read = new();
 
     /// <param name="planRunner">Starts plan jobs. Without it, plans cannot be started from here.</param>
     public JobHost(
@@ -250,12 +251,12 @@ public sealed class JobHost
         try
         {
             var length = new FileInfo(path).Length;
-            if (_finished.TryGetValue(path, out var cached) && cached.Length == length) return cached.Snapshot;
+            if (_read.TryGetValue(path, out var known) && known.Length == length
+                && (known.Snapshot.IsFinished || _isAlive(known.Snapshot.Pid, known.Snapshot.ProcessStart)))
+                return known.Snapshot;
 
             var snapshot = JobStateEvaluator.Evaluate(jobId, new JobLogReader(path).ReadAll(), _isAlive);
-            if (snapshot.IsFinished && snapshot.Status != JobStatus.Interrupted)
-                _finished[path] = (length, snapshot);
-
+            _read[path] = (length, snapshot);
             return snapshot;
         }
         catch (FileNotFoundException)

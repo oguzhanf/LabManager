@@ -101,6 +101,29 @@ public class PlanJobTests : IDisposable
         WorkerClientFakePipeTests.WaitUntilAsync(() => View(jobId).CurrentMessage == message);
 
     [Fact]
+    public void ProgressCountsTimeNotSteps_SoALongStepIsNotShownAsNearlyDone()
+    {
+        static ChangeStep Step(string id, ChangeAction action, int minutes) => new()
+        {
+            Id = id, Action = action, Resource = new PlanResource("Thing", id), Title = id,
+            IsDestructive = false, IsReversible = true, ExpectedDuration = TimeSpan.FromMinutes(minutes),
+        };
+        static StepResult Result(string id, StepStatus status) => new() { StepId = id, Status = status };
+
+        var view = new PlanJobView
+        {
+            Plan = Plan() with
+            {
+                Steps = [Step("network", ChangeAction.NoChange, 30), Step("address", ChangeAction.Create, 1), Step("gateway", ChangeAction.Create, 39)],
+            },
+            Steps = [Result("network", StepStatus.NoChange), Result("address", StepStatus.Applied), Result("gateway", StepStatus.Running)],
+            CurrentFraction = 0.5,
+        };
+
+        Assert.Equal((1 + 39 * 0.5) / 40, view.Fraction, precision: 6);
+    }
+
+    [Fact]
     public async Task APlanRunsInItsOwnProcess_AndItsLogRebuildsThePlanAndEveryResult()
     {
         var plan = Plan();
