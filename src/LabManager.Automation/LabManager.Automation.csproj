@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
     <ProjectReference Include="..\LabManager.Core\LabManager.Core.csproj" />
@@ -15,9 +15,10 @@
   </PropertyGroup>
 
   <!-- The worker script ships beside the assembly; WorkerHost resolves it from
-       AppContext.BaseDirectory. -->
+       AppContext.BaseDirectory. It loads azure.ps1 from its own folder. -->
   <ItemGroup>
     <None Include="Worker\worker.ps1" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Worker\azure.ps1" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

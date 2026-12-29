@@ -199,17 +199,49 @@ $script:GalleryCache = @{ version = $null; error = $null; checkedAt = $null }
 $script:LongCommands = @(
     'DeployLab', 'InstallLab', 'StartLab', 'StopLab', 'StartLabVM', 'StopLabVM', 'RemoveLab',
     'CheckpointLab', 'RestoreLabCheckpoint', 'RemoveLabCheckpoint', 'ExportLab',
-    'UpdateAutomatedLab', 'RunScript', 'ModifyLab'
+    'UpdateAutomatedLab', 'RunScript', 'ModifyLab',
+    'DeployAzureLab', 'InstallAzureLab', 'ModifyAzureLab', 'RemoveAzureLab'
 )
 
+# Labs in Azure.
+. (Join-Path $PSScriptRoot 'azure.ps1')
+
+# Values that must never leave this process. AutomatedLab repeats a password in some of its messages.
+$script:Secrets = New-Object System.Collections.ArrayList
+
 # --- record emission ---------------------------------------------------------
+
+function Add-Secret {
+    <#
+    .SYNOPSIS
+        From here on, every record shows "(hidden)" instead of this value.
+    #>
+    param([string]$Value)
+
+    # A very short value would hide parts of ordinary words.
+    if ($Value.Length -ge 6 -and -not $script:Secrets.Contains($Value)) { $null = $script:Secrets.Add($Value) }
+}
+
+function Hide-Secrets {
+    <#
+    .SYNOPSIS
+        Replaces secrets in a line of JSON, where some characters are written in another way.
+    #>
+    param([string]$Json)
+
+    foreach ($secret in $script:Secrets) {
+        $quoted = ConvertTo-Json -InputObject $secret -Compress
+        $Json = $Json.Replace($quoted.Substring(1, $quoted.Length - 2), '(hidden)').Replace($secret, '(hidden)')
+    }
+    $Json
+}
 
 function ConvertTo-Record {
     param([hashtable]$Record)
 
     $Record['timestamp'] = (Get-Date).ToUniversalTime().ToString('o')
     # Depth matters: AutomatedLab objects nest several levels deep.
-    ConvertTo-Json -InputObject $Record -Depth 12 -Compress
+    Hide-Secrets -Json (ConvertTo-Json -InputObject $Record -Depth 12 -Compress)
 }
 
 function Write-JobLog {
@@ -704,6 +736,7 @@ function Invoke-DeployLabCommand {
     Assert-LabName -Name $labName
     if (-not $scriptText) { throw 'script is required.' }
     if (-not $password) { throw 'installationPassword is required.' }
+    Add-Secret -Value $password
 
     $existing = Get-OtherPlatform -Directory (Join-Path (Join-Path $env:ProgramData 'AutomatedLab\Labs') $labName)
     if ($existing) {
@@ -1398,6 +1431,10 @@ function Invoke-LongCommand {
         'InstallLab' { Invoke-InstallLabCommand -Parameters $Parameters }
         'ExportLab' { Invoke-ExportLabCommand -Parameters $Parameters }
         'ModifyLab' { Invoke-ModifyLabCommand -Parameters $Parameters }
+        'DeployAzureLab' { Invoke-DeployAzureLabCommand -Parameters $Parameters }
+        'InstallAzureLab' { Invoke-InstallAzureLabCommand -Parameters $Parameters }
+        'ModifyAzureLab' { Invoke-ModifyAzureLabCommand -Parameters $Parameters }
+        'RemoveAzureLab' { Invoke-RemoveAzureLabCommand -Parameters $Parameters }
         'UpdateAutomatedLab' { Invoke-UpdateAutomatedLabCommand }
         'RunScript' { Invoke-RunScriptCommand -Parameters $Parameters }
         { $_ -in 'StartLab', 'StopLab', 'StartLabVM', 'StopLabVM', 'RemoveLab',

@@ -25,6 +25,7 @@ public sealed class JobHost
         "DeployLab", "InstallLab", "StartLab", "StopLab", "StartLabVM", "StopLabVM", "RemoveLab",
         "CheckpointLab", "RestoreLabCheckpoint", "RemoveLabCheckpoint", "ExportLab",
         "UpdateAutomatedLab", "RunScript", "ModifyLab",
+        "DeployAzureLab", "InstallAzureLab", "ModifyAzureLab", "RemoveAzureLab",
     };
 
     public const string UpdateCommand = "UpdateAutomatedLab";

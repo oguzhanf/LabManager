@@ -7,26 +7,83 @@ namespace LabManager.Automation.Tests;
 /// Runs functions of the worker scripts under Windows PowerShell 5.1 with a made-up lab store and stand-ins for
 /// AutomatedLab's commands. Nothing starts a worker, loads AutomatedLab or touches Hyper-V.
 /// </summary>
-internal static class WorkerFunctions
+/// <remarks>One process serves the tests of a class, because it takes long to start. Each script has a runspace of its own.</remarks>
+public sealed class WorkerFunctions : IDisposable
 {
-    private static string ScriptPath => Path.Combine(AppContext.BaseDirectory, "Worker", "worker.ps1");
+    private const string EndMark = "<<<end of script>>>";
+    private const string ErrorMark = "<<<error>>>";
+
+    private const string Server = $$"""
+        $ErrorActionPreference = 'Stop'
+        while ($line = [Console]::In.ReadLine()) {
+            $folder, $text = $line.Split(' ') | ForEach-Object { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_)) }
+            $env:ProgramData = $folder
+            $runspace = [runspacefactory]::CreateRunspace(); $runspace.Open()
+            $shell = [powershell]::Create(); $shell.Runspace = $runspace
+            try {
+                foreach ($item in $shell.AddScript($text).Invoke()) { [Console]::WriteLine("$item") }
+                foreach ($item in $shell.Streams.Error) { [Console]::WriteLine("{{ErrorMark}}$item $($item.InvocationInfo.PositionMessage)") }
+            }
+            catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; $at = if ($e.PSObject.Properties['ErrorRecord']) { $e.ErrorRecord.ScriptStackTrace }; [Console]::WriteLine("{{ErrorMark}}$($e.Message) $at") }
+            finally { $shell.Dispose(); $runspace.Dispose() }
+            [Console]::WriteLine('{{EndMark}}')
+        }
+        """;
+
+    private readonly Lazy<Process> _process = new(Start);
+
+    private static string Scripts => Path.Combine(AppContext.BaseDirectory, "Worker").Replace("'", "''");
+
+    private static Process Start()
+    {
+        var start = new ProcessStartInfo
+        {
+            FileName = WorkerHost.WindowsPowerShellPath,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            ArgumentList =
+            {
+                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes("[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false\n" + Server)),
+            },
+        };
+        // The modules of the shell that runs the tests can be made for another PowerShell.
+        start.Environment["PSModulePath"] = Path.Combine(Path.GetDirectoryName(WorkerHost.WindowsPowerShellPath)!, "Modules");
+        return Process.Start(start)!;
+    }
+
+    public void Dispose()
+    {
+        if (!_process.IsValueCreated) return;
+        using var process = _process.Value;
+        process.StandardInput.Close();
+        if (!process.WaitForExit(10_000)) process.Kill();
+    }
 
     /// <summary>
-    /// Defines the script's functions and then stand-ins: every command named in <paramref name="standIns"/> only
-    /// writes "CALL name" to the output.
+    /// Defines the scripts' functions and variables, and then stand-ins: every command named in <paramref name="standIns"/>
+    /// only writes "CALL name" to the output. A command that is not defined fails, because no module is loaded for it.
     /// </summary>
     /// <param name="programData">The folder the functions see as %ProgramData%.</param>
-    public static async Task<string[]> RunAsync(string programData, string script, params string[] standIns)
+    public async Task<string[]> RunAsync(string programData, string script, params string[] standIns)
     {
         var names = string.Join(", ", standIns.Select(n => $"'{n}'"));
         var text = $$"""
             $ProgressPreference = 'SilentlyContinue'
+            $PSModuleAutoLoadingPreference = 'None'
             Set-StrictMode -Version Latest
             $ErrorActionPreference = 'Stop'
             $StateDirectory = Join-Path $env:ProgramData 'LabManager'
-            $ast = [System.Management.Automation.Language.Parser]::ParseFile('{{ScriptPath.Replace("'", "''")}}', [ref]$null, [ref]$null)
-            foreach ($function in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
-                . ([scriptblock]::Create($function.Extent.Text))
+            foreach ($file in 'worker.ps1', 'azure.ps1') {
+                $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path '{{Scripts}}' $file), [ref]$null, [ref]$null)
+                foreach ($part in $ast.EndBlock.Statements) {
+                    $isVariable = $part -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                        $part.Left.Extent.Text -like '$script:*' -and $part.Left.Extent.Text -ne '$script:JobDirectory'
+                    if ($isVariable -or $part -is [System.Management.Automation.Language.FunctionDefinitionAst]) { . ([scriptblock]::Create($part.Extent.Text)) }
+                }
             }
             foreach ($name in @({{names}})) {
                 Set-Item -Path "function:global:$name" -Value ([scriptblock]::Create("Write-Output 'CALL $name'"))
@@ -34,27 +91,15 @@ internal static class WorkerFunctions
             {{script}}
             """;
 
-        var start = new ProcessStartInfo
-        {
-            FileName = WorkerHost.WindowsPowerShellPath,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            ArgumentList =
-            {
-                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-OutputFormat", "Text",
-                "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(text)),
-            },
-        };
-        start.Environment["ProgramData"] = programData;
+        static string Encode(string value) => Convert.ToBase64String(Encoding.UTF8.GetBytes(value));
+        await _process.Value.StandardInput.WriteLineAsync($"{Encode(programData)} {Encode(text)}");
+        await _process.Value.StandardInput.FlushAsync();
 
-        using var process = Process.Start(start)!;
-        var errors = process.StandardError.ReadToEndAsync();
-        var output = await process.StandardOutput.ReadToEndAsync();
-        await process.WaitForExitAsync();
+        var lines = new List<string>();
+        while (await _process.Value.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromMinutes(3)) is { } line && line != EndMark)
+            if (line.Trim() is { Length: > 0 } content) lines.Add(content);
 
-        Assert.True(process.ExitCode == 0, output + await errors);
-        return output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.DoesNotContain(lines, l => l.StartsWith(ErrorMark, StringComparison.Ordinal));
+        return [.. lines];
     }
 }

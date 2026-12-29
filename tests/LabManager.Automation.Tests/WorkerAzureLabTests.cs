@@ -1,7 +1,7 @@
 namespace LabManager.Automation.Tests;
 
 /// <summary>The worker's Hyper-V commands act on Hyper-V labs only.</summary>
-public sealed class WorkerAzureLabTests : IDisposable
+public sealed class WorkerAzureLabTests : IClassFixture<WorkerFunctions>, IDisposable
 {
     private static readonly string[] AutomatedLab =
     [
@@ -10,10 +10,12 @@ public sealed class WorkerAzureLabTests : IDisposable
         "Get-VM", "Set-VM", "New-LabDefinition",
     ];
 
+    private readonly WorkerFunctions _worker;
     private readonly string _programData = Path.Combine(Path.GetTempPath(), "azworker-" + Guid.NewGuid().ToString("N"));
 
-    public WorkerAzureLabTests()
+    public WorkerAzureLabTests(WorkerFunctions worker)
     {
+        _worker = worker;
         var target = Folder("azlab1");
         foreach (var file in Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "AzureFixtures", "azlab1")))
             File.Copy(file, Path.Combine(target, Path.GetFileName(file)));
@@ -36,7 +38,7 @@ public sealed class WorkerAzureLabTests : IDisposable
     {
         if (!OperatingSystem.IsWindows()) return;
 
-        var output = await WorkerFunctions.RunAsync(_programData, """
+        var output = await _worker.RunAsync(_programData, """
             $all = @{
                 labName = 'azlab1'; machineName = 'azlab1-DC1'; checkpointName = 'before'; destinationPath = 'C:\Exports'
                 removeMachines = @('azlab1-WEB1'); script = 'New-LabDefinition'; installationPassword = 'x'
@@ -60,9 +62,9 @@ public sealed class WorkerAzureLabTests : IDisposable
 
         WriteLab("lab1", "<Machine><Name>azlab1-DC1</Name><HostType>HyperV</HostType></Machine>");
 
-        var output = await WorkerFunctions.RunAsync(_programData, """
-            Set-Item function:global:Start-LabVM { Write-Host 'CALL Start-LabVM' }
-            Set-Item function:global:Remove-Lab { Write-Host 'CALL Remove-Lab' }
+        var output = await _worker.RunAsync(_programData, """
+            Set-Item function:global:Start-LabVM { [Console]::WriteLine('CALL Start-LabVM') }
+            Set-Item function:global:Remove-Lab { [Console]::WriteLine('CALL Remove-Lab') }
             Invoke-LongCommand -Command 'StartLab' -Parameters @{ labName = 'lab1' }
             Invoke-LongCommand -Command 'RemoveLab' -Parameters @{ labName = 'lab1' }
             """, AutomatedLab);
@@ -78,7 +80,7 @@ public sealed class WorkerAzureLabTests : IDisposable
         WriteLab("lab1", "<Machine><Name>web1</Name><FriendlyName>lab1-web1</FriendlyName></Machine><Machine><Name>web2</Name></Machine>");
         WriteLab("lab2", "<Machine><Name>lab1-web1</Name></Machine>");
 
-        var output = await WorkerFunctions.RunAsync(_programData, """
+        var output = await _worker.RunAsync(_programData, """
             try { Assert-LabCanBeRemoved -LabName 'lab1' } catch { $_.Exception.Message }
             try { Assert-ModifiableLab -LabName 'lab1' -Remove 'web1' } catch { $_.Exception.Message }
             Assert-ModifiableLab -LabName 'lab1' -Remove 'web2'
