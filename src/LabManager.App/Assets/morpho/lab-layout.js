@@ -10,12 +10,20 @@
 // packing gives each lab a rectangle that no other lab enters, so lab boundaries
 // cannot interleave. Switches are not simulated: their boundary is drawn around the
 // machines attached to them. ShelfPacker.cs mirrors shelfPack/suggestWidth.
+//
+// What runs in Azure gets a zone of its own to the right of this computer, so a VPN
+// tunnel between the two is a line from one side to the other. An Azure resource group
+// is laid out like a lab, a virtual network like a switch.
 
 export const CARD = { w: 168, h: 66 };
 export const SWITCH_CARD = { w: 150, h: 34 };
+export const GATEWAY_CARD = { w: 156, h: 44 };
 export const LAB_PAD = 30;
 export const TAB_H = 28;
 export const GAP = 40;
+export const ZONE_PAD = 30;
+export const ZONE_TITLE_H = 40;
+export const ZONE_GAP = 190;
 
 /// Places items left to right in the order given, starting a new shelf when the next
 /// would pass maxWidth. Returns [{id, x, y, w, h}] in the same order.
@@ -192,6 +200,7 @@ export function makeEngineGraph(data) {
 }
 
 const UNMANAGED = '(unmanaged)';
+const UNGROUPED_AZURE = '(azure)';
 
 /// Lays one lab's machines out with morpho. Returns centre coordinates relative to
 /// the group's own origin, plus the group size.
@@ -282,42 +291,76 @@ function layOutGroup(machines, nodes, LayoutEngine) {
   };
 }
 
+const isAzure = node => node.platform === 'azure';
+
+/// For each switch, by node index: the machines and gateways attached to it. A machine
+/// names its switches; a gateway may also be linked to one by an edge. Only nodes of the
+/// same platform count, because a virtual network can have the name of a local switch.
+function findNetworkMembers(data, nodes) {
+  const members = new Map();
+  nodes.forEach((n, i) => {
+    if (n.kind !== 'switch') return;
+
+    const name = n.label.toLowerCase();
+    members.set(i, new Set(nodes.flatMap((m, mi) =>
+      (m.kind === 'machine' || m.kind === 'gateway') && isAzure(m) === isAzure(n)
+      && (m.switches ?? []).some(s => s.name.toLowerCase() === name) ? [mi] : [])));
+  });
+
+  (data.pinCell ?? []).forEach((cell, pin) => {
+    const driver = data.netDriverCell[data.pinNet[pin]];
+    for (const [network, other] of [[driver, cell], [cell, driver]]) {
+      if (members.has(network) && nodes[other].kind === 'gateway') members.get(network).add(other);
+    }
+  });
+
+  return members;
+}
+
 /// Computes every node's world position and the lab/network boundaries.
 ///
 /// Returns:
 ///   wx, wy    Float64Array by node index (centres); labs and switches get the centre
 ///             of their tab / card
-///   groups    [{key, name, nodeIndex, x, y, w, h, members}] - lab rectangles
+///   zones     [{name, x, y, w, h}] - this computer and Azure; empty without Azure
+///   groups    [{key, name, nodeIndex, azure, x, y, w, h, members}] - lab rectangles
 ///   networks  [{nodeIndex, name, members}] - switches with at least one machine
-///   loose     node indices of switches with no machine (drawn as cards in a row)
+///   loose     node indices of switches with no machine and gateways in no group
+///             (drawn as cards in a row)
 ///   bounds    {x, y, w, h} of everything
 export function computeLayout(data, LayoutEngine) {
   const nodes = data.nodes ?? [];
   const wx = new Float64Array(nodes.length);
   const wy = new Float64Array(nodes.length);
 
-  const labIndexByName = new Map();
-  nodes.forEach((n, i) => { if (n.kind === 'lab') labIndexByName.set(n.label, i); });
+  // By cluster, not by name: a resource group can have the name of a lab.
+  const groupNode = new Map();
+  nodes.forEach((n, i) => { if (n.kind === 'lab') groupNode.set(n.cluster || n.label, i); });
 
   const membersByKey = new Map();
-  for (const [name] of labIndexByName) membersByKey.set(name, []);
+  for (const key of groupNode.keys()) membersByKey.set(key, []);
 
   nodes.forEach((n, i) => {
-    if (n.kind !== 'machine') return;
+    if (n.kind !== 'machine' && n.kind !== 'gateway') return;
 
     // A machine is drawn in exactly one lab: its primary one (the adapter's parent).
-    const key = labIndexByName.has(n.cluster) ? n.cluster : UNMANAGED;
+    const key = groupNode.has(n.cluster) ? n.cluster
+      : n.kind === 'gateway' ? null
+      : isAzure(n) ? UNGROUPED_AZURE : UNMANAGED;
+    if (key === null) return;
     if (!membersByKey.has(key)) membersByKey.set(key, []);
     membersByKey.get(key).push(i);
   });
 
   const groups = [];
   for (const [key, members] of membersByKey) {
+    const nodeIndex = groupNode.get(key) ?? -1;
     const laid = layOutGroup(members, nodes, LayoutEngine);
     groups.push({
       key,
-      name: key === UNMANAGED ? 'Unmanaged VMs' : key,
-      nodeIndex: labIndexByName.has(key) ? labIndexByName.get(key) : -1,
+      name: nodeIndex !== -1 ? nodes[nodeIndex].label : key === UNMANAGED ? 'Unmanaged VMs' : 'In no group',
+      nodeIndex,
+      azure: nodeIndex !== -1 ? isAzure(nodes[nodeIndex]) : key === UNGROUPED_AZURE,
       members,
       laid,
       w: laid.w,
@@ -325,71 +368,111 @@ export function computeLayout(data, LayoutEngine) {
     });
   }
 
-  const order = orderGroups(groups.map(g => ({
-    key: g.key,
-    count: g.members.length,
-    switches: [...new Set(g.members.flatMap(m => (nodes[m].switches ?? []).map(s => s.name)))],
-  })));
-
-  const byKey = new Map(groups.map(g => [g.key, g]));
-  const ordered = order.map(k => byKey.get(k));
-
-  const items = ordered.map(g => ({ id: g.key, w: g.w, h: g.h }));
-  const packed = shelfPack(items, suggestWidth(items, GAP), GAP);
-
-  let right = 0, bottom = 0;
-
-  ordered.forEach((g, index) => {
-    const slot = packed[index];
-    g.x = slot.x; g.y = slot.y;
-    right = Math.max(right, slot.x + g.w);
-    bottom = Math.max(bottom, slot.y + g.h);
-
-    g.members.forEach((nodeIndex, i) => {
-      wx[nodeIndex] = slot.x + g.laid.local[i].x;
-      wy[nodeIndex] = slot.y + g.laid.local[i].y;
-    });
-
-    if (g.nodeIndex !== -1) {
-      wx[g.nodeIndex] = slot.x + 80;
-      wy[g.nodeIndex] = slot.y + TAB_H / 2;
-    }
-
-    delete g.laid;
-  });
-
-  // Networks: every switch with machines gets a boundary; the rest sit in a row below.
+  // Networks: every switch with machines gets a boundary; the rest are cards.
   const networks = [];
   const loose = [];
+  for (const [nodeIndex, members] of findNetworkMembers(data, nodes)) {
+    // One that is only attached to a gateway outside all groups has nothing to be drawn around.
+    const drawn = [...members].filter(m => groupNode.has(nodes[m].cluster) || nodes[m].kind === 'machine');
+    if (drawn.length > 0) networks.push({ nodeIndex, name: nodes[nodeIndex].label, members: drawn });
+    else loose.push(nodeIndex);
+  }
+  nodes.forEach((n, i) => { if (n.kind === 'gateway' && !groupNode.has(n.cluster)) loose.push(i); });
 
-  nodes.forEach((n, i) => {
-    if (n.kind !== 'switch') return;
+  // ---- One zone, or two side by side ----
 
-    const name = n.label.toLowerCase();
-    const members = [];
-    nodes.forEach((m, mi) => {
-      if (m.kind === 'machine' && (m.switches ?? []).some(s => s.name.toLowerCase() === name)) members.push(mi);
+  const hasAzure = nodes.some(isAzure);
+  const zones = [];
+  const ordered = [];
+  let left = 0, right = 0, bottom = 0;
+
+  for (const azure of [false, true]) {
+    const own = groups.filter(g => g.azure === azure);
+    const ownLoose = loose.filter(i => isAzure(nodes[i]) === azure);
+    if (own.length === 0 && ownLoose.length === 0) continue;
+
+    const originX = left + (hasAzure ? ZONE_PAD : 0);
+    const originY = hasAzure ? ZONE_TITLE_H + ZONE_PAD : 0;
+    const size = placeZone(own, ownLoose, originX, originY);
+    ordered.push(...size.ordered);
+
+    right = Math.max(right, originX + size.w);
+    bottom = Math.max(bottom, originY + size.h);
+
+    if (hasAzure) {
+      zones.push({ name: azure ? 'Azure' : 'This computer', azure, x: left, y: 0, w: size.w + 2 * ZONE_PAD, h: ZONE_TITLE_H + size.h + 2 * ZONE_PAD });
+      left += size.w + 2 * ZONE_PAD + ZONE_GAP;
+    }
+  }
+
+  for (const zone of zones) {
+    right = Math.max(right, zone.x + zone.w);
+    bottom = Math.max(bottom, zone.y + zone.h);
+  }
+
+  // Zones side by side look like two halves of one picture when they are equally high.
+  for (const zone of zones) zone.h = bottom;
+
+  function placeZone(own, ownLoose, originX, originY) {
+    const order = orderGroups(own.map(g => ({
+      key: g.key,
+      count: g.members.length,
+      switches: [...new Set(g.members.flatMap(m => (nodes[m].switches ?? []).map(s => s.name)))],
+    })));
+    const byKey = new Map(own.map(g => [g.key, g]));
+    const sorted = order.map(k => byKey.get(k));
+
+    const items = sorted.map(g => ({ id: g.key, w: g.w, h: g.h }));
+    const packed = shelfPack(items, suggestWidth(items, GAP), GAP);
+    let w = 0, h = 0;
+
+    sorted.forEach((g, index) => {
+      const slot = packed[index];
+      g.x = originX + slot.x; g.y = originY + slot.y;
+      w = Math.max(w, slot.x + g.w);
+      h = Math.max(h, slot.y + g.h);
+
+      g.members.forEach((nodeIndex, i) => {
+        wx[nodeIndex] = g.x + g.laid.local[i].x;
+        wy[nodeIndex] = g.y + g.laid.local[i].y;
+      });
+
+      if (g.nodeIndex !== -1) {
+        wx[g.nodeIndex] = g.x + 80;
+        wy[g.nodeIndex] = g.y + TAB_H / 2;
+      }
+
+      delete g.laid;
     });
 
-    if (members.length > 0) networks.push({ nodeIndex: i, name: n.label, members });
-    else loose.push(i);
-  });
+    // Switches and gateways that belong to no group, in rows below.
+    const card = { w: Math.max(SWITCH_CARD.w, GATEWAY_CARD.w), h: Math.max(SWITCH_CARD.h, GATEWAY_CARD.h) };
+    const perRow = Math.max(1, Math.floor(Math.max(w, card.w) / (card.w + GAP / 2)));
+    const rowTop = h + (h > 0 ? GAP * 1.5 : 0);
 
-  const perRow = Math.max(1, Math.floor(Math.max(right, SWITCH_CARD.w) / (SWITCH_CARD.w + GAP / 2)));
-  const rowTop = bottom + (bottom > 0 ? GAP * 1.5 : 0);
+    ownLoose.forEach((nodeIndex, i) => {
+      const x = card.w / 2 + (i % perRow) * (card.w + GAP / 2);
+      const y = rowTop + card.h / 2 + Math.floor(i / perRow) * (card.h + GAP / 2);
+      wx[nodeIndex] = originX + x;
+      wy[nodeIndex] = originY + y;
+      w = Math.max(w, x + card.w / 2);
+      h = Math.max(h, y + card.h / 2);
+    });
 
-  loose.forEach((nodeIndex, i) => {
-    wx[nodeIndex] = SWITCH_CARD.w / 2 + (i % perRow) * (SWITCH_CARD.w + GAP / 2);
-    wy[nodeIndex] = rowTop + SWITCH_CARD.h / 2 + Math.floor(i / perRow) * (SWITCH_CARD.h + GAP / 2);
-    right = Math.max(right, wx[nodeIndex] + SWITCH_CARD.w / 2);
-    bottom = Math.max(bottom, wy[nodeIndex] + SWITCH_CARD.h / 2);
-  });
+    return { w, h, ordered: sorted };
+  }
+
+  // A switch with a boundary sits where the boundary's label will be, near its members.
+  for (const network of networks) {
+    wx[network.nodeIndex] = Math.min(...network.members.map(m => wx[m]));
+    wy[network.nodeIndex] = Math.min(...network.members.map(m => wy[m])) - CARD.h;
+  }
 
   // Network boundaries extend beyond the cards; make room in the bounds.
   const margin = 40;
   return {
-    wx, wy, groups: ordered, networks, loose,
-    bounds: { x: -margin, y: -margin - 24, w: right + 2 * margin, h: bottom + 2 * margin + 24 },
+    wx, wy, zones, groups: ordered, networks, loose,
+    bounds: { x: -margin, y: -margin - (hasAzure ? 0 : 24), w: right + 2 * margin, h: bottom + 2 * margin + (hasAzure ? 0 : 24) },
   };
 }
 
@@ -398,7 +481,7 @@ export function computeLayout(data, LayoutEngine) {
 /// excluded, so a refresh that only changes those keeps every node where it is.
 export function topologyKey(data) {
   return JSON.stringify([
-    (data.nodes ?? []).map(n => [n.id, n.kind, n.cluster, n.labs, (n.switches ?? []).map(s => s.name)]),
+    (data.nodes ?? []).map(n => [n.id, n.kind, n.platform, n.cluster, n.labs, (n.switches ?? []).map(s => s.name)]),
     data.pinNet, data.pinCell, data.netDriverCell,
   ]);
 }

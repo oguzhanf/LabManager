@@ -16,10 +16,12 @@
   #surface.dragging { cursor: grabbing; }
 
   #hud {
-    position: fixed; left: 12px; bottom: 12px;
-    display: flex; gap: 8px; align-items: center;
+    position: fixed; left: 12px; right: 12px; bottom: 10px;
+    display: flex; gap: 6px; align-items: center;
     font-size: 12px; pointer-events: none;
   }
+
+  #hud .space { flex: 1; }
 
   .chip {
     background: color-mix(in srgb, Canvas 78%, transparent);
@@ -28,7 +30,7 @@
     backdrop-filter: blur(8px); pointer-events: auto;
   }
 
-  button.chip { cursor: pointer; font: inherit; }
+  button.chip { cursor: pointer; font: inherit; min-width: 30px; }
   button.chip:hover { background: color-mix(in srgb, CanvasText 12%, Canvas); }
 
   #status {
@@ -42,16 +44,18 @@
   <canvas id="surface"></canvas>
 
   <div id="hud">
-    <span class="chip" id="stats">no graph</span>
     <span class="chip" id="domains" hidden></span>
-    <button class="chip" id="settle" type="button">Settle</button>
-    <button class="chip" id="fit" type="button">Fit</button>
+    <span class="space"></span>
+    <button class="chip" id="zoom-out" type="button" title="Zoom out" aria-label="Zoom out">−</button>
+    <button class="chip" id="zoom-in" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+    <button class="chip" id="fit" type="button" title="Show everything">Fit</button>
+    <button class="chip" id="settle" type="button" title="Arrange the cards again">Arrange</button>
   </div>
 
-  <div id="status">Loading morpho layout engine…</div>
+  <div id="status">Drawing the map…</div>
 
 <script type="module">
-import { start, setGraph, inspect } from './lab-renderer.js';
+import { start, setGraph, select, inspect } from './lab-renderer.js';
 
 try {
   await start();
@@ -61,7 +65,7 @@ try {
   window.chrome?.webview?.postMessage(JSON.stringify({ type: 'ready' }));
 } catch (error) {
   document.getElementById('status').textContent =
-    'Could not start the morpho layout engine: ' + error;
+    'The map could not be started: ' + error;
 
   window.chrome?.webview?.postMessage(JSON.stringify({
     type: 'error', message: String(error),
@@ -72,6 +76,9 @@ window.chrome?.webview?.addEventListener('message', event => {
   try {
     const payload = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
     if (payload?.type === 'graph') setGraph(payload.graph);
+
+    // Every message says what is selected.
+    select(payload?.selected);
   } catch (error) {
     console.error('Bad message from host', error);
   }

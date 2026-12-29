@@ -1,12 +1,10 @@
 using LabManager.App.Design;
 using LabManager.Core.Graph;
 using LabManager.Core.Models;
-using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
-using Windows.UI;
 
 namespace LabManager.App.Controls;
 
@@ -14,24 +12,30 @@ namespace LabManager.App.Controls;
 /// Draws the lab graph on a Canvas. This is the fallback renderer, used when the
 /// WebView2 runtime or the morpho engine is unavailable.
 ///
-/// Plain XAML rather than a GPU canvas: this host has 38 machines, and adding a
+/// Plain XAML rather than a GPU canvas: a host has tens of machines, and adding a
 /// rendering dependency would solve a problem that does not exist. If a host ever
 /// exceeds a few hundred nodes this is the place to revisit.
 ///
 /// Like the morpho view it draws a boundary around each lab's machines, laid out by
-/// <see cref="LabGraphLayout"/> so boundaries never overlap. Network boundaries are
-/// a morpho-view feature; here a switch is a card in a row beneath the labs, labelled
-/// with its subnets.
+/// <see cref="LabGraphLayout"/> so boundaries never overlap, and the tunnels between
+/// networks. Network boundaries are a morpho-view feature; here a switch is a card in a
+/// row beneath the labs, labelled with its subnets.
 /// </summary>
 public sealed partial class LabGraphView : UserControl
 {
     private const double NodeWidth = LabGraphLayout.CardWidth;
     private const double MachineNodeHeight = LabGraphLayout.CardHeight;
-    private const double SwitchNodeHeight = 40;
-    private const double Margin = 40;
+    private const double PillNodeHeight = 40;
 
-    private static readonly Color LabColour = Color.FromArgb(255, 58, 110, 165);
-    private static readonly Color BackupColour = Color.FromArgb(255, 125, 125, 133);
+    /// <summary>Free space around the drawing.</summary>
+    private const double Edge = 40;
+
+    /// <summary>What is drawn for each node, so that the selected one can be framed.</summary>
+    private readonly Dictionary<string, Border> _drawn = new(StringComparer.Ordinal);
+
+    private readonly Border _frame = new() { BorderThickness = new Thickness(3), IsHitTestVisible = false };
+    private string? _selectedId;
+    private bool _isFitted;
 
     public event EventHandler<GraphNode>? NodeSelected;
 
@@ -54,12 +58,71 @@ public sealed partial class LabGraphView : UserControl
 
         // Rebuilt in place: the ScrollViewer keeps its zoom and scroll position.
         Surface.Children.Clear();
-        Surface.Width = layout.Width + 2 * Margin;
-        Surface.Height = layout.Height + 2 * Margin;
+        _drawn.Clear();
+        Surface.Width = layout.Width + 2 * Edge;
+        Surface.Height = layout.Height + 2 * Edge;
 
         DrawLabBoundaries(graph, layout);
         DrawTethers(graph, layout, byId);
+        DrawTunnels(graph, byId);
         DrawNodes(graph, byId);
+        ShowFrame();
+        Fit();
+    }
+
+    /// <summary>Shows the whole drawing at first. After that the zoom belongs to the user.</summary>
+    private void Fit()
+    {
+        if (_isFitted) return;
+
+        Scroller.UpdateLayout();
+        if (Scroller.ViewportWidth <= 0 || Scroller.ViewportHeight <= 0) return;
+
+        var zoom = Math.Min(Scroller.ViewportWidth / Surface.Width, Scroller.ViewportHeight / Surface.Height);
+        Scroller.ChangeView(0, 0, (float)Math.Clamp(zoom, Scroller.MinZoomFactor, 1), disableAnimation: true);
+        _isFitted = true;
+    }
+
+    /// <summary>Marks a node, or none.</summary>
+    public void Select(string? id)
+    {
+        _selectedId = id;
+        ShowFrame();
+    }
+
+    private void ShowFrame()
+    {
+        Surface.Children.Remove(_frame);
+        if (_selectedId is null || !_drawn.TryGetValue(_selectedId, out var target)) return;
+
+        _frame.BorderBrush = Brush("AccentFillColorDefaultBrush");
+        _frame.CornerRadius = target.CornerRadius;
+        _frame.Width = target.Width;
+        _frame.Height = target.Height;
+        Add(_frame, Canvas.GetLeft(target) - Edge, Canvas.GetTop(target) - Edge);
+    }
+
+    private static Brush Brush(string key) => (Brush)Application.Current.Resources[key];
+
+    private static SolidColorBrush Tint(Brush brush, double opacity) => new(((SolidColorBrush)brush).Color) { Opacity = opacity };
+
+    private static Brush ColourOf(GraphNode node) => Brush(node.Health == LabHealth.DuplicateOfAnotherLab ? "LmNeutralSolidBrush"
+        : node.Platform == GraphPlatform.Azure ? "LmAzureBrush" : "LmHyperVBrush");
+
+    /// <summary>Puts something at a place of the layout.</summary>
+    private void Add(UIElement element, double x, double y)
+    {
+        Canvas.SetLeft(element, Edge + x);
+        Canvas.SetTop(element, Edge + y);
+        Surface.Children.Add(element);
+    }
+
+    /// <summary>Puts a node on the drawing. Clicking anywhere in it selects it.</summary>
+    private void AddNode(GraphNode node, Border element, double x, double y)
+    {
+        _drawn[node.Id] = element;
+        element.Tapped += (_, _) => NodeSelected?.Invoke(this, node);
+        Add(element, x, y);
     }
 
     private void DrawLabBoundaries(LabGraph graph, LabGraphLayoutResult layout)
@@ -67,52 +130,35 @@ public sealed partial class LabGraphView : UserControl
         foreach (var region in layout.Regions)
         {
             var node = graph.Nodes.First(n => n.Id == region.LabId);
-            var colour = node.Health == LabHealth.DuplicateOfAnotherLab ? BackupColour : LabColour;
+            var colour = ColourOf(node);
             var health = node.Health is { } h && h != LabHealth.Healthy ? $"  ·  {Status.Of(h).Text.ToLowerInvariant()}" : "";
 
-            var box = new Border
+            AddNode(node, new Border
             {
                 Width = region.Width,
                 Height = region.Height,
                 CornerRadius = new CornerRadius(14),
-                Background = new SolidColorBrush(Color.FromArgb(22, colour.R, colour.G, colour.B)),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(150, colour.R, colour.G, colour.B)),
+                Background = Tint(colour, 0.08),
+                BorderBrush = Tint(colour, 0.6),
                 BorderThickness = new Thickness(1.5),
-            };
+            }, region.X, region.Y);
 
-            var tab = new Border
+            Add(new TextBlock
             {
-                CornerRadius = new CornerRadius(10),
-                Background = new SolidColorBrush(colour),
-                Padding = new Thickness(10, 3, 10, 3),
-                Child = new TextBlock
-                {
-                    Text = region.Name + health,
-                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                    Foreground = new SolidColorBrush(Colors.White),
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                },
-            };
-
-            Canvas.SetLeft(box, Margin + region.X);
-            Canvas.SetTop(box, Margin + region.Y);
-            Canvas.SetLeft(tab, Margin + region.X + 1);
-            Canvas.SetTop(tab, Margin + region.Y + 1);
-
-            // Clicking anywhere in the boundary selects the lab.
-            box.Tapped += (_, _) => NodeSelected?.Invoke(this, node);
-            tab.Tapped += (_, _) => NodeSelected?.Invoke(this, node);
-
-            Surface.Children.Add(box);
-            Surface.Children.Add(tab);
+                Text = region.Name + health,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = colour,
+                MaxWidth = region.Width - 28,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                IsHitTestVisible = false,
+            }, region.X + 14, region.Y + 8);
         }
     }
 
     /// <summary>A machine drawn in one lab but defined by others gets a dashed line to each.</summary>
     private void DrawTethers(LabGraph graph, LabGraphLayoutResult layout, Dictionary<string, NodePosition> byId)
     {
-        var regions = layout.Regions.ToDictionary(r => r.Name, StringComparer.Ordinal);
-        var brush = new SolidColorBrush(Color.FromArgb(150, LabColour.R, LabColour.G, LabColour.B));
+        var regions = layout.Regions.ToDictionary(r => r.LabId, StringComparer.Ordinal);
 
         foreach (var machine in graph.Nodes.Where(n => n.Kind == GraphNodeKind.Machine && n.Labs.Count > 1))
         {
@@ -120,76 +166,85 @@ public sealed partial class LabGraphView : UserControl
 
             foreach (var other in machine.Labs.Skip(1))
             {
-                if (!regions.TryGetValue(other, out var region)) continue;
+                if (!regions.TryGetValue(LabGraphBuilder.LabIdPrefix + other, out var region)) continue;
 
                 var x = Math.Clamp(from.X, region.X + 24, region.X + region.Width - 24);
                 var y = from.Y > region.Y + region.Height ? region.Y + region.Height : region.Y;
-
-                Surface.Children.Add(new Line
-                {
-                    X1 = Margin + from.X, Y1 = Margin + from.Y,
-                    X2 = Margin + x, Y2 = Margin + y,
-                    Stroke = brush,
-                    StrokeThickness = 1.2,
-                    StrokeDashArray = [3, 4],
-                });
+                DrawLine(from.X, from.Y, x, y, Tint(Brush("LmHyperVBrush"), 0.6), 1.2, dashed: true);
             }
         }
     }
+
+    /// <summary>Connections between networks: a line for each, with its name and state at the middle.</summary>
+    private void DrawTunnels(LabGraph graph, Dictionary<string, NodePosition> byId)
+    {
+        foreach (var tunnel in graph.Edges.Where(e => e.Kind == GraphEdgeKind.Tunnel))
+        {
+            if (!byId.TryGetValue(tunnel.FromId, out var from) || !byId.TryGetValue(tunnel.ToId, out var to)) continue;
+
+            var look = Status.Of(tunnel.State);
+            DrawLine(from.X, from.Y, to.X, to.Y, Brush($"Lm{look.Kind}SolidBrush"), 2.5, dashed: tunnel.State != GraphLinkState.Up);
+
+            var label = new StatusPill { Look = tunnel.Label.Length > 0 ? look with { Text = $"{tunnel.Label}: {look.Text.ToLowerInvariant()}" } : look };
+            label.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            Canvas.SetZIndex(label, 1);
+            Add(label, (from.X + to.X - label.DesiredSize.Width) / 2, (from.Y + to.Y - label.DesiredSize.Height) / 2);
+        }
+    }
+
+    private void DrawLine(double x1, double y1, double x2, double y2, Brush stroke, double thickness, bool dashed) =>
+        Surface.Children.Add(new Line
+        {
+            X1 = Edge + x1, Y1 = Edge + y1, X2 = Edge + x2, Y2 = Edge + y2,
+            Stroke = stroke, StrokeThickness = thickness, StrokeDashArray = dashed ? [3, 4] : null,
+        });
 
     private void DrawNodes(LabGraph graph, Dictionary<string, NodePosition> positions)
     {
         foreach (var node in graph.Nodes)
         {
-            // Labs are the boundary and its tab, drawn above.
-            if (node.Kind == GraphNodeKind.Lab) continue;
-            if (!positions.TryGetValue(node.Id, out var position)) continue;
+            // Labs are the boundary, drawn above.
+            if (node.Kind == GraphNodeKind.Lab || !positions.TryGetValue(node.Id, out var position)) continue;
 
-            var isSwitch = node.Kind == GraphNodeKind.Switch;
-            var element = isSwitch ? BuildSwitchNode(node) : BuildMachineNode(node);
-            var height = isSwitch ? SwitchNodeHeight : MachineNodeHeight;
-
-            Canvas.SetLeft(element, Margin + position.X - NodeWidth / 2);
-            Canvas.SetTop(element, Margin + position.Y - height / 2);
-
-            element.Tapped += (_, _) => NodeSelected?.Invoke(this, node);
-
-            Surface.Children.Add(element);
+            var element = node.Kind switch
+            {
+                GraphNodeKind.Switch => BuildPillNode(node, "\uE968", string.Join(", ", node.Subnets)),
+                GraphNodeKind.Gateway => BuildPillNode(node, "\uE705", node.IpAddress ?? ""),
+                _ => BuildMachineNode(node),
+            };
+            AddNode(node, element, position.X - element.Width / 2, position.Y - element.Height / 2);
         }
     }
 
-    private static Border BuildSwitchNode(GraphNode node)
+    /// <summary>A network or a gateway: smaller than a machine, and round.</summary>
+    private static Border BuildPillNode(GraphNode node, string glyph, string address) => new()
     {
-        var label = node.Subnets.Count > 0 ? $"{node.Label}  {string.Join(", ", node.Subnets)}" : node.Label;
-
-        return new Border
+        Width = NodeWidth,
+        Height = PillNodeHeight,
+        CornerRadius = new CornerRadius(20),
+        Background = Brush("CardBackgroundFillColorDefaultBrush"),
+        BorderBrush = ColourOf(node),
+        BorderThickness = new Thickness(1),
+        Padding = new Thickness(12, 4, 12, 4),
+        Child = new StackPanel
         {
-            Width = NodeWidth,
-            Height = SwitchNodeHeight,
-            CornerRadius = new CornerRadius(20),
-            Background = (Brush)Application.Current.Resources["ControlAltFillColorSecondaryBrush"],
-            BorderBrush = (Brush)Application.Current.Resources["ControlStrokeColorDefaultBrush"],
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(12, 4, 12, 4),
-            Child = new StackPanel
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
             {
-                Orientation = Orientation.Horizontal,
-                Spacing = 8,
-                VerticalAlignment = VerticalAlignment.Center,
-                Children =
+                new FontIcon { Glyph = glyph, FontSize = 13, Foreground = ColourOf(node) },
+                new TextBlock
                 {
-                    new FontIcon { Glyph = "", FontSize = 13 },
-                    new TextBlock
-                    {
-                        Text = label,
-                        FontSize = 12,
-                        TextTrimming = TextTrimming.CharacterEllipsis,
-                        VerticalAlignment = VerticalAlignment.Center,
-                    },
+                    Text = address.Length > 0 ? $"{node.Label}  {address}" : node.Label,
+                    FontSize = 12,
+                    MaxWidth = NodeWidth - 48,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    VerticalAlignment = VerticalAlignment.Center,
                 },
             },
-        };
-    }
+        },
+    };
 
     private static Border BuildMachineNode(GraphNode node)
     {
@@ -239,10 +294,8 @@ public sealed partial class LabGraphView : UserControl
             Width = NodeWidth,
             Height = MachineNodeHeight,
             CornerRadius = new CornerRadius(8),
-            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
-            BorderBrush = node.IsMissing
-                ? new SolidColorBrush(Colors.OrangeRed)
-                : (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            Background = Brush("CardBackgroundFillColorDefaultBrush"),
+            BorderBrush = Brush(node.IsMissing ? "LmCriticalSolidBrush" : "CardStrokeColorDefaultBrush"),
             BorderThickness = new Thickness(node.IsMissing ? 1.5 : 1),
             Opacity = node.IsMissing ? 0.65 : 1,
             Padding = new Thickness(10, 6, 10, 6),
@@ -254,8 +307,8 @@ public sealed partial class LabGraphView : UserControl
     {
         CornerRadius = new CornerRadius(8),
         Padding = new Thickness(6, 0, 6, 0),
-        Background = (Brush)Application.Current.Resources["ControlAltFillColorSecondaryBrush"],
-        BorderBrush = (Brush)Application.Current.Resources["ControlStrokeColorDefaultBrush"],
+        Background = Brush("ControlAltFillColorSecondaryBrush"),
+        BorderBrush = Brush("ControlStrokeColorDefaultBrush"),
         BorderThickness = new Thickness(1),
         Child = new TextBlock { Text = text, FontSize = 10, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 70 },
     };
