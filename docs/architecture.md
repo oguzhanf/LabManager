@@ -149,6 +149,9 @@ A feature adds to the map with an `IGraphContributor`. It uses the kinds that ex
 - A VPN tunnel or a peering is an edge of kind `Tunnel` with a `Label` and a `State`. It can start and end at any node:
   a gateway, a machine that routes, a network or a group.
 - `Details`, `PageTag` and `PageParameter` fill the pane beside the map.
+- A contributor raises `Changed` when it has something new, from any thread. The map otherwise asks again only when
+  this host changes, so a feature that finishes reading later would be missing. An open map asks once for everything
+  that is reported within a second, and keeps the zoom, the position and what is selected.
 
 As soon as anything is in Azure, the map has two halves: this computer and Azure. `lab-layout.js` places everything
 and knows nothing about drawing. `node tools/verify-lab-layout.mjs` checks it. `lab-renderer.js` draws, in the

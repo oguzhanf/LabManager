@@ -15,11 +15,16 @@ namespace LabManager.App.Views;
 /// </summary>
 public sealed partial class MapPage : Page
 {
+    private readonly MapUpdates _updates;
     private LabGraph? _graph;
     private string? _selectedId;
     private CancellationTokenSource? _page;
 
-    public MapPage() => InitializeComponent();
+    public MapPage()
+    {
+        InitializeComponent();
+        _updates = new MapUpdates(cancel => AppServices.Map.ComposeAsync(App.Host.Current!, cancel), ShowAsync);
+    }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
@@ -28,6 +33,7 @@ public sealed partial class MapPage : Page
         _page = new CancellationTokenSource();
         _selectedId = e.Parameter as string;
         App.Host.Updated += OnHostUpdated;
+        AppServices.Map.Changed += OnFeatureChanged;
         MachineActions.WorkChanged += ShowSelected;
         OnHostUpdated();
     }
@@ -37,27 +43,24 @@ public sealed partial class MapPage : Page
         base.OnNavigatedFrom(e);
 
         App.Host.Updated -= OnHostUpdated;
+        AppServices.Map.Changed -= OnFeatureChanged;
         MachineActions.WorkChanged -= ShowSelected;
         _page?.Cancel();
     }
 
-    private async void OnHostUpdated()
+    private void OnHostUpdated() => Update(_updates.NowAsync);
+
+    /// <summary>A feature finished reading, or changed something. It says so on a thread of its own.</summary>
+    private void OnFeatureChanged() => DispatcherQueue.TryEnqueue(() => Update(_updates.SoonAsync));
+
+    private async void Update(Func<CancellationToken, Task> update)
     {
-        if (App.Host.Current is not { } host) return;
+        // Before the host was read there is nothing to add to. The first read draws the map with everything.
+        if (App.Host.Current is null) return;
 
         try
         {
-            var map = await AppServices.Map.ComposeAsync(host, _page!.Token);
-            foreach (var problem in map.Problems) App.Log($"Map: {problem}");
-
-            _graph = map.Graph;
-            Header.IsBusy = false;
-            var inAzure = map.Graph.Nodes.Count(n => n.Platform == GraphPlatform.Azure);
-            Header.Summary = $"{Format.Count(host.Labs.Count, "lab")}, {Format.Count(host.DistinctMachines.Count, "machine")} and " +
-                $"{Format.Count(host.Switches.Count, "virtual switch", "virtual switches")}" +
-                (inAzure > 0 ? $", and {Format.Count(inAzure, "resource")} in Azure" : "") + ". Select one to see and manage it.";
-            ShowSelected();
-            await Map.RenderAsync(map.Graph);
+            await update(_page!.Token);
         }
         catch (OperationCanceledException)
         {
@@ -69,6 +72,22 @@ public sealed partial class MapPage : Page
             Header.IsBusy = false;
             Header.Summary = $"The map could not be drawn: {ex.Message}";
         }
+    }
+
+    private async Task ShowAsync(ComposedGraph map)
+    {
+        foreach (var problem in map.Problems) App.Log($"Map: {problem}");
+
+        var host = App.Host.Current!;
+        var inAzure = map.Graph.Nodes.Count(n => n.Platform == GraphPlatform.Azure);
+
+        _graph = map.Graph;
+        Header.IsBusy = false;
+        Header.Summary = $"{Format.Count(host.Labs.Count, "lab")}, {Format.Count(host.DistinctMachines.Count, "machine")} and " +
+            $"{Format.Count(host.Switches.Count, "virtual switch", "virtual switches")}" +
+            (inAzure > 0 ? $", and {Format.Count(inAzure, "resource")} in Azure" : "") + ". Select one to see and manage it.";
+        ShowSelected();
+        await Map.RenderAsync(map.Graph);
     }
 
     private async void OnRefreshClick(object sender, RoutedEventArgs e)
