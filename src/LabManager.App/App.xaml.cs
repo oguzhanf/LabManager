@@ -114,8 +114,7 @@ public partial class App : Application
         }
 
         _window = new MainWindow();
-        _window.Activate();
-        Backend.OnWindowOpened(_window);
+        Backend.Open(_window);
         Host.Watch(_window.DispatcherQueue, visible: true);
         Jobs.Start(_window.DispatcherQueue);
         Jobs.Finished += HostReadiness.OnJobFinished;

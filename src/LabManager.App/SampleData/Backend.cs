@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using LabManager.App.Features;
 using LabManager.App.SampleData;
@@ -11,6 +13,7 @@ using LabManager.HyperV;
 using LabManager.HyperV.Guest;
 using LabManager.HyperV.Readiness;
 using Microsoft.UI.Xaml;
+using WinRT.Interop;
 
 namespace LabManager.App.Services;
 
@@ -18,7 +21,8 @@ namespace LabManager.App.Services;
 /// The backend of a build with -p:SampleData=true: made-up labs, nothing real behind them, and every change
 /// refused. Compiled instead of Services/Backend.cs.
 ///
-/// Command line: <c>--page LabDetail --param lab1 --theme dark --size 1500x960</c>.
+/// Command line: <c>--page LabDetail --param lab1 --theme dark --size 1500x960</c>. With <c>--background</c> and a
+/// process id the window cannot be seen: tools/sample-screenshots.ps1 uses that.
 /// </summary>
 internal static class Backend
 {
@@ -27,10 +31,10 @@ internal static class Backend
     /// <summary>What every change says instead of doing something.</summary>
     public const string Refusal = "This build shows sample data, so nothing was started or changed.";
 
-    /// <summary>A path without a user name in it, because pages show it and screenshots are published.</summary>
     /// <summary>
-    /// Emptied at every start. With <c>--instance</c> it is a folder of its own, so that sample builds of several
-    /// checkouts can run at the same time.
+    /// A path without a user name in it, because pages show it and screenshots are published. Emptied at every start.
+    /// With <c>--instance</c> it is a folder of its own, so that sample builds of several checkouts can run at the
+    /// same time.
     /// </summary>
     private static readonly string Root = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments),
@@ -75,16 +79,60 @@ internal static class Backend
 
     public static IReadOnlyList<FeatureModule> ExtraFeatures { get; } = [new GalleryFeature()];
 
-    public static void OnWindowOpened(Window window)
+    public static void Open(Window window)
     {
+        if (Argument("--background") is { } caller) OpenInBackground(window, int.Parse(caller));
+        else window.Activate();
+
         if (Argument("--size")?.Split('x') is [var width, var height])
         {
-            var scale = window.Content.XamlRoot?.RasterizationScale ?? 1;
+            // Asked from Windows: the page of a window that was not activated does not know its scale yet.
+            var scale = GetDpiForWindow(WindowNative.GetWindowHandle(window)) / 96.0;
             window.AppWindow.ResizeClient(new((int)(int.Parse(width) * scale), (int)(int.Parse(height) * scale)));
         }
 
         SampleScreenshots.Watch(window);
     }
+
+    /// <summary>
+    /// For pictures: whoever works on this computer is not interrupted. The window never becomes the active one, is
+    /// not in the taskbar, and is so far away that it stays out of sight when the displays change.
+    /// </summary>
+    /// <param name="caller">The process that wants the pictures. The app ends with it, because nobody can see this window and close it.</param>
+    private static void OpenInBackground(Window window, int caller)
+    {
+        _ = EndWithAsync(Process.GetProcessById(caller));
+
+        const int extendedStyle = -20, toolWindow = 0x80, noActivate = 0x0800_0000;
+        var handle = WindowNative.GetWindowHandle(window);
+
+        // Not AppWindow.IsShownInSwitchers, which fails where no Explorer runs.
+        SetWindowLongPtr(handle, extendedStyle, GetWindowLongPtr(handle, extendedStyle) | toolWindow | noActivate);
+
+        // A dialog takes the focus when it opens, and with it its window. A window that is disabled refuses.
+        EnableWindow(handle, false);
+
+        window.AppWindow.Move(new(-30_000, -30_000));
+        window.AppWindow.Show(activateWindow: false);
+    }
+
+    private static async Task EndWithAsync(Process caller)
+    {
+        await caller.WaitForExitAsync().ConfigureAwait(false);
+        Environment.Exit(0);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(nint window);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern nint GetWindowLongPtr(nint window, int index);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    private static extern nint SetWindowLongPtr(nint window, int index, nint value);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnableWindow(nint window, bool isEnabled);
 
     public static SecureStateRoot.EnsureResult PrepareState()
     {
