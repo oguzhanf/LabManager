@@ -34,42 +34,52 @@ public static partial class HostNetworkPlanner
             return NetworkPlanPart.Unchanged("nat", new PlanResource("NAT network", only.Name, Location: Host),
                 $"Keep the NAT network '{only.Name}': its range {only.Range} covers {network}");
 
-        var blockers = new List<string>();
+        var obstacles = now.NatNetworks.Select(nat => now.FindLock(nat) is { } locked
+                ? $"{locked} Windows supports one NAT network, so {network} cannot have NAT while that one exists."
+                : nat.Range is null ? $"The range of the NAT network '{nat.Name}' could not be read." : null)
+            .OfType<string>().ToList();
 
-        foreach (var nat in now.NatNetworks)
-        {
-            if (now.FindLock(nat) is { } locked)
-                blockers.Add($"{locked} Windows supports one NAT network, so {network} cannot have NAT while that one exists.");
-            else if (nat.Range is null)
-                blockers.Add($"The range of the NAT network '{nat.Name}' could not be read.");
-        }
+        if (obstacles.Count > 0) return new NetworkPlanPart { Blockers = obstacles };
 
-        if (blockers.Count > 0) return new NetworkPlanPart { Blockers = blockers };
+        var ranges = now.NatNetworks.Select(n => n.Range!.Value).ToList();
+        var range = Ipv4Prefix.Covering(ranges.Append(network));
+
+        return range == network || Ipv4Space.Private.Any(p => p.Contains(range))
+            ? SetNatRange(now, range)
+            : NetworkPlanPart.Blocked(
+                $"Windows supports one NAT network, and no private range holds both {string.Join(", ", ranges)} and {network}. " +
+                "Use a network that is close to the existing one.");
+    }
+
+    /// <summary>
+    /// Makes the one NAT network of the host cover exactly this range. Port mappings to machines that are no longer
+    /// in it are dropped, because Windows refuses them.
+    /// </summary>
+    public static NetworkPlanPart SetNatRange(HostNetwork now, Ipv4Prefix range)
+    {
+        if (now.FindProblem(Everything) is { } problem) return NetworkPlanPart.Blocked($"NAT for {range} cannot be planned. {problem}");
+        if (now.NatNetworks.Select(now.FindLock).FirstOrDefault(l => l is not null) is { } locked) return NetworkPlanPart.Blocked(locked);
+
+        if (now.NatNetworks is [var only] && only.Range == range)
+            return NetworkPlanPart.Unchanged("nat", new PlanResource("NAT network", only.Name, Location: Host), $"Keep the NAT network '{only.Name}' for {range}");
 
         var before = now.NatNetworks.Select(n => NatSettings.From(n, now)).ToList();
-        var range = Ipv4Prefix.Covering(before.Select(b => b.Range!.Value).Append(network));
-
-        if (range != network && !Ipv4Space.Private.Any(p => p.Contains(range)))
-            return NetworkPlanPart.Blocked(
-                $"Windows supports one NAT network, and no private range holds both {string.Join(", ", before.Select(b => b.Range))} and {network}. " +
-                "Use a network that is close to the existing one.");
-
-        blockers.AddRange(FindNatRangeProblems(now, range));
-
-        var after = new NatSettings
-        {
-            Name = NatChange.SharedName,
-            Range = range,
-            Mappings = before.SelectMany(b => b.Mappings).Select(m => m with { NatName = NatChange.SharedName }).ToList(),
-        };
-
+        var mappings = before.SelectMany(b => b.Mappings).ToLookup(m => range.Contains(m.InternalAddress));
         var warnings = new List<string>();
+
         if (before.Count > 0)
             warnings.Add("Windows cannot change the range of a NAT network, so it is made again. Machines behind it lose their open connections to other networks.");
 
+        if (mappings[false].Any())
+            warnings.Add($"These port mappings go to machines outside {range} and are lost: {string.Join(", ", mappings[false].Select(PortMappingChange.Describe))}.");
+
         warnings.AddRange(FindUnreachableThroughNat(now, range));
 
-        return NetworkPlanPart.For(new NatChange { Before = before, After = after }, warnings, blockers);
+        return NetworkPlanPart.For(new NatChange
+        {
+            Before = before,
+            After = new NatSettings { Name = NatChange.SharedName, Range = range, Mappings = mappings[true].Select(m => m with { NatName = NatChange.SharedName }).ToList() },
+        }, warnings, FindNatRangeProblems(now, range).ToList());
     }
 
     public static NetworkPlanPart DeleteNat(HostNetwork now, string name)

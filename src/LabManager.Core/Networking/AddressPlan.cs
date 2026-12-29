@@ -106,7 +106,7 @@ public sealed class AddressPlan
         Overlaps = Claims
             .SelectMany((first, i) => Claims.Skip(i + 1).Select(second => Compare(first, second)).OfType<AddressOverlap>())
             // One line for two networks, also when both sides have several claims with these addresses.
-            .DistinctBy(o => (o.First.Network, o.Second.Network, o.Range, o.IsConflict))
+            .DistinctBy(o => (string.Join('\n', new[] { o.First.Network, o.Second.Network }.Order(StringComparer.OrdinalIgnoreCase)), o.Range, o.IsConflict))
             .OrderByDescending(o => o.IsConflict).ToList();
     }
 
@@ -140,7 +140,7 @@ public sealed class AddressPlan
 
         return (a.Use, b.Use) switch
         {
-            (AddressUse.Container, AddressUse.Network) when IsLinked(a, b) && !a.Holds.Contains(b.Network, StringComparer.OrdinalIgnoreCase) =>
+            (AddressUse.Container, AddressUse.Network) when IsSameZone(a, b) && !a.Holds.Contains(b.Network, StringComparer.OrdinalIgnoreCase) =>
                 new(a, b, true, $"The range of {a.Owner} ({a.Range}) also covers {Name(b)}, which does not belong in it."),
 
             // The smaller range wins. A network of the host itself is no use when something takes a part of it away.

@@ -40,6 +40,9 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
 {
     private static readonly TimeSpan ScriptTimeout = TimeSpan.FromMinutes(2);
 
+    /// <summary>For a Windows feature. Windows can need several minutes for one.</summary>
+    private static readonly TimeSpan InstallTimeout = TimeSpan.FromMinutes(20);
+
     /// <summary>True when a step of the plan is one of the changes given to this executor.</summary>
     public bool Handles(ChangeStep step) => changes.ContainsKey(step.Id);
 
@@ -228,6 +231,8 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
             EnableAdapterChange enable => RunScriptAsync("EnableAdapter", NetworkScripts.EnableAdapter, new { InterfaceIndex = enable.Interface.Find(now)!.Index }),
             StartServiceChange service => RunScriptAsync("StartService", NetworkScripts.StartService, new { service.Name }),
             MachineVlanChange vlan => RunHyperVAsync(services.HyperV.SetNicVlanAsync(vlan.MachineId, vlan.AdapterId, vlan.After)),
+            DhcpServerChange server => RunScriptAsync("SetDhcpServer", NetworkScripts.SetDhcpServer, new { Adapters = server.After }, InstallTimeout),
+            DhcpScopeChange scope => SetDhcpScopeAsync(scope),
             _ => throw new NotSupportedException($"This version of Lab Manager cannot apply '{change.GetType().Name}'."),
         });
 
@@ -388,16 +393,33 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
         });
     }
 
+    private Task SetDhcpScopeAsync(DhcpScopeChange change) =>
+        RunScriptAsync("SetDhcpScope", NetworkScripts.SetDhcpScope, new
+        {
+            ScopeId = (change.After ?? change.Before)!.Network.Network.ToString(),
+            After = change.After is not { } after ? null : new
+            {
+                after.Name,
+                First = after.First.ToString(),
+                Last = after.Last.ToString(),
+                SubnetMask = after.Network.Mask.ToString(),
+                after.IsActive,
+                Router = after.Router?.ToString(),
+                DnsServers = after.DnsServers.Select(s => s.ToString()),
+                after.DnsSuffix,
+            },
+        });
+
     private static async Task RunHyperVAsync(Task<HyperVOperationResult> operation)
     {
         var result = await operation;
         if (!result.Success) throw new InvalidOperationException(result.Error?.Trim() ?? $"{result.Operation} failed.");
     }
 
-    private async Task RunScriptAsync(string operation, string body, object parameters)
+    private async Task RunScriptAsync(string operation, string body, object parameters, TimeSpan? timeout = null)
     {
         var output = await services.Runner.RunAsync(
-            new HyperVInvocation(operation, NetworkScripts.Compose(body), JsonSerializer.Serialize(parameters), ScriptTimeout),
+            new HyperVInvocation(operation, NetworkScripts.Compose(body), JsonSerializer.Serialize(parameters), timeout ?? ScriptTimeout),
             CancellationToken.None);
 
         var result = HyperVOperationResult.FromOutput(operation, output);

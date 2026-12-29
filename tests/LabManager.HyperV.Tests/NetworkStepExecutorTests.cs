@@ -164,6 +164,25 @@ public class NetworkStepExecutorTests
                     Now = Now with { Services = Now.Services.Select(s => s.Name == Text(p, "Name") ? s with { State = HostServiceState.Running } : s).ToList() };
                     break;
 
+                case "SetDhcpServer":
+                    Now = Now with
+                    {
+                        Services = [.. Now.Services, new HostService(HostService.DhcpServer, HostServiceState.Running)],
+                        DhcpAdapters = p.GetProperty("Adapters").EnumerateArray().Select(a => a.GetString()!).ToList(),
+                    };
+                    break;
+
+                case "SetDhcpScope":
+                    var scope = p.GetProperty("After");
+                    Now = Now with
+                    {
+                        DhcpScopes = [new DhcpScope
+                        {
+                            Network = P($"{Text(p, "ScopeId")}/24"), Name = Text(scope, "Name"), First = A(Text(scope, "First")), Last = A(Text(scope, "Last")), IsActive = scope.GetProperty("IsActive").GetBoolean(),
+                        }],
+                    };
+                    break;
+
                 case "SetNicVlan":
                     Now = Now with
                     {
@@ -366,10 +385,12 @@ public class NetworkStepExecutorTests
     [InlineData("enable adapter", "EnableAdapter")]
     [InlineData("start service", "StartService")]
     [InlineData("set machine vlan", "SetNicVlan")]
+    [InlineData("give out addresses", "SetDhcpServer, SetDhcpScope")]
     public async Task EachChange_IsMade_AndSeenAfterwards(string request, string operations)
     {
         var start = View(Lab1.WithNat("lab1", "192.168.100.0/24")).Network with
         {
+            Platform = new HostPlatform { IsServer = true },
             Services = [new HostService(HostService.WinNat, HostServiceState.Stopped)],
             Interfaces = request == "enable adapter" ? Lab1.Interfaces.Select(i => i.Id == Lab1Adapter ? i with { IsEnabled = false } : i).ToList() : Lab1.Interfaces,
         };
@@ -385,6 +406,8 @@ public class NetworkStepExecutorTests
             "set dns" => HostNetworkPlanner.SetDnsClient(view, Lab1Adapter, new DnsClientSettings { Servers = [A("192.168.100.10")], Suffix = "contoso.com" }),
             "enable adapter" => HostNetworkPlanner.EnableAdapter(view, Lab1Adapter),
             "start service" => HostNetworkPlanner.StartService(view, HostService.WinNat),
+            "give out addresses" => HostNetworkPlanner.SetDhcpScope(view, IdOf("switch lab1"),
+                new DhcpScope { Network = P("192.168.100.0/24"), First = A("192.168.100.100"), Last = A("192.168.100.199") }),
             _ => HostNetworkPlanner.SetMachineVlan(view, dc1, dc1.Host!.NetworkAdapters[0], 20),
         };
         Assert.Empty(part.Blockers);

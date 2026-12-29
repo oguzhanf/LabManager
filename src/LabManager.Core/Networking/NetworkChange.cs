@@ -22,6 +22,8 @@ namespace LabManager.Core.Networking;
 [JsonDerivedType(typeof(EnableAdapterChange), "enableAdapter")]
 [JsonDerivedType(typeof(StartServiceChange), "startService")]
 [JsonDerivedType(typeof(MachineVlanChange), "machineVlan")]
+[JsonDerivedType(typeof(DhcpServerChange), "dhcpServer")]
+[JsonDerivedType(typeof(DhcpScopeChange), "dhcpScope")]
 public abstract record NetworkChange
 {
     /// <summary>Where the review says that the items live.</summary>

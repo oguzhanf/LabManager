@@ -17,9 +17,12 @@ namespace LabManager.HyperV.Networking;
 /// </summary>
 /// <param name="inventory">Reads the virtual machines, when they are asked for.</param>
 /// <param name="connection">Tests whether the host's own network answers, when that is asked for.</param>
-public sealed class HostNetworkReader(IHyperVInventory inventory, IHostConnection? connection = null) : IHostNetworkReader
+/// <param name="runner">Asks the DHCP server, which only its PowerShell module can do.</param>
+public sealed class HostNetworkReader(
+    IHyperVInventory inventory, IHostConnection? connection = null, IHyperVProcessRunner? runner = null) : IHostNetworkReader
 {
     private readonly IHostConnection _connection = connection ?? new HostConnection();
+    private readonly IHyperVProcessRunner _runner = runner ?? new PowerShellProcessRunner();
 
     private const string Network = @"root\StandardCimv2";
     private const string HyperV = @"root\virtualization\v2";
@@ -49,6 +52,8 @@ public sealed class HostNetworkReader(IHyperVInventory inventory, IHostConnectio
         IReadOnlyList<HostPeer> peers = [];
         IReadOnlyList<HostService> services = [];
         IReadOnlyList<HostVirtualMachine> machines = [];
+        DhcpRows dhcp = new([], []);
+        var platform = ReadPlatform();
 
         Task ReadPart(HostNetworkParts part, string what, Action read) => (parts & part) == 0
             ? Task.CompletedTask
@@ -72,11 +77,12 @@ public sealed class HostNetworkReader(IHyperVInventory inventory, IHostConnectio
                 ReadPart(HostNetworkParts.NameRules, "The name resolution rules", () => ReadNameRules(rows)),
                 ReadPart(HostNetworkParts.SystemNetworks, "The networks of Windows features", () => ReadSystemNetworks(rows)),
                 ReadPart(HostNetworkParts.Services, "The network services", () => services = ServiceNames.Select(ServiceStates.Read).ToList()),
+                ReadPart(HostNetworkParts.Dhcp, "The DHCP server", () => dhcp = ReadDhcp(platform)),
                 ReadPart(HostNetworkParts.Peers, "The open connections", () => peers = ReadPeers()),
                 ReadPart(HostNetworkParts.Machines, "The virtual machines", () => machines = inventory.GetVirtualMachines()))
             .WaitAsync(cancellationToken);
 
-        var network = HostNetworkAssembler.Assemble(rows) with { Platform = ReadPlatform() };
+        var network = HostNetworkAssembler.Assemble(rows) with { Platform = platform };
 
         return network with
         {
@@ -88,6 +94,8 @@ public sealed class HostNetworkReader(IHyperVInventory inventory, IHostConnectio
             KnowsRemoteUser = !network.Platform.IsRemoteSession || (peers.Any(p => p.IsRemoteDesktop) && RemoteSession.UsesTheRemoteDesktopPort()),
             Connection = (parts & HostNetworkParts.Connection) == 0 ? null : await _connection.TestAsync(network, cancellationToken),
             Services = services,
+            DhcpScopes = dhcp.Scopes.Select(HostNetworkAssembler.ToScope).ToList(),
+            DhcpAdapters = dhcp.Adapters,
             Machines = machines,
             Problems = [.. problems.OrderBy(p => p.Part), .. network.Problems],
         };
@@ -200,6 +208,18 @@ public sealed class HostNetworkReader(IHyperVInventory inventory, IHostConnectio
 
         var properties = IPGlobalProperties.GetIPGlobalProperties();
         return [.. Convert(PortProtocol.Tcp, properties.GetActiveTcpListeners()), .. Convert(PortProtocol.Udp, properties.GetActiveUdpListeners())];
+    }
+
+    private DhcpRows ReadDhcp(HostPlatform platform)
+    {
+        var none = new DhcpRows([], []);
+        if (!platform.IsServer || ServiceStates.Read(HostService.DhcpServer).State == HostServiceState.NotInstalled) return none;
+
+        var output = _runner.RunAsync(
+            new HyperVInvocation("ReadDhcp", NetworkScripts.Compose(NetworkScripts.ReadDhcp), "{}", TimeSpan.FromMinutes(1)), CancellationToken.None).GetAwaiter().GetResult();
+
+        var result = HyperVOperationResult.FromOutput("ReadDhcp", output);
+        return result.Success ? result.GetData<DhcpRows>() ?? none : throw new InvalidOperationException(result.Error);
     }
 
     // ---- open connections ----

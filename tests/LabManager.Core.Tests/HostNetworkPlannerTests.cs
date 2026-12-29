@@ -128,6 +128,18 @@ public class HostNetworkPlannerTests
     }
 
     [Fact]
+    public void ASmallerNatRange_DropsThePortMappingsOutsideIt_AndSaysSo()
+    {
+        var now = Lab1.WithNat("wide", "192.168.0.0/16", Port(8080, "192.168.100.40", 80), Port(8081, "192.168.200.40", 80));
+
+        var part = HostNetworkPlanner.SetNatRange(now, P("192.168.100.0/24"));
+
+        Assert.Equal(8080, Assert.Single(Change<NatChange>(part).After!.Mappings).ExternalPort);
+        Assert.Contains(part.Warnings, w => w.Contains("are lost: TCP 8081"));
+        Assert.Equal(ChangeAction.NoChange, Assert.Single(HostNetworkPlanner.SetNatRange(now, P("192.168.0.0/16")).Steps).Action);
+    }
+
+    [Fact]
     public void DeletingNat_IsDestructive_AndNamesTheSwitchesBehindIt()
     {
         var part = HostNetworkPlanner.DeleteNat(Lab1.WithNat("lab1", "192.168.100.0/24"), "lab1");
@@ -534,7 +546,9 @@ public class HostNetworkPlannerTests
             }))
             .Then(NetworkPlanPart.For(new EnableAdapterChange { Interface = InterfaceRef.ToNewSwitch("lab2") }))
             .Then(NetworkPlanPart.For(new StartServiceChange { Name = HostService.WinNat, Title = "Windows NAT" }))
-            .Then(NetworkPlanPart.For(new MachineVlanChange { MachineId = "m1", MachineName = "SRV1", AdapterId = "a1", AdapterName = "lab2", After = 20 }));
+            .Then(NetworkPlanPart.For(new MachineVlanChange { MachineId = "m1", MachineName = "SRV1", AdapterId = "a1", AdapterName = "lab2", After = 20 }))
+            .Then(NetworkPlanPart.For(new DhcpServerChange { After = ["vEthernet (lab1)"] }))
+            .Then(NetworkPlanPart.For(new DhcpScopeChange { After = new DhcpScope { Network = P("192.168.100.0/24"), First = A("192.168.100.100"), Last = A("192.168.100.199") } }));
 
         var payload = PlanJson.ToElement(new { link = "lab1", network = part.Changes });
         var read = PlanJson.FromElement<Dictionary<string, NetworkChange>>(payload.GetProperty("network"));

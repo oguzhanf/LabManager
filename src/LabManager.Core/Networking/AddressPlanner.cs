@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using LabManager.Core.Capabilities;
 
 namespace LabManager.Core.Networking;
@@ -64,9 +65,12 @@ public sealed class AddressPlanner(
 }
 
 /// <summary>The addresses that this host, its labs and the features of Windows use.</summary>
-public static class HostAddresses
+public static partial class HostAddresses
 {
     public const string PageTag = "Networks";
+
+    [GeneratedRegex(@"^vEthernet \((.+)\)$")]
+    private static partial Regex NameOnSwitch();
 
     /// <summary>Names the network of a virtual switch in <see cref="AddressClaim.Network"/>.</summary>
     public static string SwitchKey(string switchName) => $"switch:{switchName}";
@@ -75,17 +79,21 @@ public static class HostAddresses
     {
         var network = overview.Network;
         var claims = new List<AddressClaim>();
+        var system = network.SystemNetworks.SelectMany(n => n.Ranges).ToHashSet();
 
         foreach (var adapter in network.Interfaces)
         {
-            var hostSwitch = network.FindSwitch(adapter.SwitchId);
             if (network.FindOwner(adapter) is not null) continue;
 
-            claims.AddRange(adapter.Addresses.Where(a => a.Origin != AddressOrigin.LinkLocal).Select(a => new AddressClaim
+            // Without the rights to see the switches, the name of the adapter still tells which one it is on.
+            var switchName = network.FindSwitch(adapter.SwitchId)?.Name
+                ?? (NameOnSwitch().Match(adapter.Name) is { Success: true } match ? match.Groups[1].Value : null);
+
+            claims.AddRange(adapter.Addresses.Where(a => a.Origin != AddressOrigin.LinkLocal && !system.Contains(a.Address.Network)).Select(a => new AddressClaim
             {
-                Network = hostSwitch is null ? $"adapter:{adapter.Id}" : SwitchKey(hostSwitch.Name),
+                Network = switchName is null ? $"adapter:{adapter.Id}" : SwitchKey(switchName),
                 Range = a.Address.Network,
-                Owner = hostSwitch is null || !network.IsInternal(adapter) ? $"the network of '{adapter.Name}'" : $"switch '{hostSwitch.Name}'",
+                Owner = switchName is null || !network.IsInternal(adapter) ? $"the network of '{adapter.Name}'" : $"switch '{switchName}'",
                 Description = $"This host is {a.Address.Address}",
                 PageTag = PageTag,
             }));

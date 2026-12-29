@@ -264,6 +264,67 @@ public class HostNetworkPlannerSwitchTests
         Assert.Equal([CapabilityArea.Network], HostNetworkPlan.Create("Nothing", NetworkPlanPart.Empty).Areas);
     }
 
+    // ---- DHCP ----
+
+    private static readonly DhcpScope Scope = new()
+    {
+        Network = P("192.168.100.0/24"), First = A("192.168.100.100"), Last = A("192.168.100.199"), Router = A("192.168.100.1"), DnsServers = [A("192.168.100.10")], DnsSuffix = "contoso.com",
+    };
+
+    private static HostNetwork Server(HostServiceState state = HostServiceState.NotInstalled, params string[] adapters) => Lab1Host with
+    {
+        Platform = new HostPlatform { IsServer = true }, Services = [new HostService(HostService.DhcpServer, state)], DhcpAdapters = adapters,
+    };
+
+    [Fact]
+    public void AClientEditionOfWindows_SaysWhyItCannotGiveOutAddresses() =>
+        Assert.Contains("only on Windows Server", Outcome(HostNetworkPlanner.SetDhcpScope(View(), SwitchId("lab1"), Scope)));
+
+    [Fact]
+    public void ANewDhcpServer_AnswersOnTheLabOnly_AndOneThatIsThereKeepsItsAdapters()
+    {
+        var part = HostNetworkPlanner.SetDhcpScope(View(Server()), SwitchId("lab1"), Scope);
+        Assert.Equal("Create dhcp, Create dhcp:192.168.100.0/24", Outcome(part));
+        Assert.Equal(["vEthernet (lab1)"], ((DhcpServerChange)part.Changes["dhcp"]).After);
+
+        part = HostNetworkPlanner.SetDhcpScope(View(Server(HostServiceState.Running, "Ethernet")), SwitchId("lab1"), Scope);
+        Assert.Equal(["Ethernet", "vEthernet (lab1)"], ((DhcpServerChange)part.Changes["dhcp"]).After);
+
+        part = HostNetworkPlanner.SetDhcpScope(View(Server(HostServiceState.Running, "vEthernet (lab1)")), SwitchId("lab1"), Scope);
+        Assert.Equal("Create dhcp:192.168.100.0/24", Outcome(part));
+    }
+
+    [Theory]
+    [InlineData("192.168.100.1", "192.168.100.199", "192.168.100.1 is the address of this host")]
+    [InlineData("192.168.100.5", "192.168.100.199", "DC1, SRV1 have fixed addresses in this range")]
+    [InlineData("192.168.100.200", "192.168.100.100", "in this order")]
+    [InlineData("192.168.100.100", "192.168.100.255", "belong to no computer")]
+    [InlineData("192.168.101.100", "192.168.101.199", "have to be in 192.168.100.0/24")]
+    public void AddressesThatOthersHave_AreNotGivenOut(string first, string last, string reason) =>
+        Assert.Contains(reason, Outcome(HostNetworkPlanner.SetDhcpScope(View(Server()), SwitchId("lab1"), Scope with { First = A(first), Last = A(last) })));
+
+    [Fact]
+    public void ADhcpScope_IsOnlyWhereThisHostHasAnAddress_AndInADomainSomeoneHasToAuthorizeIt()
+    {
+        Assert.Contains("has no address in 192.168.77.0/24", Outcome(HostNetworkPlanner.SetDhcpScope(View(Server()), SwitchId("lab1"),
+            Scope with { Network = P("192.168.77.0/24"), First = A("192.168.77.10"), Last = A("192.168.77.20"), Router = null })));
+
+        var inDomain = Server() with { Platform = new HostPlatform { IsServer = true, DomainName = "fabrikam.com" } };
+        Assert.Contains("authorized", Assert.Single(HostNetworkPlanner.SetDhcpScope(View(inDomain), SwitchId("lab1"), Scope).Warnings));
+    }
+
+    [Fact]
+    public void AScopeThatIsSetUpButStillOff_IsAnInterruptedChange()
+    {
+        var change = new DhcpScopeChange { After = Scope };
+        HostNetwork With(params DhcpScope[] scopes) => Server(HostServiceState.Running) with { DhcpScopes = scopes };
+
+        Assert.Equal(StepCheckState.NotApplied, change.Check(With()).State);
+        Assert.Equal(StepCheckState.NotApplied, change.Check(With(Scope with { IsActive = false, Router = null })).State);
+        Assert.Equal(StepCheckState.Applied, change.Check(With(Scope with { DnsServers = [A("192.168.100.10")] })).State);
+        Assert.Throws<PlanOutOfDateException>(() => change.Check(With(Scope with { Last = A("192.168.100.150") })));
+    }
+
     // ---- labs ----
 
     [Fact]

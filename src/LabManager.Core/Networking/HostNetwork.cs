@@ -26,6 +26,8 @@ public enum HostNetworkParts
     SystemNetworks = 1 << 5,
 
     Services = 1 << 6,
+
+    /// <summary>The DHCP server of the host, which only Windows Server can have.</summary>
     Dhcp = 1 << 7,
 
     /// <summary>Virtual machines and the switches of their adapters. The app has these in its host view already.</summary>
@@ -80,6 +82,13 @@ public sealed record HostNetwork
 
     public IReadOnlyList<SystemNetwork> SystemNetworks { get; init; } = [];
     public IReadOnlyList<HostService> Services { get; init; } = [];
+
+    /// <summary>What the DHCP server of the host gives out. Empty when it has none.</summary>
+    public IReadOnlyList<DhcpScope> DhcpScopes { get; init; } = [];
+
+    /// <summary>The names of the adapters on which the DHCP server answers.</summary>
+    public IReadOnlyList<string> DhcpAdapters { get; init; } = [];
+
     public IReadOnlyList<HostVirtualMachine> Machines { get; init; } = [];
 
     /// <summary>Each computer once per service, without this host itself.</summary>

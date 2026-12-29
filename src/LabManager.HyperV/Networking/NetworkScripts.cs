@@ -267,4 +267,60 @@ internal static class NetworkScripts
         foreach ($id in @($P.Remove)) { Remove-DnsClientNrptRule -Name $id -Force }
         Clear-DnsClientCache
         """;
+
+    // ---- DHCP server ----
+
+    internal const string ReadDhcp = """
+        $scopes = @(foreach ($scope in @(Get-DhcpServerv4Scope)) {
+            $options = @{}
+            foreach ($option in @(Get-DhcpServerv4OptionValue -ScopeId $scope.ScopeId -ErrorAction SilentlyContinue)) { $options[[int]$option.OptionId] = @($option.Value) }
+            [ordered]@{
+                ScopeId = [string]$scope.ScopeId
+                SubnetMask = [string]$scope.SubnetMask
+                Name = [string]$scope.Name
+                First = [string]$scope.StartRange
+                Last = [string]$scope.EndRange
+                IsActive = [string]$scope.State -eq 'Active'
+                Router = [string](@($options[3])[0])
+                DnsServers = @(@($options[6]) | Where-Object { $_ } | ForEach-Object { [string]$_ })
+                DnsSuffix = [string](@($options[15])[0])
+            }
+        })
+        $adapters = @(Get-DhcpServerv4Binding | Where-Object { $_.BindingState } | ForEach-Object { [string]$_.InterfaceAlias })
+        $global:LmResult = [ordered]@{ Scopes = $scopes; Adapters = $adapters }
+        """;
+
+    /// <summary>Adapters: the names of those on which the server answers. It is installed when it is not there.</summary>
+    internal const string SetDhcpServer = """
+        if (-not (Get-Service -Name DHCPServer -ErrorAction SilentlyContinue)) {
+            $result = Install-WindowsFeature -Name DHCP -IncludeManagementTools
+            if (-not $result.Success) { throw 'Windows could not install the DHCP Server role.' }
+            if ([string]$result.RestartNeeded -eq 'Yes') { throw 'The DHCP Server role is installed. Restart this host, and then apply the plan again.' }
+        }
+        foreach ($binding in @(Get-DhcpServerv4Binding)) {
+            $wanted = @($P.Adapters) -contains $binding.InterfaceAlias
+            if ([bool]$binding.BindingState -ne $wanted) { Set-DhcpServerv4Binding -InterfaceAlias $binding.InterfaceAlias -BindingState $wanted }
+        }
+        """;
+
+    /// <summary>ScopeId: the address of the network. After: the scope, or null to delete it.</summary>
+    internal const string SetDhcpScope = """
+        if (-not $P.After) { Remove-DhcpServerv4Scope -ScopeId $P.ScopeId -Force; return }
+        $after = $P.After
+        if (@(Get-DhcpServerv4Scope | Where-Object { [string]$_.ScopeId -eq $P.ScopeId }).Count -eq 0) {
+            # It gives out nothing until everything is set.
+            Add-DhcpServerv4Scope -Name $after.Name -StartRange $after.First -EndRange $after.Last -SubnetMask $after.SubnetMask -State InActive
+        } else {
+            Set-DhcpServerv4Scope -ScopeId $P.ScopeId -Name $after.Name -StartRange $after.First -EndRange $after.Last
+        }
+        foreach ($option in @(@{ Id = 3; Value = $after.Router }, @{ Id = 6; Value = $after.DnsServers }, @{ Id = 15; Value = $after.DnsSuffix })) {
+            $value = @(@($option.Value) | Where-Object { $_ })
+            # Force: the DNS server of a lab may be off right now.
+            if ($value.Count -gt 0) { Set-DhcpServerv4OptionValue -ScopeId $P.ScopeId -OptionId $option.Id -Value $value -Force }
+            elseif (@(Get-DhcpServerv4OptionValue -ScopeId $P.ScopeId -OptionId $option.Id -ErrorAction SilentlyContinue).Count -gt 0) {
+                Remove-DhcpServerv4OptionValue -ScopeId $P.ScopeId -OptionId $option.Id
+            }
+        }
+        Set-DhcpServerv4Scope -ScopeId $P.ScopeId -State $(if ($after.IsActive) { 'Active' } else { 'InActive' })
+        """;
 }
