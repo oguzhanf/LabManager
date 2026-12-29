@@ -183,6 +183,7 @@ internal sealed class AzureReader(ArmClient client)
             Id = data.Id.ToString(),
             Name = data.Name,
             Location = data.Location?.Name ?? "",
+            VirtualNetworkId = data.IPConfigurations.FirstOrDefault()?.SubnetId is { } subnet ? OwnerOf(subnet.ToString()) : "",
             Size = data.Sku?.Name?.ToString() ?? "",
             IsVpn = data.GatewayType == VirtualNetworkGatewayType.Vpn,
             IsRouteBased = data.VpnType == VpnType.RouteBased,

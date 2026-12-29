@@ -272,9 +272,9 @@ internal sealed class LinkMachines(IGuestRunner guests)
         };
     }
 
-    private static List<AddressFacts> Addresses(IEnumerable<string> texts) =>
-        texts.Select(t => Ipv4Prefix.TryParseHost(t, out var address, out var network) ? new AddressFacts(address, network) : null)
-            .OfType<AddressFacts>().ToList();
+    private static List<Ipv4HostAddress> Addresses(IEnumerable<string> texts) =>
+        texts.Select(t => Ipv4HostAddress.TryParse(t, out var address) ? address : (Ipv4HostAddress?)null)
+            .OfType<Ipv4HostAddress>().ToList();
 
     private static Ipv4Address? Address(string? text) => Ipv4Address.TryParse(text, out var address) ? address : null;
 

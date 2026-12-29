@@ -1,10 +1,6 @@
-using LabManager.Core.Models;
 using LabManager.Core.Networking;
 
 namespace LabManager.Hybrid.Model;
-
-/// <summary>An address with the network it is in: 192.168.100.4 in 192.168.100.0/24.</summary>
-public sealed record AddressFacts(Ipv4Address Address, Ipv4Prefix Network);
 
 /// <summary>A network adapter inside a machine, joined with the switch Hyper-V connects it to.</summary>
 public sealed record MachineAdapterFacts
@@ -17,13 +13,11 @@ public sealed record MachineAdapterFacts
     /// <summary>12 digits without separators.</summary>
     public string MacAddress { get; init; } = "";
 
-    public IReadOnlyList<AddressFacts> Addresses { get; init; } = [];
+    public IReadOnlyList<Ipv4HostAddress> Addresses { get; init; } = [];
     public IReadOnlyList<string> DnsServers { get; init; } = [];
 
-    /// <summary>The switch it is connected to, or null when it is not known.</summary>
-    public string? SwitchName { get; init; }
-
-    public SwitchType SwitchType { get; init; }
+    /// <summary>The id of the switch it is connected to, or null when it is not known.</summary>
+    public string? SwitchId { get; init; }
 }
 
 /// <param name="NextHop">Null for a network the machine is in itself.</param>
@@ -155,7 +149,7 @@ public sealed record GatewayMachineFacts
     public VpnInterfaceFacts? FindInterface(string name) =>
         Interfaces.FirstOrDefault(i => i.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
 
-    public IEnumerable<AddressFacts> Addresses => Adapters.SelectMany(a => a.Addresses);
+    public IEnumerable<Ipv4HostAddress> Addresses => Adapters.SelectMany(a => a.Addresses);
 
     /// <summary>The address other machines in this network can use as next hop, or null when it has none there.</summary>
     public Ipv4Address? AddressIn(Ipv4Prefix network) =>
@@ -173,7 +167,7 @@ public sealed record LabMachineFacts
     /// <summary>Why it was not looked at: it is off, runs Linux, or has no stored credential. Null when it was.</summary>
     public string? NotRead { get; init; }
 
-    public IReadOnlyList<AddressFacts> Addresses { get; init; } = [];
+    public IReadOnlyList<Ipv4HostAddress> Addresses { get; init; } = [];
 
     /// <summary>The routes it has for ranges in Azure.</summary>
     public IReadOnlyList<MachineRouteFacts> Routes { get; init; } = [];
@@ -198,36 +192,24 @@ public sealed record LabNetworkFacts
     public required Ipv4Prefix Range { get; init; }
 }
 
-public sealed record HostNatFacts(string Name, Ipv4Prefix Range);
-
-/// <summary>An adapter address of this host. The host has one on each internal switch: "vEthernet (lab1)".</summary>
-public sealed record HostAddressFacts(string AdapterName, Ipv4Address Address, Ipv4Prefix Network);
-
-/// <summary>The network of this host.</summary>
+/// <summary>This host, as far as a link depends on it.</summary>
 public sealed record HostFacts
 {
-    public IReadOnlyList<HostAddressFacts> Addresses { get; init; } = [];
-
-    /// <summary>The NAT networks. Windows supports one.</summary>
-    public IReadOnlyList<HostNatFacts> Nats { get; init; } = [];
-
-    /// <summary>The virtual switches by name.</summary>
-    public IReadOnlyDictionary<string, SwitchType> Switches { get; init; } =
-        new Dictionary<string, SwitchType>(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Adapters, switches, routes, NAT and machines, as the network pages show them.</summary>
+    public required HostNetwork Network { get; init; }
 
     /// <summary>True when this host is a virtual machine in Azure.</summary>
     public bool IsInAzure { get; init; }
 
-    /// <summary>What is known about this host's own network in Azure. Null when it is not in Azure or cannot be read.</summary>
+    /// <summary>What is known about this host's own network in Azure. Null when it is not in Azure.</summary>
     public AzureHostFacts? Azure { get; init; }
 
     /// <summary>
-    /// The UDP ports of the Azure gateway this host's NAT has recently sent packets to. Null when it was not
-    /// looked at. Packets show here when they left the gateway machine and reached the host's NAT.
+    /// The UDP ports of the Azure gateway that this host's NAT has sent packets to lately. Null when that is not known.
+    /// Packets show here when they left the gateway machine and passed the host.
     /// </summary>
     public IReadOnlyList<int>? NatPorts { get; init; }
 }
-
 public enum AzureWayOut
 {
     /// <summary>Not known, or something this version does not evaluate, such as a load balancer.</summary>

@@ -22,6 +22,9 @@ public sealed record LinkFacts
     /// <summary>The other links of the same gateway.</summary>
     public IReadOnlyList<OtherLinkFacts> OtherLinks { get; init; } = [];
 
+    /// <summary>Why the other links could not be read, or null.</summary>
+    public string? OtherLinksProblem { get; init; }
+
     public Reading<AccessFacts> Access { get; init; } = NotAsked<AccessFacts>();
 
     public Reading<PermissionFacts> Permissions { get; init; } = NotAsked<PermissionFacts>();

@@ -54,6 +54,9 @@ public sealed record GatewayFacts
     public required string Name { get; init; }
     public required string Location { get; init; }
 
+    /// <summary>The network it is in, or an empty text when Azure does not say.</summary>
+    public string VirtualNetworkId { get; init; } = "";
+
     /// <summary>The SKU name: "Basic", "VpnGw1AZ".</summary>
     public required string Size { get; init; }
 

@@ -56,7 +56,7 @@ public class ReadingScriptTests : ScriptTests
 
         var adapter = Assert.Single(machine.Adapters);
         Assert.Equal(("Ethernet", "00155D0A0B01", 5), (adapter.Name, adapter.MacAddress, adapter.Index));
-        Assert.Equal(new AddressFacts(Ipv4Address.Parse("192.168.100.4"), Ipv4Prefix.Parse("192.168.100.0/24")), Assert.Single(adapter.Addresses));
+        Assert.Equal(Ipv4HostAddress.Parse("192.168.100.4/24"), Assert.Single(adapter.Addresses));
         Assert.Equal(Ipv4Address.Parse("192.168.100.1"), machine.DefaultGateway);
     }
 
