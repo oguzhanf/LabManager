@@ -68,7 +68,7 @@
 
   <ItemGroup>
     <Compile Remove="SampleData\**" Condition="'$(SampleData)' != 'true'" />
-    <Compile Remove="Services\Backend.cs" Condition="'$(SampleData)' == 'true'" />
+    <Compile Remove="Services\*Backend.cs" Condition="'$(SampleData)' == 'true'" />
   </ItemGroup>
 
   <Target Name="RefuseSampleDataInARelease" BeforeTargets="PrepareForBuild;PrepareForPublish"

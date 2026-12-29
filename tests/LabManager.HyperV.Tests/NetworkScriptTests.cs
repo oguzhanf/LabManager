@@ -1,0 +1,211 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using LabManager.HyperV.Networking;
+
+namespace LabManager.HyperV.Tests;
+
+/// <summary>
+/// Runs the real script text in Windows PowerShell against stand-ins for the network cmdlets. Modules are not
+/// loaded, so a cmdlet without a stand-in is unknown instead of changing this computer.
+/// </summary>
+public class NetworkScriptTests
+{
+    private const string Prelude = """
+        Import-Module Microsoft.PowerShell.Utility, Microsoft.PowerShell.Management
+        $PSModuleAutoLoadingPreference = 'None'
+        function global:Say($text) { [Console]::Out.WriteLine('CALL ' + $text) }
+        function global:RequireObject($object, $cmdlet) { if ($null -eq $object) { throw "$cmdlet without an object removes everything." } }
+
+        """;
+
+    private const string NatStandIns = """
+        $global:Nats = New-Object System.Collections.ArrayList
+        $global:Mappings = New-Object System.Collections.ArrayList
+        function global:Get-NetNat { $global:Nats.ToArray() }
+        function global:New-NetNat($Name, $InternalIPInterfaceAddressPrefix) {
+            if ($InternalIPInterfaceAddressPrefix -eq $global:Refuse) { throw 'The parameter is incorrect.' }
+            Say "New-NetNat $Name $InternalIPInterfaceAddressPrefix"
+            $null = $global:Nats.Add([pscustomobject]@{ Name = $Name })
+        }
+        function global:Remove-NetNat($InputObject, [switch]$Confirm) {
+            RequireObject $InputObject 'Remove-NetNat'
+            Say "Remove-NetNat $($InputObject.Name)"
+            $global:Nats.Remove($InputObject)
+        }
+        function global:Get-NetNatStaticMapping { $global:Mappings.ToArray() }
+        function global:Add-NetNatStaticMapping($NatName, $Protocol, $ExternalIPAddress, [uint16]$ExternalPort, $InternalIPAddress, [uint16]$InternalPort, $RemoteExternalIPAddressPrefix) {
+            if ($InternalIPAddress -eq $global:Refuse) { throw 'The parameter is incorrect.' }
+            Say "Add-NetNatStaticMapping $NatName $Protocol ${ExternalIPAddress}:$ExternalPort ${InternalIPAddress}:$InternalPort $RemoteExternalIPAddressPrefix"
+        }
+        function global:Remove-NetNatStaticMapping($InputObject, [switch]$Confirm) {
+            RequireObject $InputObject 'Remove-NetNatStaticMapping'
+            Say "Remove-NetNatStaticMapping $($InputObject.StaticMappingID)"
+        }
+        function global:HaveMapping($Id, $Nat, $Protocol, $Port) {
+            $null = $global:Mappings.Add([pscustomobject]@{
+                StaticMappingID = $Id; NatName = $Nat; ExternalIPAddress = '0.0.0.0'; ExternalPort = $Port
+                CimInstanceProperties = @{ Protocol = [pscustomobject]@{ Value = $Protocol } } })
+        }
+
+        """;
+
+    private const string RouteStandIns = """
+        $global:Routes = @(
+            [pscustomobject]@{ Store = 'ActiveStore'; DestinationPrefix = '10.1.0.0/16'; NextHop = '192.168.100.9'; InterfaceIndex = [uint32]20 }
+            [pscustomobject]@{ Store = 'PersistentStore'; DestinationPrefix = '10.1.0.0/16'; NextHop = '192.168.100.9'; InterfaceIndex = [uint32]20 }
+            [pscustomobject]@{ Store = 'ActiveStore'; DestinationPrefix = '0.0.0.0/0'; NextHop = '192.168.1.1'; InterfaceIndex = [uint32]5 }
+        )
+        function global:Get-NetRoute($AddressFamily, $PolicyStore) { $global:Routes | Where-Object { $_.Store -eq $PolicyStore } }
+        function global:Remove-NetRoute($InputObject, [switch]$Confirm) {
+            RequireObject $InputObject 'Remove-NetRoute'
+            Say "Remove-NetRoute $($InputObject.Store) $($InputObject.DestinationPrefix)"
+        }
+        function global:New-NetRoute($AddressFamily, $DestinationPrefix, [uint32]$InterfaceIndex, $NextHop, [uint16]$RouteMetric) {
+            if ($NextHop -eq $global:Refuse) { throw 'The parameter is incorrect.' }
+            Say "New-NetRoute $DestinationPrefix $NextHop $InterfaceIndex $RouteMetric"
+        }
+
+        """;
+
+    /// <summary>Runs a script and returns the calls it made and its result.</summary>
+    private static async Task<(List<string> Calls, HyperVOperationResult Result)> RunAsync(string standIns, string body, object parameters)
+    {
+        var output = await new PowerShellProcessRunner().RunAsync(
+            new HyperVInvocation("Test", Prelude + standIns + NetworkScripts.Compose(body), JsonSerializer.Serialize(parameters), TimeSpan.FromSeconds(60)),
+            CancellationToken.None);
+
+        var calls = output.StdOut.Split('\n').Select(l => l.Trim()).Where(l => l.StartsWith("CALL ")).Select(l => l["CALL ".Length..]).ToList();
+        return (calls, HyperVOperationResult.FromOutput("Test", output));
+    }
+
+    private static object Mapping(string nat, int port, string address) => new
+    {
+        NatName = nat, Protocol = "TCP", ProtocolNumber = 6, ExternalAddress = "0.0.0.0", ExternalPort = port,
+        InternalAddress = address, InternalPort = 80, RemoteRange = "0.0.0.0/0",
+    };
+
+    private static object SharedNat(params object[] restoredMappings) => new
+    {
+        Remove = new[] { "lab1" },
+        Create = new { Name = "LabManager-NAT", Range = "192.168.100.0/23" },
+        NatName = "LabManager-NAT",
+        Mappings = new[] { Mapping("LabManager-NAT", 8080, "192.168.100.40") },
+        Restore = new[] { new { Name = "lab1", Range = "192.168.100.0/24", Mappings = restoredMappings } },
+    };
+
+    private const string Lab1Exists = "$null = $global:Nats.Add([pscustomobject]@{ Name = 'lab1' })\n";
+
+    [Fact]
+    public async Task SetNat_ReplacesTheNetworkAndAddsItsPortMappings()
+    {
+        var (calls, result) = await RunAsync(NatStandIns + Lab1Exists, NetworkScripts.SetNat, SharedNat());
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(
+        [
+            "Remove-NetNat lab1",
+            "New-NetNat LabManager-NAT 192.168.100.0/23",
+            "Add-NetNatStaticMapping LabManager-NAT TCP 0.0.0.0:8080 192.168.100.40:80 0.0.0.0/0",
+        ], calls);
+    }
+
+    [Theory]
+    [InlineData("192.168.100.0/23")] // the new network is refused
+    [InlineData("192.168.100.40")] // its port mapping is refused, after the network was made
+    public async Task SetNat_PutsTheEarlierNetworkBack_WhenTheNewOneCannotBeMade(string refuse)
+    {
+        var (calls, result) = await RunAsync(NatStandIns + Lab1Exists + $"$global:Refuse = '{refuse}'\n", NetworkScripts.SetNat,
+            SharedNat(Mapping("lab1", 443, "192.168.100.41")));
+
+        Assert.Equal("The parameter is incorrect. The earlier NAT network was put back.", result.Error);
+        Assert.Equal(["New-NetNat lab1 192.168.100.0/24", "Add-NetNatStaticMapping lab1 TCP 0.0.0.0:443 192.168.100.41:80 0.0.0.0/0"], calls[^2..]);
+        Assert.Equal(calls.Count(c => c.StartsWith("New-NetNat LabManager")), calls.Count(c => c == "Remove-NetNat LabManager-NAT"));
+    }
+
+    [Fact]
+    public async Task SetNat_WithNothingToDo_CallsNothing()
+    {
+        var (calls, result) = await RunAsync(NatStandIns + Lab1Exists, NetworkScripts.SetNat,
+            new { Remove = Array.Empty<string>(), Create = (object?)null, NatName = (string?)null, Mappings = Array.Empty<object>(), Restore = Array.Empty<object>() });
+
+        Assert.True(result.Success, result.Error);
+        Assert.Empty(calls);
+    }
+
+    [Fact]
+    public async Task SetPortMapping_RemovesOnlyTheMappingItReplaces_AndPutsItBackOnFailure()
+    {
+        const string existing = """
+            HaveMapping 1 'lab1' 6 8080
+            HaveMapping 2 'lab1' 17 8080
+            HaveMapping 3 'lab1' 6 8081
+            HaveMapping 4 'other' 6 8080
+
+            """;
+        var change = new { Remove = Mapping("lab1", 8080, "192.168.100.40"), Add = Mapping("lab1", 8080, "192.168.100.41") };
+
+        var (calls, _) = await RunAsync(NatStandIns + existing, NetworkScripts.SetPortMapping, change);
+        Assert.Equal(["Remove-NetNatStaticMapping 1", "Add-NetNatStaticMapping lab1 TCP 0.0.0.0:8080 192.168.100.41:80 0.0.0.0/0"], calls);
+
+        var (failed, result) = await RunAsync(NatStandIns + existing + "$global:Refuse = '192.168.100.41'\n", NetworkScripts.SetPortMapping, change);
+        Assert.Equal("Add-NetNatStaticMapping lab1 TCP 0.0.0.0:8080 192.168.100.40:80 0.0.0.0/0", failed[^1]);
+        Assert.Contains("put back", result.Error);
+    }
+
+    [Fact]
+    public async Task SetRoute_RemovesTheRouteFromBothStores_AndTouchesNoOther()
+    {
+        var old = new { Destination = "10.1.0.0/16", NextHop = "192.168.100.9", InterfaceIndex = 20, Metric = 256 };
+        var change = new { Remove = new[] { old }, Add = new { Destination = "10.1.0.0/16", NextHop = "192.168.100.4", InterfaceIndex = 20, Metric = 100 } };
+
+        var (calls, result) = await RunAsync(RouteStandIns, NetworkScripts.SetRoute, change);
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(
+        [
+            "Remove-NetRoute ActiveStore 10.1.0.0/16", "Remove-NetRoute PersistentStore 10.1.0.0/16",
+            "New-NetRoute 10.1.0.0/16 192.168.100.4 20 100",
+        ], calls);
+
+        var (failed, refused) = await RunAsync(RouteStandIns + "$global:Refuse = '192.168.100.4'\n", NetworkScripts.SetRoute, change);
+        Assert.Equal("New-NetRoute 10.1.0.0/16 192.168.100.9 20 256", failed[^1]);
+        Assert.Contains("put back", refused.Error);
+    }
+
+    [Fact]
+    public async Task SetNameRule_AddsTheNewRuleBeforeItRemovesTheOldOne()
+    {
+        const string standIns = """
+            function global:Add-DnsClientNrptRule([string[]]$Namespace, [string[]]$NameServers, $DisplayName, $Comment) { Say "Add $($Namespace -join ',') $($NameServers -join ',') '$DisplayName' '$Comment'" }
+            function global:Remove-DnsClientNrptRule($Name, [switch]$Force) { if (-not $Name) { throw 'No name.' }; Say "Remove $Name" }
+            function global:Clear-DnsClientCache { Say 'Clear' }
+
+            """;
+
+        var (calls, result) = await RunAsync(standIns, NetworkScripts.SetNameRule, new
+        {
+            Remove = new[] { "{old}" },
+            Add = new { Namespaces = new[] { ".contoso.com", "contoso.com" }, Servers = new[] { "192.168.100.10" }, DisplayName = "Lab Manager: contoso.com", Comment = "Created by Lab Manager" },
+        });
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(["Add .contoso.com,contoso.com 192.168.100.10 'Lab Manager: contoso.com' 'Created by Lab Manager'", "Remove {old}", "Clear"], calls);
+    }
+
+    /// <summary>Every script of the class, so a new one is covered without a change here.</summary>
+    public static IEnumerable<object[]> Scripts() =>
+        typeof(NetworkScripts).GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
+            .Where(f => f is { IsLiteral: true, IsAssembly: true }).Select(f => new object[] { f.Name, (string)f.GetRawConstantValue()! });
+
+    [Theory]
+    [MemberData(nameof(Scripts))]
+    public void NothingIsPipedIntoACmdletThatRemovesEverythingWithoutAFilter(string name, string script)
+    {
+        Assert.NotEmpty(name);
+
+        foreach (Match call in Regex.Matches(script, @"Remove-Net\w+[^\r\n]*"))
+            Assert.StartsWith("-InputObject $", call.Value[(call.Value.IndexOf(' ') + 1)..]);
+
+        Assert.DoesNotMatch(@"\|\s*(Remove|Set|Disable)-", script);
+    }
+}

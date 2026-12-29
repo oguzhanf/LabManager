@@ -1,7 +1,11 @@
 using LabManager.Agent.Tools;
+using LabManager.App.Services;
 using LabManager.App.Views;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Features;
+using LabManager.Core.Networking;
+using LabManager.Core.Plans;
+using LabManager.HyperV.Networking;
 
 namespace LabManager.App.Features;
 
@@ -20,4 +24,7 @@ public sealed class NetworkFeature : FeatureModule
 
     public override void AddAssistantTools(ToolRegistry registry, IAgentHost host) =>
         BuiltInTools.AddNetworkTools(registry, host);
+
+    public override IReadOnlyList<PlanExecutorRegistration> PlanExecutors =>
+        [new(HostNetworkPlan.Kind, () => new HostNetworkPlanExecutor(NetworkBackend.StepServices))];
 }
