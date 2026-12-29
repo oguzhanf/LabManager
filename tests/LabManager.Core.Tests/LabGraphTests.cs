@@ -130,6 +130,78 @@ public class LabGraphTests
     }
 
     [Fact]
+    public void Build_LinksAMachineToItsSwitch_AlsoWhenTheLabWritesTheNameInAnotherCase()
+    {
+        var lab = new Lab
+        {
+            Name = "lab1", DirectoryPath = "x",
+            Machines = [new LabMachine { Name = "lab1-DC1", NetworkAdapters = [new LabNetworkAdapter { SwitchName = "LAB1-Net" }, new LabNetworkAdapter { SwitchName = "gone" }] }],
+        };
+        var graph = LabGraphBuilder.Build(LabInventoryBuilder.Build([lab], [], [new HostVirtualSwitch { Id = "s1", Name = "lab1-net", SwitchType = SwitchType.Internal }]));
+
+        var machine = graph.Nodes.Single(n => n.Kind == GraphNodeKind.Machine);
+        Assert.Equal(["switch:lab1-net", "switch:gone"], graph.FindNetworks()[machine.Id]);
+        Assert.Equal(2, graph.Nodes.Count(n => n.Kind == GraphNodeKind.Switch));
+    }
+
+    /// <summary>Two resource groups with a virtual network of one name, and a switch here that has it as well.</summary>
+    private static LabGraph NetworksOfOneName()
+    {
+        static GraphNode Node(string id, GraphNodeKind kind, string cluster = "", string? network = null, GraphPlatform platform = GraphPlatform.Azure) => new()
+        {
+            Id = id, Kind = kind, Label = kind == GraphNodeKind.Switch ? "vnet1" : id, Cluster = cluster, Platform = platform,
+            Switches = network is null ? [] : [new GraphSwitchRef(network, [])],
+        };
+        static GraphEdge Link(string from, string to) => new() { FromId = from, ToId = to };
+
+        return new LabGraph
+        {
+            Nodes =
+            [
+                Node("rg1", GraphNodeKind.Lab, "rg1"), Node("rg1-net", GraphNodeKind.Switch),
+                Node("rg1-vm", GraphNodeKind.Machine, "rg1"), Node("rg1-gateway", GraphNodeKind.Gateway, "rg1"),
+                Node("rg2", GraphNodeKind.Lab, "rg2"), Node("rg2-net", GraphNodeKind.Switch), Node("rg2-vm", GraphNodeKind.Machine, "rg2", "vnet1"),
+                Node("by-name", GraphNodeKind.Machine, "rg2", "VNET1"),
+                Node("local-net", GraphNodeKind.Switch, platform: GraphPlatform.HyperV), Node("local-vm", GraphNodeKind.Machine, "", "vnet1", GraphPlatform.HyperV),
+                Node("nat", GraphNodeKind.Gateway), Node("unused-net", GraphNodeKind.Switch),
+            ],
+            Edges =
+            [
+                Link("rg1", "rg1-vm"), Link("rg1-vm", "rg1-net"), Link("rg1-net", "rg1-gateway"), Link("rg2-net", "rg2-vm"),
+                Link("rg1-net", "nat"), Link("unused-net", "nat"),
+                new GraphEdge { FromId = "rg2-vm", ToId = "rg1-net", Kind = GraphEdgeKind.Tunnel },
+            ],
+        };
+    }
+
+    [Theory]
+    [InlineData("rg1-vm", "rg1-net")]
+    [InlineData("rg1-gateway", "rg1-net")]
+    [InlineData("rg2-vm", "rg2-net")]
+    [InlineData("by-name", "rg1-net", "rg2-net", "unused-net")]
+    [InlineData("local-vm", "local-net")]
+    [InlineData("rg1")]
+    public void Networks_AreThoseOfTheLinks_AndGoByNameOnlyWithoutOne(string node, params string[] expected)
+    {
+        var graph = NetworksOfOneName();
+        Assert.Equal(expected, graph.FindNetworks()[node]);
+
+        var data = MorphoGraphAdapter.Build(graph);
+        Assert.Equal(expected, data.Nodes.Single(n => n.Id == node).Networks.Select(i => data.Nodes[i].Id));
+    }
+
+    [Fact]
+    public void LabGraphLayout_PutsANetworkAboveItsGateway_WhenAMachineIsLinkedToIt()
+    {
+        var graph = NetworksOfOneName();
+        graph = graph with { Nodes = graph.Nodes.Where(n => n.Id != "by-name").ToList() };
+        var y = LabGraphLayout.Compute(graph).Positions.ToDictionary(p => p.Id, p => p.Y);
+
+        Assert.True(y["rg1-net"] < y["nat"]);
+        Assert.True(y["unused-net"] > y["nat"]);
+    }
+
+    [Fact]
     public void Build_EveryEdgeReferencesRealNodes()
     {
         var overview = LabInventoryBuilder.Build(Fixtures().ToList(), [Vm("lab1-DC01"), Vm("lab2-dc01")]);
