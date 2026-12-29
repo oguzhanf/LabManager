@@ -34,9 +34,9 @@ internal static class LabDefinitions
                 Ipv4Prefix.TryParseHost(x.network.AddressSpace, out var host, out var range);
                 return new LabNetworkFacts
                 {
-                    Lab = x.lab.Name, Name = x.network.Name, Range = range,
-                    UsedAddresses = [.. x.lab.Machines.SelectMany(m => m.NetworkAdapters).SelectMany(a => new[] { a.Ipv4Address, a.Ipv4Gateway })
-                        .Select(t => Ipv4Address.TryParse(t, out var address) ? address : host).Append(host).Where(range.Contains).Distinct()],
+                    Lab = x.lab.Name, Name = x.network.Name, Range = range, HostAddress = host == range.Network ? null : host,
+                    UsedAddresses = [.. x.lab.Machines.SelectMany(m => m.NetworkAdapters).Select(a => a.Ipv4Address)
+                        .Select(t => Ipv4Address.TryParse(t, out var address) ? address : (Ipv4Address?)null).OfType<Ipv4Address>().Where(range.Contains).Distinct()],
                 };
             })
             .ToList();

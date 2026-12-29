@@ -56,9 +56,8 @@ public sealed record LinkSources
 /// </summary>
 public sealed class LinkReader(LinkSources sources)
 {
-    private const HostNetworkParts HostParts =
-        HostNetworkParts.Adapters | HostNetworkParts.Switches | HostNetworkParts.Routes | HostNetworkParts.Nat
-        | HostNetworkParts.NameRules | HostNetworkParts.SystemNetworks | HostNetworkParts.Machines;
+    /// <summary>With the open connections of this host: a route or an address must not cut them off.</summary>
+    private const HostNetworkParts HostParts = HostNetworkParts.Picture | HostNetworkParts.Machines;
 
     private readonly LinkMachines _machines = new(sources.Guests);
 

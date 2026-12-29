@@ -182,7 +182,7 @@ public sealed class LinkDiagnoser
             Fine(id, title, "The tunnel is up, so the machine reaches Azure.");
         else
             Problem(id, title, $"'{MachineName}' does not reach the internet. {way?.Problem ?? "Its settings look right, so a firewall in the machine or on this host may block it."}",
-                way is { Kind: WayOutKind.None or WayOutKind.HostNat, Problem: not null } ? LinkAspects.WayOut : LinkAspects.None,
+                way is { Kind: not (WayOutKind.ExternalSwitch or WayOutKind.DefaultSwitch), Problem: not null } ? LinkAspects.WayOut : LinkAspects.None,
                 advice: way?.Problem is null ? "Check the firewall of the machine and the network of this host." : null,
                 evidence: [$"Default gateway: {_machine.DefaultGateway?.ToString() ?? "none"}."]);
     }
@@ -629,8 +629,9 @@ public sealed class LinkDiagnoser
         var zones = _link.Names.Lab.Select(f => f.Zone).Distinct(StringComparer.OrdinalIgnoreCase)
             .Where(z => !host.Network.NameRules.Any(r => r.IsOurs && NameRuleChange.IsFor(r, z))).ToList();
 
-        if (missing.Count > 0) Problem(id, title, $"This host has no route to {string.Join(", ", missing)} through '{MachineName}'.", LinkAspects.Host);
-        else if (zones.Count > 0) Problem(id, title, $"This host has no name rule for {string.Join(", ", zones)}, so it does not resolve these names.", LinkAspects.Host);
+        // The lab reaches Azure without these, so they are no problem of the link.
+        if (missing.Count > 0) Warning(id, title, $"The link works for the lab, but this host itself has no route to {string.Join(", ", missing)} through '{MachineName}' yet.", LinkAspects.Host);
+        else if (zones.Count > 0) Warning(id, title, $"The link works for the lab, but this host itself has no name rule for {string.Join(", ", zones)} yet.", LinkAspects.Host);
         else Fine(id, title, $"This host sends traffic for Azure to '{MachineName}'.");
     }
 

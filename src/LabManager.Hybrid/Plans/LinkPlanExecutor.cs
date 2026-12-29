@@ -58,6 +58,9 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
     /// <summary>True when the tunnel has to be dialled again for changed settings to count.</summary>
     private bool _mustReconnect;
 
+    /// <summary>Steps for this host itself that no longer fitted, with the reason.</summary>
+    private readonly Dictionary<string, string> _leftForLater = new(StringComparer.Ordinal);
+
     public LinkPlanExecutor(LinkPlanServices services)
     {
         _services = services;
@@ -92,6 +95,9 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
             _azureMachines = new AzureMachines(client);
         }
 
+        // The review may have promised to undo a change of this host's network. If that could not work, stop here.
+        await _network.PrepareAsync(cancellationToken);
+
         var machines = _payload.Operations.Values.OfType<GuestOperation>().Select(o => o.Machine).DistinctBy(m => m.Id).ToList();
         if (machines.Count > 0) context.ReportProgress("Checking that the machines can be reached");
         await Parallel.ForEachAsync(machines, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken },
@@ -109,13 +115,13 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
     });
 
     public Task<StepCheck> CheckAsync(ChangeStep step, PlanContext context, CancellationToken cancellationToken) => GuardAsync(() =>
-        _network?.Handles(step) == true ? _network.CheckAsync(step, cancellationToken) : CheckAsync(OperationOf(step), cancellationToken));
+        _network?.Handles(step) == true ? CheckHostStepAsync(_network, step, cancellationToken) : CheckAsync(OperationOf(step), cancellationToken));
 
     public Task ApplyAsync(ChangeStep step, StepCheck check, PlanContext context, CancellationToken cancellationToken) => GuardAsync(async () =>
     {
         if (_network?.Handles(step) == true)
         {
-            await _network.ApplyAsync(step, context, cancellationToken);
+            await ApplyHostStepAsync(_network, step, context, cancellationToken);
             return true;
         }
 
@@ -134,6 +140,41 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
         await ApplyAsync(operation, context, cancellationToken);
         return true;
     });
+
+    // --- The network of this host ---------------------------------------------------------------
+
+    /// <summary>
+    /// The host's own way to Azure is an extra: the link works without it. It comes last, often an hour after the review,
+    /// and a connection that was opened since then can stand against it.
+    /// </summary>
+    private bool IsExtra(ChangeStep step) => _payload.Network[step.Id] is RouteChange { After: not null } or NameRuleChange { After: not null };
+
+    private async Task<StepCheck> CheckHostStepAsync(NetworkStepExecutor network, ChangeStep step, CancellationToken ct)
+    {
+        if (_leftForLater.TryGetValue(step.Id, out var reason)) return StepCheck.Applied($"Still to do. {reason}");
+
+        try
+        {
+            return await network.CheckAsync(step, ct);
+        }
+        catch (PlanOutOfDateException ex) when (IsExtra(step))
+        {
+            return StepCheck.NotApplied(ex.Message);
+        }
+    }
+
+    private async Task ApplyHostStepAsync(NetworkStepExecutor network, ChangeStep step, PlanContext context, CancellationToken ct)
+    {
+        try
+        {
+            await network.ApplyAsync(step, context, ct);
+        }
+        catch (PlanOutOfDateException ex) when (IsExtra(step))
+        {
+            _leftForLater[step.Id] = ex.Message;
+            context.Log($"The link works, but this is still to do: {step.Title}. {ex.Message} The diagnosis of the link offers it again.", PlanLogLevel.Warning);
+        }
+    }
 
     private LinkOperation OperationOf(ChangeStep step) =>
         _payload.Operations.TryGetValue(step.Id, out var operation)

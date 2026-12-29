@@ -1,0 +1,213 @@
+using LabManager.Agent.Tools;
+using LabManager.Core.Capabilities;
+using LabManager.Core.Graph;
+using LabManager.Core.Inventory;
+using LabManager.Core.Models;
+using LabManager.Core.Networking;
+using LabManager.Core.Plans;
+using LabManager.Core.Tests;
+using LabManager.Hybrid.Model;
+using LabManager.Hybrid.Plans;
+using static LabManager.Core.Tests.SampleNetwork;
+using static LabManager.Hybrid.Tests.SampleLink;
+
+namespace LabManager.Hybrid.Tests;
+
+public class LinkCapabilityTests : IDisposable
+{
+    private readonly SimulatedWorld _world = new();
+
+    public void Dispose() => _world.Dispose();
+
+    private async Task<IReadOnlyList<CapabilityStatus>> CheckAsync()
+    {
+        using var service = new CapabilityService(LinkCapabilities.Create(_world.Service, _world.Sources), _world);
+        return await service.CheckAllAsync();
+    }
+
+    [Fact]
+    public async Task AWorkingLink_MakesEverythingReady()
+    {
+        await _world.LinkedAsync();
+
+        var all = await CheckAsync();
+
+        Assert.All(all, c => Assert.True(c.State == ReadinessState.Ready, $"{c.Definition.Id}: {c.State} {c.Report.Summary}"));
+        Assert.Contains(all.Single(c => c.Definition.Id == "hybrid.wayout").Report.Evidence, e => e is { Label: "lab1 (192.168.100.0/24)", Value: "Uses the NAT of this host" });
+    }
+
+    [Fact]
+    public async Task ALinkThatIsDown_OffersItsRepair_AndTheRepairIsAPlan()
+    {
+        await _world.LinkedAsync();
+        _world.PublicAddress = "198.51.100.20";
+        _world.Redial();
+
+        var links = (await CheckAsync()).Single(c => c.Definition.Id == "hybrid.links");
+
+        Assert.Equal((ReadinessState.Limited, "1 of 1 link is not connected."), (links.State, links.Report.Summary));
+        var fix = Assert.Single(links.Report.Fixes);
+        Assert.Equal("Repair 'lab1 to hub'", fix.Title);
+        Assert.Contains("azure:local-gateway", (await fix.BuildPlanAsync(default)).Changing());
+    }
+
+    [Fact]
+    public async Task WithoutASignIn_TheLinksAreBlockedByIt()
+    {
+        _world.Azure.Current = LabManager.Azure.AzureSessionInfo.SignedOut;
+
+        var all = await CheckAsync();
+
+        Assert.Equal(ReadinessState.NeedsSetup, all.Single(c => c.Definition.Id == "hybrid.azure").State);
+        Assert.Equal(["hybrid.azure"], all.Single(c => c.Definition.Id == "hybrid.links").BlockedBy);
+    }
+
+    [Fact]
+    public void AHostWhoseAddressAzureCanChange_IsLimited_AndOneWithoutNatNeedsSetup()
+    {
+        var inAzure = new HostFacts { Network = HostWithNat, IsInAzure = true, Azure = new AzureHostFacts { MachineId = "m", WayOut = AzureWayOut.Default } };
+        Assert.Equal(ReadinessState.Limited, LinkCapabilities.CheckWayOut(inAzure, Healthy.LabNetworks).State);
+
+        var withoutNat = new HostFacts { Network = HostWithNat with { Services = [new HostService(HostService.WinNat, HostServiceState.NotInstalled)] } };
+        Assert.Equal(ReadinessState.NeedsSetup, LinkCapabilities.CheckWayOut(withoutNat, Healthy.LabNetworks).State);
+    }
+}
+
+public class LinkMapTests : IDisposable
+{
+    private readonly SimulatedWorld _world = new();
+
+    public void Dispose() => _world.Dispose();
+
+    private HostOverview Overview => LabInventoryBuilder.Build(_world.ReadAllLabs(), _world.GetVirtualMachines(),
+        [new HostVirtualSwitch { Id = IdOf("switch lab1"), Name = "lab1", SwitchType = SwitchType.Internal }], new HyperVHostInfo { ComputerName = "HOST1" });
+
+    private async Task<ComposedGraph> ComposeAsync(LinkMap map) => await new GraphComposer([map], _world).ComposeAsync(Overview);
+
+    [Fact]
+    public async Task ATunnel_LeadsFromTheGatewayMachineToTheGatewayInAzure_WithItsState()
+    {
+        await _world.LinkedAsync();
+        var service = _world.Service;
+        await service.ListAsync(default);
+
+        var graph = await ComposeAsync(new LinkMap(service));
+
+        Assert.Empty(graph.Problems);
+        var tunnel = Assert.Single(graph.Graph.Edges, e => e.Kind == GraphEdgeKind.Tunnel);
+        Assert.Equal(("lab1 to hub", GraphLinkState.Up), (tunnel.Label, tunnel.State));
+        Assert.Equal("lab1-GW1", graph.Graph.Nodes.Single(n => n.Id == tunnel.FromId).Label);
+
+        var gateway = graph.Graph.Nodes.Single(n => n.Id == tunnel.ToId);
+        Assert.Equal((GraphNodeKind.Gateway, GraphPlatform.Azure, LinkMap.PageTag), (gateway.Kind, gateway.Platform, gateway.PageTag));
+        Assert.Contains(graph.Graph.Edges, e => e.ToId == gateway.Id && graph.Graph.Nodes.Single(n => n.Id == e.FromId) is { Kind: GraphNodeKind.Switch, Label: "vnet-hub" });
+    }
+
+    [Fact]
+    public async Task ALinkOfTheUsersOwnRouter_StartsAtTheSwitchOfTheLab()
+    {
+        _world.Save(KnownLink with { Link = Link with { HyperV = Link.HyperV with { Gateway = null } } });
+        var service = _world.Service;
+        await service.ListAsync(default);
+
+        var tunnel = Assert.Single((await ComposeAsync(new LinkMap(service))).Graph.Edges, e => e.Kind == GraphEdgeKind.Tunnel);
+
+        Assert.Equal(("switch:lab1", GraphLinkState.Down), (tunnel.FromId, tunnel.State));
+    }
+
+    [Fact]
+    public async Task TheMapNeverWaits_AndHasTheListReadInTheBackground()
+    {
+        await _world.LinkedAsync();
+        var service = _world.Service;
+        var read = new TaskCompletionSource();
+        service.Updated += (_, _) => read.TrySetResult();
+
+        Assert.DoesNotContain((await ComposeAsync(new LinkMap(service))).Graph.Edges, e => e.Kind == GraphEdgeKind.Tunnel);
+
+        await read.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Contains((await ComposeAsync(new LinkMap(service))).Graph.Edges, e => e.Kind == GraphEdgeKind.Tunnel);
+    }
+}
+
+public class LinkToolTests : IDisposable
+{
+    private readonly SimulatedWorld _world = new();
+    private readonly ToolRegistry _registry = new();
+    private readonly List<(ChangePlan Plan, PlanApproval Approval)> _started = [];
+
+    public LinkToolTests() => new LinkTools(_world.Service, (plan, approval, _) =>
+    {
+        _started.Add((plan, approval));
+        return Task.FromResult("job-1");
+    }).Add(_registry);
+
+    public void Dispose() => _world.Dispose();
+
+    private static ToolArgs Args(params (string Name, string Value)[] values) => ToolArgs.Parse(System.Text.Json.JsonSerializer.Serialize(values.ToDictionary(v => v.Name, v => v.Value)));
+
+    private async Task<System.Text.Json.JsonElement> CallAsync(string tool, params (string Name, string Value)[] values)
+    {
+        var result = await _registry.Find(tool)!.Handler(Args(values), new ToolContext(), default);
+        Assert.False(result.IsError, result.Content);
+        return System.Text.Json.JsonDocument.Parse(result.Content).RootElement;
+    }
+
+    [Fact]
+    public async Task ABrokenLink_IsFoundPlannedAndRepaired_WithWhatThePlanSaysOnTheApprovalCard()
+    {
+        await _world.LinkedAsync();
+        _world.Gateway.Interfaces["Azure-hub"].Key = "another-key-of-this-test";
+        _world.Redial();
+
+        Assert.Equal("Not connected", (await CallAsync("list_links")).GetProperty("links")[0].GetProperty("status").GetString());
+        Assert.Equal("shared-key", (await CallAsync("diagnose_link", ("name", "lab1 to hub"))).GetProperty("likelyCause").GetString());
+
+        var id = (await CallAsync("plan_link_repair", ("name", "LAB1 to hub"))).GetProperty("planId").GetString()!;
+        var apply = _registry.Find("apply_link_plan")!;
+        Assert.Null(await apply.PreCheck!(Args(("planId", id)), default));
+        Assert.Contains("Replace the shared key of 'cn-lab1'", apply.Describe!(Args(("planId", id))).Code);
+
+        await CallAsync("apply_link_plan", ("planId", id));
+        Assert.True((await _world.RunAsync(Assert.Single(_started).Plan)).Succeeded);
+
+        // A plan is applied once. For another try the model has to look again.
+        Assert.Contains("no such plan", await apply.PreCheck!(Args(("planId", id)), default));
+    }
+
+    [Fact]
+    public async Task RemovingALink_NeedsItsNameTyped_AndTheOtherToolRefusesIt()
+    {
+        await _world.LinkedAsync();
+        var id = (await CallAsync("plan_link_removal", ("name", "lab1 to hub"))).GetProperty("planId").GetString()!;
+        var remove = _registry.Find("remove_link")!;
+
+        Assert.Equal((ToolRisk.Destructive, "lab1 to hub"), (remove.Risk, remove.ConfirmTarget!(Args(("planId", id)))));
+        Assert.Contains("Use remove_link", await _registry.Find("apply_link_plan")!.PreCheck!(Args(("planId", id)), default));
+
+        await CallAsync("remove_link", ("planId", id));
+        Assert.Equal("lab1 to hub", Assert.Single(_started).Approval.TypedConfirmation);
+    }
+
+    [Fact]
+    public async Task ANewLink_IsPlannedByName_AndABlockedPlanIsNotApplied()
+    {
+        var plan = await CallAsync("plan_new_link", ("lab", "lab1"), ("virtualNetwork", "vnet-hub"));
+        Assert.Contains("29.93 USD", plan.GetProperty("monthlyCost").GetString());
+        Assert.Null(await _registry.Find("apply_link_plan")!.PreCheck!(Args(("planId", plan.GetProperty("planId").GetString()!)), default));
+
+        _world.Gateway.Unreachable = "No credential is stored.";
+        var blocked = await CallAsync("plan_new_link", ("lab", "lab1"), ("virtualNetwork", "vnet-hub"), ("gatewayMachine", "lab1-GW1"));
+        Assert.Contains("No credential is stored.", await _registry.Find("apply_link_plan")!.PreCheck!(Args(("planId", blocked.GetProperty("planId").GetString()!)), default));
+    }
+
+    [Fact]
+    public void EveryToolThatOnlyReads_IsOfferedAtView_AndTheOthersAtManage()
+    {
+        _world.Level = AccessLevel.View;
+        Assert.DoesNotContain(_registry.ToSpecs(_world), t => t.Name is "apply_link_plan" or "remove_link");
+
+        _world.Level = AccessLevel.Manage;
+        Assert.Equal(7, _registry.ToSpecs(_world).Count);
+    }
+}

@@ -3,6 +3,7 @@ using LabManager.Core.Networking;
 using LabManager.Core.Plans;
 using LabManager.Core.Tests;
 using LabManager.HyperV.Guest;
+using LabManager.Hybrid.Diagnosis;
 using LabManager.Hybrid.Machines;
 using LabManager.Hybrid.Model;
 using LabManager.Hybrid.Plans;
@@ -99,6 +100,63 @@ public class LinkPlanExecutorTests : IDisposable
         Assert.True(result.Succeeded, result.Error);
         Assert.Equal("192.168.100.1", _world.Gateway.DefaultGateway);
         Assert.Contains("host SetNat", _world.Scripts);
+    }
+
+    [Fact]
+    public async Task AHostWithoutAnAddressInTheLab_BecomesItsRouter()
+    {
+        _world.Network = Host.WithSwitch("lab1", null);
+        _world.Gateway.DefaultGateway = null;
+        var wanted = Link with { HostUsesLink = true, HyperV = Link.HyperV with { PublicEndpoint = Link.HyperV.PublicEndpoint with { Source = PublicAddressSource.Host } } };
+
+        var result = await _world.RunAsync(await _world.PlanAsync(wanted));
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal(["host SetIpv4", "host SetNat", "host SetRoute"], _world.Scripts.Where(s => s.StartsWith("host")));
+        Assert.Equal("192.168.100.1", _world.Gateway.DefaultGateway);
+        Assert.Equal(GatewayMachine, _world.Network.Routes.Single(r => r.Destination == AzureRange).NextHop);
+        Assert.False((await _world.PlanAsync(wanted)).HasChanges);
+    }
+
+    [Fact]
+    public async Task AConnectionThatStandsAgainstTheHostsOwnRoute_LeavesItForLater_AndTheLinkIsUp()
+    {
+        var wanted = Link with { HostUsesLink = true };
+        var plan = await _world.PlanAsync(wanted);
+
+        // While Azure creates the gateway, this host opens a connection to an address that the route would take away.
+        var result = await _world.RunAsync(plan, onEvent: e =>
+        {
+            if (e is PlanEvent.StepStarted { Step.Id: "azure:gateway" }) _world.Network = _world.Network.WithPeer("10.0.9.9", port: 445);
+        });
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.StartsWith("Still to do. This change can interrupt a connection", result.Steps.Single(s => s.StepId == "route:10.0.0.0/16").Message);
+        Assert.DoesNotContain("host SetRoute", _world.Scripts);
+
+        var diagnosis = LinkDiagnoser.Diagnose(wanted, await _world.ReadAsync(wanted));
+        Assert.True(diagnosis.IsConnected);
+        Assert.Null(diagnosis.Cause);
+        Assert.Equal((CheckResult.Warning, LinkAspects.Host), diagnosis.Checks.Where(c => c.Id == "this-host").Select(c => (c.Result, c.Repair)).Single());
+
+        _world.Network = _world.Network with { Peers = [] };
+        Assert.True((await _world.RunAsync(await _world.PlanAsync(wanted, LinkAspects.Host))).Succeeded);
+        Assert.Contains("host SetRoute", _world.Scripts);
+    }
+
+    [Fact]
+    public async Task APromiseToUndoThatCannotBeKept_StopsThePlanBeforeTheGatewayIsCreated()
+    {
+        _world.Network = _world.Network.WithPeer("10.0.9.9", port: 445) with { Connection = new ConnectionTest(true, true) };
+        var plan = await _world.PlanAsync(Link with { HostUsesLink = true });
+        Assert.Contains(plan.Warnings, w => w.Contains("the change is undone"));
+
+        _world.HostNetworkAnswers = false;
+        var result = await _world.RunAsync(plan);
+
+        Assert.Contains("the change could not be undone. It was not made.", result.Error);
+        Assert.Empty(Arm.Changes);
+        Assert.Empty(_world.Links);
     }
 
     [Fact]

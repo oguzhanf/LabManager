@@ -233,6 +233,7 @@ public class LinkRepairTests : IDisposable
         { "only Azure may start", "connection" },
         { "the host's NAT is gone", "way-out" },
         { "the machine has no default gateway", "way-out" },
+        { "the host lost its address in the lab", "way-out" },
         { "a range that no lab uses overlaps", "overlap" },
         { "the gateway failed", "gateway" },
         { "a security group is on the GatewaySubnet", "gateway-subnet" },
@@ -270,6 +271,7 @@ public class LinkRepairTests : IDisposable
             case "only Azure may start": Properties(Hub.Connection)["connectionMode"] = "InitiatorOnly"; break;
             case "the host's NAT is gone": _world.Network = _world.Network with { NatNetworks = [] }; break;
             case "the machine has no default gateway": _world.Gateway.DefaultGateway = null; break;
+            case "the host lost its address in the lab": _world.Network = Host.WithSwitch("lab1", null).WithNat("LabManager-NAT", "192.168.0.0/16"); break;
             case "a range that no lab uses overlaps": Properties(Hub.LocalGateway)["localNetworkAddressSpace"]!["addressPrefixes"] = new JsonArray("192.168.100.0/24", "10.0.4.0/24"); break;
             case "the gateway failed": Properties(Hub.Gateway)["provisioningState"] = "Failed"; break;
             case "a security group is on the GatewaySubnet":

@@ -383,6 +383,14 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
                 Network = Network with { NatNetworks = [] };
                 Network = Network.WithNat(Text(p.GetProperty("Create"), "Name"), Text(p.GetProperty("Create"), "Range"));
                 break;
+            case "SetIpv4":
+                var index = p.GetProperty("InterfaceIndex").GetInt32();
+                var addresses = p.GetProperty("After").GetProperty("Addresses").EnumerateArray().Select(a => a.GetString()!).ToList();
+                Network = Network with
+                {
+                    Interfaces = [.. Network.Interfaces.Select(i => i.Index != index ? i : i with { Addresses = [.. addresses.Select(a => new InterfaceAddress(Ipv4HostAddress.Parse(a), AddressOrigin.Manual))] })],
+                };
+                break;
             case "SetRoute" when p.GetProperty("Add") is { ValueKind: JsonValueKind.Object } r:
                 Network = Network with
                 {
@@ -413,7 +421,11 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
         return Task.FromResult(new HyperVProcessOutput(0, """@@LM@@{"ok":true}""", "", false));
     }
 
-    public Task<ConnectionTest> TestAsync(HostNetwork now, CancellationToken cancellationToken = default) => Task.FromResult(new ConnectionTest(true, true));
+    /// <summary>Whether the router and the DNS servers of the host answer a test.</summary>
+    public bool HostNetworkAnswers { get; set; } = true;
+
+    public Task<ConnectionTest> TestAsync(HostNetwork now, CancellationToken cancellationToken = default) => Task.FromResult(new ConnectionTest(HostNetworkAnswers, HostNetworkAnswers));
+    public Task<bool> AnswersAsync(HostPeer peer, CancellationToken cancellationToken = default) => Task.FromResult(true);
     public Task<IDisposable> AcquireAsync(Action? onWait = null, CancellationToken cancellationToken = default) => Task.FromResult<IDisposable>(this);
     public void Dispose() { }
 

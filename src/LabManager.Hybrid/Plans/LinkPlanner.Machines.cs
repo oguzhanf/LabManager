@@ -93,16 +93,39 @@ public sealed partial class LinkPlanner
     /// <summary>From the end of the range, because labs number their machines from the start.</summary>
     private Ipv4Address? FindFreeAddress(Ipv4Prefix range)
     {
-        var host = _facts.Host.Value?.Network;
-        var used = _facts.LabNetworks.SelectMany(n => n.UsedAddresses)
-            .Concat(_facts.LabMachines.SelectMany(m => m.Addresses).Select(a => a.Address))
-            .Concat(host?.Interfaces.SelectMany(i => i.Addresses).Select(a => a.Address.Address) ?? [])
-            .Concat(host?.Machines.SelectMany(m => m.GuestIpAddresses).Select(a => Ipv4Address.TryParse(a, out var known) ? known : default) ?? [])
-            .ToHashSet();
+        var used = FindUsedAddresses();
+        used.UnionWith(_facts.LabNetworks.Select(n => n.HostAddress).OfType<Ipv4Address>());
 
         for (var value = range.LastUsable.Value - 1; value > range.FirstUsable.Value; value--)
             if (!used.Contains(new Ipv4Address(value))) return new Ipv4Address(value);
         return null;
+    }
+
+    /// <summary>
+    /// The address this host should have in a lab network: the one from the definition of the lab, the one the gateway
+    /// machine already uses as its default gateway, or else the first that is free.
+    /// </summary>
+    private Ipv4Address? FindHostAddress(Ipv4Prefix range, GatewayMachineFacts machine)
+    {
+        var used = FindUsedAddresses();
+        used.UnionWith(machine.Addresses.Select(a => a.Address));
+
+        foreach (var wanted in new[] { _facts.LabNetworks.FirstOrDefault(n => n.Range == range)?.HostAddress, machine.DefaultGateway }.OfType<Ipv4Address>())
+            if (range.Contains(wanted) && !used.Contains(wanted)) return wanted;
+
+        for (var value = range.FirstUsable.Value; value <= range.LastUsable.Value; value++)
+            if (!used.Contains(new Ipv4Address(value))) return new Ipv4Address(value);
+        return null;
+    }
+
+    private HashSet<Ipv4Address> FindUsedAddresses()
+    {
+        var host = _facts.Host.Value?.Network;
+        return _facts.LabNetworks.SelectMany(n => n.UsedAddresses)
+            .Concat(_facts.LabMachines.SelectMany(m => m.Addresses).Select(a => a.Address))
+            .Concat(host?.Interfaces.SelectMany(i => i.Addresses).Select(a => a.Address.Address) ?? [])
+            .Concat(host?.Machines.SelectMany(m => m.GuestIpAddresses).Select(a => Ipv4Address.TryParse(a, out var known) ? known : default) ?? [])
+            .ToHashSet();
     }
 
     private void PlanWayOut(MachineRef gateway, GatewayMachineFacts machine)
@@ -132,21 +155,35 @@ public sealed partial class LinkPlanner
             return;
         }
 
-        // What is missing can be set up here: this host's NAT, for the network that both the machine and the host are in.
+        // What is missing can be set up here: this host as the router, with an address on the machine's switch and NAT.
         var shared = (
             from adapter in machine.Adapters
             let hostSwitch = host.Network.FindSwitch(adapter.SwitchId ?? "")
             where hostSwitch?.Type == SwitchType.Internal && host.Network.FindOwner(hostSwitch) is null
             from own in adapter.Addresses
-            from router in host.Network.AdaptersOn(hostSwitch).SelectMany(i => i.Addresses)
-            where router.Address.Network == own.Network
-            select (Range: own.Network, Router: router.Address.Address)).FirstOrDefault();
+            let router = host.Network.AdaptersOn(hostSwitch).SelectMany(i => i.Addresses)
+                .Where(a => a.Address.Network == own.Network).Select(a => (Ipv4Address?)a.Address.Address).FirstOrDefault()
+            orderby router is null
+            select (Range: own.Network, Switch: hostSwitch, Router: router)).FirstOrDefault();
 
-        if (shared == default)
+        if (shared.Switch is null)
         {
-            _draft.Block($"'{gateway.Name}' does not reach the internet, and this host has no address on a switch of the machine, which NAT needs. " +
-                         "Give this host an address there on the Networks page, then plan again.");
+            _draft.Block($"'{gateway.Name}' does not reach the internet, and it has no adapter on an internal switch, where this host could be its router. " +
+                         "Give it one adapter, on the switch of its lab, and plan again.");
             return;
+        }
+
+        if (shared.Router is null)
+        {
+            shared.Router = FindHostAddress(shared.Range, machine);
+            if (shared.Router is not { } free)
+            {
+                _draft.Block($"There is no free address in {shared.Range} for this host, which '{gateway.Name}' needs as its router.");
+                return;
+            }
+
+            _draft.Add(HostNetworkPlanner.SetHostAddress(host.Network, shared.Switch.Name, new Ipv4HostAddress(free, shared.Range.Length)));
+            if (host.Network.AdaptersOn(shared.Switch).ToList() is [var onSwitch]) _newHostAddress = (shared.Range, InterfaceRef.To(onSwitch));
         }
 
         _draft.Add(HostNetworkPlanner.ShareNat(host.Network, shared.Range));
@@ -160,7 +197,7 @@ public sealed partial class LinkPlanner
             new OpenWayOut(gateway, isSet ? null : shared.Router, isSet ? null : machine.DefaultGateway, seenAs),
             new PropertyChange?[]
             {
-                isSet ? null : new("Default gateway", machine.DefaultGateway?.ToString(), shared.Router.ToString()),
+                isSet ? null : new("Default gateway", machine.DefaultGateway?.ToString(), shared.Router.ToString()!),
                 seenAs is null ? null : new("Seen on the internet as", null, seenAs.ToString()),
             }.OfType<PropertyChange>(),
             TimeSpan.FromMinutes(1), isSet ? null : "Set the default gateway as it was.");

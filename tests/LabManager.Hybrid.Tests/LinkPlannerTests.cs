@@ -99,14 +99,25 @@ public class LinkPlannerTests
     }
 
     [Fact]
-    public void WithoutAnAddressOfTheHostOnTheSwitch_NatCannotWork_SoTheUserIsSentToTheNetworksPage()
+    public void AHostWithoutAnAddressInTheLab_GetsOne_ThenNat_AndItsOwnRouteComesLast()
     {
-        var facts = Unlinked.WithHost(Host.WithSwitch("lab1", null)).With((GatewayMachineFacts m) => m with { DefaultGateway = null });
+        var facts = Unlinked.WithHost(Host.WithSwitch("lab1", null)).With((GatewayMachineFacts m) => m with { DefaultGateway = null }) with
+        {
+            PublicAddress = Reading.Of(new PublicAddressFacts { Addresses = [A("198.51.100.7")], Source = PublicAddressSource.Host }),
+        };
+        static Ipv4Address? RouterOf(ChangePlan plan) => Assert.IsType<OpenWayOut>(plan.Payload().Operations["machine:way-out"]).Router;
 
-        var plan = Plan(facts with { PublicAddress = Reading.Of<PublicAddressFacts>(null) });
+        var plan = Plan(facts, wanted: Link with { HostUsesLink = true });
 
-        Assert.Contains(plan.Blockers, b => b.Contains("Networks page"));
-        Assert.DoesNotContain("nat", plan.Changing());
+        Assert.Empty(plan.Blockers);
+        Assert.Equal(["link", "address:vEthernet (lab1)", "nat", "machine:way-out"], plan.Changing().Take(4));
+        Assert.Equal(["machine:connect", "route:10.0.0.0/16"], plan.Changing().TakeLast(2));
+        Assert.Equal(A("192.168.100.1"), RouterOf(plan));
+
+        // The definition of the lab names the address of the host, or the machine already waits for one.
+        var defined = facts with { LabNetworks = [facts.LabNetworks[0] with { HostAddress = A("192.168.100.254") }] };
+        Assert.Equal(A("192.168.100.254"), RouterOf(Plan(defined)));
+        Assert.Null(RouterOf(Plan(facts.With((GatewayMachineFacts m) => m with { DefaultGateway = A("192.168.100.2") }))));
     }
 
     [Fact]

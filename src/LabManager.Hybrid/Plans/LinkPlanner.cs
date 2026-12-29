@@ -103,6 +103,9 @@ public sealed partial class LinkPlanner
     /// <summary>Addresses of the gateway machine that this plan adds, by network.</summary>
     private readonly Dictionary<Ipv4Prefix, Ipv4Address> _newAddresses = [];
 
+    /// <summary>The network in which this plan gives the host an address, and the adapter that gets it.</summary>
+    private (Ipv4Prefix Range, InterfaceRef Adapter)? _newHostAddress;
+
     private bool _tunnelChanges;
     private bool _createsConnection;
 
@@ -145,9 +148,9 @@ public sealed partial class LinkPlanner
         PlanLabMachines();
         PlanAzureAccess(network);
         PlanNames();
-        PlanHost();
         RemoveLeftovers();
         PlanConnecting();
+        PlanHost();
         SaveRecord();
 
         return Build();
@@ -303,6 +306,10 @@ public sealed partial class LinkPlanner
 
     // --- This host --------------------------------------------------------------------------------------------
 
+    /// <summary>
+    /// Comes after everything else, because the link works without it. By then a connection that this host opened in the
+    /// meantime can stand against the route, and the executor leaves it for later.
+    /// </summary>
     private void PlanHost()
     {
         if (!Allows(LinkAspects.Host) || !_link.HostUsesLink) return;
@@ -323,6 +330,9 @@ public sealed partial class LinkPlanner
 
         var hop = host.Network.Interfaces.SelectMany(i => i.Addresses)
             .Select(a => machine.AddressIn(a.Address.Network)).FirstOrDefault(a => a is not null);
+        InterfaceRef? through = null;
+        if (hop is null && _newHostAddress is { } added) (hop, through) = (machine.AddressIn(added.Range), added.Adapter);
+
         if (hop is not { } next)
         {
             _draft.Block($"This host has no address in a network of '{machine.Machine.Name}', so it cannot use the link itself.");
@@ -331,7 +341,7 @@ public sealed partial class LinkPlanner
 
         foreach (var range in _azureRanges)
         {
-            _draft.Add(HostNetworkPlanner.SetRoute(host.Network, range, next));
+            _draft.Add(HostNetworkPlanner.SetRoute(host.Network, range, next, through));
             Own(HostParts.Route(range, next));
         }
 
