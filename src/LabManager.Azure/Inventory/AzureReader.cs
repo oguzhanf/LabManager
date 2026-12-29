@@ -48,8 +48,9 @@ public static class AzureReader
         var machines = List(ArmTypes.VirtualMachines, machinesText);
         var states = List(ArmTypes.VirtualMachines, "The states of the virtual machines", "statusOnly=true");
         var disks = List(ArmTypes.ManagedDisks, "Disks");
+        var snapshots = List(ArmTypes.Snapshots, "Snapshots");
         var schedules = List(ArmTypes.Schedules, "Automatic shutdowns");
-        await Task.WhenAll(networks, securityGroups, routeTables, natGateways, bastions, addresses, balancers, adapters, zones, machines, states, disks, schedules);
+        await Task.WhenAll(networks, securityGroups, routeTables, natGateways, bastions, addresses, balancers, adapters, zones, machines, states, disks, snapshots, schedules);
 
         var links = await Task.WhenAll((await zones).Select(async zone => (zone, links: await ListLinksAsync(api, zone.Id(), cancellationToken))));
 
@@ -81,6 +82,10 @@ public static class AzureReader
             Disks = Sorted((await disks).Select(d => With(d, new AzureDisk
             {
                 SizeGb = d.Number("properties.diskSizeGB"), Sku = d.Text("sku.name"), MachineId = OrNull(d.Text("managedBy")),
+            }))),
+            Snapshots = Sorted((await snapshots).Select(s => With(s, new AzureSnapshot
+            {
+                SizeGb = s.Number("properties.diskSizeGB"), Sku = s.Text("sku.name"), SourceId = s.Text("properties.creationData.sourceResourceId"),
             }))),
             Problems = problems,
             MachinesKnown = !problems.Any(p => p.StartsWith(machinesText, StringComparison.Ordinal)),
@@ -275,6 +280,8 @@ public static class AzureReader
                 State = ToState(power),
                 IsBilledWhileOff = power == "stopped",
                 IsWindows = windows,
+                Generation = stateOf.GetValueOrDefault(id).Text("properties.instanceView.hyperVGeneration") switch { "V1" => 1, "V2" => 2, _ => null },
+                AdminUser = json.Text("properties.osProfile.adminUsername"),
                 Image = ImageOf(json),
                 VmId = json.Text("properties.vmId"),
                 CreatedAt = DateTimeOffset.TryParse(json.Text("properties.timeCreated"), CultureInfo.InvariantCulture, out var created) ? created : null,
@@ -283,6 +290,7 @@ public static class AzureReader
                 PublicAddress = publicAddress,
                 SubnetId = configurations.Select(c => OrNull(c.Text("properties.subnet.id"))).FirstOrDefault(),
                 AdapterIds = own,
+                SecurityGroupIds = [.. own.Select(n => adapterOf.GetValueOrDefault(n).Text("properties.networkSecurityGroup.id")).Where(g => g.Length > 0)],
                 Disks = [.. DisksOf(json, diskOf)],
                 Endpoints =
                 [

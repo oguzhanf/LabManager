@@ -58,6 +58,10 @@ public sealed class ArmPlanExecutor : IPlanExecutor
     public async Task<StepCheck> CheckAsync(ChangeStep step, PlanContext context, CancellationToken cancellationToken)
     {
         var change = _changes[step.Id];
+        if (change.Prepares is { } next && context.Plan.Steps.FirstOrDefault(s => s.Id == next) is { } prepared
+            && (await CheckAsync(prepared, context, cancellationToken)).State == StepCheckState.Applied)
+            return StepCheck.Applied("Not needed: the change it was for is in place.", change.ResourceId);
+
         if (change.Operation == ArmOperation.Power) return await CheckPowerAsync(change, cancellationToken);
 
         var live = await Api.GetAsync(change.ResourceId, cancellationToken);

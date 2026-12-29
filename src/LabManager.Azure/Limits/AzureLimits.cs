@@ -126,7 +126,12 @@ public sealed partial class AzureLimits
     {
         var (api, subscription) = Connect();
         return await Task.WhenAll(names.Select(async name =>
-            new AzureProvider(name, (await api.GetAsync($"{subscription}/providers/{name}", cancellationToken)).Text("registrationState"))));
+        {
+            var provider = await api.GetAsync($"{subscription}/providers/{name}", cancellationToken);
+            return new AzureProvider(name, provider.Text("registrationState"), provider.Items("resourceTypes")
+                .GroupBy(t => t.Text("resourceType"), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, IReadOnlyList<string> (g) => [.. g.First().Texts("locations").Select(ArmJson.Region)], StringComparer.OrdinalIgnoreCase));
+        }));
     }
 
     /// <summary>What the account may do in the subscription, or in one resource group.</summary>

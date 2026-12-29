@@ -1,8 +1,6 @@
-using System.Net;
-using System.Text;
-using System.Text.Json;
-using System.Web;
+using LabManager.App.SampleData;
 using LabManager.Azure.Prices;
+using static LabManager.App.SampleData.SamplePrices;
 
 namespace LabManager.Azure.Tests;
 
@@ -35,17 +33,10 @@ public class AzurePricesTests
         Entry("Azure DNS", "", "Azure DNS", "Private", "Private Zone", 0.5m),
     ];
 
-    private readonly PriceList _list = new();
+    private readonly SamplePrices _list = new(List) { PageSize = 1 };
     private readonly AzurePrices _prices;
 
     public AzurePricesTests() => _prices = new AzurePrices(_list);
-
-    private static object Entry(
-        string service, string region, string product, string sku, string meter, decimal price, string armSku = "", int tier = 0) => new
-    {
-        serviceName = service, armRegionName = region, productName = product, skuName = sku, meterName = meter, retailPrice = price,
-        armSkuName = armSku, tierMinimumUnits = tier, isPrimaryMeterRegion = true, effectiveStartDate = "2025-01-01T00:00:00Z",
-    };
 
     [Fact]
     public async Task EachItem_GetsItsOwnPrice_NotASimilarOne()
@@ -101,32 +92,4 @@ public class AzurePricesTests
     [Fact]
     public Task ANameThatCouldChangeTheQuery_IsRefused() =>
         Assert.ThrowsAsync<ArgumentException>(() => _prices.PublicAddressAsync("ip", "x' or serviceName eq 'Storage"));
-
-    /// <summary>Applies the filter like the real list does, one entry per page.</summary>
-    private sealed class PriceList : HttpMessageHandler
-    {
-        public bool Offline { get; set; }
-        public int Requests { get; private set; }
-
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            Requests++;
-            if (Offline) throw new HttpRequestException("No such host is known.");
-
-            var query = HttpUtility.ParseQueryString(request.RequestUri!.Query);
-            var conditions = query["$filter"]!.Split(" and ").Select(c => c.Split(" eq ")).Where(c => c[0] != "priceType")
-                .ToDictionary(c => c[0], c => c[1].Trim('\''));
-            Assert.Contains("priceType eq 'Consumption'", query["$filter"]);
-
-            var hits = List.Select(e => JsonSerializer.SerializeToElement(e))
-                .Where(e => conditions.All(c => e.GetProperty(c.Key).GetString()!.Equals(c.Value, StringComparison.OrdinalIgnoreCase))).ToList();
-            var skip = int.Parse(query["$skip"] ?? "0");
-            var next = skip + 1 < hits.Count ? $"{request.RequestUri.GetLeftPart(UriPartial.Path)}?$filter={Uri.EscapeDataString(query["$filter"]!)}&$skip={skip + 1}" : null;
-
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent(JsonSerializer.Serialize(new { Items = hits.Skip(skip).Take(1), NextPageLink = next, Count = 1 }), Encoding.UTF8, "application/json"),
-            });
-        }
-    }
 }

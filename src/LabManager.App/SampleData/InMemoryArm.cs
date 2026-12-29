@@ -336,6 +336,7 @@ internal sealed partial class InMemoryArm : HttpMessageHandler
             if (index < 0) list.Add(resource);
             else list[index] = resource;
             owner["etag"] = NewTag();
+            if (childType.Equals("virtualNetworkPeerings", StringComparison.OrdinalIgnoreCase)) Connect(parent, resource);
             return;
         }
 
@@ -362,12 +363,32 @@ internal sealed partial class InMemoryArm : HttpMessageHandler
         resource["etag"] = NewTag();
     }
 
+    /// <summary>A peering works once both networks have one to the other.</summary>
+    private void Connect(string networkId, JsonObject peering)
+    {
+        var back = Peerings(peering["properties"]?["remoteVirtualNetwork"]?["id"]?.GetValue<string>() ?? "").FirstOrDefault(p => LeadsTo(p, networkId));
+        peering["properties"]!["peeringState"] = back is null ? "Initiated" : "Connected";
+        peering["properties"]!["peeringSyncLevel"] = back is null ? "RemoteNotInSync" : "FullyInSync";
+        if (back is null) return;
+        back["properties"]!["peeringState"] = "Connected";
+        back["properties"]!["peeringSyncLevel"] = "FullyInSync";
+    }
+
+    private IEnumerable<JsonObject> Peerings(string networkId) =>
+        (Find(networkId)?["properties"]?["virtualNetworkPeerings"] as JsonArray ?? []).OfType<JsonObject>();
+
+    private static bool LeadsTo(JsonObject peering, string networkId) =>
+        string.Equals(peering["properties"]?["remoteVirtualNetwork"]?["id"]?.GetValue<string>(), networkId, StringComparison.OrdinalIgnoreCase);
+
     private void Drop(string id)
     {
         if (Split(id) is var (parent, type, name) && Embedded.Contains(type) && Child(parent, type, name) is { } child)
         {
             ((JsonArray)child.Parent!).Remove(child);
             Find(parent)!["etag"] = NewTag();
+            if (type.Equals("virtualNetworkPeerings", StringComparison.OrdinalIgnoreCase))
+                foreach (var back in Peerings(child["properties"]?["remoteVirtualNetwork"]?["id"]?.GetValue<string>() ?? "").Where(p => LeadsTo(p, parent)))
+                    back["properties"]!["peeringState"] = "Disconnected";
             return;
         }
 
@@ -380,6 +401,30 @@ internal sealed partial class InMemoryArm : HttpMessageHandler
             || k.StartsWith(id + "/", StringComparison.OrdinalIgnoreCase)).ToList()) _resources.Remove(key);
         foreach (var part in parts) _resources.Remove(part);
         _power.Remove(id);
+
+        foreach (var resource in _resources.Values)
+        {
+            foreach (var gone in parts.Append(id)) Forget(resource, gone);
+            foreach (var peering in (resource["properties"]?["virtualNetworkPeerings"] as JsonArray ?? []).OfType<JsonObject>().Where(p => LeadsTo(p, id)))
+                peering["properties"]!["peeringState"] = "Disconnected";
+        }
+    }
+
+    /// <summary>What Azure writes into a resource about others that use it. It does not keep them, and goes with them.</summary>
+    private static readonly string[] BackReferences = ["virtualMachine", "managedBy", "backendIPConfiguration"];
+
+    private static void Forget(JsonNode? node, string id)
+    {
+        if (node is JsonArray list)
+        {
+            // An entry with nothing but an id is a back reference too: the addresses in a subnet.
+            foreach (var item in list.OfType<JsonObject>().Where(i => i.Count == 1 && i.ContainsKey("id") && Refers(i, id)).ToList()) list.Remove(item);
+            foreach (var item in list) Forget(item, id);
+        }
+
+        if (node is not JsonObject fields) return;
+        foreach (var name in BackReferences.Where(n => fields.ContainsKey(n) && Refers(fields[n], id))) fields.Remove(name);
+        foreach (var (_, value) in fields) Forget(value, id);
     }
 
     private static void CollectParts(JsonNode? node, List<string> parts)
@@ -395,10 +440,16 @@ internal sealed partial class InMemoryArm : HttpMessageHandler
     /// <summary>The first resource that refers to this one, not counting what is deleted with it.</summary>
     private string? UserOf(string id)
     {
-        if (TypeOf(id).Length == 0) return null; // a resource group takes everything with it
+        var type = TypeOf(id);
+        if (type.Length == 0) return null; // a resource group takes everything with it
+        if (type.Equals("Microsoft.Compute/virtualMachines", StringComparison.OrdinalIgnoreCase)) return null;
+
+        // Only a machine holds on to these. All others that name them just say who uses what.
+        var onlyMachines = type.Equals("Microsoft.Compute/disks", StringComparison.OrdinalIgnoreCase) || type.Equals("Microsoft.Network/networkInterfaces", StringComparison.OrdinalIgnoreCase);
 
         foreach (var (key, resource) in _resources)
         {
+            if (onlyMachines && !TypeOf(key).Equals("Microsoft.Compute/virtualMachines", StringComparison.OrdinalIgnoreCase)) continue;
             if (key.Equals(id, StringComparison.OrdinalIgnoreCase) || key.StartsWith(id + "/", StringComparison.OrdinalIgnoreCase)) continue;
             // Azure allows deleting a network that others are peered or linked with.
             if (TypeOf(key).EndsWith("/virtualNetworkLinks", StringComparison.OrdinalIgnoreCase)) continue;

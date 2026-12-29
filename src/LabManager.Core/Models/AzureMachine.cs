@@ -26,6 +26,12 @@ public sealed record AzureMachine
 
     public bool IsWindows { get; init; }
 
+    /// <summary>1 or 2, like a Hyper-V machine. Null when Azure did not say.</summary>
+    public int? Generation { get; init; }
+
+    /// <summary>The administrator that was created with the machine: "labadmin".</summary>
+    public string AdminUser { get; init; } = "";
+
     /// <summary>The image it was made from: "WindowsServer 2022-datacenter-g2". Empty when unknown.</summary>
     public string Image { get; init; } = "";
 
@@ -45,6 +51,9 @@ public sealed record AzureMachine
     public string? SubnetId { get; init; }
 
     public IReadOnlyList<string> AdapterIds { get; init; } = [];
+
+    /// <summary>Network security groups of the adapters themselves. The subnet can have another one.</summary>
+    public IReadOnlyList<string> SecurityGroupIds { get; init; } = [];
     public IReadOnlyList<AzureMachineDisk> Disks { get; init; } = [];
 
     /// <summary>Where the machine can be reached from the internet, by itself or through a load balancer.</summary>

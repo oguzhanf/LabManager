@@ -35,6 +35,12 @@ public sealed record ArmChange
 
     /// <summary>Power: true to start the machine.</summary>
     public bool Start { get; init; }
+
+    /// <summary>
+    /// The id of the step this one only makes possible, such as stopping a machine before its size changes. Once
+    /// that change is in place, this step is not needed any more.
+    /// </summary>
+    public string? Prepares { get; init; }
 }
 
 /// <summary>What <see cref="ArmPlanExecutor"/> applies. Logged with the plan, so it holds no secret.</summary>
@@ -137,19 +143,23 @@ public sealed class ArmPlanBuilder(AzureSessionInfo session, string title, strin
         }, new ArmChange { StepId = "", ResourceId = resourceId, Operation = ArmOperation.Delete, AtReview = atReview });
     }
 
-    public ArmPlanBuilder Power(string machineId, bool start, string location) =>
+    /// <param name="beforeUpdate">True when the machine is only stopped so that an update in this plan can be made.</param>
+    public ArmPlanBuilder Power(string machineId, bool start, string location, bool beforeUpdate = false) =>
         Add(new ChangeStep
         {
             Id = StepId(start ? "start" : "stop", machineId),
             Action = ChangeAction.Update,
             Resource = Describe(machineId, location),
             Title = start ? $"Start {Mention(machineId)}" : $"Stop {Mention(machineId)}",
-            Changes = [start ? new("Power", "Stopped", "Running") : new("Power", "Running", "Stopped (deallocated)")],
+            Changes = [start ? new("Power", "Stopped", "Running") : new("Power", "On, or off and still billed", "Stopped (deallocated)")],
             IsDestructive = false,
             IsReversible = true,
             ReversalNote = start ? "It can be stopped again." : "It can be started again.",
             ExpectedDuration = TimeSpan.FromMinutes(2),
-        }, new ArmChange { StepId = "", ResourceId = machineId, Operation = ArmOperation.Power, Start = start });
+        }, new ArmChange
+        {
+            StepId = "", ResourceId = machineId, Operation = ArmOperation.Power, Start = start, Prepares = beforeUpdate ? StepId("update", machineId) : null,
+        });
 
     /// <param name="purpose">What the subscription can create afterwards: "automatic shutdown".</param>
     public ArmPlanBuilder Register(string subscriptionId, string provider, string purpose)

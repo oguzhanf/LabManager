@@ -186,6 +186,16 @@ public sealed record AzureDisk : AzureResource
     public string? MachineId { get; init; }
 }
 
+/// <summary>A copy of a disk at one time. AutomatedLab makes them as the checkpoints of a machine.</summary>
+public sealed record AzureSnapshot : AzureResource
+{
+    public int SizeGb { get; init; }
+    public string Sku { get; init; } = "";
+
+    /// <summary>The disk it was made from, which may be gone.</summary>
+    public string SourceId { get; init; } = "";
+}
+
 /// <summary>Everything that was read from one subscription at one time.</summary>
 public sealed record AzureInventory
 {
@@ -204,6 +214,7 @@ public sealed record AzureInventory
     public IReadOnlyList<AzureDnsZone> PrivateZones { get; init; } = [];
     public IReadOnlyList<AzureMachine> Machines { get; init; } = [];
     public IReadOnlyList<AzureDisk> Disks { get; init; } = [];
+    public IReadOnlyList<AzureSnapshot> Snapshots { get; init; } = [];
 
     /// <summary>What could not be read, ready to show. A list it names is empty because nobody knows, not because there is nothing.</summary>
     public IReadOnlyList<string> Problems { get; init; } = [];
@@ -218,4 +229,12 @@ public sealed record AzureInventory
 
     public AzureNetwork? NetworkOfSubnet(string? subnetId) =>
         subnetId is null ? null : Networks.FirstOrDefault(n => subnetId.StartsWith(n.Id + "/", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The security groups a connection to the machine has to pass.</summary>
+    public IReadOnlyList<AzureSecurityGroup> SecurityGroupsOf(AzureMachine machine)
+    {
+        var ofSubnet = NetworkOfSubnet(machine.SubnetId)?.Subnets.FirstOrDefault(s => Arm.ArmId.Same(s.Id, machine.SubnetId))?.SecurityGroupId;
+        var ids = machine.SecurityGroupIds.Append(ofSubnet).ToList();
+        return [.. SecurityGroups.Where(g => ids.Contains(g.Id, StringComparer.OrdinalIgnoreCase))];
+    }
 }

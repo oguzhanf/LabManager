@@ -49,9 +49,15 @@ public sealed record AzureQuota(string Name, string Title, int Used, int Limit)
 
 /// <param name="Name">"Microsoft.Compute"</param>
 /// <param name="State">"Registered", "NotRegistered" or "Registering".</param>
-public sealed record AzureProvider(string Name, string State)
+/// <param name="Regions">Where each of its resource types can be created, by short names: "schedules" in "westeurope".</param>
+public sealed record AzureProvider(string Name, string State, IReadOnlyDictionary<string, IReadOnlyList<string>> Regions)
 {
     public bool IsRegistered => State.Equals("Registered", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>False only when Azure lists the regions of the type and this one is not among them.</summary>
+    /// <param name="type">Without the provider: "schedules".</param>
+    public bool IsOfferedIn(string type, string region) =>
+        !Regions.TryGetValue(type, out var regions) || regions.Count == 0 || regions.Contains(region, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>What it is for, in the user's words.</summary>
     public string Purpose => Name switch
