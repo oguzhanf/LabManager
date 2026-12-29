@@ -193,4 +193,5 @@ machine is created in `Services/Backend.cs`; this build compiles `SampleData/Bac
 files have the same members. Release, CI and publish builds refuse the switch.
 
 `tools/sample-screenshots.ps1` saves a picture of each page, at any access level. The app draws the picture itself,
-so no visible desktop is needed. Each checkout uses its own sample folder, so several can do this at the same time.
+so its window opens out of sight and does not take the focus. Each checkout uses its own sample folder, so several can
+do this at the same time.
