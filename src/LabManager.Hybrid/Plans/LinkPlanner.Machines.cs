@@ -201,7 +201,6 @@ public sealed partial class LinkPlanner
                 seenAs is null ? null : new("Seen on the internet as", null, seenAs.ToString()),
             }.OfType<PropertyChange>(),
             TimeSpan.FromMinutes(1), isSet ? null : "Set the default gateway as it was.");
-
     }
 
     private void PlanVpnService(MachineRef gateway, GatewayMachineFacts machine)
@@ -240,6 +239,14 @@ public sealed partial class LinkPlanner
     {
         if (_link.HyperV.Gateway is not { } gateway || Machine is not { IsWindowsServer: true } machine) return;
         if (!Allows(TunnelAspects)) return;
+
+        // Another link, or something else, can have an interface with this name. Changing it would cut that off.
+        if (machine.HasInterface(_link.HyperV.InterfaceName)
+            && !_owned.Any(o => o.Kind == OwnedKind.VpnInterface && o.Machine?.Id == gateway.Id && ResourceIds.Same(o.Id, _link.HyperV.InterfaceName)))
+        {
+            _draft.Block($"'{gateway.Name}' already has a VPN interface '{_link.HyperV.InterfaceName}' that belongs to something else. Make the plan again, or rename that interface.");
+            return;
+        }
 
         // Without the service its interfaces cannot be read. The step then compares and corrects when it runs.
         var isKnown = machine.Service is { IsSiteToSiteOn: true, IsRunning: true };
@@ -340,7 +347,7 @@ public sealed partial class LinkPlanner
         if (!Allows(LinkAspects.MachineRoutes) || Machine is not { } gateway) return;
 
         // Machines of a lab that leaves the link were looked at too, to take their routes away.
-        var linked = _facts.LabMachines.Where(m => IsInLinkedLab(m.Machine)).ToList();
+        var linked = _facts.LabMachines.Where(m => IsInLinkedLab(m.Machine) && m.Machine.Id != gateway.Machine.Id).ToList();
 
         foreach (var machine in linked.Where(m => m.NotRead is null))
         {
@@ -354,7 +361,12 @@ public sealed partial class LinkPlanner
                 continue;
             }
 
-            var missing = RouteCheck.FindMissing(machine, _azureRanges, next);
+            // A route that this plan takes away carries nothing any more, for example when a range in Azure has grown.
+            var leaving = !RemovesLeftovers ? [] : _owned
+                .Where(o => o.Kind == OwnedKind.MachineRoute && o.Machine?.Id == machine.Machine.Id && !IsNeeded(o) && Ipv4Address.TryParse(o.Value, out _))
+                .Select(o => (Ipv4Prefix.Parse(o.Id), Ipv4Address.Parse(o.Value!))).ToList();
+
+            var missing = RouteCheck.FindMissing(machine, _azureRanges, next, leaving);
             if (missing.Count == 0) continue;
 
             var replaces = machine.Routes.Where(r => missing.Contains(r.Destination) && r.NextHop != next).Select(r => r.NextHop).FirstOrDefault();

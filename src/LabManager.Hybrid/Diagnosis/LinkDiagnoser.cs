@@ -121,7 +121,7 @@ public sealed class LinkDiagnoser
         if (_facts.Network.Value is not { GatewaySubnet: not null } network) return;
         const string id = "gateway-subnet", title = "GatewaySubnet";
 
-        if (AccessCheck.FindGatewaySubnetProblems(network, _facts.Access.Value) is { Count: > 0 } problems)
+        if (AccessCheck.FindGatewaySubnetProblems(network, _facts.Access.Value) is { Texts: var problems })
             Problem(id, title, problems[0], LinkAspects.Gateway, evidence: problems.Skip(1).ToArray());
         else if (network.GatewaySubnet!.RouteTableId is { } table && _facts.Access.Value?.FindRouteTable(table) is null)
             NotChecked(id, title, $"The route table '{ResourceIds.NameOf(table)}' of the GatewaySubnet could not be read. {_facts.Access.Problem}");
@@ -213,14 +213,23 @@ public sealed class LinkDiagnoser
             Correct(l => l with { HyperV = l.HyperV with { PublicEndpoint = new PublicEndpoint { Address = single, Source = seen.Source } } });
             Warning(id, title, $"This host is seen on the internet as {single}, but Azure expects {expected}. If your router uses the same internet connection, its address has changed.", LinkAspects.LocalGateway, evidence: evidence);
         }
+        else if (seen.Source == PublicAddressSource.Host && !LeavesThroughHost)
+            Warning(id, title, $"This host is seen on the internet as {single}, and Azure expects {expected ?? "no address"}. {(_machine is null ? $"'{MachineName}' could not be asked" : $"'{MachineName}' has another way out than this host")}, so it is not known whether this is the cause.",
+                advice: _machine is null ? "Look again when the machine can be reached." : "Compare the address that the machine's way out has on the internet.", evidence: evidence);
         else if (localGateway.DnsName is not null)
             Problem(id, title, $"The name {localGateway.DnsName} leads to {expected ?? "no address"}, but the public address is {single}.", advice: $"Let {localGateway.DnsName} lead to {single}. Azure looks it up again by itself.", evidence: evidence);
+        else if (_link.HyperV.PublicEndpoint is { Source: PublicAddressSource.Entered, Address: not null })
+            Warning(id, title, $"'{MachineName}' is seen on the internet as {single}, but you entered {expected ?? "no address"} for this link. That is right when the tunnel leaves through another address than web requests.",
+                advice: "If nothing else explains why the tunnel is down, change the link and let it use the address that is seen.", evidence: evidence);
         else
         {
             Correct(l => l with { HyperV = l.HyperV with { PublicEndpoint = new PublicEndpoint { Address = single, Source = seen.Source } } });
             Problem(id, title, $"The public address of the Hyper-V end is {single} now, and Azure still expects {expected}.", LinkAspects.LocalGateway, evidence: evidence);
         }
     }
+
+    /// <summary>True when the packets of the gateway machine get the public address of this host.</summary>
+    private bool LeavesThroughHost => _machine is not null && _facts.Host.Value is { } host && WayOut.Of(_machine, host).Kind == WayOutKind.HostNat;
 
     private void CheckService()
     {
@@ -475,21 +484,24 @@ public sealed class LinkDiagnoser
         }
 
         var missing = new List<string>();
-        var unread = _facts.LabMachines.Where(m => m.NotRead is not null).Select(m => $"'{m.Machine.Name}' was not looked at: {m.NotRead}").ToList();
-        var read = _facts.LabMachines.Where(m => m.NotRead is null).ToList();
+        var machines = _facts.LabMachines.Where(m => m.Machine.Id != gateway.Machine.Id).ToList();
+        var unread = machines.Where(m => m.NotRead is not null).Select(m => $"'{m.Machine.Name}' was not looked at: {m.NotRead}").ToList();
+        var read = machines.Where(m => m.NotRead is null).ToList();
 
         foreach (var machine in read)
         {
             if (machine.Addresses.Select(a => gateway.AddressIn(a.Network)).FirstOrDefault(a => a is not null) is not { } hop)
                 unread.Add($"'{machine.Machine.Name}' is in no network of the gateway machine.");
             else if (RouteCheck.FindMissing(machine, AzureRanges, hop) is { Count: > 0 } ranges)
-                missing.Add($"'{machine.Machine.Name}' sends traffic for {string.Join(", ", ranges)} to {machine.Paths.GetValueOrDefault(ranges[0])?.ToString() ?? machine.DefaultGateway?.ToString() ?? "nowhere"} instead of {hop}.");
+                missing.Add(RouteCheck.FindRoute(machine, ranges[0]) is { } now && now.NextHop == hop
+                    ? $"The route of '{machine.Machine.Name}' for {string.Join(", ", ranges)} is lost at the next restart."
+                    : $"'{machine.Machine.Name}' sends traffic for {string.Join(", ", ranges)} to {RouteCheck.FindRoute(machine, ranges[0])?.NextHop?.ToString() ?? "nowhere"} instead of {hop}.");
         }
 
         if (missing.Count > 0)
             Problem(id, title, missing.Count == 1 ? missing[0] : $"{missing.Count} machines do not send their traffic for Azure to the gateway machine.", LinkAspects.MachineRoutes,
                 evidence: [.. missing.Count == 1 ? [] : missing, .. unread]);
-        else if (_facts.LabMachines.Count == 0)
+        else if (machines.Count == 0)
             NotUsed(id, title, "The linked labs have no other machines on this host.");
         else if (read.Count == 0)
             NotChecked(id, title, "No machine of the lab could be looked at.", unread);

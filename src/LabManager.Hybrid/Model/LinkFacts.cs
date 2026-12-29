@@ -18,6 +18,9 @@ public sealed record LinkFacts
     /// <summary>The public IP of the gateway. It costs money without a gateway too.</summary>
     public Reading<PublicIpFacts> PublicIp { get; init; } = NotAsked<PublicIpFacts>();
 
+    /// <summary>Other public IPs that were written down for the link and are still there, or could not be read.</summary>
+    public IReadOnlyList<Reading<PublicIpFacts>> OtherPublicIps { get; init; } = [];
+
     public Reading<LocalGatewayFacts> LocalGateway { get; init; } = NotAsked<LocalGatewayFacts>();
 
     public Reading<ConnectionFacts> Connection { get; init; } = NotAsked<ConnectionFacts>();

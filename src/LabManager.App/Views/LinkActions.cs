@@ -62,10 +62,11 @@ internal static class LinkActions
         RunningOn(entry.Link.Id) is { } job ? new(StatusKind.Progress, job.LatestProgress is { StageCount: > 0 } at ? $"Step {at.StageIndex} of {at.StageCount}" : "Working")
         : entry switch
         {
+            { IsLeaving: true } => new(StatusKind.Caution, entry.StatusText),
+            { IsUp: true } => new(StatusKind.Success, entry.StatusText),
             { IsUnfinished: true, Gateway.State: "Updating" } => new(StatusKind.Progress, "Azure is working"),
             { IsUnfinished: true } => new(StatusKind.Caution, entry.StatusText),
             { IsUp: null } => new(StatusKind.Neutral, entry.StatusText),
-            { IsUp: true } => new(StatusKind.Success, entry.StatusText),
             { StatusText: "Connecting" } => new(StatusKind.Progress, entry.StatusText),
             _ => new(StatusKind.Critical, entry.StatusText),
         };
@@ -73,7 +74,7 @@ internal static class LinkActions
     public static StatusLook AzureLookOf(LinkEntry entry) => entry switch
     {
         { Problem: not null } => new(StatusKind.Neutral, "Not known"),
-        { Connection: null } => new(StatusKind.Neutral, "No connection yet"),
+        { Connection: null } => new(StatusKind.Neutral, entry.IsLeaving ? "Connection removed" : "No connection yet"),
         { Connection.IsConnected: true } => new(StatusKind.Success, "Connected"),
         { Connection.Status: "Connecting" } => new(StatusKind.Progress, "Connecting"),
         _ => new(StatusKind.Critical, "Not connected"),
@@ -84,7 +85,7 @@ internal static class LinkActions
         { Link.HyperV.Gateway: null } => new(StatusKind.Neutral, entry.IsOurs ? "Your own router" : "Not on this host"),
         { Tunnel: null } => new(StatusKind.Progress, "Looking"),
         { Tunnel.Problem: not null } => new(StatusKind.Neutral, "Not known"),
-        { Tunnel.Value: null } => new(entry.IsUnfinished ? StatusKind.Neutral : StatusKind.Critical, "No VPN interface"),
+        { Tunnel.Value: null } => new(entry is { IsOurs: true, IsUnfinished: false, IsLeaving: false } ? StatusKind.Critical : StatusKind.Neutral, "No VPN interface"),
         { Tunnel.Value.IsConnected: true } => new(StatusKind.Success, "Connected"),
         { Tunnel.Value.State: "Connecting" } => new(StatusKind.Progress, "Connecting"),
         _ => new(StatusKind.Critical, "Not connected"),
@@ -101,6 +102,10 @@ internal static class LinkActions
 
         var idle = RunningOn(link.Id) is null;
         ResourceAction Change(string text, string glyph, Func<Task> run, string hint) => new(text, glyph, run, CapabilityArea.Hybrid) { IsEnabled = idle, Hint = hint };
+
+        // Removing takes the same plan each time, so what an interrupted one left behind goes with the next.
+        Task Remove() => ReviewAsync(root, $"Remove '{link.Name}'", ct => HybridFeature.Links.PlanRemovalAsync(entry, null, ct));
+        if (entry.IsLeaving) return new ResourceActions(Change("Finish removal…", "\uE74D", Remove, "Plans the removal of what is left"), isOpen ? [] : [open]);
 
         var finish = Change("Finish…", "\uE768", () => ReviewAsync(root, $"Finish '{link.Name}'", ct => HybridFeature.Links.PlanFinishAsync(entry, null, ct)), "Plans what is still missing");
         var repair = Change("Repair…", "\uE90F", () => RepairAsync(entry, root), "Looks at both ends and plans what puts the link right");
@@ -121,8 +126,7 @@ internal static class LinkActions
             more.Add(Change("Copy the shared key", "\uE8C8", () => CopyKeyAsync(entry), "It does not go into the clipboard history"));
         }
 
-        more.Add(Change("Remove link…", "\uE74D", () => ReviewAsync(root, $"Remove '{link.Name}'", ct => HybridFeature.Links.PlanRemovalAsync(entry, null, ct)),
-            "Deletes what belongs to the link and nothing else") with { StartsGroup = true });
+        more.Add(Change("Remove link…", "\uE74D", Remove, "Deletes what belongs to the link and nothing else") with { StartsGroup = true });
 
         var main = !idle ? (isOpen ? null : open) : entry.IsUnfinished ? finish : entry.IsUp == false ? repair : isOpen ? null : open;
         return new ResourceActions(main, [.. more.Where(a => a.Text != main?.Text)]);

@@ -42,6 +42,11 @@ public sealed record AccessProblem
     };
 }
 
+/// <summary>What is on the GatewaySubnet although Azure does not support it there.</summary>
+/// <param name="HasBadRouteTable">True when its route table has a setting that Azure does not support there. Other tables can stay.</param>
+/// <param name="Texts">As sentences. There is at least one.</param>
+public sealed record GatewaySubnetProblems(bool HasSecurityGroup, bool HasBadRouteTable, IReadOnlyList<string> Texts);
+
 /// <summary>Finds what keeps machines of a virtual network and a lab apart. It only looks at facts.</summary>
 public static class AccessCheck
 {
@@ -83,14 +88,15 @@ public static class AccessCheck
         return problems;
     }
 
-    /// <summary>What Azure does not support on the GatewaySubnet, as sentences.</summary>
-    public static IReadOnlyList<string> FindGatewaySubnetProblems(NetworkFacts network, AccessFacts? access)
+    /// <summary>What Azure does not support on the GatewaySubnet, or null when all is well.</summary>
+    public static GatewaySubnetProblems? FindGatewaySubnetProblems(NetworkFacts network, AccessFacts? access)
     {
-        if (network.GatewaySubnet is not { } subnet) return [];
+        if (network.GatewaySubnet is not { } subnet) return null;
         var problems = new List<string>();
 
         if (subnet.SecurityGroupId is { } group)
             problems.Add($"The security group '{ResourceIds.NameOf(group)}' is on the GatewaySubnet. Azure does not support that.");
+        var ofGroup = problems.Count;
 
         if (access?.FindRouteTable(subnet.RouteTableId) is { } table)
         {
@@ -100,6 +106,6 @@ public static class AccessCheck
                 problems.Add($"Route '{route.Name}' of the route table '{table.Name}' on the GatewaySubnet is for all addresses. Azure does not support that.");
         }
 
-        return problems;
+        return problems.Count == 0 ? null : new GatewaySubnetProblems(ofGroup > 0, problems.Count > ofGroup, problems);
     }
 }

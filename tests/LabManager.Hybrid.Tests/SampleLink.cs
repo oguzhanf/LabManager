@@ -45,7 +45,7 @@ internal static class SampleLink
         Link = Link,
         Owned =
         [
-            new(OwnedKind.AzureSubnet, $"{Hub.Network}/subnets/GatewaySubnet"),
+            new(OwnedKind.AzureSubnet, $"{Hub.Network}/subnets/GatewaySubnet", Value: "10.0.0.0/27"),
             new(OwnedKind.AzureResource, Hub.PublicIp),
             new(OwnedKind.AzureResource, Hub.Gateway),
             new(OwnedKind.AzureResource, Hub.LocalGateway),
@@ -82,7 +82,7 @@ internal static class SampleLink
             Subnets =
             [
                 .. Network.Subnets,
-                new SubnetFacts { Id = $"{Hub.Network}/subnets/GatewaySubnet", Name = "GatewaySubnet", Prefixes = [P("10.0.255.0/27")], UsedBy = [$"{Hub.Gateway}/ipConfigurations/default"] },
+                new SubnetFacts { Id = $"{Hub.Network}/subnets/GatewaySubnet", Name = "GatewaySubnet", Prefixes = [P("10.0.0.0/27")], UsedBy = [$"{Hub.Gateway}/ipConfigurations/default"] },
             ],
         }),
         Gateway = Reading.Of(new GatewayFacts
@@ -127,8 +127,7 @@ internal static class SampleLink
     public static LabMachineFacts DcFacts => new()
     {
         Machine = Dc, Addresses = [Ipv4HostAddress.Parse("192.168.100.10/24")], DefaultGateway = A("192.168.100.1"),
-        Routes = [new MachineRouteFacts(AzureRange, GatewayMachine)], Paths = new Dictionary<Ipv4Prefix, Ipv4Address?> { [AzureRange] = GatewayMachine },
-        IsDnsServer = true,
+        Routes = [new MachineRouteFacts(AzureRange, GatewayMachine)], IsDnsServer = true,
     };
 
     /// <summary>A virtual network without a gateway, and a lab that knows nothing about Azure yet.</summary>
@@ -144,7 +143,7 @@ internal static class SampleLink
             Interfaces = [],
             Service = new VpnServiceFacts { MissingFeatures = ["DirectAccess-VPN", "Routing"] },
         }),
-        LabMachines = [DcFacts with { Routes = [], Paths = new Dictionary<Ipv4Prefix, Ipv4Address?> { [AzureRange] = A("192.168.100.1") } }],
+        LabMachines = [DcFacts with { Routes = [] }],
     };
 
     public static LinkFacts With(this LinkFacts facts, Func<NetworkFacts, NetworkFacts> change) => facts with { Network = Reading.Of(change(facts.Network.Value!)) };

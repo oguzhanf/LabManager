@@ -1,3 +1,4 @@
+using LabManager.Core.Inventory;
 using LabManager.Core.LabStore;
 using LabManager.Core.Models;
 using LabManager.Core.Networking;
@@ -10,12 +11,17 @@ internal static class LabDefinitions
 {
     private static readonly string[] DomainControllers = ["RootDC", "FirstChildDC", "DC"];
 
-    /// <summary>Every lab, also those in Azure. Empty when the definitions cannot be read.</summary>
+    /// <summary>
+    /// Every lab, also those in Azure. A backup copy of a lab is left out, because it has the machines and networks of the
+    /// original. Empty when the definitions cannot be read.
+    /// </summary>
     public static IReadOnlyList<Lab> Read(ILabStore store)
     {
         try
         {
-            return store.ReadAllLabs();
+            var labs = store.ReadAllLabs();
+            var copies = LabInventoryBuilder.Build(labs, [], hostStateKnown: false).Labs.Where(l => l.IsDuplicateOfAnotherLab).Select(l => l.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return [.. labs.Where(l => !copies.Contains(l.Name))];
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {

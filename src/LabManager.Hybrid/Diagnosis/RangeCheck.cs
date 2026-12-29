@@ -84,12 +84,21 @@ public static class RangeCheck
 public static class RouteCheck
 {
     /// <summary>The ranges in Azure for which it does not, or only until it restarts.</summary>
-    public static IReadOnlyList<Ipv4Prefix> FindMissing(LabMachineFacts machine, IReadOnlyList<Ipv4Prefix> ranges, Ipv4Address gateway) =>
-        ranges.Where(range =>
-        {
-            // A range that is only planned was not looked up. It goes where everything unknown goes.
-            var goesToGateway = machine.Paths.TryGetValue(range, out var hop) ? hop == gateway : machine.DefaultGateway == gateway;
-            var isTemporary = machine.Routes.Any(r => r.Destination == range && r.NextHop == gateway && !r.SurvivesRestart);
-            return !goesToGateway || isTemporary;
-        }).ToList();
+    /// <param name="without">Routes that a plan takes away, so nothing can rest on them.</param>
+    public static IReadOnlyList<Ipv4Prefix> FindMissing(
+        LabMachineFacts machine, IReadOnlyList<Ipv4Prefix> ranges, Ipv4Address gateway, IReadOnlyCollection<(Ipv4Prefix Range, Ipv4Address NextHop)>? without = null) =>
+        ranges.Where(range => FindRoute(machine, range, without) is not { SurvivesRestart: true } route || route.NextHop != gateway).ToList();
+
+    /// <summary>
+    /// The route that carries a whole range: the most specific one that covers all of it. One for only a part of the range
+    /// does not count, because the rest goes elsewhere. Null when nothing covers it.
+    /// </summary>
+    public static MachineRouteFacts? FindRoute(
+        LabMachineFacts machine, Ipv4Prefix range, IReadOnlyCollection<(Ipv4Prefix Range, Ipv4Address NextHop)>? without = null) =>
+        machine.Routes
+            .Where(r => r.Destination.Contains(range) && without?.Any(w => w.Range == r.Destination && w.NextHop == r.NextHop) != true)
+            .OrderByDescending(r => r.Destination.Length).ThenBy(r => r.Metric).FirstOrDefault()
+        ?? (machine.DefaultGateway is { } router ? new MachineRouteFacts(Everything, router) : null);
+
+    private static readonly Ipv4Prefix Everything = Ipv4Prefix.Parse("0.0.0.0/0");
 }

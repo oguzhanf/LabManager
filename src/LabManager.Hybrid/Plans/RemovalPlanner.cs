@@ -11,7 +11,7 @@ public sealed record RemovalRequest
     /// <summary>The link and everything that belongs to it.</summary>
     public required LinkRecord Known { get; init; }
 
-    /// <summary>False for a link that something else made and that is not in Lab Manager's list.</summary>
+    /// <summary>False for a link that is not in Lab Manager's list. It gets into it for as long as the removal takes.</summary>
     public bool IsSaved { get; init; } = true;
 
     public required LinkFacts Facts { get; init; }
@@ -30,29 +30,30 @@ public sealed class RemovalPlanner
     private readonly LinkDefinition _link;
     private readonly LinkFacts _facts;
     private readonly PlanDraft _draft = new();
+    private readonly List<OwnedItem> _owned;
     private decimal _saved;
 
-    private RemovalPlanner(RemovalRequest request) => (_request, _link, _facts) = (request, request.Known.Link, request.Facts);
+    private RemovalPlanner(RemovalRequest request) => (_request, _link, _facts, _owned) = (request, request.Known.Link, request.Facts, [.. request.Known.Owned]);
 
     public static ChangePlan Plan(RemovalRequest request) => new RemovalPlanner(request).Plan();
 
     private ChangePlan Plan()
     {
-        var problems = new[] { _facts.Network.Problem, _facts.Gateway.Problem, _facts.PublicIp.Problem, _facts.LocalGateway.Problem, _facts.Connection.Problem };
+        string?[] problems = [_facts.Network.Problem, _facts.Gateway.Problem, _facts.PublicIp.Problem, _facts.LocalGateway.Problem, _facts.Connection.Problem, .. _facts.OtherPublicIps.Select(p => p.Problem)];
         foreach (var problem in problems.OfType<string>().Distinct())
             _draft.Block($"The Azure end could not be read, and what is left there can cost money. {problem}");
 
         if (!problems.OfType<string>().Any())
         {
+            Begin();
             RemoveConnection();
             RemoveGateway();
+            RemoveOtherPublicIps();
         }
 
-        new RemovalSteps(_draft, _link, _facts).Remove(_request.Known.Owned);
+        new RemovalSteps(_draft, _link, _facts, isLast: true).Remove(_owned);
 
-        if (_request.IsSaved)
-            _draft.Add("link", ChangeAction.Delete, new PlanResource("Link", _link.Name, Location: "Lab Manager"), $"Take '{_link.Name}' off the list of links",
-                new ForgetLink(_link.Id), takes: TimeSpan.FromSeconds(1), undo: RemovalSteps.Undo);
+        _draft.Add("link", ChangeAction.Delete, InList, $"Take '{_link.Name}' off the list of links", new ForgetLink(_link.Id), takes: TimeSpan.FromSeconds(1), undo: RemovalSteps.Undo);
 
         if (_link.HyperV.Gateway is null)
             _draft.Warn("The tunnel on your own router is not part of this. Remove it there.");
@@ -66,22 +67,51 @@ public sealed class RemovalPlanner
         _link.HyperV.Gateway is { } machine ? $"Routing and Remote Access stays in '{machine.Name}', and so does the NAT of this host, because other machines can use them." : null,
     }.OfType<string>());
 
-    private bool Owns(string? id) => id is not null && (_request.Known.Owns(OwnedKind.AzureResource, id) || _request.Known.Owns(OwnedKind.AzureSubnet, id));
+    private PlanResource InList => new("Link", _link.Name, Location: "Lab Manager");
+
+    private bool Owns(string? id) => id is not null && _owned.Any(o => o.Kind == OwnedKind.AzureResource && ResourceIds.Same(o.Id, id));
+
+    /// <summary>Whether it is really the one that was written down, and not one of the same name that someone else made.</summary>
+    private bool IsOurs(string? id, IReadOnlyDictionary<string, string>? tags) => Ownership.IsConfirmed(_owned, _link.Name, id, tags);
+
+    /// <summary>
+    /// When the plan stops halfway, the next one has to find what is left. So the list first learns that the link goes, also
+    /// when it was not in there, and which public IP the gateway has since it was moved.
+    /// </summary>
+    private void Begin()
+    {
+        if (_facts.Gateway.Value is { PublicIpId: { } publicIp } gateway && IsOurs(gateway.Id, gateway.Tags) && !Owns(publicIp))
+            _owned.Add(new OwnedItem(OwnedKind.AzureResource, publicIp, Value: Ownership.TakenOver));
+
+        var record = _request.Known with { Owned = _owned, IsLeaving = true, ChangedAt = _request.Now };
+        if (_request.IsSaved && _request.Known.HasSameContentAs(record with { ChangedAt = _request.Known.ChangedAt })) return;
+
+        _draft.Add("link:leaving", _request.IsSaved ? ChangeAction.Update : ChangeAction.Create, InList, $"Remember that '{_link.Name}' is being removed",
+            new SaveLink(record, _request.IsSaved ? _request.Known.ChangedAt : null), takes: TimeSpan.FromSeconds(1));
+    }
 
     // --- The connection ----------------------------------------------------------------------
 
     private void RemoveConnection()
     {
-        if (_facts.Connection.Value is { } connection && Owns(connection.Id))
-            Delete(connection.Id, "connection", connection.Tags, TimeSpan.FromMinutes(2), RemovalSteps.Undo, isDestructive: true);
+        var connection = _facts.Connection.Value;
+        var isOurs = connection is not null && IsOurs(connection.Id, connection.Tags);
+
+        if (isOurs) Delete(connection!.Id, "connection", connection.Tags, TimeSpan.FromMinutes(2), RemovalSteps.Undo, isDestructive: true);
+        else if (Owns(connection?.Id)) LeaveForeign("connection", connection!.Id, connection.Tags, "");
 
         if (_facts.LocalGateway.Value is not { } localGateway || !Owns(localGateway.Id)) return;
 
         if (_facts.OtherLinks.FirstOrDefault(o => ResourceIds.Same(o.LocalGatewayId, localGateway.Id)) is { } user)
             _draft.Warn($"The local network gateway '{localGateway.Name}' stays, because the link '{user.Name}' uses it too. It costs nothing.");
-        else
+        else if (IsOurs(localGateway.Id, localGateway.Tags) || (isOurs && ResourceIds.Same(connection!.LocalGatewayId, localGateway.Id)))
             Delete(localGateway.Id, "local network gateway", localGateway.Tags, TimeSpan.FromMinutes(1), RemovalSteps.Undo);
+        else
+            LeaveForeign("local network gateway", localGateway.Id, localGateway.Tags, " It costs nothing.");
     }
+
+    private void LeaveForeign(string kind, string id, IReadOnlyDictionary<string, string> tags, string cost) =>
+        _draft.Warn($"The {kind} '{ResourceIds.NameOf(id)}' stays, because it {(tags.GetValueOrDefault(LinkTags.Name) is { } other ? $"belongs to the link '{other}'" : $"does not carry the tag {LinkTags.Name}, so something else made it")}.{cost}");
 
     // --- The gateway and what it stands on ------------------------------------------------------
 
@@ -89,9 +119,12 @@ public sealed class RemovalPlanner
     {
         if (_facts.Gateway.Value is { } gateway)
         {
-            if (!Owns(gateway.Id))
+            // An earlier run can have stopped right after it gave the gateway the name of the other link.
+            var isHandedOver = Owns(gateway.Id) && Heir is { } next && gateway.Tags.GetValueOrDefault(LinkTags.Name) == next.Link.Name;
+
+            if (!IsOurs(gateway.Id, gateway.Tags) && !isHandedOver)
             {
-                Stays(gateway, "was there before this link");
+                Stays(gateway, Owns(gateway.Id) ? $"does not carry the tag {LinkTags.Name} of this link" : "was there before this link");
                 return;
             }
 
@@ -121,54 +154,74 @@ public sealed class RemovalPlanner
             _saved += _request.Prices.GatewayPerMonth(gateway.Size) ?? 0;
         }
 
-        if (_facts.PublicIp.Value is { } publicIp && IsOnlyOurs(publicIp))
+        // Here the gateway goes with the plan, or is gone already. An address that only it uses goes too, whatever its tag says.
+        if (_facts.PublicIp.Value is { } publicIp) RemovePublicIp(publicIp, isOfGateway: _facts.Gateway.Value is not null);
+        RemoveSubnetAndRange();
+    }
+
+    /// <summary>One that nothing uses costs as much as one in use, so none is passed over in silence.</summary>
+    private void RemoveOtherPublicIps()
+    {
+        foreach (var publicIp in _facts.OtherPublicIps.Select(p => p.Value).OfType<PublicIpFacts>()) RemovePublicIp(publicIp, isOfGateway: false);
+    }
+
+    private void RemovePublicIp(PublicIpFacts publicIp, bool isOfGateway)
+    {
+        var price = _request.Prices.PublicIpPerMonth is { } p ? $" It keeps costing about {Money(p)} a month." : " It keeps costing money.";
+        var isInUse = publicIp.UsedBy is { } user && !(isOfGateway && _facts.Gateway.Value is { } gateway && user.StartsWith($"{gateway.Id}/", StringComparison.OrdinalIgnoreCase));
+
+        if (isInUse)
+        {
+            if (Owns(publicIp.Id)) _draft.Warn($"The public IP address '{publicIp.Name}' stays, because something else uses it by now.{price}");
+        }
+        else if (isOfGateway || IsOurs(publicIp.Id, publicIp.Tags))
         {
             Delete(publicIp.Id, "public IP address", publicIp.Tags, TimeSpan.FromMinutes(1), "Create the link again. The address is not kept.");
             _saved += _request.Prices.PublicIpPerMonth ?? 0;
         }
-
-        RemoveSubnetAndRange();
+        else if (Owns(publicIp.Id))
+        {
+            LeaveForeign("public IP address", publicIp.Id, publicIp.Tags, price);
+        }
     }
-
-    /// <summary>After a migration the gateway can have another public IP than the one that was written down.</summary>
-    private bool IsOnlyOurs(PublicIpFacts publicIp) =>
-        _facts.Gateway.Value is { } gateway
-            ? publicIp.UsedBy is null || publicIp.UsedBy.StartsWith($"{gateway.Id}/", StringComparison.OrdinalIgnoreCase)
-            : publicIp.UsedBy is null && Owns(publicIp.Id);
 
     private void RemoveSubnetAndRange()
     {
         if (_facts.Network.Value is not { } network) return;
 
+        // A subnet has no tags. One with another range is not the one that this link got.
         var subnet = network.GatewaySubnet;
-        var isFree = subnet is null || (Owns(subnet.Id)
-            && subnet.UsedBy.All(u => _facts.Gateway.Value is { } gateway && u.StartsWith($"{gateway.Id}/", StringComparison.OrdinalIgnoreCase)));
+        var made = _owned.FirstOrDefault(o => o.Kind == OwnedKind.AzureSubnet && ResourceIds.Same(o.Id, subnet?.Id));
+        var isOurs = made is not null && (made.Value is null || (subnet!.Prefixes is [var range] && range.ToString() == made.Value));
+        var isFree = subnet is null || (isOurs && subnet.UsedBy.All(u => _facts.Gateway.Value is { } gateway && u.StartsWith($"{gateway.Id}/", StringComparison.OrdinalIgnoreCase)));
 
         if (subnet is not null && isFree) Delete(subnet.Id, "subnet", null, TimeSpan.FromMinutes(1), RemovalSteps.Undo);
 
-        foreach (var item in _request.Known.Owned.Where(o => o.Kind == OwnedKind.AzureAddressRange))
+        foreach (var item in _owned.Where(o => o.Kind == OwnedKind.AzureAddressRange))
         {
-            if (!Ipv4Prefix.TryParse(item.Value, out var range) || !network.AddressSpace.Contains(range)) continue;
+            if (!Ipv4Prefix.TryParse(item.Value, out var added) || !network.AddressSpace.Contains(added)) continue;
 
-            var users = network.Subnets.Where(s => (s != subnet || !isFree) && s.Prefixes.Any(p => p.Overlaps(range))).Select(s => $"'{s.Name}'").ToList();
+            var users = network.Subnets.Where(s => (s != subnet || !isFree) && s.Prefixes.Any(p => p.Overlaps(added))).Select(s => $"'{s.Name}'").ToList();
             if (users.Count > 0)
             {
-                _draft.Warn($"The range {range} stays in the virtual network '{network.Name}', because {string.Join(", ", users)} {(users.Count == 1 ? "uses" : "use")} it.");
+                _draft.Warn($"The range {added} stays in the virtual network '{network.Name}', because {string.Join(", ", users)} {(users.Count == 1 ? "uses" : "use")} it.");
                 continue;
             }
 
-            _draft.Add("azure:range", ChangeAction.Update, InAzure("Virtual network", network.Id), $"Take the range {range} out of the virtual network '{network.Name}' again",
-                new RemoveAddressRange(network.Id, range),
-                [new("Address ranges", string.Join(", ", network.AddressSpace), string.Join(", ", network.AddressSpace.Where(r => r != range)))],
+            _draft.Add("azure:range", ChangeAction.Update, InAzure("Virtual network", network.Id), $"Take the range {added} out of the virtual network '{network.Name}' again",
+                new RemoveAddressRange(network.Id, added),
+                [new("Address ranges", string.Join(", ", network.AddressSpace), string.Join(", ", network.AddressSpace.Where(r => r != added)))],
                 TimeSpan.FromMinutes(1), RemovalSteps.Undo);
         }
     }
 
+    /// <summary>A link in Lab Manager's list that uses the same gateway, or null.</summary>
+    private LinkRecord? Heir => _request.OtherLinks.FirstOrDefault(r => _facts.OtherLinks.Any(o => ResourceIds.Same(o.ConnectionId, r.Link.Azure.ConnectionId)));
+
     /// <summary>Another link still needs the gateway, so it belongs to that link from now on.</summary>
     private void HandOver(GatewayFacts gateway)
     {
-        var heir = _request.OtherLinks.FirstOrDefault(r => _facts.OtherLinks.Any(o => ResourceIds.Same(o.ConnectionId, r.Link.Azure.ConnectionId)));
-        if (heir is null)
+        if (Heir is not { } heir)
         {
             var names = _facts.OtherLinks.Select(o => $"'{o.Name}'").ToList();
             Stays(gateway, $"is still used by {string.Join(", ", names)}");
@@ -177,14 +230,15 @@ public sealed class RemovalPlanner
         }
 
         var owned = heir.Owned.ToList();
-        foreach (var item in _request.Known.Owned.Where(o => o.Kind is OwnedKind.AzureSubnet or OwnedKind.AzureAddressRange
+        foreach (var item in _owned.Where(o => o.Kind is OwnedKind.AzureSubnet or OwnedKind.AzureAddressRange
             || (o.Kind == OwnedKind.AzureResource && (ResourceIds.Same(o.Id, gateway.Id) || ResourceIds.Same(o.Id, gateway.PublicIpId)))))
             Ownership.Add(owned, item);
 
+        // The tag first: what the other link has on its list has to carry its name.
+        Mark(gateway, heir.Link.Name);
         _draft.Add($"link:{heir.Link.Id:N}", ChangeAction.Update, new PlanResource("Link", heir.Link.Name, Location: "Lab Manager"),
             $"Leave the VPN gateway '{gateway.Name}' to the link '{heir.Link.Name}', which still uses it",
             new SaveLink(heir with { Owned = owned, ChangedAt = _request.Now }, heir.ChangedAt), takes: TimeSpan.FromSeconds(1));
-        Mark(gateway, heir.Link.Name);
         _draft.Warn($"The VPN gateway '{gateway.Name}' stays for the link '{heir.Link.Name}'. {PriceOf(gateway)}");
     }
 

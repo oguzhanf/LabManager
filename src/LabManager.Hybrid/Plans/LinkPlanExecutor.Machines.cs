@@ -50,7 +50,7 @@ public sealed partial class LinkPlanExecutor
                     : StepCheck.Applied("Connected");
 
             case SetMachineRoutes set:
-                var machine = await _machines.ReadMachineAsync(set.Machine, set.Ranges, ct);
+                var machine = await _machines.ReadMachineAsync(set.Machine, ct);
                 return Judge(set.Ranges.All(range => machine.Routes.Any(r => r.Destination == range && r.NextHop == set.NextHop && r.SurvivesRestart)));
 
             case SetLabForwarder set:
@@ -64,10 +64,10 @@ public sealed partial class LinkPlanExecutor
                 return Judge((await _machines.ReadGatewayAsync(remove.Machine, null, ct)).FindInterface(remove.InterfaceName) is null);
 
             case RemoveMachineRoutes remove:
-                return Judge(!(await _machines.ReadMachineAsync(remove.Machine, remove.Ranges, ct)).Routes.Any(r => r.NextHop == remove.NextHop));
+                return Judge(!(await _machines.ReadMachineAsync(remove.Machine, ct)).Routes.Any(r => remove.Ranges.Contains(r.Destination) && r.NextHop == remove.NextHop));
 
             case RemoveLabForwarder remove:
-                return Judge((await _machines.ReadForwarderAsync(remove.Machine, remove.Zone, ct)).Count == 0);
+                return JudgeRemoved(await _machines.ReadForwarderAsync(remove.Machine, remove.Zone, ct), remove.Servers);
 
             default:
                 throw NotKnown(operation);
@@ -162,7 +162,7 @@ public sealed partial class LinkPlanExecutor
                 break;
 
             case RemoveLabForwarder remove:
-                await _machines.RemoveForwarderAsync(remove.Machine, remove.Zone, ct);
+                await _machines.RemoveForwarderAsync(remove.Machine, remove.Zone, remove.Servers, ct);
                 break;
 
             default:

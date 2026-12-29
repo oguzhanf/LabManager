@@ -34,7 +34,7 @@ public sealed partial class LinkPlanExecutor
 
             case CleanGatewaySubnet clean:
                 var subnet = PropertiesOf(await RequireAsync(clean.SubnetId, ct));
-                return Judge(subnet["networkSecurityGroup"] is null && subnet["routeTable"] is null);
+                return Judge(!(clean.TakesSecurityGroup && subnet["networkSecurityGroup"] is not null) && !(clean.TakesRouteTable && subnet["routeTable"] is not null));
 
             case CreatePublicIp create:
                 if (await Writer.GetAsync(create.Id, ct) is not { } publicIp) return StepCheck.NotApplied();
@@ -82,12 +82,11 @@ public sealed partial class LinkPlanExecutor
                 return Judge(DnsServersOf(await RequireAsync(set.AdapterId, ct)).SequenceEqual(set.Servers));
 
             case SetAzureForwarder set:
-                var servers = await AzureGuests.ReadForwarderAsync(set.MachineId, set.Zone, ct);
-                return Judge(servers.SequenceEqual(set.Servers.Select(s => s.ToString())));
+                return await CheckForwarderAsync(set, ct);
 
             case RemoveAzureForwarder remove:
-                return Judge(await Reader.GetServerAsync(remove.MachineId, ct) is null
-                    || (await AzureGuests.ReadForwarderAsync(remove.MachineId, remove.Zone, ct)).Count == 0);
+                if (await Reader.GetServerAsync(remove.MachineId, ct) is null) return StepCheck.Applied("The machine no longer exists");
+                return JudgeRemoved(await AzureGuests.ReadForwarderAsync(remove.MachineId, remove.Zone, ct), remove.Servers);
 
             case DeleteAzureResource delete:
                 if (await Writer.GetAsync(delete.Id, ct) is not { } doomed) return StepCheck.Applied();
@@ -99,6 +98,26 @@ public sealed partial class LinkPlanExecutor
                 throw NotKnown(operation);
         }
     }
+
+    /// <summary>A forwarder that something else set is not replaced. The plan could not show it, so nobody has agreed to that.</summary>
+    private async Task<StepCheck> CheckForwarderAsync(SetAzureForwarder set, CancellationToken ct)
+    {
+        var servers = await AzureGuests.ReadForwarderAsync(set.MachineId, set.Zone, ct);
+
+        if (servers.Count > 0 && !IsSame(servers, set.Servers) && !(set.Replaces is { } ours && IsSame(servers, ours)))
+            throw new InvalidOperationException(
+                $"'{ResourceIds.NameOf(set.MachineId)}' in Azure already forwards names in {set.Zone} to {string.Join(", ", servers)}. Remove that forwarder there, or turn this off in the settings of the link.");
+
+        return Judge(IsSame(servers, set.Servers));
+    }
+
+    /// <summary>A forwarder that has other servers by now belongs to whoever changed it, so nothing is left to do.</summary>
+    private static StepCheck JudgeRemoved(IReadOnlyList<string> now, IReadOnlyList<Ipv4Address> ours) =>
+        now.Count == 0 ? StepCheck.Applied()
+        : IsSame(now, ours) ? StepCheck.NotApplied()
+        : StepCheck.Applied($"It stays, because it was changed to {string.Join(", ", now)}");
+
+    private static bool IsSame(IReadOnlyList<string> servers, IReadOnlyList<Ipv4Address> wanted) => servers.ToHashSet().SetEquals(wanted.Select(s => s.ToString()));
 
     private static StepCheck CheckGatewaySubnet(JsonObject? subnet, CreateGatewaySubnet create)
     {
@@ -196,8 +215,8 @@ public sealed partial class LinkPlanExecutor
             case CleanGatewaySubnet clean:
                 await Writer.ChangeAsync(clean.SubnetId, s =>
                 {
-                    PropertiesOf(s).Remove("networkSecurityGroup");
-                    PropertiesOf(s).Remove("routeTable");
+                    if (clean.TakesSecurityGroup) PropertiesOf(s).Remove("networkSecurityGroup");
+                    if (clean.TakesRouteTable) PropertiesOf(s).Remove("routeTable");
                 }, _report, ct);
                 _mustReconnect = true;
                 break;
@@ -275,7 +294,7 @@ public sealed partial class LinkPlanExecutor
 
             case RemoveAzureForwarder remove:
                 _report($"Running a script in '{ResourceIds.NameOf(remove.MachineId)}' in Azure");
-                await AzureGuests.RemoveForwarderAsync(remove.MachineId, remove.Zone, ct);
+                await AzureGuests.RemoveForwarderAsync(remove.MachineId, remove.Zone, remove.Servers, ct);
                 break;
 
             case DeleteAzureResource delete:

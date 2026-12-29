@@ -45,6 +45,10 @@ public sealed partial class LinkPlanner
         if (IsNew && _facts.OtherLinks.Count >= (GatewaySizes.Find(gateway.Size)?.MaxLinks ?? int.MaxValue))
             _draft.Block($"The gateway '{gateway.Name}' ({gateway.Size}) already has {_facts.OtherLinks.Count} links, and that is all it can have.");
 
+        // Moving a retired gateway gives it another public IP resource. It costs money like the first, so it is written down too.
+        if (OwnsGateway && gateway.PublicIpId is { } publicIp && !_owned.Any(o => o.Kind == OwnedKind.AzureResource && ResourceIds.Same(o.Id, publicIp)))
+            Own(new OwnedItem(OwnedKind.AzureResource, publicIp, Value: Ownership.TakenOver));
+
         if (IsNew) _draft.Keep("azure:gateway", InAzure("VPN gateway", gateway.Id), $"Use the VPN gateway '{gateway.Name}' that is there ({gateway.Size})");
         if (Allows(LinkAspects.Gateway)) PlanExistingGateway(network, gateway);
     }
@@ -68,7 +72,7 @@ public sealed partial class LinkPlanner
         {
             MoveRetiredGateway(network, gateway);
         }
-        else if (wanted is not null && current is not null && wanted != current)
+        else if (wanted is not null && current is not null && wanted != current && OwnsGateway)
         {
             if (wanted.IsRetired || wanted.Name == GatewaySizes.Basic || current.Name == GatewaySizes.Basic)
             {
@@ -236,24 +240,31 @@ public sealed partial class LinkPlanner
 
         _draft.Add("azure:gateway-subnet", ChangeAction.Create, InAzure("Subnet", subnetId), $"Create the subnet '{NetworkFacts.GatewaySubnetName}'",
             new CreateGatewaySubnet(network.Id, range.Value), [new("Address range", null, range.Value.ToString())], TimeSpan.FromMinutes(1), "Remove the link.");
-        Own(new OwnedItem(OwnedKind.AzureSubnet, subnetId));
+        Own(new OwnedItem(OwnedKind.AzureSubnet, subnetId, Value: range.Value.ToString()));
         return true;
     }
 
     private void CleanGatewaySubnet(NetworkFacts network)
     {
-        if (AccessCheck.FindGatewaySubnetProblems(network, _facts.Access.Value) is not { Count: > 0 } problems) return;
+        if (AccessCheck.FindGatewaySubnetProblems(network, _facts.Access.Value) is not { } problems) return;
         var subnet = network.GatewaySubnet!;
+        var (hasGroup, hasTable) = (problems.HasSecurityGroup, problems.HasBadRouteTable);
 
-        _draft.Add("azure:gateway-subnet-clean", ChangeAction.Update, InAzure("Subnet", subnet.Id), "Take the route table and the security group off the GatewaySubnet",
-            new CleanGatewaySubnet(subnet.Id),
+        _draft.Add("azure:gateway-subnet-clean", ChangeAction.Update, InAzure("Subnet", subnet.Id),
+            $"Take the {(hasGroup && hasTable ? "route table and the security group" : hasGroup ? "security group" : "route table")} off the GatewaySubnet",
+            new CleanGatewaySubnet(subnet.Id, hasGroup, hasTable),
             new PropertyChange?[]
             {
-                subnet.SecurityGroupId is { } group ? new("Security group", ResourceIds.NameOf(group), null) : null,
-                subnet.RouteTableId is { } table ? new("Route table", ResourceIds.NameOf(table), null) : null,
+                hasGroup ? new("Security group", ResourceIds.NameOf(subnet.SecurityGroupId!), null) : null,
+                hasTable ? new("Route table", ResourceIds.NameOf(subnet.RouteTableId!), null) : null,
             }.OfType<PropertyChange>(),
-            TimeSpan.FromMinutes(1), "Assign them again. Neither is deleted.");
-        foreach (var problem in problems) _draft.Warn(problem);
+            TimeSpan.FromMinutes(1), "Assign it again. Nothing is deleted.");
+        foreach (var problem in problems.Texts) _draft.Warn(problem);
+
+        // Such a route can be there on purpose, for example to send the traffic of the VPN through a firewall.
+        if (hasTable && _facts.Access.Value?.FindRouteTable(subnet.RouteTableId) is { } table
+            && table.Routes.Where(r => r.Destination?.Length > 0).Select(r => $"'{r.Name}' ({r.Destination})").ToList() is { Count: > 0 } others)
+            _draft.Warn($"These routes of '{table.Name}' then no longer apply to the traffic of the gateway: {string.Join(", ", others)}.");
         _tunnelChanges = true;
     }
 
@@ -268,6 +279,13 @@ public sealed partial class LinkPlanner
         {
             if (Allows(LinkAspects.LocalGateway | LinkAspects.Connection | LinkAspects.Key))
                 _draft.Block($"The connection could not be read. {_facts.Connection.Problem ?? _facts.LocalGateway.Problem}");
+            return;
+        }
+
+        // The name alone does not tell whose it is: someone else can have made one since the list was saved.
+        if (_facts.Connection.Value is { } existing && !IsOurs(existing.Id, existing.Tags))
+        {
+            if (Allows(LinkAspects.LocalGateway | LinkAspects.Connection | LinkAspects.Key)) BlockForeign("connection", existing.Id, existing.Tags);
             return;
         }
 
@@ -290,6 +308,11 @@ public sealed partial class LinkPlanner
         MarkResources();
     }
 
+    private void BlockForeign(string kind, string id, IReadOnlyDictionary<string, string> tags) =>
+        _draft.Block($"There is a {kind} '{ResourceIds.NameOf(id)}' in '{ResourceIds.GroupOf(id)}' that " +
+                     (tags.GetValueOrDefault(LinkTags.Name) is { } other ? $"belongs to the link '{other}'. " : $"does not carry the tag {LinkTags.Name}, so something else made it. ") +
+                     $"If it does belong to this link, set that tag to '{_link.Name}' in Azure. Otherwise rename or delete it there, or remove this link and create it again.");
+
     private void PlanLocalGateway()
     {
         var id = _link.Azure.LocalGatewayId;
@@ -297,6 +320,13 @@ public sealed partial class LinkPlanner
         var endpoint = _link.HyperV.PublicEndpoint;
         var networks = _link.HyperV.Networks;
         var current = _facts.LocalGateway.Value;
+
+        // The one that the link's own connection leads to is the right one, whatever its tag says.
+        if (current is not null && !IsOurs(current.Id, current.Tags) && !ResourceIds.Same(_facts.Connection.Value?.LocalGatewayId, current.Id))
+        {
+            BlockForeign("local network gateway", current.Id, current.Tags);
+            return;
+        }
 
         // The plan is blocked already when neither is known.
         if (endpoint is { Address: null, DnsName: null }) return;
@@ -409,9 +439,6 @@ public sealed partial class LinkPlanner
     /// </summary>
     private void MarkResources()
     {
-        if (_request.Known is null && !IsNew)
-            foreach (var item in Ownership.Find(_link, _facts)) Own(item);
-
         var existing = new (string? Id, IReadOnlyDictionary<string, string>? Tags)[]
         {
             // One that this plan makes again gets the tag with that.
@@ -422,8 +449,7 @@ public sealed partial class LinkPlanner
         };
 
         var unmarked = existing
-            .Where(r => r.Id is not null && Owns(r.Id))
-            .Where(r => r.Tags?.GetValueOrDefault(LinkTags.Name) != _link.Name)
+            .Where(r => IsOurs(r.Id, r.Tags) && r.Tags?.GetValueOrDefault(LinkTags.Name) != _link.Name)
             .Select(r => r.Id!).ToList();
         if (unmarked.Count == 0) return;
 
@@ -431,7 +457,6 @@ public sealed partial class LinkPlanner
             $"Mark the Azure resources of '{_link.Name}' as part of this link",
             new MarkResources(unmarked, _link.Name), [new($"Tag {LinkTags.Name}", null, _link.Name)], TimeSpan.FromSeconds(20), "Delete the tag.");
     }
-
 
     // --- Routes and rules that keep machines apart ---
 
@@ -444,6 +469,7 @@ public sealed partial class LinkPlanner
         {
             if (IsNew) foreach (var problem in problems.Where(p => p.IsTotal))
                 _draft.Warn($"{problem} The link works, but these machines and the lab do not reach each other. You can repair this afterwards.");
+            if (Allows(LinkAspects.LocalGateway)) UpdateRules(network, access);
             return;
         }
 
@@ -459,40 +485,59 @@ public sealed partial class LinkPlanner
                 new SetAzureRoute(table.Id, name, range),
                 [new("Next hop", problem.Detour is { } detour ? detour.NextHopAddress is { } to ? $"{detour.NextHop} {to}" : detour.NextHop : null, "VirtualNetworkGateway")],
                 TimeSpan.FromSeconds(30), problem.Detour is null ? "Delete the route." : "Set the next hop as it was.");
-            if (problem.Detour is null) Own(new OwnedItem(OwnedKind.AzureRoute, id));
+            if (problem.Detour is null) Own(new OwnedItem(OwnedKind.AzureRoute, id, Value: range.ToString()));
         }
 
-        // One rule before the blocking one, for all lab networks together.
         foreach (var blocks in problems.Where(p => p is { Rule: not null, IsTotal: true }).GroupBy(p => (p.Group!.Id, p.IsInbound)))
         {
             var group = blocks.First().Group!;
             var first = blocks.MinBy(b => b.Rule!.Priority)!.Rule!;
-            if (NetworkRules.PriorityBefore(group, first) is not { } priority)
-            {
-                _draft.Block($"The security group '{group.Name}' has no free number before its rule '{first.Name}'. Change that rule in Azure.");
-                continue;
-            }
+            var own = OwnRules(group).FirstOrDefault(r => r.IsInbound == blocks.Key.IsInbound);
+            var free = own?.Priority < first.Priority ? own.Priority : NetworkRules.PriorityBefore(group, first);
 
-            var labs = blocks.Select(b => b.Lab).Distinct().ToList();
-            var ranges = network.AddressSpace;
-            var name = $"LabManager-{(blocks.Key.IsInbound ? "from" : "to")}-lab";
-            var id = $"{group.Id}/securityRules/{name}";
-
-            _draft.Add($"azure:rule:{group.Name}:{(blocks.Key.IsInbound ? "in" : "out")}".ToLowerInvariant(), ChangeAction.Create, InAzure("Security rule", id),
-                $"Allow traffic {(blocks.Key.IsInbound ? "from" : "to")} the lab in the security group '{group.Name}'",
-                new AllowLabTraffic
-                {
-                    GroupId = group.Id, Name = name, Priority = priority, IsInbound = blocks.Key.IsInbound,
-                    Sources = blocks.Key.IsInbound ? labs : ranges, Destinations = blocks.Key.IsInbound ? ranges : labs,
-                },
-                [
-                    new("Priority", null, $"{priority}, before '{first.Name}' ({first.Priority})"),
-                    new("From", null, string.Join(", ", blocks.Key.IsInbound ? labs : ranges)),
-                    new("To", null, string.Join(", ", blocks.Key.IsInbound ? ranges : labs)),
-                    new("Ports", null, "all"),
-                ],
-                TimeSpan.FromSeconds(30), "Delete the rule.");
-            Own(new OwnedItem(OwnedKind.AzureSecurityRule, id));
+            if (free is { } priority) AllowTraffic(network, group, blocks.Key.IsInbound, own, priority, $"{priority}, before '{first.Name}' ({first.Priority})");
+            else _draft.Block($"The security group '{group.Name}' has no free number before its rule '{first.Name}'. Change that rule in Azure.");
         }
+    }
+
+    /// <summary>The rules that earlier plans of this link added to a security group.</summary>
+    private IEnumerable<SecurityRuleFacts> OwnRules(SecurityGroupFacts group) =>
+        group.Rules.Where(r => _owned.Any(o => o.Kind == OwnedKind.AzureSecurityRule && ResourceIds.Same(o.Id, $"{group.Id}/securityRules/{r.Name}")));
+
+    /// <summary>Rules of this link follow its networks: a lab that joins is let in, and one that left no longer is.</summary>
+    private void UpdateRules(NetworkFacts network, AccessFacts access)
+    {
+        static bool Same(IReadOnlyList<string> texts, IReadOnlyList<Ipv4Prefix> ranges) => texts.ToHashSet().SetEquals(ranges.Select(r => r.ToString()));
+
+        foreach (var group in access.SecurityGroups)
+            foreach (var rule in OwnRules(group).ToList())
+            {
+                var (labs, azure) = rule.IsInbound ? (rule.Sources, rule.Destinations) : (rule.Destinations, rule.Sources);
+                if (!Same(labs, _link.HyperV.Networks) || !Same(azure, network.AddressSpace)) AllowTraffic(network, group, rule.IsInbound, rule, rule.Priority, $"{rule.Priority}");
+            }
+    }
+
+    /// <summary>
+    /// One rule for all networks of the link. With only those that are blocked right now, the next repair would lock the
+    /// others out again.
+    /// </summary>
+    private void AllowTraffic(NetworkFacts network, SecurityGroupFacts group, bool isInbound, SecurityRuleFacts? now, int priority, string order)
+    {
+        // Links can share a security group, so the name has a part of the link's id.
+        var name = now?.Name ?? $"LabManager-{(isInbound ? "from" : "to")}-lab-{_link.Id.ToString("N")[..8]}";
+        var id = $"{group.Id}/securityRules/{name}";
+        var (sources, destinations) = isInbound ? (_link.HyperV.Networks, network.AddressSpace) : (network.AddressSpace, _link.HyperV.Networks);
+
+        _draft.Add($"azure:rule:{group.Name}:{(isInbound ? "in" : "out")}".ToLowerInvariant(), now is null ? ChangeAction.Create : ChangeAction.Update, InAzure("Security rule", id),
+            $"Allow traffic {(isInbound ? "from" : "to")} the lab in the security group '{group.Name}'",
+            new AllowLabTraffic { GroupId = group.Id, Name = name, Priority = priority, IsInbound = isInbound, Sources = sources, Destinations = destinations },
+            now is null
+                ? [new("Priority", null, order), new("From", null, string.Join(", ", sources)), new("To", null, string.Join(", ", destinations)), new("Ports", null, "all")]
+                : new PropertyChange[]
+                {
+                    new("Priority", $"{now.Priority}", order), new("From", string.Join(", ", now.Sources), string.Join(", ", sources)), new("To", string.Join(", ", now.Destinations), string.Join(", ", destinations)),
+                }.Where(c => c.Before != c.After),
+            TimeSpan.FromSeconds(30), "Delete the rule.");
+        Own(new OwnedItem(OwnedKind.AzureSecurityRule, id));
     }
 }

@@ -194,24 +194,24 @@ public class LinkPlanExecutorTests : IDisposable
         Assert.False((await _world.PlanAsync(wanted)).HasChanges);
     }
 
+    private const string DnsServer = $"/subscriptions/{SimulatedAzure.SubscriptionId}/resourceGroups/rg-hub/providers/Microsoft.Compute/virtualMachines/dns1";
+
+    /// <summary>The sample link with a forwarder for the lab's names on a DNS server in Azure.</summary>
+    private LinkDefinition WithNamesInAzure()
+    {
+        Arm.Add("Microsoft.Compute/virtualMachines", "dns1", """{ "location": "westeurope", "properties": {} }""");
+        return Link with { Names = new NameResolution { Azure = [new AzureForwarder(DnsServer, "lab1.contoso.com", [A("192.168.100.10")])] } };
+    }
+
     [Fact]
     public async Task NamesInBothDirections_AreSetInTheLabAndInAzure()
     {
-        const string server = $"/subscriptions/{SimulatedAzure.SubscriptionId}/resourceGroups/rg-hub/providers/Microsoft.Compute/virtualMachines/dns1";
-        Arm.Add("Microsoft.Compute/virtualMachines", "dns1", """{ "location": "westeurope", "properties": {} }""");
         Arm.Add("networkInterfaces", "nic-web1", $$"""
             { "location": "westeurope", "properties": { "ipConfigurations": [ { "name": "ipconfig1", "properties": { "privateIPAddress": "10.0.1.4", "subnet": { "id": "{{Hub.Network}}/subnets/machines" } } } ] } }
             """);
         var adapter = SimulatedAzure.Id("networkInterfaces", "nic-web1");
-        var wanted = Link with
-        {
-            Names = new NameResolution
-            {
-                Lab = [new LabForwarder(Dc, "azure.contoso.com", [A("10.0.1.5")])],
-                Azure = [new AzureForwarder(server, "lab1.contoso.com", [A("192.168.100.10")])],
-                AzureAdapters = [new AzureAdapterDns(adapter, [A("192.168.100.10")])],
-            },
-        };
+        var wanted = WithNamesInAzure();
+        wanted = wanted with { Names = wanted.Names with { Lab = [new LabForwarder(Dc, "azure.contoso.com", [A("10.0.1.5")])], AzureAdapters = [new AzureAdapterDns(adapter, [A("192.168.100.10")])] } };
 
         var result = await _world.RunAsync(await _world.PlanAsync(wanted));
 
@@ -224,7 +224,112 @@ public class LinkPlanExecutorTests : IDisposable
         Assert.False((await _world.PlanAsync(wanted)).HasChanges);
     }
 
+    [Fact]
+    public async Task AForwarderInAzureThatSomethingElseSet_IsNeitherReplacedNorRemoved()
+    {
+        var wanted = WithNamesInAzure();
+        _world.AzureForwarders["lab1.contoso.com"] = ["10.0.1.77"];
+        var plan = await _world.PlanAsync(wanted);
+
+        // Only the job can look into the machine, and it does so before a gateway costs money.
+        var refused = await _world.RunAsync(plan);
+        Assert.Contains("'dns1' in Azure already forwards names in lab1.contoso.com to 10.0.1.77", refused.Error);
+        Assert.All(refused.Steps, s => Assert.Equal(StepStatus.NotRun, s.Status));
+
+        // The one that is there does what the link needs. It is not the link's, so it stays when the link goes.
+        _world.AzureForwarders["lab1.contoso.com"] = ["192.168.100.10"];
+        Assert.True((await _world.RunAsync(plan)).Succeeded);
+        Assert.DoesNotContain(_world.Links[Link.Id].Owned, o => o.Kind == OwnedKind.AzureForwarder);
+        Assert.True((await _world.RunAsync(await _world.PlanRemovalAsync(Link.Id))).Succeeded);
+        Assert.Equal(["192.168.100.10"], _world.AzureForwarders["lab1.contoso.com"]);
+
+        // This time the link makes it, and then someone changes it.
+        _world.AzureForwarders.Clear();
+        Assert.True((await _world.RunAsync(await _world.PlanAsync(wanted))).Succeeded);
+        _world.AzureForwarders["lab1.contoso.com"] = ["10.0.1.77"];
+        var removed = await _world.RunAsync(await _world.PlanRemovalAsync(Link.Id));
+        Assert.True(removed.Succeeded, removed.Error);
+        Assert.Equal(["10.0.1.77"], _world.AzureForwarders["lab1.contoso.com"]);
+    }
+
+    [Fact]
+    public async Task ARangeThatGrowsOrShrinksInAzure_HasExactlyOneRoute()
+    {
+        await _world.LinkedAsync();
+
+        // The old route covers only half of the larger range, and later all of the smaller one. But it goes in both cases.
+        foreach (var range in new[] { "10.0.0.0/15", "10.0.0.0/16" })
+        {
+            Arm[Hub.Network]!["properties"]!["addressSpace"]!["addressPrefixes"] = new JsonArray(range);
+
+            var result = await _world.RunAsync(await _world.PlanAsync(Link));
+
+            Assert.True(result.Succeeded, result.Error);
+            Assert.Equal(new Dictionary<string, string> { [range] = "192.168.100.4" }, _world.Dc.Routes);
+            Assert.Equal([$"{range}:100"], _world.Gateway.Interfaces["Azure-hub"].Routes);
+        }
+    }
+
+    [Fact]
+    public async Task ASubnetOfTheGateway_KeepsARouteTableThatAzureSupports()
+    {
+        await _world.LinkedAsync();
+        Arm.Add("networkSecurityGroups", "nsg-all", """{ "location": "westeurope", "properties": {} }""");
+        Arm.Add("routeTables", "rt-gateway", """
+            { "location": "westeurope", "properties": { "routes": [ { "name": "to-spoke", "properties": { "addressPrefix": "10.9.0.0/16", "nextHopType": "VirtualAppliance", "nextHopIpAddress": "10.0.0.4" } } ] } }
+            """);
+        JsonObject Subnet() => Arm[Hub.Network]!["properties"]!["subnets"]!.AsArray().Single(s => (string)s!["name"]! == "GatewaySubnet")!["properties"]!.AsObject();
+        Subnet()["networkSecurityGroup"] = new JsonObject { ["id"] = SimulatedAzure.Id("networkSecurityGroups", "nsg-all") };
+        Subnet()["routeTable"] = new JsonObject { ["id"] = SimulatedAzure.Id("routeTables", "rt-gateway") };
+
+        var result = await _world.RunAsync(await _world.PlanAsync(Link));
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Null(Subnet()["networkSecurityGroup"]);
+        Assert.NotNull(Subnet()["routeTable"]);
+    }
+
     // ---- interruptions ----
+
+    [Fact]
+    public async Task ALinkWhosePlanStoppedBehindTheTunnel_IsStillUnfinished_AndGetsTheRest()
+    {
+        var plan = await _world.PlanAsync(WithNamesInAzure());
+        var stopped = await _world.RunAsync(plan, onEvent: e =>
+        {
+            if (e is PlanEvent.StepStarted { Step.Id: "dns:dns1:lab1.contoso.com" }) Arm.Refuse["dns1/runCommand"] = (System.Net.HttpStatusCode.Conflict, "Conflict", "Another script is running.");
+        });
+        Assert.Contains("Another script is running.", stopped.Error);
+        Arm.Refuse.Clear();
+
+        // Windows dials by itself. So the tunnel is up, and looking at the link finds nothing wrong with it.
+        _world.Redial();
+        var entry = Assert.Single((await _world.Service.ListAsync(default)).Links);
+        Assert.Equal((true, true, "Connected"), (entry.IsUp, entry.IsUnfinished, entry.StatusText));
+
+        var rest = await _world.Service.PlanRepairAsync(entry, null, KeySource.Generated, null, default);
+        Assert.Equal("Finish the link 'lab1 to hub'", rest.Title);
+        Assert.Equal(["dns:dns1:lab1.contoso.com", "link:done"], rest.Changing());
+        Assert.True((await _world.RunAsync(rest)).Succeeded);
+        Assert.Equal(["192.168.100.10"], _world.AzureForwarders["lab1.contoso.com"]);
+        Assert.False(Assert.Single((await _world.Service.ListAsync(default)).Links).IsUnfinished);
+    }
+
+    [Fact]
+    public async Task AnUnfinishedLink_IsFinishedWithThePublicAddressOfToday()
+    {
+        using var cancel = new CancellationTokenSource();
+        await _world.RunAsync(await _world.PlanAsync(Link), ct: cancel.Token, onEvent: e => { if (e is PlanEvent.StepStarted { Step.Id: "azure:local-gateway" }) cancel.Cancel(); });
+        _world.PublicAddress = "198.51.100.20";
+        var entry = Assert.Single((await _world.Service.ListAsync(default)).Links);
+
+        var plan = await _world.Service.PlanFinishAsync(entry, null, default);
+        var result = await _world.RunAsync(plan);
+
+        Assert.Empty(plan.Blockers);
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal("198.51.100.20", (string?)Arm[Hub.LocalGateway]!["properties"]!["gatewayIpAddress"]);
+    }
 
     [Fact]
     public async Task ACancelledPlan_WaitsForTheGatewayThatAzureKeepsCreating_AndFinishesTheRest()
@@ -263,7 +368,7 @@ public class LinkPlanExecutorTests : IDisposable
         var result = await _world.RunAsync(plan);
 
         Assert.True(result.Succeeded, result.Error);
-        Assert.Equal(["azure:gateway", "azure:local-gateway", "azure:connection", "machine:interface", _routes, "machine:connect"], plan.Changing());
+        Assert.Equal(["azure:gateway", "azure:local-gateway", "azure:connection", "machine:interface", _routes, "link:done", "machine:connect"], plan.Changing());
         Assert.Single(Arm.Changes, c => c == "PUT virtualNetworkGateways/vpngw-hub");
         Assert.True(Assert.Single((await _world.Service.ListAsync(default)).Links).IsUp);
     }

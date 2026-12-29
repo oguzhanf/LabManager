@@ -41,16 +41,19 @@ internal static class MachineScripts
     /// </summary>
     private const string PhoneBook = """
         $phoneBook = Join-Path $env:windir 'System32\ras\router.pbk'
-        function Read-PhoneBook([string]$name) {
-            $values = @{}
+        function Read-PhoneBookEntries {
+            $entries = @()
             if (Test-Path -LiteralPath $phoneBook) {
-                $inside = $false
                 foreach ($line in @(Get-Content -LiteralPath $phoneBook)) {
-                    if ($line -match '^\[(.+)\]\s*$') { $inside = $Matches[1] -eq $name }
-                    elseif ($inside -and $line -match '^([^=]+)=(.*)$') { $values[$Matches[1]] = $Matches[2] }
+                    if ($line -match '^\[(.+)\]\s*$') { $entries += @{ name = $Matches[1]; values = @{} } }
+                    elseif ($entries.Count -and $line -match '^([^=]+)=(.*)$') { $entries[-1].values[$Matches[1]] = $Matches[2] }
                 }
             }
-            $values
+            $entries
+        }
+        function Read-PhoneBook([string]$name) {
+            $entry = @(Read-PhoneBookEntries | Where-Object { $_.name -eq $name }) | Select-Object -First 1
+            if ($entry) { $entry.values } else { @{} }
         }
         function Test-StaysConnected($interface) {
             $entry = Read-PhoneBook $interface.Name
@@ -73,7 +76,7 @@ internal static class MachineScripts
             os = [string]$os.Caption; build = [int]$os.BuildNumber; isServer = ($os.ProductType -ne 1)
             adapters = @(); gateway = $null
             missing = @(); needsRestart = $false; siteToSite = $false; service = $null; startType = $null
-            interfaces = @(); attempts = $null; events = @()
+            interfaces = @(); saved = @(); attempts = $null; events = @()
         }
 
         $result.adapters = @(foreach ($a in @(Get-NetAdapter -ErrorAction SilentlyContinue)) {
@@ -118,6 +121,10 @@ internal static class MachineScripts
                 })
             }
         }
+
+        # Windows only shows its interfaces while the service runs. The phone book has them at any time.
+        $result.saved = @(Read-PhoneBookEntries | Where-Object { $_.values['PhoneNumber'] } |
+            ForEach-Object { [ordered]@{ name = [string]$_.name; destination = [string]$_.values['PhoneNumber'] } })
 
         # Extra evidence for a diagnosis. Nothing else depends on it, so a failure here is not reported as one.
         if ($Params.remote) {
@@ -184,9 +191,12 @@ internal static class MachineScripts
         Write-Result ([ordered]@{ answers = $answers; problem = $problem })
         """;
 
-    /// <summary>A lab machine: how it reaches each range in Azure, and its conditional forwarders if it is a DNS server.</summary>
+    /// <summary>
+    /// A lab machine: all its routes to other networks, and its conditional forwarders if it is a DNS server. A route has
+    /// the next hop 0.0.0.0 for a network that the machine is in, and for a tunnel that it ends itself.
+    /// </summary>
     public const string ReadMachine = Head + """
-        $result = [ordered]@{ addresses = @(); gateway = $null; routes = @(); paths = @(); dnsServer = $false; forwarders = @() }
+        $result = [ordered]@{ addresses = @(); gateway = $null; routes = @(); dnsServer = $false; forwarders = @() }
         $default = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue) |
             Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
         if ($default -and $default.NextHop -ne '0.0.0.0') { $result.gateway = [string]$default.NextHop }
@@ -194,17 +204,12 @@ internal static class MachineScripts
         $result.addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
             Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
 
-        foreach ($range in @($Params.ranges)) {
-            foreach ($store in 'ActiveStore', 'PersistentStore') {
-                foreach ($r in @(Get-NetRoute -DestinationPrefix $range.prefix -PolicyStore $store -ErrorAction SilentlyContinue)) {
-                    $result.routes += [ordered]@{ prefix = [string]$range.prefix; nextHop = [string]$r.NextHop; persistent = ($store -eq 'PersistentStore') }
-                }
-            }
-            $path = @(Find-NetRoute -RemoteIPAddress $range.probe -ErrorAction SilentlyContinue | Where-Object { $_.NextHop }) | Select-Object -First 1
-            $hop = $null
-            if ($path) { $hop = [string]$path.NextHop }
-            $result.paths += [ordered]@{ prefix = [string]$range.prefix; nextHop = $hop }
-        }
+        $lasting = @(Get-NetRoute -AddressFamily IPv4 -PolicyStore PersistentStore -ErrorAction SilentlyContinue | ForEach-Object { "$($_.DestinationPrefix) $($_.NextHop)" })
+        $result.routes = @(Get-NetRoute -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
+            Where-Object { $_.NextHop -ne '0.0.0.0' -and $_.DestinationPrefix -ne '0.0.0.0/0' } | ForEach-Object {
+                [ordered]@{ prefix = [string]$_.DestinationPrefix; nextHop = [string]$_.NextHop; metric = [int]($_.RouteMetric + $_.InterfaceMetric)
+                    persistent = ($lasting -contains "$($_.DestinationPrefix) $($_.NextHop)") }
+            })
 
         if ((Get-Service -Name DNS -ErrorAction SilentlyContinue) -and (Get-Command -Name Get-DnsServerZone -ErrorAction SilentlyContinue)) {
             $result.dnsServer = $true
@@ -237,31 +242,35 @@ internal static class MachineScripts
 
     /// <summary>
     /// Turns on site-to-site VPN next to what Routing and Remote Access already does. In many labs the same machine
-    /// also gives the lab its internet access, so its NAT settings are put back if they were lost.
+    /// also gives the lab its internet access, so its NAT settings are put back if they were lost. netsh does not say
+    /// whether that worked, so the script looks again.
     /// </summary>
     public const string TurnOnSiteToSite = Head + """
         Import-Module -Name RemoteAccess
-        $before = @(& netsh.exe routing ip nat dump 2>$null | Where-Object { $_ -match '^\s*(add|set) ' })
+        function Read-Nat { & netsh.exe routing ip nat dump 2>$null | Where-Object { $_ -match '^\s*(add|set) ' } | ForEach-Object { ([string]$_).Trim() } }
+        $before = @(Read-Nat)
 
         if ([string](Get-RemoteAccess).VpnS2SStatus -ne 'Installed') { Install-RemoteAccess -VpnType VpnS2S | Out-Null }
 
         Set-Service -Name RemoteAccess -StartupType Automatic
         if ([string](Get-Service -Name RemoteAccess).Status -ne 'Running') { Start-Service -Name RemoteAccess }
 
-        $restored = $false
-        if ($before.Count) {
-            $after = @(& netsh.exe routing ip nat dump 2>$null | Where-Object { $_ -match '^\s*(add|set) ' })
-            $lost = @($before | Where-Object { $after -notcontains $_ })
-            if ($lost.Count) {
-                $file = Join-Path $env:TEMP ('labmanager-' + [guid]::NewGuid().ToString('N') + '.txt')
-                try {
-                    Set-Content -LiteralPath $file -Value (@('pushd routing ip nat', 'install') + $lost + @('popd')) -Encoding Default
-                    & netsh.exe -f $file | Out-Null
-                    $restored = $true
-                } finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+        $now = @(Read-Nat)
+        $lost = @($before | Where-Object { $now -notcontains $_ })
+        if ($lost.Count) {
+            $file = Join-Path $env:TEMP ('labmanager-' + [guid]::NewGuid().ToString('N') + '.txt')
+            try {
+                Set-Content -LiteralPath $file -Value (@('pushd routing ip nat', 'install') + $lost + @('popd')) -Encoding Default
+                & netsh.exe -f $file | Out-Null
+            } finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+
+            $now = @(Read-Nat)
+            $missing = @($lost | Where-Object { $now -notcontains $_ })
+            if ($missing.Count) {
+                throw "Site-to-site VPN is on, but turning it on removed NAT settings of this machine, and they could not be put back. Set them again with 'netsh routing ip nat': $($missing -join '; ')"
             }
         }
-        Write-Result ([ordered]@{ restoredNat = $restored })
+        Write-Result ([ordered]@{ restoredNat = ($lost.Count -gt 0) })
         """;
 
     // --- The VPN interface ----------------------------------------------------------------
@@ -447,19 +456,22 @@ internal static class MachineScripts
         Write-Result ([ordered]@{ servers = $servers })
         """;
 
+    /// <summary>Removes a forwarder only while it still has the servers that the link gave it.</summary>
     public const string RemoveForwarder = Head + """
         $zone = Get-DnsServerZone -Name $Params.zone -ErrorAction SilentlyContinue
-        $isForwarder = $zone -and [string]$zone.ZoneType -eq 'Forwarder'
-        if ($isForwarder) { Remove-DnsServerZone -Name $Params.zone -Force }
-        Write-Result ([ordered]@{ removed = [bool]$isForwarder })
+        $isOurs = $zone -and [string]$zone.ZoneType -eq 'Forwarder' -and
+            -not (Compare-Object -ReferenceObject @($Params.servers) -DifferenceObject @($zone.MasterServers | ForEach-Object { [string]$_ }))
+        if ($isOurs) { Remove-DnsServerZone -Name $Params.zone -Force }
+        Write-Result ([ordered]@{ removed = [bool]$isOurs })
         """;
 
     /// <summary>
     /// The same script for Azure's Run Command, which hands over parameters as text on a command line. Base64 needs
-    /// no quoting there. Only scripts without a secret run this way.
+    /// no quoting there. Only scripts without a secret run this way. It goes to Azure line by line, and the source has
+    /// Windows' line endings or not, depending on how it was checked out.
     /// </summary>
     public static string ForRunCommand(string script) =>
         "param([string]$Data)\n" +
         "$Params = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Data)) | ConvertFrom-Json\n" +
-        script;
+        script.ReplaceLineEndings("\n");
 }

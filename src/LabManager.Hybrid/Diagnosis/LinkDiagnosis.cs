@@ -102,13 +102,21 @@ public static class CurrentLink
                 GatewaySize = gateway?.Size ?? link.Azure.GatewaySize,
                 PublicIpId = gateway?.PublicIpId ?? link.Azure.PublicIpId,
             },
-            HyperV = localGateway is null ? link.HyperV : link.HyperV with
+            HyperV = localGateway is null ? link.HyperV with { PublicEndpoint = Renew(link.HyperV.PublicEndpoint, facts) } : link.HyperV with
             {
                 Networks = [.. localGateway.Networks.Union(link.HyperV.Networks)],
                 PublicEndpoint = EndpointOf(localGateway, facts) is var live && live.ToString() == link.HyperV.PublicEndpoint.ToString() ? link.HyperV.PublicEndpoint : live,
             },
         };
     }
+
+    /// <summary>
+    /// Azure does not know the address yet, for example because the first plan stopped before that. It can have changed since
+    /// then, so what is seen now counts, unless the user entered it.
+    /// </summary>
+    private static PublicEndpoint Renew(PublicEndpoint endpoint, LinkFacts facts) =>
+        endpoint is { DnsName: null, Source: not PublicAddressSource.Entered } && facts.PublicAddress.Value is { Single: { } seen, Source: var source }
+            ? new PublicEndpoint { Address = seen, Source = source } : endpoint;
 
     private static PublicEndpoint EndpointOf(LocalGatewayFacts localGateway, LinkFacts facts)
     {

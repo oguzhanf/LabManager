@@ -59,6 +59,9 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
     /// <summary>True when the tunnel has to be dialled again for changed settings to count.</summary>
     private bool _mustReconnect;
 
+    /// <summary>Forwarders in Azure that were already there as wanted. They were not made for the link, so they stay when it goes.</summary>
+    private readonly HashSet<SetAzureForwarder> _wasThere = [];
+
     /// <summary>Steps for this host itself that no longer fitted, with the reason.</summary>
     private readonly Dictionary<string, string> _leftForLater = new(StringComparer.Ordinal);
 
@@ -103,6 +106,12 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
         if (machines.Count > 0) context.ReportProgress("Checking that the machines can be reached");
         await Parallel.ForEachAsync(machines, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken },
             async (machine, ct) => await _machines.ReadBootTimeAsync(machine, ct));
+
+        foreach (var forwarder in _payload.Operations.Values.OfType<SetAzureForwarder>())
+        {
+            context.ReportProgress($"Looking at the forwarders of '{ResourceIds.NameOf(forwarder.MachineId)}' in Azure");
+            if ((await CheckForwarderAsync(forwarder, cancellationToken)).State == StepCheckState.Applied && forwarder.Replaces is null) _wasThere.Add(forwarder);
+        }
 
         if (_payload is { SeenAddress: { } planned, Link.HyperV.Gateway: { } gateway })
         {
@@ -197,7 +206,7 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
         switch (operation)
         {
             case SaveLink save:
-                _services.Links.Save(save.Record);
+                _services.Links.Save(RecordOf(save));
                 return Task.CompletedTask;
             case ForgetLink forget:
                 _services.Links.Delete(forget.LinkId);
@@ -217,10 +226,19 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
 
     private LinkRecord? FindRecord(Guid linkId) => _services.Links.Load().Records.FirstOrDefault(r => r.Link.Id == linkId);
 
+    private LinkRecord RecordOf(SaveLink save) => _wasThere.Count == 0 ? save.Record : save.Record with
+    {
+        Owned = [.. save.Record.Owned.Where(o => o.Kind != OwnedKind.AzureForwarder || !_wasThere.Any(f => ResourceIds.Same(f.MachineId, o.Id) && f.Zone == o.Value))],
+    };
+
     private StepCheck CheckSaved(SaveLink save)
     {
         var current = FindRecord(save.Record.Link.Id);
-        if (current?.HasSameContentAs(save.Record) == true) return StepCheck.Applied();
+
+        // A plan saves a link when it begins and when it is done. In another run, what was saved at the end covers the beginning.
+        var saved = save.Record.IsUnfinished ? _payload.Operations.Values.OfType<SaveLink>().Where(s => s.Record.Link.Id == save.Record.Link.Id) : [save];
+        if (current is not null && saved.Any(s => current.HasSameContentAs(RecordOf(s)))) return StepCheck.Applied();
+
         if (current?.ChangedAt != save.BasedOn)
             throw new PlanOutOfDateException($"The link '{save.Record.Link.Name}' was changed since this plan was made. Make a new one.");
         return StepCheck.NotApplied();

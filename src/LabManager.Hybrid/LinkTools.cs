@@ -36,7 +36,8 @@ public sealed class LinkTools(LinkService service, StartPlan start)
                 {
                     links = list.Links.Select(l => new
                     {
-                        name = l.Link.Name, status = l.StatusText, madeBy = l.Origin.ToString(), canBeChangedHere = l.IsOurs, labs = l.Link.Labs,
+                        name = l.Link.Name, status = l.StatusText, madeBy = l.Origin.ToString(), canBeChangedHere = l.IsOurs, whyNot = l.Doubt, labs = l.Link.Labs,
+                        planStoppedBeforeItsEnd = l.IsUnfinished || l.IsLeaving ? true : (bool?)null,
                         gatewayMachine = l.Link.HyperV.Gateway?.Name, publicAddress = l.Link.HyperV.PublicEndpoint.ToString(), labNetworks = l.Link.HyperV.Networks.Select(n => n.ToString()),
                         virtualNetwork = ResourceIds.NameOf(l.Link.Azure.VirtualNetworkId), azureGateway = ResourceIds.NameOf(l.Link.Azure.GatewayId),
                         size = l.Gateway?.Size, isRetiredSize = l.Gateway?.IsRetired, bytesToAzure = l.Connection?.BytesIn, bytesFromAzure = l.Connection?.BytesOut,
@@ -63,7 +64,7 @@ public sealed class LinkTools(LinkService service, StartPlan start)
             }) { Area = CapabilityArea.Hybrid });
 
         registry.Register(new AgentTool("plan_link_repair",
-            "Make a plan that repairs a link. Changes nothing. Show the user what it does, then use apply_link_plan.",
+            "Make a plan that repairs a link, or completes one whose plan stopped before its end. Changes nothing. Show the user what it does, then use apply_link_plan.",
             ToolRisk.ReadOnly,
             [
                 ToolParam.Str("name", "The link's name from list_links."),

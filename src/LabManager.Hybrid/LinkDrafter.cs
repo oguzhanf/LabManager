@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using LabManager.Core.Networking;
 using LabManager.Hybrid.Model;
+using LabManager.Hybrid.Storage;
 
 namespace LabManager.Hybrid;
 
@@ -110,6 +111,20 @@ public static partial class LinkDrafter
             Names = choices.Names,
             HostUsesLink = choices.HostUsesLink,
         };
+    }
+
+    /// <summary>
+    /// Gives the VPN interface a name that is free in its machine. Links to networks with the same name in two subscriptions
+    /// would otherwise share one interface, and the second would take over that of the first.
+    /// </summary>
+    internal static LinkDefinition WithFreeInterface(LinkDefinition link, LinkFacts facts, IEnumerable<LinkRecord> others)
+    {
+        if (link.HyperV.Gateway is not { } machine) return link;
+
+        var wanted = link.HyperV.InterfaceName;
+        var taken = others.Where(o => o.Link.HyperV.Gateway?.Id == machine.Id).Select(o => o.Link.HyperV.InterfaceName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var name = Enumerable.Range(1, int.MaxValue).Select(n => n == 1 ? wanted : $"{wanted}-{n}").First(n => !taken.Contains(n) && facts.Machine.Value?.HasInterface(n) != true);
+        return link with { HyperV = link.HyperV with { InterfaceName = name } };
     }
 
     /// <summary>

@@ -95,6 +95,19 @@ public class ReadingScriptTests : ScriptTests
     }
 
     [Fact]
+    public async Task WhileTheServiceIsStopped_ThePhoneBookStillNamesTheInterfaces()
+    {
+        _sandbox.WritePhoneBook("[Azure-hub]\r\nMEDIA=rastapi\r\nPhoneNumber=203.0.113.10\r\nIdleDisconnectSeconds=0\r\n\r\n[Local]\r\nMEDIA=rastapi\r\nPhoneNumber=\r\n");
+        _sandbox.StandIns = Server + Vpn.Replace("Status = 'Running'", "Status = 'Stopped'");
+
+        var machine = await Machines.ReadGatewayAsync(ScriptSandbox.Machine, null, default);
+
+        Assert.Empty(machine.Interfaces);
+        Assert.Equal(new SavedInterfaceFacts("Azure-hub", "203.0.113.10"), Assert.Single(machine.SavedInterfaces));
+        Assert.Equal("Azure-hub", machine.FindInterfaceTo("203.0.113.10"));
+    }
+
+    [Fact]
     public async Task SettingsThatWindowsReportsInAnotherForm_AreUnclearInsteadOfWrong()
     {
         _sandbox.StandIns = Server + Vpn.Replace("DHGroup = 'Group14'", "DHGroup = 3");
@@ -110,10 +123,14 @@ public class ReadingScriptTests : ScriptTests
     {
         _sandbox.StandIns = """
             function Get-NetIPAddress { [pscustomobject]@{ IPAddress = '192.168.100.10'; PrefixLength = 24 } }
-            function Get-NetRoute($DestinationPrefix, $PolicyStore) { if ($DestinationPrefix -eq '10.0.0.0/16') { [pscustomobject]@{ NextHop = '192.168.100.4' } } }
-            function Find-NetRoute($RemoteIPAddress) {
-                [pscustomobject]@{ IPAddress = '192.168.100.10' }
-                [pscustomobject]@{ NextHop = if ($RemoteIPAddress -eq '10.0.0.1') { '192.168.100.4' } else { '192.168.100.1' } }
+            function Get-NetRoute($DestinationPrefix, $AddressFamily, $PolicyStore) {
+                $all = @(
+                    [pscustomobject]@{ DestinationPrefix = '0.0.0.0/0'; NextHop = '192.168.100.1'; RouteMetric = 256; InterfaceMetric = 15; Store = 'PersistentStore' }
+                    [pscustomobject]@{ DestinationPrefix = '192.168.100.0/24'; NextHop = '0.0.0.0'; RouteMetric = 256; InterfaceMetric = 15; Store = 'ActiveStore' }
+                    [pscustomobject]@{ DestinationPrefix = '10.0.0.0/16'; NextHop = '192.168.100.4'; RouteMetric = 256; InterfaceMetric = 15; Store = 'PersistentStore' }
+                    [pscustomobject]@{ DestinationPrefix = '10.1.0.0/27'; NextHop = '192.168.100.9'; RouteMetric = 1; InterfaceMetric = 15; Store = 'ActiveStore' }
+                )
+                $all | Where-Object { (-not $DestinationPrefix -or $_.DestinationPrefix -eq $DestinationPrefix) -and ($PolicyStore -ne 'PersistentStore' -or $_.Store -eq 'PersistentStore') }
             }
             function Get-Service { [pscustomobject]@{ Status = 'Running' } }
             function Get-DnsServerZone {
@@ -121,13 +138,16 @@ public class ReadingScriptTests : ScriptTests
                 [pscustomobject]@{ ZoneName = 'azure.contoso.com'; ZoneType = 'Forwarder'; MasterServers = @([System.Net.IPAddress]'10.0.1.5') }
             }
             """;
-        Ipv4Prefix linked = Ipv4Prefix.Parse("10.0.0.0/16"), added = Ipv4Prefix.Parse("10.1.0.0/27");
 
-        var machine = await Machines.ReadMachineAsync(ScriptSandbox.Machine, [linked, added], default);
+        var machine = await Machines.ReadMachineAsync(ScriptSandbox.Machine, default);
 
-        Assert.Equal(new MachineRouteFacts(linked, Ipv4Address.Parse("192.168.100.4"), SurvivesRestart: true), Assert.Single(machine.Routes));
-        Assert.Equal(Ipv4Address.Parse("192.168.100.4"), machine.Paths[linked]);
-        Assert.Equal(Ipv4Address.Parse("192.168.100.1"), machine.Paths[added]);
+        // The network that it is in, and the way to the internet, are no routes to another network.
+        Assert.Equal(
+        [
+            new MachineRouteFacts(Ipv4Prefix.Parse("10.0.0.0/16"), Ipv4Address.Parse("192.168.100.4"), SurvivesRestart: true, 271),
+            new MachineRouteFacts(Ipv4Prefix.Parse("10.1.0.0/27"), Ipv4Address.Parse("192.168.100.9"), SurvivesRestart: false, 16),
+        ], machine.Routes);
+        Assert.Equal(Ipv4Address.Parse("192.168.100.1"), machine.DefaultGateway);
         Assert.True(machine.IsDnsServer);
         Assert.Equal(("azure.contoso.com", "10.0.1.5"), (Assert.Single(machine.Forwarders).Zone, machine.Forwarders[0].Servers[0]));
     }
@@ -236,10 +256,14 @@ public class ChangingScriptTests : ScriptTests
         Assert.Equal(new ConnectResult("Disconnected", 13801, "IKE authentication credentials are unacceptable."), result);
     }
 
-    [Fact]
-    public async Task TurningOnSiteToSite_PutsLostNatSettingsBack()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TurningOnSiteToSite_PutsLostNatSettingsBack_OrFailsWithWhatIsMissing(bool isAccepted)
     {
-        _sandbox.StandIns = """
+        // netsh reports no error when it does not accept a line of a file.
+        _sandbox.StandIns = $$"""
+            $script:accepts = ${{isAccepted}}
             $script:installed = $false
             function Get-RemoteAccess { [pscustomobject]@{ VpnS2SStatus = if ($script:installed) { 'Installed' } else { 'Uninstalled' } } }
             function Install-RemoteAccess($VpnType) { Record "install $VpnType"; $script:installed = $true }
@@ -247,13 +271,13 @@ public class ChangingScriptTests : ScriptTests
             function Get-Service { [pscustomobject]@{ Status = 'Stopped' } }
             function Start-Service($Name) { Record "start $Name" }
             function netsh.exe {
-                if ($args[0] -eq '-f') { Record "netsh $((Get-Content -LiteralPath $args[1]) -join '; ')" }
-                elseif (-not $script:installed) { '# NAT'; 'install'; 'set global tcptimeoutmins=1440'; 'add interface name="External" mode=FULL' }
-                else { 'set global tcptimeoutmins=1440' }
+                if ($args[0] -eq '-f') { Record "netsh $((Get-Content -LiteralPath $args[1]) -join '; ')"; $script:restored = $script:accepts }
+                else { '# NAT'; 'install'; 'set global tcptimeoutmins=1440'; if (-not $script:installed -or $script:restored) { 'add interface name="External" mode=FULL' } }
             }
             """;
 
-        Assert.True(await Machines.TurnOnSiteToSiteAsync(ScriptSandbox.Machine, default));
+        if (isAccepted) Assert.True(await Machines.TurnOnSiteToSiteAsync(ScriptSandbox.Machine, default));
+        else Assert.EndsWith("add interface name=\"External\" mode=FULL", (await Assert.ThrowsAsync<GuestException>(() => Machines.TurnOnSiteToSiteAsync(ScriptSandbox.Machine, default))).Message);
 
         Assert.Equal(
         [
@@ -317,6 +341,21 @@ public class ChangingScriptTests : ScriptTests
         Assert.Equal([expected], _sandbox.Calls);
     }
 
+    [Theory]
+    [InlineData("10.0.1.5", new[] { "removed azure.contoso.com" })]
+    [InlineData("10.0.1.77", new string[0])]
+    public async Task AForwarder_IsRemovedOnlyWithTheServersThatTheLinkGaveIt(string server, string[] expected)
+    {
+        _sandbox.StandIns = $$"""
+            function Get-DnsServerZone { [pscustomobject]@{ ZoneType = 'Forwarder'; MasterServers = @([System.Net.IPAddress]'{{server}}') } }
+            function Remove-DnsServerZone($Name, [switch]$Force) { Record "removed $Name" }
+            """;
+
+        await Machines.RemoveForwarderAsync(ScriptSandbox.Machine, "azure.contoso.com", [Ipv4Address.Parse("10.0.1.5")], default);
+
+        Assert.Equal(expected, _sandbox.Calls);
+    }
+
     [Fact]
     public async Task AZoneOfItsOwn_IsNeverTurnedIntoAForwarder()
     {
@@ -327,7 +366,7 @@ public class ChangingScriptTests : ScriptTests
 
         await Assert.ThrowsAsync<GuestException>(() =>
             Machines.SetForwarderAsync(ScriptSandbox.Machine, "contoso.com", [Ipv4Address.Parse("10.0.1.5")], default));
-        await Machines.RemoveForwarderAsync(ScriptSandbox.Machine, "contoso.com", default);
+        await Machines.RemoveForwarderAsync(ScriptSandbox.Machine, "contoso.com", [Ipv4Address.Parse("10.0.1.5")], default);
 
         Assert.Empty(_sandbox.Calls);
     }

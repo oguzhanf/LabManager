@@ -112,14 +112,14 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
 
     public LinkService Service => new(Sources, this);
 
-    public Task<LinkFacts> ReadAsync(LinkDefinition link, LinkParts parts = LinkParts.Everything, LinkDefinition? before = null) =>
-        new LinkReader(Sources).ReadAsync(link, parts, null, default, before);
+    public Task<LinkFacts> ReadAsync(LinkDefinition link, LinkParts parts = LinkParts.Everything, LinkRecord? known = null) =>
+        new LinkReader(Sources).ReadAsync(link, parts, null, default, known);
 
     /// <summary>Reads both ends and plans what is left to do.</summary>
     public async Task<ChangePlan> PlanAsync(LinkDefinition link, LinkAspects aspects = LinkAspects.Link, KeySource key = KeySource.Generated)
     {
         var known = Links.GetValueOrDefault(link.Id);
-        return LinkPlanner.Plan(SampleLink.Request(await ReadAsync(link, before: known?.Link), known, link) with { Aspects = aspects, Key = key });
+        return LinkPlanner.Plan(SampleLink.Request(await ReadAsync(link, known: known), known, link) with { Aspects = aspects, Key = key });
     }
 
     public async Task<ChangePlan> PlanRemovalAsync(Guid linkId)
@@ -127,7 +127,7 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
         var known = Links[linkId];
         return RemovalPlanner.Plan(new RemovalRequest
         {
-            Known = known, Facts = await ReadAsync(known.Link), OtherLinks = [.. Links.Values.Where(l => l.Link.Id != linkId)], Now = SampleLink.Now,
+            Known = known, Facts = await ReadAsync(known.Link, known: known), OtherLinks = [.. Links.Values.Where(l => l.Link.Id != linkId)], Now = SampleLink.Now,
         });
     }
 
@@ -240,14 +240,14 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
                 return new
                 {
                     addresses = m.Adapters.SelectMany(a => a.Addresses), gateway = m.DefaultGateway,
-                    routes = m.Routes.Select(r => new { prefix = r.Key, nextHop = r.Value, persistent = true }),
-                    paths = p.GetProperty("ranges").EnumerateArray().Select(r => r.GetProperty("prefix").GetString()!)
-                        .Select(r => new { prefix = r, nextHop = m.Routes.GetValueOrDefault(r) ?? m.DefaultGateway }),
+                    routes = m.Routes.Select(r => new { prefix = r.Key, nextHop = r.Value, persistent = true, metric = 256 }),
                     dnsServer = m.IsDnsServer, forwarders = m.Forwarders.Select(f => new { zone = f.Key, servers = f.Value }),
                 };
 
             case MachineScripts.SetRoute:
-                var current = Text("prefix") == "0.0.0.0/0" ? m.DefaultGateway : m.Routes.GetValueOrDefault(Text("prefix"));
+                // A tunnel that is up has a route of its own to each of its ranges.
+                var current = Text("prefix") == "0.0.0.0/0" ? m.DefaultGateway : m.Routes.GetValueOrDefault(Text("prefix"))
+                    ?? (m.Interfaces.Values.Any(i => i.IsConnected && i.Routes.Any(r => r.StartsWith($"{Text("prefix")}:"))) ? "0.0.0.0" : null);
                 if (current is not null && current != Text("nextHop") && current != p.GetProperty("replaces").GetString())
                     throw new GuestException(GuestErrorCode.ScriptFailed, $"There is another route for {Text("prefix")}, to {current}.");
                 if (Text("prefix") == "0.0.0.0/0") m.DefaultGateway = Text("nextHop");
@@ -255,7 +255,7 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
                 return new { set = true };
 
             case MachineScripts.RemoveRoute:
-                return new { removed = m.Routes.Remove(Text("prefix")) ? 1 : 0 };
+                return new { removed = m.Routes.GetValueOrDefault(Text("prefix")) == Text("nextHop") && m.Routes.Remove(Text("prefix")) ? 1 : 0 };
 
             case MachineScripts.ReadForwarder:
                 return new { servers = m.Forwarders.GetValueOrDefault(Text("zone")) ?? [] };
@@ -265,11 +265,18 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
                 return new { set = true };
 
             case MachineScripts.RemoveForwarder:
-                return new { removed = m.Forwarders.Remove(Text("zone")) };
+                return new { removed = RemoveForwarder(m.Forwarders, p) };
 
             default:
                 throw new InvalidOperationException("The simulation does not know this script.");
         }
+    }
+
+    /// <summary>Only while it still has the servers that it was given.</summary>
+    private static bool RemoveForwarder(Dictionary<string, List<string>> forwarders, JsonElement p)
+    {
+        var zone = p.GetProperty("zone").GetString()!;
+        return forwarders.TryGetValue(zone, out var servers) && servers.ToHashSet().SetEquals(p.GetProperty("servers").EnumerateArray().Select(s => s.GetString()!)) && forwarders.Remove(zone);
     }
 
     private static object Describe(SimulatedMachine m)
@@ -290,6 +297,7 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
                 cipherTransformConstants = Setting(i.Value, "CipherTransformConstants"), authenticationTransformConstants = Setting(i.Value, "AuthenticationTransformConstants"),
                 pfsGroup = Setting(i.Value, "PfsGroup"), lifetimeSeconds = 27000, lifetimeKilobytes = 102400000, bytesIn = 10, bytesOut = 20,
             }).ToArray<object>(),
+            saved = m.Interfaces.Select(i => new { name = i.Key, destination = i.Value.Destination }),
         };
 
         static string Setting(SimulatedInterface i, string name) => i.Encryption?.GetProperty(name).GetString() ?? "";
@@ -352,16 +360,21 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
             AzureForwarders[zone] = parameters.GetProperty("servers").EnumerateArray().Select(s => s.GetString()!).ToList();
             result = new { set = true };
         }
-        else if (script.EndsWith(MachineScripts.RemoveForwarder.ReplaceLineEndings("\n"), StringComparison.Ordinal)) result = new { removed = AzureForwarders.Remove(zone) };
-        else result = new { servers = AzureForwarders.GetValueOrDefault(zone) ?? [] };
+        else if (script.EndsWith(MachineScripts.RemoveForwarder.ReplaceLineEndings("\n"), StringComparison.Ordinal)) result = new { removed = RemoveForwarder(AzureForwarders, parameters) };
+        else if (script.EndsWith(MachineScripts.ReadForwarder.ReplaceLineEndings("\n"), StringComparison.Ordinal)) result = new { servers = AzureForwarders.GetValueOrDefault(zone) ?? [] };
+        else throw new InvalidOperationException("The simulation does not know this script.");
 
         return $"WARNING: something else\n{MachineScripts.ResultMarker}{JsonSerializer.Serialize(result)}\n";
     }
 
     // --- This host -----------------------------------------------------------------------------------
 
+    /// <summary>Why Hyper-V does not list its machines, or null.</summary>
+    public string? MachinesProblem { get; set; }
+
     public Task<HostNetwork> ReadAsync(HostNetworkParts parts, CancellationToken cancellationToken = default) =>
-        Task.FromResult(Network with { Parts = parts, Machines = Machines.Select(ToHostMachine).ToList() });
+        Task.FromResult(MachinesProblem is { } problem ? Network with { Parts = parts, Machines = [], Problems = [new HostNetworkProblem(HostNetworkParts.Machines, problem)] }
+            : Network with { Parts = parts, Machines = Machines.Select(ToHostMachine).ToList() });
 
     private static HostVirtualMachine ToHostMachine(SimulatedMachine m) => new()
     {

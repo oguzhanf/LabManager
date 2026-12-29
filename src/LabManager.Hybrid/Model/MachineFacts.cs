@@ -21,7 +21,8 @@ public sealed record MachineAdapterFacts
 }
 
 /// <param name="NextHop">Null for a network the machine is in itself.</param>
-public sealed record MachineRouteFacts(Ipv4Prefix Destination, Ipv4Address? NextHop, bool SurvivesRestart = true);
+/// <param name="Metric">Among routes to the same range, Windows uses the one with the lowest.</param>
+public sealed record MachineRouteFacts(Ipv4Prefix Destination, Ipv4Address? NextHop, bool SurvivesRestart = true, int Metric = 0);
 
 /// <summary>Routing and Remote Access in the gateway machine.</summary>
 public sealed record VpnServiceFacts
@@ -88,6 +89,10 @@ public sealed record VpnInterfaceFacts
     public bool IsConnected => State.Equals("Connected", StringComparison.OrdinalIgnoreCase);
 }
 
+/// <summary>A VPN interface as the phone book of Routing and Remote Access has it.</summary>
+/// <param name="Destination">The address or name it connects to.</param>
+public sealed record SavedInterfaceFacts(string Name, string Destination);
+
 /// <summary>How far the last connection attempt got, from the log of Windows' own IPsec engine.</summary>
 public enum AttemptProgress
 {
@@ -139,7 +144,11 @@ public sealed record GatewayMachineFacts
 
     public required VpnServiceFacts Service { get; init; }
 
+    /// <summary>Empty while the service does not run, because Windows then does not show them.</summary>
     public IReadOnlyList<VpnInterfaceFacts> Interfaces { get; init; } = [];
+
+    /// <summary>The same interfaces from the phone book, which can be read at any time.</summary>
+    public IReadOnlyList<SavedInterfaceFacts> SavedInterfaces { get; init; } = [];
 
     public AttemptProgress LastAttempt { get; init; }
 
@@ -148,6 +157,14 @@ public sealed record GatewayMachineFacts
 
     public VpnInterfaceFacts? FindInterface(string name) =>
         Interfaces.FirstOrDefault(i => i.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>True when there is an interface with this name, also one that Windows does not show now.</summary>
+    public bool HasInterface(string name) =>
+        FindInterface(name) is not null || SavedInterfaces.Any(i => i.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The name of the interface that connects to this address, or null when there is none.</summary>
+    public string? FindInterfaceTo(string? address) => address is null ? null
+        : Interfaces.FirstOrDefault(i => i.Destinations.Contains(address))?.Name ?? SavedInterfaces.FirstOrDefault(i => i.Destination == address)?.Name;
 
     public IEnumerable<Ipv4HostAddress> Addresses => Adapters.SelectMany(a => a.Addresses);
 
@@ -159,7 +176,7 @@ public sealed record GatewayMachineFacts
 /// <summary>A conditional forwarder on a DNS server.</summary>
 public sealed record ForwarderFacts(string Zone, IReadOnlyList<string> Servers);
 
-/// <summary>A machine of a linked lab, other than the gateway machine.</summary>
+/// <summary>A machine of a linked lab. The gateway machine is only one of them when it is also a DNS server of the link.</summary>
 public sealed record LabMachineFacts
 {
     public required MachineRef Machine { get; init; }
@@ -171,11 +188,8 @@ public sealed record LabMachineFacts
 
     public Ipv4Address? DefaultGateway { get; init; }
 
-    /// <summary>The routes it has for ranges in Azure.</summary>
+    /// <summary>All its routes to other networks, without the default route.</summary>
     public IReadOnlyList<MachineRouteFacts> Routes { get; init; } = [];
-
-    /// <summary>Where it sends traffic for each range in Azure now, by its default route or by a route of its own.</summary>
-    public IReadOnlyDictionary<Ipv4Prefix, Ipv4Address?> Paths { get; init; } = new Dictionary<Ipv4Prefix, Ipv4Address?>();
 
     /// <summary>True when it runs the DNS Server role.</summary>
     public bool IsDnsServer { get; init; }
@@ -218,6 +232,7 @@ public sealed record HostFacts
     /// </summary>
     public IReadOnlyList<int>? NatPorts { get; init; }
 }
+
 public enum AzureWayOut
 {
     /// <summary>Not known, or something this version does not evaluate, such as a load balancer.</summary>

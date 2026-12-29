@@ -111,7 +111,7 @@ internal sealed class SampleLinks : ILinkStore
                 new(OwnedKind.AzureSubnet, $"{link.Azure.VirtualNetworkId}/subnets/GatewaySubnet"), new(OwnedKind.AzureResource, link.Azure.PublicIpId), new(OwnedKind.AzureResource, link.Azure.GatewayId),
                 new(OwnedKind.AzureResource, link.Azure.LocalGatewayId), new(OwnedKind.AzureResource, link.Azure.ConnectionId), new(OwnedKind.VpnInterface, link.HyperV.InterfaceName, machine),
                 .. machinesWithRoute.Select(m => new OwnedItem(OwnedKind.MachineRoute, azureRange, HybridBackend.Machine(m), hop)),
-                .. names.Lab.Select(f => new OwnedItem(OwnedKind.LabForwarder, f.Zone, f.Server)),
+                .. names.Lab.Select(f => new OwnedItem(OwnedKind.LabForwarder, f.Zone, f.Server, Set: string.Join(",", f.Servers))),
             ],
         };
     }
@@ -135,11 +135,11 @@ internal sealed class SampleLinkScripts : IGuestRunner
     {
         var known = SampleWorld.Machines.First(m => m.Id.Equals(machine.Id.ToString("D"), StringComparison.OrdinalIgnoreCase));
 
-        // Each reading script has a parameter that no other has.
+        // The parameters tell which of the reading scripts it is.
         object reply = parameters switch
         {
             _ when parameters.ContainsKey("remote") => Gateway(known),
-            _ when parameters.ContainsKey("ranges") => LabMachine(known, JsonSerializer.SerializeToElement(parameters["ranges"])),
+            _ when parameters.Count == 0 => LabMachine(known),
             _ when parameters.ContainsKey("service") => known.Lab == "lab1"
                 ? new { answers = new[] { new { address = HybridBackend.PublicAddress, certificates = new[] { "sample" } } }, problem = (string?)null }
                 : new { answers = Array.Empty<object>(), problem = "No answer." },
@@ -175,15 +175,13 @@ internal sealed class SampleLinkScripts : IGuestRunner
         };
     }
 
-    private static object LabMachine(SampleWorld.Machine m, JsonElement ranges)
+    private static object LabMachine(SampleWorld.Machine m)
     {
-        var hop = m.Lab == "lab1" ? "192.168.100.30" : "192.168.110.10";
-        var address = (m.LiveIp ?? m.Ip)[..];
+        var address = m.LiveIp ?? m.Ip;
         return new
         {
             addresses = new[] { $"{address}/24" }, gateway = address[..(address.LastIndexOf('.') + 1)] + "1",
-            routes = ranges.EnumerateArray().Select(r => new { prefix = r.GetProperty("prefix").GetString(), nextHop = hop, persistent = true }),
-            paths = ranges.EnumerateArray().Select(r => new { prefix = r.GetProperty("prefix").GetString(), nextHop = hop }),
+            routes = new[] { m.Lab == "lab1" ? new { prefix = "10.40.0.0/16", nextHop = "192.168.100.30", persistent = true, metric = 271 } : new { prefix = "10.50.0.0/16", nextHop = "192.168.110.10", persistent = true, metric = 271 } },
             dnsServer = m.Roles.Any(r => r is "RootDC" or "DC"),
             forwarders = m.Name == "lab1-DC1" ? new[] { new { zone = "azure.contoso.com", servers = new[] { "10.40.1.4" } } } : [],
         };

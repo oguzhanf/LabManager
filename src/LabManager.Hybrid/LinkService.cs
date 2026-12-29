@@ -120,7 +120,7 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
         {
             ReadAt = now, Problems = problems,
             Links = [.. entries.OrderBy(e => !e.IsOurs).ThenBy(e => e.Link.Name, StringComparer.CurrentCultureIgnoreCase).Select(e =>
-                before.Find(e.Link.Id) is { Tunnel: { } tunnel, TunnelReadAt: var at } && now - at < TunnelLasts ? e with { Tunnel = tunnel, TunnelReadAt = at } : e)],
+                e.Tunnel is null && before.Find(e.Link.Id) is { Tunnel: { } tunnel, TunnelReadAt: var at } && now - at < TunnelLasts ? e.WithTunnel(tunnel, at) : e)],
         });
     }
 
@@ -137,7 +137,7 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
         var now = DateTimeOffset.Now;
         return Publish(list => list with
         {
-            Links = [.. list.Links.Select(l => answers.TryGetValue(l.Link.Id, out var tunnel) ? l with { Tunnel = tunnel, TunnelReadAt = now } : l)],
+            Links = [.. list.Links.Select(l => answers.TryGetValue(l.Link.Id, out var tunnel) ? l.WithTunnel(tunnel, now) : l)],
         });
     }
 
@@ -151,16 +151,20 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
 
     private sealed record Found(IReadOnlyList<ConnectionFacts> Connections);
 
-    private static async Task<LinkEntry> DescribeAsync(
+    private async Task<LinkEntry> DescribeAsync(
         AzureReader reader, ConnectionFacts connection, Reading<GatewayFacts> gateway, IReadOnlyList<Lab> labs, IReadOnlyList<HostVirtualMachine> machines, CancellationToken ct)
     {
         var localGateway = await Reading.TryAsync(() => reader.GetLocalGatewayAsync(connection.LocalGatewayId, ct));
-
-        return new LinkEntry
+        var entry = new LinkEntry
         {
             Link = ForeignLinks.Define(connection, gateway.Value, localGateway.Value, labs, machines),
             Origin = ForeignLinks.OriginOf(connection), Connection = connection, Gateway = gateway.Value, Problem = gateway.Problem ?? localGateway.Problem,
         };
+        if (entry.Link.HyperV.Gateway is null) return entry;
+
+        // Whether it ends here, only the machine can tell. That takes seconds, so an answer is good for a while.
+        if (Latest.Find(entry.Link.Id) is { Record: null, Tunnel: { IsKnown: true } known, TunnelReadAt: var at } && DateTimeOffset.Now - at < TunnelLasts) return entry.WithTunnel(known, at);
+        return entry.WithTunnel(await ReadTunnelAsync(entry, ct), DateTimeOffset.Now);
     }
 
     private IReadOnlyList<HostVirtualMachine> ReadMachines(List<string> problems)
@@ -205,22 +209,23 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
         sources.Access.RequireView(CapabilityArea.Hybrid, "Reading a link");
         if (entry.Link.HyperV.Gateway is not { } gateway) return null;
 
+        if (entry.Record is null && entry.Gateway?.PublicAddress is null) throw new InvalidOperationException("The address of its gateway in Azure is not known.");
+
         var machine = await _machines.ReadGatewayAsync(gateway, null, ct);
-        return machine.FindInterface(entry.Link.HyperV.InterfaceName)
-            ?? (entry.Record is null ? machine.Interfaces.FirstOrDefault(i => AutomatedLabLinks.InterfaceNames.Contains(i.Name, StringComparer.OrdinalIgnoreCase)) : null);
+        return entry.Record is null ? ForeignLinks.FindInterface(machine, entry.Gateway!.PublicAddress) : machine.FindInterface(entry.Link.HyperV.InterfaceName);
     });
 
     public async Task<LinkReport> DiagnoseAsync(LinkEntry entry, Action<string>? report, CancellationToken ct)
     {
-        var facts = await _reader.ReadAsync(entry.Link, LinkParts.Everything, report, ct);
-        var link = entry.Record is null ? ForeignLinks.WithInterface(entry.Link, facts) : entry.Link;
+        var facts = await _reader.ReadAsync(entry.Link, LinkParts.Everything, report, ct, entry.Record);
+        var link = entry.Record is null ? ForeignLinks.WithInterface(entry.Link, facts) ?? entry.Link : entry.Link;
 
         // The list learns from it too.
         if (link.HyperV.Gateway is not null)
         {
-            var tunnel = facts.Machine.Value is { } machine ? Reading.Of(machine.FindInterface(link.HyperV.InterfaceName))
-                : Reading.Unknown<VpnInterfaceFacts>(facts.Machine.Problem ?? $"'{link.HyperV.Gateway.Name}' does not exist.");
-            Publish(list => list with { Links = [.. list.Links.Select(l => l.Link.Id == link.Id ? l with { Tunnel = tunnel, TunnelReadAt = facts.ReadAt } : l)] });
+            var tunnel = facts.Machine.Value is not { } machine ? Reading.Unknown<VpnInterfaceFacts>(facts.Machine.Problem ?? $"'{link.HyperV.Gateway.Name}' does not exist.")
+                : Reading.Of(entry.Record is null ? ForeignLinks.FindInterface(machine, facts.Gateway.Value?.PublicAddress) : machine.FindInterface(link.HyperV.InterfaceName));
+            Publish(list => list with { Links = [.. list.Links.Select(l => l.Link.Id == link.Id ? l.WithTunnel(tunnel, facts.ReadAt) : l)] });
         }
 
         return new LinkReport(entry, link, facts, LinkDiagnoser.Diagnose(link, facts));
@@ -237,7 +242,7 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
 
     /// <summary>The settings for the user's own router, as Markdown.</summary>
     public async Task<string> ExportAsync(LinkEntry entry, CancellationToken ct) =>
-        LinkExport.Write(entry.Link, await _reader.ReadAsync(entry.Link, LinkParts.Basics, null, ct), DateTimeOffset.Now);
+        LinkExport.Write(entry.Link, await _reader.ReadAsync(entry.Link, LinkParts.Basics, null, ct, entry.Record), DateTimeOffset.Now);
 
     // --- Choices for a new link --------------------------------------------------------------------
 
@@ -335,6 +340,7 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
         var wanted = LinkDrafter.Draft(choices, existing, [.. records.Select(r => r.Link.Name)]);
 
         var facts = await _reader.ReadAsync(wanted, LinkParts.Everything, report, ct);
+        wanted = LinkDrafter.WithFreeInterface(wanted, facts, records);
         return LinkPlanner.Plan(await RequestAsync(wanted, facts, null, records, ct) with
         {
             Key = key, Title = $"Create the link '{wanted.Name}'", Summary = $"Connects {Quote(wanted.Labs)} with the virtual network '{ResourceIds.NameOf(wanted.Azure.VirtualNetworkId)}' over a site-to-site VPN.",
@@ -347,20 +353,28 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
     /// </param>
     public async Task<ChangePlan> PlanChangeAsync(LinkEntry entry, Func<LinkDefinition, LinkDefinition> change, Action<string>? report, CancellationToken ct)
     {
-        EnsureOurs(entry);
+        EnsureStays(entry);
+        var records = store.Load().Records;
+        var now = await _reader.ReadAsync(entry.Link, entry.Record is null ? LinkParts.Machine : LinkParts.Basics, report, ct, entry.Record);
+        var wanted = change(CurrentLink.Of(Confirm(entry, now), now));
 
-        // Only the machine itself knows what the interface of a link is called that something else made.
-        var now = await _reader.ReadAsync(entry.Link, entry.Record is null ? LinkParts.Machine : LinkParts.Basics, report, ct);
-        var link = entry.Record is null ? ForeignLinks.WithInterface(entry.Link, now) : entry.Link;
-        return await PlanAsync(entry, change(CurrentLink.Of(link, now)), $"Change the link '{entry.Link.Name}'", report, ct);
+        var facts = await _reader.ReadAsync(wanted, LinkParts.Everything, report, ct, entry.Record);
+        if (wanted.HyperV.Gateway?.Id != entry.Link.HyperV.Gateway?.Id) wanted = LinkDrafter.WithFreeInterface(wanted, facts, records.Where(r => r.Link.Id != wanted.Id));
+        return LinkPlanner.Plan(await RequestAsync(wanted, facts, entry.Record, records, ct) with { Title = $"Change the link '{entry.Link.Name}'" });
     }
 
     /// <summary>Looks at the link again and plans the repair of what is wrong.</summary>
-    /// <param name="aspects">What to repair, or null for every problem that is found.</param>
+    /// <param name="aspects">
+    /// What to repair, or null for every problem that is found. For a link that is not finished, that is everything: looking
+    /// does not find all that can be missing.
+    /// </param>
     public async Task<ChangePlan> PlanRepairAsync(LinkEntry entry, LinkAspects? aspects, KeySource key, Action<string>? report, CancellationToken ct)
     {
-        EnsureOurs(entry);
+        if (aspects is null && entry.IsUnfinished) return await PlanFinishAsync(entry, report, ct);
+
+        EnsureStays(entry);
         var now = await DiagnoseAsync(entry, report, ct);
+        Confirm(entry, now.Facts);
         var repair = aspects ?? now.Diagnosis.Repair;
 
         // Azure refuses every other change while the gateway has a retired size.
@@ -380,24 +394,23 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
         });
     }
 
-    /// <summary>Plans what is missing from a link whose plan did not finish.</summary>
-    public Task<ChangePlan> PlanFinishAsync(LinkEntry entry, Action<string>? report, CancellationToken ct)
+    /// <summary>
+    /// Plans what is missing from a link whose plan did not finish. Like a repair it starts from what is there: the public
+    /// address can have changed since then, and so can the gateway.
+    /// </summary>
+    public async Task<ChangePlan> PlanFinishAsync(LinkEntry entry, Action<string>? report, CancellationToken ct)
     {
-        EnsureOurs(entry);
-        return PlanAsync(entry, entry.Link, $"Finish the link '{entry.Link.Name}'", report, ct);
-    }
-
-    private async Task<ChangePlan> PlanAsync(LinkEntry entry, LinkDefinition wanted, string title, Action<string>? report, CancellationToken ct)
-    {
-        var facts = await _reader.ReadAsync(wanted, LinkParts.Everything, report, ct, before: entry.Link);
-        return LinkPlanner.Plan(await RequestAsync(wanted, facts, entry.Record, store.Load().Records, ct) with { Title = title });
+        EnsureStays(entry);
+        var now = await DiagnoseAsync(entry, report, ct);
+        Confirm(entry, now.Facts);
+        return LinkPlanner.Plan(await RequestAsync(now.Diagnosis.Wanted, now.Facts, entry.Record, store.Load().Records, ct) with { Title = $"Finish the link '{entry.Link.Name}'" });
     }
 
     public async Task<ChangePlan> PlanRemovalAsync(LinkEntry entry, Action<string>? report, CancellationToken ct)
     {
         EnsureOurs(entry);
-        var facts = await _reader.ReadAsync(entry.Link, LinkParts.Machine | LinkParts.LabMachines | LinkParts.AzureAccess, report, ct);
-        var link = entry.Record is null ? ForeignLinks.WithInterface(entry.Link, facts) : entry.Link;
+        var facts = await _reader.ReadAsync(entry.Link, LinkParts.Machine | LinkParts.LabMachines | LinkParts.AzureAccess, report, ct, entry.Record);
+        var link = Confirm(entry, facts);
 
         return RemovalPlanner.Plan(new RemovalRequest
         {
@@ -428,8 +441,23 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
 
     private static void EnsureOurs(LinkEntry entry)
     {
-        if (!entry.IsOurs) throw new InvalidOperationException($"'{entry.Link.Name}' does not end at this host, so it is not changed here.");
+        if (!entry.IsOurs) throw new InvalidOperationException(entry.Doubt is { } doubt ? $"'{entry.Link.Name}' is not changed here. {doubt}" : $"'{entry.Link.Name}' does not end at this host, so it is not changed here.");
     }
+
+    /// <summary>A link of which a part is already gone has one way left, or two plans would undo each other's work.</summary>
+    private static void EnsureStays(LinkEntry entry)
+    {
+        EnsureOurs(entry);
+        if (entry.IsLeaving) throw new InvalidOperationException($"'{entry.Link.Name}' is partly removed. Finish its removal, and create it again if you still need it.");
+    }
+
+    /// <summary>
+    /// The list can be some minutes old. Before a plan touches a link that Lab Manager did not write down, the machine has to
+    /// prove again that it ends there.
+    /// </summary>
+    private static LinkDefinition Confirm(LinkEntry entry, LinkFacts facts) => entry.Record is not null ? entry.Link
+        : ForeignLinks.WithInterface(entry.Link, facts) ?? throw new InvalidOperationException(
+            $"'{entry.Link.Name}' is not changed, because it is no longer certain that it ends at this host. {facts.Machine.Problem ?? facts.Gateway.Problem ?? $"'{entry.Link.HyperV.Gateway?.Name}' has no VPN interface to its gateway."}");
 
     private static string Quote(IEnumerable<string> names) => string.Join(", ", names.Select(n => $"'{n}'"));
 }

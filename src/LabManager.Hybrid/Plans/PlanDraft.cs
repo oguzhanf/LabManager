@@ -9,7 +9,6 @@ namespace LabManager.Hybrid.Plans;
 /// <summary>Collects the steps of a link plan with their operations, and makes the plan out of them.</summary>
 internal sealed class PlanDraft
 {
-
     private readonly List<ChangeStep> _steps = [];
     private readonly Dictionary<string, LinkOperation> _operations = new(StringComparer.Ordinal);
     private readonly Dictionary<string, NetworkChange> _network = new(StringComparer.Ordinal);
@@ -19,15 +18,22 @@ internal sealed class PlanDraft
 
     public bool HasChanges => _steps.Any(s => s.Action != ChangeAction.NoChange);
 
+    /// <summary>The number of steps so far, which is also the place of the next one.</summary>
+    public int Count => _steps.Count;
+
     public void Add(
         string id, ChangeAction action, PlanResource resource, string title, LinkOperation operation,
         IEnumerable<PropertyChange>? changes = null, TimeSpan? takes = null, string? undo = null,
         bool isDestructive = false, bool isReversible = true) =>
         Insert(_steps.Count, id, action, resource, title, operation, changes, takes, undo, isDestructive, isReversible);
 
-    /// <summary>For the step that has to come first, but is only known when all others are.</summary>
-    public void AddFirst(string id, ChangeAction action, PlanResource resource, string title, LinkOperation operation, string undo) =>
-        Insert(0, id, action, resource, title, operation, null, TimeSpan.FromSeconds(1), undo, false, true);
+    /// <summary>For a step in Lab Manager's own list, which is only known when all others are.</summary>
+    /// <param name="at">Its place among the steps that are there. Everything behind it moves back.</param>
+    public void AddAt(int at, string id, ChangeAction action, PlanResource resource, string title, LinkOperation operation, string? undo = null) =>
+        Insert(at, id, action, resource, title, operation, null, TimeSpan.FromSeconds(1), undo, false, true);
+
+    /// <summary>True when there is a step with this id.</summary>
+    public bool Has(string id) => _steps.Any(s => s.Id == id);
 
     /// <summary>For something that is already as wanted.</summary>
     public void Keep(string id, PlanResource resource, string title) => _steps.Add(ChangeStep.Unchanged(id, resource, title));
@@ -95,6 +101,10 @@ internal sealed class PlanDraft
         int at, string id, ChangeAction action, PlanResource resource, string title, LinkOperation operation,
         IEnumerable<PropertyChange>? changes, TimeSpan? takes, string? undo, bool isDestructive, bool isReversible)
     {
+        // Azure has the same name in different resource groups.
+        var name = id;
+        for (var n = 2; Has(id); n++) id = $"{name}:{n}";
+
         _steps.Insert(at, new ChangeStep
         {
             Id = id,

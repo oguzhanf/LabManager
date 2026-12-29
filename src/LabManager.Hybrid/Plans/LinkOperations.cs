@@ -85,8 +85,8 @@ public sealed record RemoveAddressRange(string NetworkId, Ipv4Prefix Range) : Az
 
 public sealed record CreateGatewaySubnet(string NetworkId, Ipv4Prefix Range) : AzureOperation;
 
-/// <summary>Takes a security group and a route table off the GatewaySubnet, where Azure does not support them.</summary>
-public sealed record CleanGatewaySubnet(string SubnetId) : AzureOperation;
+/// <summary>Takes off the GatewaySubnet what Azure does not support there. A route table without such settings stays.</summary>
+public sealed record CleanGatewaySubnet(string SubnetId, bool TakesSecurityGroup, bool TakesRouteTable) : AzureOperation;
 
 /// <param name="Mark">The value of the tag that says which link the resource belongs to.</param>
 public sealed record CreatePublicIp(string Id, string Location, string Mark) : AzureOperation;
@@ -175,9 +175,15 @@ public sealed record AllowLabTraffic : AzureOperation
 
 public sealed record SetAzureDns(string AdapterId, IReadOnlyList<string> Servers) : AzureOperation;
 
-public sealed record SetAzureForwarder(string MachineId, string Zone, IReadOnlyList<Ipv4Address> Servers) : AzureOperation;
+/// <summary>
+/// Sets a forwarder on a DNS server in Azure. Looking at it means running a script in the machine, so only the job sees
+/// what is there.
+/// </summary>
+/// <param name="Replaces">The servers that the link gave it earlier, or null. With others, someone else set it, and it stays.</param>
+public sealed record SetAzureForwarder(string MachineId, string Zone, IReadOnlyList<Ipv4Address> Servers, IReadOnlyList<Ipv4Address>? Replaces = null) : AzureOperation;
 
-public sealed record RemoveAzureForwarder(string MachineId, string Zone) : AzureOperation;
+/// <param name="Servers">The servers that the link gave it. With others, someone changed it, and it stays.</param>
+public sealed record RemoveAzureForwarder(string MachineId, string Zone, IReadOnlyList<Ipv4Address> Servers) : AzureOperation;
 
 /// <summary>Deletes a resource, a subnet, a route or a rule. It is gone afterwards, whoever deleted it.</summary>
 /// <param name="Mark">
@@ -238,4 +244,5 @@ public sealed record RemoveMachineRoutes(MachineRef Machine, IReadOnlyList<Ipv4P
 
 public sealed record SetLabForwarder(MachineRef Machine, string Zone, IReadOnlyList<Ipv4Address> Servers) : GuestOperation(Machine);
 
-public sealed record RemoveLabForwarder(MachineRef Machine, string Zone) : GuestOperation(Machine);
+/// <param name="Servers">The servers that the link gave it. With others, someone changed it, and it stays.</param>
+public sealed record RemoveLabForwarder(MachineRef Machine, string Zone, IReadOnlyList<Ipv4Address> Servers) : GuestOperation(Machine);

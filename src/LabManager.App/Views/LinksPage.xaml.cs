@@ -86,9 +86,10 @@ public sealed partial class LinksPage : Page
             if (count > 0) parts.Add($"{count} {what}");
         }
 
-        Add(links.Count(l => l.IsUp == true), "connected");
-        Add(links.Count(l => l is { IsUp: false, IsUnfinished: false }), "down");
-        Add(links.Count(l => l.IsUnfinished), "not finished");
+        Add(links.Count(l => l is { IsUp: true, IsLeaving: false }), "connected");
+        Add(links.Count(l => l is { IsUp: false, IsUnfinished: false, IsLeaving: false }), "down");
+        Add(links.Count(l => l is { IsUnfinished: true, IsUp: not true }), "not finished");
+        Add(links.Count(l => l.IsLeaving), "partly removed");
         return string.Join(", ", parts);
     }
 

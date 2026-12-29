@@ -193,6 +193,7 @@ internal static class LinkFactLists
             new("Made with", entry switch
             {
                 { Record: { } record } => $"Lab Manager, {Format.When(record.CreatedAt)}",
+                { Origin: LinkOrigin.LabManager } => "Lab Manager, on another host or before its list was lost",
                 { Origin: LinkOrigin.AutomatedLab } => "AutomatedLab's Connect-Lab",
                 _ => "Something else",
             }),

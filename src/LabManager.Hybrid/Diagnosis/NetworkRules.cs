@@ -27,6 +27,7 @@ public static class NetworkRules
     public static RuleBlock? FindBlock(SecurityGroupFacts group, Traffic traffic, IReadOnlyCollection<Ipv4Prefix> network)
     {
         var someAllowed = false;
+        RuleBlock? partial = null;
 
         foreach (var rule in group.Rules
             .Where(r => r.IsInbound == traffic.IsInbound && !r.UsesApplicationGroups)
@@ -41,12 +42,19 @@ public static class NetworkRules
             }.Min();
 
             if (meets == Extent.None) continue;
-            if (!rule.Allows) return new RuleBlock(rule, meets == Extent.All && !someAllowed);
-            if (meets == Extent.All) return null;
-            someAllowed = true;
+
+            // A rule for a part of the traffic says nothing about the rest, so the search goes on.
+            if (meets == Extent.Some)
+            {
+                if (rule.Allows) someAllowed = true;
+                else partial ??= new RuleBlock(rule, IsTotal: false);
+                continue;
+            }
+
+            return rule.Allows ? partial : someAllowed && partial is not null ? partial : new RuleBlock(rule, IsTotal: !someAllowed);
         }
 
-        return null;
+        return partial;
     }
 
     /// <summary>

@@ -30,7 +30,7 @@ public class LinkPlannerTests
         [
             "link", "machine:vpn-role", "machine:vpn-service",
             "azure:gateway-subnet", "azure:public-ip", "azure:gateway", "azure:local-gateway", "azure:connection",
-            "machine:interface", Dc1Routes, "machine:connect",
+            "machine:interface", Dc1Routes, "link:done", "machine:connect",
         ], plan.Changing());
         Assert.Empty(plan.Blockers);
         Assert.Null(PlanGuard.FindDefect(plan));
@@ -46,12 +46,18 @@ public class LinkPlannerTests
     }
 
     [Fact]
-    public void WhatThePlanMakes_IsWrittenDownInItsFirstStep()
+    public void WhatThePlanMakes_IsWrittenDownInItsFirstStep_AsUnfinishedUntilEverythingIsThere()
     {
         var plan = Plan(Unlinked);
 
         var record = Assert.IsType<SaveLink>(plan.Payload().Operations["link"]).Record;
         Assert.Equal(KnownLink.Owned.OrderBy(o => o.ToString()), record.Owned.OrderBy(o => o.ToString()));
+        Assert.True(record.IsUnfinished);
+        Assert.True((record with { IsUnfinished = false }).HasSameContentAs(Assert.IsType<SaveLink>(plan.Payload().Operations["link:done"]).Record));
+
+        // Nothing is missing any more, so the only thing left to do is to say so.
+        Assert.Equal(["link:done"], Plan(Healthy, KnownLink with { IsUnfinished = true }).Changing());
+        Assert.False(Plan(Healthy, KnownLink with { IsUnfinished = true }, aspects: LinkAspects.MachineRoutes).HasChanges);
     }
 
     [Fact]
@@ -66,13 +72,14 @@ public class LinkPlannerTests
     [Fact]
     public void AGatewayThatIsThere_IsUsed_AndCostsNothingMore()
     {
-        var plan = Plan(Healthy with
+        var facts = Healthy.With((GatewayMachineFacts m) => m with { Interfaces = [] }) with
         {
             Connection = Reading.Of<ConnectionFacts>(null), LocalGateway = Reading.Of<LocalGatewayFacts>(null),
-        });
+        };
 
-        // The new connection has a new key, so the interface that is there needs it as well.
-        Assert.Equal(["link", "azure:local-gateway", "azure:connection", "machine:interface", "machine:connect"], plan.Changing());
+        var plan = Plan(facts);
+
+        Assert.Equal(["link", "azure:local-gateway", "azure:connection", "machine:interface", "link:done", "machine:connect"], plan.Changing());
         Assert.Contains(plan.Steps, s => s is { Id: "azure:gateway", Action: ChangeAction.NoChange });
         Assert.Null(plan.Cost);
 
@@ -251,7 +258,7 @@ public class LinkPlannerTests
 
         var plan = Plan(facts, KnownLink, wanted);
 
-        Assert.Equal(["link", "azure:local-gateway", "machine:connect"], plan.Changing());
+        Assert.Equal(["link", "azure:local-gateway", "link:done", "machine:connect"], plan.Changing());
         Assert.Equal(new PropertyChange("Address of the Hyper-V end", "198.51.100.7", "198.51.100.20"), Assert.Single(plan.Steps.Single(s => s.Id == "azure:local-gateway").Changes));
     }
 
@@ -296,11 +303,11 @@ public class LinkPlannerTests
         var standard = Healthy.With((GatewayFacts g) => g with { Size = "VpnGw1", HasBasicPublicIp = false });
         var basic = Healthy.With((GatewayFacts g) => g with { Size = "VpnGw1", HasBasicPublicIp = true });
 
-        Assert.Equal(["link", "azure:gateway", "azure:local-gateway", "machine:connect"], Plan(standard, KnownLink, wanted).Changing());
+        Assert.Equal(["link", "azure:gateway", "azure:local-gateway", "link:done", "machine:connect"], Plan(standard, KnownLink, wanted).Changing());
         Assert.Equal(new ResizeGateway(Hub.Gateway, "VpnGw1AZ"), Plan(standard, KnownLink, wanted).Payload().Operations["azure:gateway"]);
 
         var migration = Plan(basic, KnownLink, wanted);
-        Assert.Equal(["link", "azure:migrate-prepare", "azure:migrate-execute", "azure:migrate-commit", "azure:local-gateway", "machine:connect"], migration.Changing());
+        Assert.Equal(["link", "azure:migrate-prepare", "azure:migrate-execute", "azure:migrate-commit", "azure:local-gateway", "link:done", "machine:connect"], migration.Changing());
         Assert.False(migration.Steps.Single(s => s.Id == "azure:migrate-commit").IsReversible);
 
         // A migration that someone started already is finished, not started again.
@@ -341,7 +348,7 @@ public class LinkPlannerTests
     {
         var off = new LabMachineFacts { Machine = new MachineRef(Guid.NewGuid(), "lab1-CL1", "lab1"), NotRead = "It is not running." };
         var viaGateway = DcFacts with { Machine = Dc with { Id = Guid.NewGuid(), Name = "lab1-FS1" }, Routes = [], DefaultGateway = GatewayMachine };
-        var wrong = DcFacts with { Routes = [new MachineRouteFacts(AzureRange, A("192.168.100.9"))], Paths = new Dictionary<Ipv4Prefix, Ipv4Address?> { [AzureRange] = A("192.168.100.9") } };
+        var wrong = DcFacts with { Routes = [new MachineRouteFacts(AzureRange, A("192.168.100.9"))] };
 
         var plan = Plan(Healthy with { LabMachines = [wrong, viaGateway, off] }, KnownLink);
 
@@ -362,7 +369,7 @@ public class LinkPlannerTests
         var second = new LabMachineFacts
         {
             Machine = new MachineRef(Guid.Parse("6f1c8a52-0c1b-4b6e-9f1e-0a5d6c1f0020"), "lab2-DC1", "lab2"), Addresses = [Ipv4HostAddress.Parse("192.168.110.10/24")],
-            DefaultGateway = A("192.168.110.1"), Paths = new Dictionary<Ipv4Prefix, Ipv4Address?> { [AzureRange] = A("192.168.110.1") },
+            DefaultGateway = A("192.168.110.1"),
         };
         // The highest address belongs to a machine that is off, which only the definition of the lab tells.
         var facts = Healthy.WithHost(HostWithNat.WithSwitch("lab2", "192.168.110.1/24")) with
@@ -373,7 +380,7 @@ public class LinkPlannerTests
         var plan = Plan(facts, KnownLink, wanted);
 
         Assert.Empty(plan.Blockers);
-        Assert.Equal(["link", "machine:adapter:lab2", "azure:local-gateway", $"routes:{second.Machine.Id:N}", "machine:connect"], plan.Changing());
+        Assert.Equal(["link", "machine:adapter:lab2", "azure:local-gateway", $"routes:{second.Machine.Id:N}", "link:done", "machine:connect"], plan.Changing());
         Assert.Contains(CapabilityArea.Machines, plan.Areas);
 
         var address = Assert.IsType<AddGatewayAdapter>(plan.Payload().Operations["machine:adapter:lab2"]).Address;
@@ -399,7 +406,7 @@ public class LinkPlannerTests
 
         var plan = Plan(facts, known: null, wanted, LinkAspects.Key);
 
-        Assert.Equal(["link", "azure:key", "azure:mark", "machine:interface", "machine:connect"], plan.Changing());
+        Assert.Equal(["link", "azure:key", "azure:mark", "machine:interface", "link:done", "machine:connect"], plan.Changing());
         Assert.Equal(["s2sconnection", "onpremgw", "s2sgw", "s2sip"], Assert.IsType<MarkResources>(plan.Payload().Operations["azure:mark"]).Ids.Select(ResourceIds.NameOf));
 
         // Without AutomatedLab's name, the gateway belongs to whoever made it.
@@ -407,7 +414,138 @@ public class LinkPlannerTests
         Assert.Equal(["s2sconnection", "onpremgw"], Assert.IsType<MarkResources>(foreign.Payload().Operations["azure:mark"]).Ids.Select(ResourceIds.NameOf));
     }
 
+    // ---- what belongs to someone else ----
+
+    private static readonly Dictionary<string, string> NoTags = [];
+
+    [Fact]
+    public void AResourceOfTheSameNameThatSomethingElseMade_BlocksThePlan()
+    {
+        // The list was saved before anything was made, and then someone else used the same name.
+        var untagged = Healthy.With((ConnectionFacts c) => c with { Tags = NoTags });
+        var ofAnother = Healthy.With((ConnectionFacts c) => c with { Tags = new Dictionary<string, string> { [LinkTags.Name] = "lab9 to hub" } });
+        var localGateway = Healthy.With((LocalGatewayFacts l) => l with { Tags = NoTags }) with { Connection = Reading.Of<ConnectionFacts>(null) };
+
+        Assert.Contains("connection 'cn-lab1' in 'rg-hub' that does not carry the tag lab-manager-link", Assert.Single(Plan(untagged, KnownLink).Blockers));
+        Assert.Contains("belongs to the link 'lab9 to hub'", Assert.Single(Plan(ofAnother, KnownLink).Blockers));
+        Assert.Contains("local network gateway 'lgw-lab1'", Assert.Single(Plan(localGateway, KnownLink).Blockers));
+
+        // One that was there when the link was taken over never had the tag, and gets it now.
+        var takenOver = KnownLink with { Owned = [.. KnownLink.Owned.Select(o => o.Kind == OwnedKind.AzureResource ? o with { Value = Ownership.TakenOver } : o)] };
+        Assert.Empty(Plan(untagged, takenOver).Blockers);
+        Assert.Equal([Hub.Connection], Assert.IsType<MarkResources>(Plan(untagged, takenOver).Payload().Operations["azure:mark"]).Ids);
+    }
+
+    [Fact]
+    public void OtherLinksThatCannotBeRead_BlockANewLink_BecauseTheirRangesAreNotKnown()
+    {
+        const string problem = "The signed-in account has no permission for this.";
+        var facts = Healthy.With((GatewayMachineFacts m) => m with { Interfaces = [] }) with
+        {
+            Connection = Reading.Of<ConnectionFacts>(null), LocalGateway = Reading.Of<LocalGatewayFacts>(null), OtherLinksProblem = problem,
+        };
+
+        Assert.Contains(problem, Assert.Single(Plan(facts).Blockers));
+        Assert.Empty(Plan(Healthy with { OtherLinksProblem = problem }, KnownLink).Blockers);
+    }
+
+    [Fact]
+    public void TheInterfaceOfAnotherLink_IsNeverChanged_AndANewLinkGetsAFreeName()
+    {
+        // The service does not run, so only the phone book knows the interface.
+        var facts = Unlinked.With((GatewayMachineFacts m) => m with { SavedInterfaces = [new SavedInterfaceFacts("Azure-hub", "203.0.113.99")] });
+        Assert.Contains("'Azure-hub' that belongs to something else", Assert.Single(Plan(facts).Blockers));
+
+        var free = LinkDrafter.WithFreeInterface(Link, facts, []);
+        Assert.Equal("Azure-hub-2", free.HyperV.InterfaceName);
+        Assert.Empty(Plan(facts, wanted: free).Blockers);
+
+        // A link in the list has its name before it has its interface.
+        Assert.Equal("Azure-hub-3", LinkDrafter.WithFreeInterface(Link, facts, [KnownLink with { Link = free }]).HyperV.InterfaceName);
+    }
+
+    [Fact]
+    public void AGatewayThatWasThereBefore_KeepsItsSize()
+    {
+        var resized = Healthy.With((GatewayFacts g) => g with { Size = "VpnGw2AZ" });
+        var wanted = Link with { Azure = Link.Azure with { GatewaySize = "VpnGw1AZ" } };
+        var shared = KnownLink with { Link = wanted, Owned = [.. KnownLink.Owned.Where(o => o.Id != Hub.Gateway && o.Id != Hub.PublicIp)] };
+
+        Assert.False(Plan(resized.With((GatewayFacts g) => g with { Tags = NoTags }), shared, wanted).HasChanges);
+        Assert.Contains("azure:gateway", Plan(resized, KnownLink with { Link = wanted }, wanted).Changing());
+    }
+
+    [Fact]
+    public void ThePublicIpThatAGatewayGotWhenItMoved_IsWrittenDown_BecauseItCostsMoney()
+    {
+        var moved = SimulatedAzure.Id("publicIPAddresses", "pip-moved");
+
+        var plan = Plan(Healthy.With((GatewayFacts g) => g with { PublicIpId = moved }).With((PublicIpFacts p) => p with { Id = moved }), KnownLink);
+
+        Assert.Equal(["link"], plan.Changing());
+        Assert.True(Assert.IsType<SaveLink>(plan.Payload().Operations["link"]).Record.Owns(OwnedKind.AzureResource, moved));
+    }
+
     // ---- Azure routes and rules, names, this host ----
+
+    [Fact]
+    public void TheGatewaySubnet_LosesOnlyWhatAzureDoesNotSupportThere()
+    {
+        var (nsg, table) = (SimulatedAzure.Id("networkSecurityGroups", "nsg-all"), SimulatedAzure.Id("routeTables", "rt-gateway"));
+        LinkFacts With(string? group, params RouteFacts[] routes) => Healthy
+            .With((NetworkFacts n) => n with { Subnets = [n.Subnets[0], n.Subnets[1] with { SecurityGroupId = group, RouteTableId = table }] })
+            .With((AccessFacts _) => new AccessFacts { RouteTables = [new RouteTableFacts { Id = table, Name = "rt-gateway", Routes = routes }] });
+        var toFirewall = new RouteFacts("to-spoke", P("10.9.0.0/16"), "VirtualAppliance", "10.0.0.4");
+
+        // Traffic of the VPN can go through a firewall on purpose.
+        Assert.False(Plan(With(null, toFirewall), KnownLink).HasChanges);
+        var group = Plan(With(nsg, toFirewall), KnownLink);
+        Assert.Equal(new CleanGatewaySubnet($"{Hub.Network}/subnets/GatewaySubnet", TakesSecurityGroup: true, TakesRouteTable: false), group.Payload().Operations["azure:gateway-subnet-clean"]);
+
+        var bad = Plan(With(null, toFirewall, new RouteFacts("all", P("0.0.0.0/0"), "VirtualAppliance", "10.0.0.4")), KnownLink);
+        Assert.True(Assert.IsType<CleanGatewaySubnet>(bad.Payload().Operations["azure:gateway-subnet-clean"]).TakesRouteTable);
+        Assert.Contains(bad.Warnings, w => w.Contains("no longer apply to the traffic of the gateway: 'to-spoke' (10.9.0.0/16)."));
+    }
+
+    [Fact]
+    public void ARuleForTheLab_LetsEveryNetworkOfTheLinkIn_AndFollowsThem()
+    {
+        var (lab2, nsg) = (P("192.168.110.0/24"), SimulatedAzure.Id("networkSecurityGroups", "nsg-web"));
+        SecurityRuleFacts Rule(string name, int priority, bool allows, params Ipv4Prefix[] sources) => new()
+        {
+            Name = name, Priority = priority, IsInbound = true, Allows = allows, Sources = [.. sources.Select(s => s.ToString())], Destinations = ["10.0.0.0/16"], SourcePorts = ["*"], DestinationPorts = ["*"],
+        };
+        LinkFacts With(params SecurityRuleFacts[] rules) => Healthy
+            .With((NetworkFacts n) => n with { Subnets = [n.Subnets[0] with { SecurityGroupId = nsg }, .. n.Subnets.Skip(1)] })
+            .With((LocalGatewayFacts l) => l with { Networks = [LabRange, lab2] })
+            .With((AccessFacts _) => new AccessFacts { SecurityGroups = [new SecurityGroupFacts { Id = nsg, Name = "nsg-web", Rules = rules }] });
+        static AllowLabTraffic RuleOf(ChangePlan plan) => Assert.IsType<AllowLabTraffic>(plan.Payload().Operations["azure:rule:nsg-web:in"]);
+        var both = Link with { Labs = ["lab1", "lab2"], HyperV = Link.HyperV with { Networks = [LabRange, lab2] } };
+
+        // Only one of the two is blocked, but the next repair must not lock the other out.
+        var repair = Plan(With(Rule("DenyLab2", 4000, false, lab2)), KnownLink with { Link = both }, both, LinkAspects.AzureAccess);
+        var rule = RuleOf(repair);
+        Assert.Equal([LabRange, lab2], rule.Sources);
+        Assert.Equal("LabManager-from-lab-0b0e7f43", rule.Name);
+
+        var known = Assert.IsType<SaveLink>(repair.Payload().Operations["link:done"]).Record;
+        var facts = With(Rule("DenyLab2", 4000, false, lab2), Rule(rule.Name, 3999, true, LabRange, lab2));
+        Assert.DoesNotContain("azure:rule:nsg-web:in", Plan(facts, known, both).Changing());
+        Assert.Equal([LabRange], RuleOf(Plan(facts, known, Link)).Sources);
+    }
+
+    [Fact]
+    public void AnAdapterInAzureThatCannotBeRead_BlocksThePlan_AndOneThatIsGoneIsPassedOver()
+    {
+        var wanted = Link with { Names = new NameResolution { AzureAdapters = [new AzureAdapterDns(SimulatedAzure.Id("networkInterfaces", "nic-web1"), [A("192.168.100.10")])] } };
+
+        var unread = Plan(Healthy.With((AccessFacts a) => a with { NotRead = ["The network adapters could not be read."] }), KnownLink, wanted);
+        Assert.Contains("The network adapters could not be read.", Assert.Single(unread.Blockers));
+
+        var gone = Plan(Healthy, KnownLink, wanted);
+        Assert.Empty(gone.Blockers);
+        Assert.Contains("'nic-web1' is no longer in this virtual network", Assert.Single(gone.Warnings));
+    }
 
     [Fact]
     public void RulesThatKeepMachinesApart_AreOnlyChangedWhenAskedFor()
@@ -428,7 +566,7 @@ public class LinkPlannerTests
         Assert.Contains(creating.Warnings, w => w.Contains("Rule 'DenyAll' of the security group 'nsg-web'"));
 
         var repairing = Plan(Blocked(Healthy), KnownLink, aspects: LinkAspects.AzureAccess);
-        Assert.Equal(["link", "azure:route:rt-web:to-firewall", "azure:rule:nsg-web:in"], repairing.Changing());
+        Assert.Equal(["link", "azure:route:rt-web:to-firewall", "azure:rule:nsg-web:in", "link:done"], repairing.Changing());
         var rule = Assert.IsType<AllowLabTraffic>(repairing.Payload().Operations["azure:rule:nsg-web:in"]);
         Assert.Equal(3999, rule.Priority);
         Assert.Equal([LabRange], rule.Sources);
@@ -446,9 +584,10 @@ public class LinkPlannerTests
             },
         };
 
-        var plan = Plan(Healthy, KnownLink, wanted);
+        var adapter = new AzureAdapterFacts { Id = SimulatedAzure.Id("networkInterfaces", "nic-web1"), Name = "nic-web1", SubnetId = "s" };
+        var plan = Plan(Healthy.With((AccessFacts a) => a with { Adapters = [adapter] }), KnownLink, wanted);
 
-        Assert.Equal(["link", $"dns:{Dc.Id:N}:azure.contoso.com", "dns:nic-web1"], plan.Changing());
+        Assert.Equal(["link", $"dns:{Dc.Id:N}:azure.contoso.com", "dns:nic-web1", "link:done"], plan.Changing());
 
         // Azure's own DNS stays as the last one, or the machine resolves nothing while the tunnel is down.
         Assert.Equal(["192.168.100.10", "168.63.129.16"], Assert.IsType<SetAzureDns>(plan.Payload().Operations["dns:nic-web1"]).Servers);
@@ -470,7 +609,7 @@ public class LinkPlannerTests
             Routes = [.. HostWithNat.Routes, new HostRoute { Destination = AzureRange, NextHop = GatewayMachine, InterfaceId = IdOf("vEthernet (lab1)"), IsSaved = true }],
         });
         var record = Assert.IsType<SaveLink>(on.Payload().Operations["link"]).Record;
-        Assert.Equal(["link", "route:10.0.0.0/16"], Plan(withRoute, record, wanted with { HostUsesLink = false }).Changing());
+        Assert.Equal(["link", "route:10.0.0.0/16", "link:done"], Plan(withRoute, record, wanted with { HostUsesLink = false }).Changing());
 
         var covered = facts.With((NetworkFacts n) => n with { AddressSpace = [AzureRange, P("192.168.1.0/24")] });
         Assert.Contains(Plan(covered, KnownLink, wanted).Blockers, b => b.Contains("Turn that option off"));
@@ -501,7 +640,7 @@ public class LinkPlannerTests
         var plan = Plan(Unlinked with { Machine = Reading.Of<GatewayMachineFacts>(null), LabMachines = [] }, wanted: wanted);
 
         Assert.Empty(plan.Blockers);
-        Assert.Equal(["link", "azure:gateway-subnet", "azure:public-ip", "azure:gateway", "azure:local-gateway", "azure:connection"], plan.Changing());
+        Assert.Equal(["link", "azure:gateway-subnet", "azure:public-ip", "azure:gateway", "azure:local-gateway", "azure:connection", "link:done"], plan.Changing());
         Assert.Equal([CapabilityArea.Hybrid, CapabilityArea.Azure], plan.Areas);
     }
 

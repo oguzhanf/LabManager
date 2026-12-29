@@ -6,13 +6,19 @@ namespace LabManager.Hybrid.Storage;
 
 public enum OwnedKind
 {
-    /// <summary>A gateway, public IP, local network gateway or connection.</summary>
+    /// <summary>
+    /// A gateway, public IP, local network gateway or connection. <see cref="OwnedItem.Value"/> says so when it was there
+    /// before Lab Manager knew the link.
+    /// </summary>
     AzureResource,
 
     /// <summary>A range that was added to a virtual network. <see cref="OwnedItem.Id"/> is the network.</summary>
     AzureAddressRange,
 
+    /// <summary>The GatewaySubnet. <see cref="OwnedItem.Value"/> is the range it was made with.</summary>
     AzureSubnet,
+
+    /// <summary>A route to a lab network, which is in <see cref="OwnedItem.Value"/>.</summary>
     AzureRoute,
     AzureSecurityRule,
 
@@ -41,7 +47,9 @@ public enum OwnedKind
 /// <summary>Something the app made for a link, so removing the link can take it away again and nothing else.</summary>
 /// <param name="Id">What it is: a resource id, a range, a zone or a name.</param>
 /// <param name="Machine">The machine it is in, or null when it is in Azure or on this host.</param>
-public sealed record OwnedItem(OwnedKind Kind, string Id, MachineRef? Machine = null, string? Value = null)
+/// <param name="Value">What else is needed to take it away. It depends on the kind.</param>
+/// <param name="Set">The DNS servers that the app set. When there are others now, someone changed them, and they stay.</param>
+public sealed record OwnedItem(OwnedKind Kind, string Id, MachineRef? Machine = null, string? Value = null, string? Set = null)
 {
     /// <summary>For a list of what belongs to a link: "VPN interface Azure-vnet-hub". It does not say where the item is.</summary>
     public string Title => Kind switch
@@ -73,6 +81,15 @@ public sealed record LinkRecord
 
     public required DateTimeOffset CreatedAt { get; init; }
     public required DateTimeOffset ChangedAt { get; init; }
+
+    /// <summary>
+    /// True while a plan changes the link, and still when the plan stopped before its end. Not everything that is written
+    /// down was done then. Only a plan for the whole link completes it.
+    /// </summary>
+    public bool IsUnfinished { get; init; }
+
+    /// <summary>True once a plan has begun to remove the link. What is left of it is then not to be completed again.</summary>
+    public bool IsLeaving { get; init; }
 
     public bool Owns(OwnedKind kind, string id) =>
         Owned.Any(o => o.Kind == kind && string.Equals(o.Id, id, StringComparison.OrdinalIgnoreCase));

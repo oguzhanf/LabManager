@@ -133,11 +133,19 @@ public static class LinkCapabilities
 
         foreach (var link in links)
         {
-            var isRetired = link.Gateway?.IsRetired == true;
-            var outcome = link.IsUp switch { null => EvidenceOutcome.Info, false => EvidenceOutcome.Fail, _ => isRetired ? EvidenceOutcome.Warning : EvidenceOutcome.Pass };
+            var isRetired = link is { Gateway.IsRetired: true, IsLeaving: false };
+            var outcome = link switch
+            {
+                { IsLeaving: true } => EvidenceOutcome.Warning,
+                { IsUp: false } => EvidenceOutcome.Fail,
+                { IsUp: null } => EvidenceOutcome.Info,
+                _ => isRetired || link.IsUnfinished ? EvidenceOutcome.Warning : EvidenceOutcome.Pass,
+            };
             evidence.Add(new(link.Link.Name, $"{link.StatusText}{(isRetired ? $", but its gateway has the retired size {link.Gateway!.Size}" : "")}", outcome, $"Azure connection '{ResourceIds.NameOf(link.Link.Azure.ConnectionId)}'"));
 
-            if (link.IsUnfinished)
+            if (link.IsLeaving)
+                fixes.Add(Fix("remove", link, $"Finish the removal of '{link.Link.Name}'", "Plans the removal of what is left of the link.", ct => service.PlanRemovalAsync(link, null, ct)));
+            else if (link.IsUnfinished)
                 fixes.Add(Fix("finish", link, $"Finish '{link.Link.Name}'", "Plans what is missing from the link.", ct => service.PlanFinishAsync(link, null, ct)));
             else if (link.IsUp == false)
                 fixes.Add(Fix("repair", link, $"Repair '{link.Link.Name}'", "Looks at both ends and plans what puts the link right.", ct => service.PlanRepairAsync(link, null, KeySource.Generated, null, ct)));
@@ -145,10 +153,12 @@ public static class LinkCapabilities
                 fixes.Add(Fix("move", link, $"Move the gateway of '{link.Link.Name}'", $"Plans the move to {GatewaySizes.Find(link.Gateway!.Size)!.ReplacedBy}. Azure refuses other changes until then.", ct => service.PlanRepairAsync(link, LinkAspects.Gateway, KeySource.Generated, null, ct)));
         }
 
-        var down = links.Count(l => l.IsUp == false);
-        var unknown = links.Count(l => l.IsUp is null);
+        var open = links.FirstOrDefault(l => l.IsLeaving || (l.IsUnfinished && l.IsUp == true));
+        var down = links.Count(l => l is { IsUp: false, IsLeaving: false });
+        var unknown = links.Count(l => l is { IsUp: null, IsLeaving: false });
         var report = down > 0 ? CapabilityReport.Limited($"{down} of {links.Count} {(links.Count == 1 ? "link is" : "links are")} not connected.", [.. evidence])
             : unknown > 0 ? CapabilityReport.Unknown($"The state of {unknown} of {links.Count} {(links.Count == 1 ? "link is" : "links is")} not known. {list.Problems.FirstOrDefault()}".Trim(), [.. evidence])
+            : open is not null ? CapabilityReport.Limited($"A plan for '{open.Link.Name}' stopped before its end.", [.. evidence])
             : fixes.Count > 0 ? CapabilityReport.Limited("Every link is connected, but a gateway has a size that Azure has retired.", [.. evidence])
             : CapabilityReport.Ready(links.Count == 1 ? "The link is connected." : $"All {links.Count} links are connected.", [.. evidence]);
         return report with { Fixes = fixes };

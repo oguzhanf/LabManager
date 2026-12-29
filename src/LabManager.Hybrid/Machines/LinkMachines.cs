@@ -60,6 +60,7 @@ internal sealed class LinkMachines(IGuestRunner guests)
                 StartType = reply.StartType,
             },
             Interfaces = reply.Interfaces.Select(ToFacts).ToList(),
+            SavedInterfaces = reply.Saved.Select(s => new SavedInterfaceFacts(s.Name, s.Destination)).ToList(),
             LastAttempt = ReadProgress(reply.Attempts),
             Events = reply.Events
                 .Select(e => new VpnEventFacts(e.Id, DateTimeOffset.TryParse(e.Time, out var time) ? time : default, e.Message.Trim()))
@@ -78,10 +79,9 @@ internal sealed class LinkMachines(IGuestRunner guests)
         return service.Judge(reply.Answers.Select(a => (a.Address, a.Certificates)).ToList(), PublicAddressSource.Machine);
     }
 
-    public async Task<LabMachineFacts> ReadMachineAsync(MachineRef machine, IReadOnlyList<Ipv4Prefix> ranges, CancellationToken ct)
+    public async Task<LabMachineFacts> ReadMachineAsync(MachineRef machine, CancellationToken ct)
     {
-        var reply = await RunAsync<MachineReply>(machine, MachineScripts.ReadMachine, Quick, ct,
-            ("ranges", ranges.Select(r => new { prefix = r.ToString(), probe = r.FirstUsable.ToString() }).ToList()));
+        var reply = await RunAsync<MachineReply>(machine, MachineScripts.ReadMachine, Quick, ct);
 
         return new LabMachineFacts
         {
@@ -90,11 +90,8 @@ internal sealed class LinkMachines(IGuestRunner guests)
             DefaultGateway = Address(reply.Gateway),
             Routes = reply.Routes
                 .Where(r => Ipv4Prefix.TryParse(r.Prefix, out _))
-                .GroupBy(r => (r.Prefix, r.NextHop))
-                .Select(g => new MachineRouteFacts(Ipv4Prefix.Parse(g.Key.Prefix), NextHop(g.Key.NextHop), g.Any(r => r.Persistent)))
+                .Select(r => new MachineRouteFacts(Ipv4Prefix.Parse(r.Prefix), NextHop(r.NextHop), r.Persistent, r.Metric))
                 .ToList(),
-            Paths = reply.Paths.Where(p => Ipv4Prefix.TryParse(p.Prefix, out _))
-                .ToDictionary(p => Ipv4Prefix.Parse(p.Prefix), p => NextHop(p.NextHop)),
             IsDnsServer = reply.DnsServer,
             Forwarders = reply.Forwarders.Select(f => new ForwarderFacts(f.Zone, f.Servers)).ToList(),
         };
@@ -164,8 +161,9 @@ internal sealed class LinkMachines(IGuestRunner guests)
     public Task SetForwarderAsync(MachineRef server, string zone, IReadOnlyList<Ipv4Address> targets, CancellationToken ct) =>
         RunAsync<JsonElement>(server, MachineScripts.SetForwarder, Quick, ct, ("zone", zone), ("servers", targets.Select(t => t.ToString()).ToList()));
 
-    public Task RemoveForwarderAsync(MachineRef server, string zone, CancellationToken ct) =>
-        RunAsync<JsonElement>(server, MachineScripts.RemoveForwarder, Quick, ct, ("zone", zone));
+    /// <param name="servers">The servers it was given. A forwarder that has others now is left alone.</param>
+    public Task RemoveForwarderAsync(MachineRef server, string zone, IReadOnlyList<Ipv4Address> servers, CancellationToken ct) =>
+        RunAsync<JsonElement>(server, MachineScripts.RemoveForwarder, Quick, ct, ("zone", zone), ("servers", servers.Select(s => s.ToString()).ToList()));
 
     // --- Plumbing ------------------------------------------------------------------------------------
 
@@ -297,6 +295,7 @@ internal sealed class LinkMachines(IGuestRunner guests)
         public string? Service { get; init; }
         public string? StartType { get; init; }
         public List<InterfaceReply> Interfaces { get; init; } = [];
+        public List<SavedReply> Saved { get; init; } = [];
         public List<AttemptReply>? Attempts { get; init; }
         public List<EventReply> Events { get; init; } = [];
     }
@@ -345,8 +344,8 @@ internal sealed class LinkMachines(IGuestRunner guests)
     private sealed record EventReply(int Id, string Time, string Message);
     private sealed record AddressReply(List<AnswerReply> Answers, string? Problem);
     private sealed record AnswerReply(string Address, List<string> Certificates);
-    private sealed record RouteReply(string Prefix, string? NextHop, bool Persistent);
-    private sealed record PathReply(string Prefix, string? NextHop);
+    private sealed record SavedReply(string Name, string Destination);
+    private sealed record RouteReply(string Prefix, string? NextHop, bool Persistent, int Metric);
     private sealed record ForwarderZoneReply(string Zone, List<string> Servers);
     private sealed record ForwarderReply(List<string> Servers);
     private sealed record BootReply(string StartedAt);
@@ -359,7 +358,6 @@ internal sealed class LinkMachines(IGuestRunner guests)
         public List<string> Addresses { get; init; } = [];
         public string? Gateway { get; init; }
         public List<RouteReply> Routes { get; init; } = [];
-        public List<PathReply> Paths { get; init; } = [];
         public bool DnsServer { get; init; }
         public List<ForwarderZoneReply> Forwarders { get; init; } = [];
     }

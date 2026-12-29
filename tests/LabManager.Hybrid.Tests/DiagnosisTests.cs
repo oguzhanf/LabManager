@@ -114,6 +114,32 @@ public class LinkDiagnoserTests
     }
 
     [Fact]
+    public void AnAddressThatMayBeRight_IsQuestioned_ButNotCorrected()
+    {
+        static Reading<PublicAddressFacts> SeenFrom(PublicAddressSource source) => Reading.Of(new PublicAddressFacts { Addresses = [A("198.51.100.20")], Source = source });
+        static void AssertOnlyQuestioned(LinkFacts facts, LinkDefinition link)
+        {
+            var diagnosis = LinkDiagnoser.Diagnose(link, facts);
+            var check = diagnosis.Checks.Single(c => c.Id == "public-address");
+            Assert.Equal((CheckResult.Warning, LinkAspects.None), (check.Result, check.Repair));
+            Assert.Equal(A("198.51.100.7"), diagnosis.Wanted.HyperV.PublicEndpoint.Address);
+        }
+
+        // The user knows that the VPN leaves through another address than web requests.
+        var entered = Link with { HyperV = Link.HyperV with { PublicEndpoint = new PublicEndpoint { Address = A("198.51.100.7"), Source = PublicAddressSource.Entered } } };
+        AssertOnlyQuestioned(Down(Healthy) with { PublicAddress = SeenFrom(PublicAddressSource.Machine) }, entered);
+
+        // Only this host could be asked, and nobody knows whether the machine leaves through it.
+        AssertOnlyQuestioned(Healthy.With((ConnectionFacts c) => c with { Status = "NotConnected" }) with
+        {
+            Machine = Reading.Unknown<GatewayMachineFacts>("No credential is stored."), PublicAddress = SeenFrom(PublicAddressSource.Host),
+        }, Link);
+
+        // With the NAT of this host, its address is the right one.
+        Assert.Equal(LinkAspects.LocalGateway, Check(Down(Healthy) with { PublicAddress = SeenFrom(PublicAddressSource.Host) }, "public-address").Repair);
+    }
+
+    [Fact]
     public void ADnsNameThatLeadsElsewhere_IsNamed()
     {
         var facts = Down(Healthy).With((LocalGatewayFacts l) => l with { Address = null, DnsName = "lab.contoso.com" }) with
@@ -340,6 +366,18 @@ public class LinkRepairTests : IDisposable
         var (after, _) = await DiagnoseAsync();
         Assert.True(after.IsConnected);
         Assert.Empty(after.Problems.Select(p => $"{p.Id}: {p.Text}"));
+    }
+
+    [Fact]
+    public async Task WithoutTheListOfMachines_ALabDoesNotLookEmpty()
+    {
+        await _world.LinkedAsync();
+        _world.MachinesProblem = "Hyper-V did not answer in time.";
+
+        var check = (await DiagnoseAsync()).Diagnosis.Checks.Single(c => c.Id == "lab-routes");
+
+        Assert.Equal(CheckResult.NotChecked, check.Result);
+        Assert.Equal("'lab1-DC1' was not looked at: The machines of this host could not be read. Hyper-V did not answer in time.", Assert.Single(check.Evidence));
     }
 
     [Theory]

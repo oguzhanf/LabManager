@@ -2,6 +2,8 @@ using LabManager.Core.Capabilities;
 using LabManager.Core.Networking;
 using LabManager.Core.Plans;
 using LabManager.Core.Tests;
+using LabManager.HyperV.Guest;
+using LabManager.Hybrid.Machines;
 using LabManager.Hybrid.Model;
 using LabManager.Hybrid.Plans;
 using LabManager.Hybrid.Storage;
@@ -22,7 +24,6 @@ public class RemovalTests : IDisposable
 
     private static ChangePlan Plan(LinkFacts facts, LinkRecord? known = null, params LinkRecord[] others) =>
         RemovalPlanner.Plan(new RemovalRequest { Known = known ?? KnownLink, Facts = facts, OtherLinks = others, Now = Now });
-
 
     [Fact]
     public async Task ARemovedLink_LeavesTheNetworkAndTheLabAsTheyWere()
@@ -52,7 +53,7 @@ public class RemovalTests : IDisposable
         Assert.StartsWith("Saves about 29.93 USD a month.", plan.Summary);
 
         // The connection and what costs money go first, and Lab Manager forgets the link only when all is done.
-        Assert.Equal(["azure:delete:connection", "azure:delete:local-network-gateway", "azure:delete:vpn-gateway", "azure:delete:public-ip-address", "azure:delete:subnet"], plan.Changing().Take(5));
+        Assert.Equal(["link:leaving", "azure:delete:connection", "azure:delete:local-network-gateway", "azure:delete:vpn-gateway", "azure:delete:public-ip-address", "azure:delete:subnet"], plan.Changing().Take(6));
         Assert.Equal("link", plan.Changing().Last());
 
         Assert.Equal(["dns1", "nic-web1", "vnet-hub"], Arm.Ids.Select(ResourceIds.NameOf).Order());
@@ -104,7 +105,46 @@ public class RemovalTests : IDisposable
         Assert.Equal(["vnet-hub"], Arm.Ids.Select(ResourceIds.NameOf));
     }
 
+    [Fact]
+    public async Task APublicIpThatTheGatewayNoLongerUses_GoesToo()
+    {
+        await _world.LinkedAsync();
+
+        // Azure moved the gateway to another public IP. The one that was made for the link still costs money.
+        var moved = SimulatedAzure.Id("publicIPAddresses", "pip-moved");
+        Arm.Add("publicIPAddresses", "pip-moved", $$"""
+            { "location": "westeurope", "sku": { "name": "Standard" }, "properties": { "ipAddress": "203.0.113.77", "ipConfiguration": { "id": "{{Hub.Gateway}}/ipConfigurations/default" } } }
+            """);
+        Arm[Hub.Gateway]!["properties"]!["ipConfigurations"]![0]!["properties"]!["publicIPAddress"]!["id"] = moved;
+        Arm[Hub.PublicIp]!["properties"]!.AsObject().Remove("ipConfiguration");
+
+        var plan = await _world.PlanRemovalAsync(Link.Id);
+        var result = await _world.RunAsync(plan);
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal(["azure:delete:public-ip-address", "azure:delete:public-ip-address:2"], plan.Changing().Where(id => id.Contains("public-ip")));
+        Assert.Equal(["vnet-hub"], Arm.Ids.Select(ResourceIds.NameOf));
+    }
+
     // ---- what stays ----
+
+    [Fact]
+    public void WhatSomethingElseMadeUnderTheSameName_IsNotDeleted_AndThePlanSaysWhatItCosts()
+    {
+        var foreign = new Dictionary<string, string>();
+        var facts = Healthy.With((ConnectionFacts c) => c with { Tags = foreign }).With((LocalGatewayFacts l) => l with { Tags = foreign }).With((GatewayFacts g) => g with { Tags = foreign });
+
+        var plan = Plan(facts);
+
+        Assert.DoesNotContain(plan.Changing(), id => id.StartsWith("azure:"));
+        Assert.Contains("The connection 'cn-lab1' stays, because it does not carry the tag lab-manager-link, so something else made it.", plan.Warnings);
+        Assert.Contains(plan.Warnings, w => w.StartsWith("The local network gateway 'lgw-lab1' stays"));
+        Assert.Contains(plan.Warnings, w => w.StartsWith("The VPN gateway 'vpngw-hub' does not carry the tag") && w.Contains("29.93 USD"));
+
+        // An address that nothing uses costs as much as one in use.
+        var used = Plan(Healthy with { Gateway = Reading.Of<GatewayFacts>(null), PublicIp = Reading.Of(Healthy.PublicIp.Value! with { UsedBy = "/x/loadBalancers/lb1/y" }) });
+        Assert.Contains(used.Warnings, w => w.Contains("'pip-vpngw-hub' stays, because something else uses it by now. It keeps costing about 3.65 USD a month."));
+    }
 
     [Fact]
     public void AGatewayThatWasThereBefore_Stays_AndThePlanSaysWhatItCosts()
@@ -155,13 +195,16 @@ public class RemovalTests : IDisposable
         {
             Names = new NameResolution { Lab = [new LabForwarder(Dc, "azure.contoso.com", [A("10.0.1.5")])], AzureAdapters = [new AzureAdapterDns(WebAdapter, [A("192.168.100.10")])] },
         };
-        var known = KnownLink with { Link = link, Owned = [new(OwnedKind.LabForwarder, "azure.contoso.com", Dc), new(OwnedKind.AzureAdapterDns, WebAdapter, Value: "")] };
+        var known = KnownLink with
+        {
+            Link = link, Owned = [new(OwnedKind.LabForwarder, "azure.contoso.com", Dc, Set: "10.0.1.5"), new(OwnedKind.AzureAdapterDns, WebAdapter, Value: "", Set: "192.168.100.10,168.63.129.16")],
+        };
         var facts = (Healthy with { LabMachines = [DcFacts with { Forwarders = [new ForwarderFacts("azure.contoso.com", ["10.0.1.77"])] }] })
             .With((AccessFacts a) => a with { Adapters = [new AzureAdapterFacts { Id = WebAdapter, Name = "nic-web1", SubnetId = "s", DnsServers = ["10.0.1.77"] }] });
 
         var plan = Plan(facts, known);
 
-        Assert.Equal(["link"], plan.Changing());
+        Assert.Equal(["link:leaving", "link"], plan.Changing());
         Assert.Contains(plan.Warnings, w => w.Contains("keeps its forwarder for azure.contoso.com, because it was changed"));
         Assert.Contains(plan.Warnings, w => w.Contains("keeps its DNS servers 10.0.1.77"));
     }
@@ -189,6 +232,27 @@ public class RemovalTests : IDisposable
     }
 
     [Fact]
+    public void ARouteOrRuleThatCannotBeRead_IsNamed_ButAMachineMustNotLoseItsDnsServers()
+    {
+        var route = new OwnedItem(OwnedKind.AzureRoute, $"{SimulatedAzure.Id("routeTables", "rt-web")}/routes/to-lab", Value: "192.168.100.0/24");
+        var rule = new OwnedItem(OwnedKind.AzureSecurityRule, $"{SimulatedAzure.Id("networkSecurityGroups", "nsg-web")}/securityRules/from-lab");
+        var dns = new OwnedItem(OwnedKind.AzureAdapterDns, WebAdapter, Value: "10.0.1.9", Set: "192.168.100.10,168.63.129.16");
+        var unread = Healthy.With((AccessFacts a) => a with { NotRead = ["The signed-in account has no permission for this."] });
+        LinkRecord With(params OwnedItem[] more) => KnownLink with { Owned = [.. KnownLink.Owned, .. more] };
+
+        var plan = Plan(unread, With(route, rule));
+        Assert.Empty(plan.Blockers);
+        Assert.Contains("The route 'to-lab' stays in Azure as it is, because it could not be read. The signed-in account has no permission for this.", plan.Warnings);
+        Assert.Contains(plan.Warnings, w => w.StartsWith("The rule 'from-lab' stays"));
+
+        // Without the tunnel, it would ask DNS servers that it cannot reach, and nobody would know the earlier ones.
+        Assert.Contains("'nic-web1'", Assert.Single(Plan(unread, With(dns)).Blockers));
+
+        // When no subnet uses the table any more, the route can still be there. The step looks first.
+        Assert.Contains("remove:route:rt-web:to-lab", Plan(Healthy, With(route)).Changing());
+    }
+
+    [Fact]
     public void AnAzureEndThatCannotBeRead_BlocksTheRemoval_BecauseItCostsMoney()
     {
         var plan = Plan(Healthy with { Gateway = Reading.Unknown<GatewayFacts>("Sign in to Azure first."), PublicIp = Reading.Unknown<PublicIpFacts>("Sign in to Azure first.") });
@@ -198,8 +262,8 @@ public class RemovalTests : IDisposable
 
     // ---- changing a link ----
 
-    [Fact]
-    public async Task ALabThatLeavesTheLink_TakesItsRoutesAndTheAdapterWithIt()
+    /// <summary>Links lab1 and lab2, and returns the only machine of lab2.</summary>
+    private async Task<SimulatedMachine> LinkBothLabsAsync()
     {
         await _world.LinkedAsync();
         var client = new SimulatedMachine(new MachineRef(Guid.NewGuid(), "lab2-SRV1", "lab2"), IdOf("switch lab2"), "192.168.110.10/24") { DefaultGateway = "192.168.110.1" };
@@ -207,16 +271,75 @@ public class RemovalTests : IDisposable
         _world.Network = _world.Network.WithSwitch("lab2", "192.168.110.1/24");
         var both = Link with { Labs = ["lab1", "lab2"], HyperV = Link.HyperV with { Networks = [LabRange, P("192.168.110.0/24")] } };
         Assert.True((await _world.RunAsync(await _world.PlanAsync(both))).Succeeded);
+        return client;
+    }
+
+    [Fact]
+    public async Task ALabThatLeavesTheLink_TakesItsRoutesAndTheAdapterWithIt()
+    {
+        var client = await LinkBothLabsAsync();
 
         var plan = await _world.PlanAsync(Link);
         var result = await _world.RunAsync(plan);
 
         Assert.True(result.Succeeded, result.Error);
-        Assert.Equal(["link", "azure:local-gateway", "remove:adapter:lab2", $"remove:routes:{client.Ref.Id:N}:192.168.110.253", "machine:connect"], plan.Changing());
+        Assert.Equal(["link", "azure:local-gateway", "remove:adapter:lab2", $"remove:routes:{client.Ref.Id:N}:192.168.110.253", "link:done", "machine:connect"], plan.Changing());
         Assert.Single(_world.Gateway.Adapters);
         Assert.Empty(client.Routes);
         Assert.Equal("192.168.100.4", _world.Dc.Routes["10.0.0.0/16"]);
         Assert.False((await _world.PlanAsync(Link)).HasChanges);
+    }
+
+    [Fact]
+    public async Task AChangeThatStopped_StillKnowsWhatItHadToRemove()
+    {
+        var client = await LinkBothLabsAsync();
+        _world.BeforeScript = script => { if (script == "lab2-SRV1 RemoveRoute") throw new GuestException(GuestErrorCode.Timeout, "It did not answer in time."); };
+        Assert.Contains("It did not answer in time.", (await _world.RunAsync(await _world.PlanAsync(Link))).Error);
+        _world.BeforeScript = null;
+        var entry = Assert.Single((await _world.Service.ListAsync(default)).Links);
+        Assert.True(entry.IsUnfinished);
+
+        var rest = await _world.RunAsync(await _world.Service.PlanFinishAsync(entry, null, default));
+
+        Assert.True(rest.Succeeded, rest.Error);
+        Assert.Empty(client.Routes);
+        Assert.DoesNotContain(_world.Links[Link.Id].Owned, o => o.Machine == client.Ref || o.Kind == OwnedKind.MachineAdapter);
+        Assert.False(Assert.Single((await _world.Service.ListAsync(default)).Links).IsUnfinished);
+    }
+
+    [Fact]
+    public async Task WhatCannotBeReachedNow_StaysWrittenDown_UntilAPlanCanRemoveIt()
+    {
+        var client = await LinkBothLabsAsync();
+        client.Unreachable = "No credential is stored.";
+
+        var plan = await _world.PlanAsync(Link);
+        Assert.Contains(plan.Warnings, w => w.StartsWith("'lab2-SRV1' keeps its routes to Azure."));
+        Assert.True((await _world.RunAsync(plan)).Succeeded);
+        Assert.Contains(_world.Links[Link.Id].Owned, o => o.Kind == OwnedKind.MachineRoute && o.Machine == client.Ref);
+
+        client.Unreachable = null;
+        Assert.True((await _world.RunAsync(await _world.PlanAsync(Link))).Succeeded);
+        Assert.Empty(client.Routes);
+        Assert.False((await _world.PlanAsync(Link)).HasChanges);
+    }
+
+    [Fact]
+    public async Task TheDomainController_CanTakeOverAsTheGatewayMachine_AndForwardsNames()
+    {
+        await _world.LinkedAsync();
+        var wanted = Link with { HyperV = Link.HyperV with { Gateway = Dc }, Names = new NameResolution { Lab = [new LabForwarder(Dc, "azure.contoso.com", [A("10.0.1.5")])] } };
+
+        var result = await _world.RunAsync(await _world.PlanAsync(wanted));
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal(["10.0.1.5"], _world.Dc.Forwarders["azure.contoso.com"]);
+        Assert.Equal("192.168.100.10", _world.Gateway.Routes["10.0.0.0/16"]);
+
+        // The route it had as a lab machine would send everything back to the old gateway machine.
+        Assert.Empty(_world.Dc.Routes);
+        Assert.False((await _world.PlanAsync(wanted)).HasChanges);
     }
 
     [Fact]

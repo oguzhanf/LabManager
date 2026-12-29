@@ -98,6 +98,63 @@ public class LinkServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ALinkThatEndsSomewhereElse_IsOnlyShown_AlsoWhenItLooksLikeOneOfALabHere()
+    {
+        // Another host has a lab with the same name and range, and linked it with the same command.
+        AddConnectLabLink();
+        _router.Interfaces.Clear();
+        var service = _world.Service;
+        var entry = Assert.Single((await service.ListAsync(default)).Links);
+
+        Assert.False(entry.IsOurs);
+        Assert.Contains("'lab2-RT1' has no VPN interface to this gateway", entry.Doubt);
+        Assert.Empty(LinkAttention.Find(service.Latest, _ => false));
+        foreach (var plan in new Func<Task>[]
+        {
+            () => service.PlanRemovalAsync(entry, null, default), () => service.PlanFinishAsync(entry, null, default),
+            () => service.PlanRepairAsync(entry, null, KeySource.Generated, null, default), () => service.PlanChangeAsync(entry, l => l, null, default),
+        })
+            Assert.Contains("'lab2-RT1' has no VPN interface", (await Assert.ThrowsAsync<InvalidOperationException>(plan)).Message);
+
+        _router.Unreachable = "No credential is stored.";
+        Assert.Contains("It is not known whether it ends at 'lab2-RT1'.", Assert.Single((await _world.Service.ListAsync(default)).Links).Doubt);
+
+        // The range of an office contains those of the labs without being theirs.
+        Arm[SimulatedAzure.Id("localNetworkGateways", "onpremgw")]!["properties"]!["localNetworkAddressSpace"]!["addressPrefixes"] = new System.Text.Json.Nodes.JsonArray("192.168.0.0/16");
+        var office = Assert.Single((await _world.Service.ListAsync(default)).Links);
+        Assert.Empty(office.Link.Labs);
+        Assert.Null(office.Link.HyperV.Gateway);
+    }
+
+    [Fact]
+    public async Task BeforeEveryPlan_TheMachineHasToProveAgainThatTheLinkEndsThere()
+    {
+        AddConnectLabLink();
+        var entry = Assert.Single((await _world.Service.ListAsync(default)).Links);
+        Assert.True(entry.IsOurs);
+
+        _router.Interfaces.Clear();
+
+        Assert.Contains("no longer certain", (await Assert.ThrowsAsync<InvalidOperationException>(() => _world.Service.PlanRemovalAsync(entry, null, default))).Message);
+        Assert.Contains("no longer certain", (await Assert.ThrowsAsync<InvalidOperationException>(() => _world.Service.PlanRepairAsync(entry, null, KeySource.Generated, null, default))).Message);
+    }
+
+    [Fact]
+    public async Task WhileTheVpnServiceIsStopped_ThePhoneBookTellsWhoseLinkItIs()
+    {
+        AddConnectLabLink();
+        _router.IsServiceStopped = true;
+        _router.Interfaces["ALS2S"].IsConnected = false;
+
+        var entry = Assert.Single((await _world.Service.ListAsync(default)).Links);
+        Assert.Equal((true, "ALS2S", "Not connected"), (entry.IsOurs, entry.Link.HyperV.InterfaceName, entry.StatusText));
+
+        var result = await _world.RunAsync(await _world.Service.PlanRepairAsync(entry, null, KeySource.Generated, null, default));
+        Assert.True(result.Succeeded, result.Error);
+        Assert.True(_router.Interfaces["ALS2S"].IsConnected);
+    }
+
+    [Fact]
     public async Task ALinkWithoutItsConnection_IsUnfinished()
     {
         _world.Save(KnownLink);
@@ -155,10 +212,38 @@ public class LinkServiceTests : IDisposable
 
         var plan = await _world.Service.PlanRemovalAsync(entry, null, default);
 
-        Assert.DoesNotContain("link", plan.Changing());
         Assert.Equal("lab2 to azlab", plan.ConfirmationName);
         Assert.True((await _world.RunAsync(plan)).Succeeded);
         Assert.Equal(["azlab", "vnet-hub"], Arm.Ids.Select(ResourceIds.NameOf).Order());
+        Assert.Empty(_world.Links);
+    }
+
+    [Fact]
+    public async Task ARemovalThatStopped_IsRemembered_AndCanOnlyBeFinished()
+    {
+        AddConnectLabLink();
+        var entry = Assert.Single((await _world.Service.ListAsync(default)).Links);
+        Arm.Refuse["DELETE /subscriptions"] = (System.Net.HttpStatusCode.Forbidden, "AuthorizationFailed", "No permission.");
+        Arm.BeforeRequest = r => { if (r.Contains("/connections/")) Arm.Refuse.Clear(); else if (r.StartsWith("DELETE")) Arm.Refuse["DELETE"] = (System.Net.HttpStatusCode.Forbidden, "AuthorizationFailed", "No permission."); };
+        Assert.False((await _world.RunAsync(await _world.Service.PlanRemovalAsync(entry, null, default))).Succeeded);
+        Arm.BeforeRequest = null;
+        Arm.Refuse.Clear();
+
+        // Without its connection, nothing in Azure tells any more that there was a link.
+        var service = _world.Service;
+        var rest = Assert.Single((await service.ListAsync(default)).Links);
+        Assert.Equal((true, false, "Partly removed"), (rest.IsLeaving, rest.IsUnfinished, rest.StatusText));
+        var item = Assert.Single(LinkAttention.Find(service.Latest, _ => false));
+        Assert.Equal("The removal of the link 'lab2 to azlab' is not finished", item.Title);
+        Assert.Contains("still costs money", item.Message);
+        Assert.Contains("partly removed", (await Assert.ThrowsAsync<InvalidOperationException>(() => service.PlanRepairAsync(rest, null, KeySource.Generated, null, default))).Message);
+
+        var result = await _world.RunAsync(await service.PlanRemovalAsync(rest, null, default));
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal(["azlab", "vnet-hub"], Arm.Ids.Select(ResourceIds.NameOf).Order());
+        Assert.Empty(_router.Interfaces);
+        Assert.Empty(_world.Links);
     }
 
     // ---- a new link ----

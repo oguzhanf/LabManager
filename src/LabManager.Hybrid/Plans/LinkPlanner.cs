@@ -73,7 +73,6 @@ public sealed record LinkPlanRequest
 
     public LinkPrices Prices { get; init; } = ListPrices.WestEurope;
 
-
     public DateTimeOffset Now { get; init; } = DateTimeOffset.Now;
 }
 
@@ -96,6 +95,9 @@ public sealed partial class LinkPlanner
     private readonly LinkFacts _facts;
     private readonly PlanDraft _draft = new();
     private readonly List<OwnedItem> _owned;
+
+    /// <summary>What a step of this plan takes away. It stays in Lab Manager's list until it is gone.</summary>
+    private readonly HashSet<OwnedItem> _leaving = [];
 
     /// <summary>The ranges in Azure, with one this plan adds.</summary>
     private List<Ipv4Prefix> _azureRanges = [];
@@ -137,6 +139,10 @@ public sealed partial class LinkPlanner
 
         _azureRanges = [.. network.AddressSpace];
 
+        // Taking over a link that something else made: what belongs to it has to be known before any of it changes.
+        if (_request.Known is null && !IsNew)
+            foreach (var item in Ownership.Find(_link, _facts)) Own(item);
+
         CheckName();
         if (IsNew || Allows(LinkAspects.LocalGateway)) CheckEndpoint();
 
@@ -145,13 +151,17 @@ public sealed partial class LinkPlanner
         PlanConnection(network);
         CheckRanges(network);
         PlanTunnel();
+
+        // A machine that ended the tunnel has routes to Azure through it, and those stand against its new route as a lab machine.
+        RemoveLeftovers(o => o.Kind == OwnedKind.VpnInterface);
         PlanLabMachines();
         PlanAzureAccess(network);
         PlanNames();
-        RemoveLeftovers();
+        RemoveLeftovers(o => o.Kind != OwnedKind.VpnInterface);
+        var done = _draft.Count;
         PlanConnecting();
         PlanHost();
-        SaveRecord();
+        SaveRecord(done);
 
         return Build();
     }
@@ -204,6 +214,9 @@ public sealed partial class LinkPlanner
 
         if (_facts.PublicAddress.Value is not { } seen) return;
 
+        // Without a script in the machine, nobody knows where its packets leave.
+        if (_link.HyperV.Gateway is not null && Machine is null) return;
+
         if (seen.Single is not { } single)
         {
             var text = $"The public address changes from request to request: {string.Join(", ", seen.Addresses)}. A link needs one that stays.";
@@ -225,6 +238,10 @@ public sealed partial class LinkPlanner
     {
         var usesRanges = IsNew || _draft.Has<SetLocalGateway>() || _draft.Has<SetVpnInterface>() || _draft.Has<SetMachineRoutes>();
         if (!usesRanges) return;
+
+        // An empty list would look as if there were no others.
+        if (_facts.OtherLinksProblem is { } unread && (IsNew || _draft.Has<SetLocalGateway>()))
+            _draft.Block($"The other links of the gateway could not be read, so it is not known whether they use the same ranges or the same address. {unread}");
 
         foreach (var problem in RangeCheck.FindOverlaps(_link, _facts, network, _azureRanges)) _draft.Block(problem.ToString());
 
@@ -250,57 +267,74 @@ public sealed partial class LinkPlanner
         foreach (var forwarder in _link.Names.Lab)
         {
             var server = _facts.LabMachines.FirstOrDefault(m => m.Machine.Id == forwarder.Server.Id);
-            if (server?.NotRead is { } reason)
+            if (server is not { NotRead: null })
             {
-                _draft.Warn($"'{forwarder.Server.Name}' does not get a forwarder for {forwarder.Zone}. {reason}");
+                _draft.Warn($"'{forwarder.Server.Name}' does not get a forwarder for {forwarder.Zone}. {server?.NotRead ?? "It is no machine of the linked labs on this host."}");
                 continue;
             }
 
-            if (server is { IsDnsServer: false })
+            if (!server.IsDnsServer)
             {
                 _draft.Block($"'{forwarder.Server.Name}' is no DNS server, so it cannot forward {forwarder.Zone}.");
                 continue;
             }
 
             var wanted = forwarder.Servers.Select(s => s.ToString()).ToList();
-            var current = server?.Forwarders.FirstOrDefault(f => f.Zone.Equals(forwarder.Zone, StringComparison.OrdinalIgnoreCase));
+            var current = server.Forwarders.FirstOrDefault(f => f.Zone.Equals(forwarder.Zone, StringComparison.OrdinalIgnoreCase));
             if (current?.Servers.SequenceEqual(wanted) == true) continue;
+            var isOurs = _owned.Any(o => o.Kind == OwnedKind.LabForwarder && o.Machine?.Id == forwarder.Server.Id && ResourceIds.Same(o.Id, forwarder.Zone));
 
             _draft.Add($"dns:{forwarder.Server.Id:N}:{forwarder.Zone.ToLowerInvariant()}", current is null ? ChangeAction.Create : ChangeAction.Update,
                 OnHost("DNS server", forwarder.Server.Name), $"Ask Azure for names in {forwarder.Zone} on '{forwarder.Server.Name}'",
                 new SetLabForwarder(forwarder.Server, forwarder.Zone, forwarder.Servers),
                 [new("Forward to", current is null ? null : string.Join(", ", current.Servers), string.Join(", ", wanted))],
                 TimeSpan.FromSeconds(30), "Remove the link.");
-            if (current is null) Own(new OwnedItem(OwnedKind.LabForwarder, forwarder.Zone, forwarder.Server));
+
+            // One that was there before the link stays when the link goes.
+            if (current is null || isOurs) Own(new OwnedItem(OwnedKind.LabForwarder, forwarder.Zone, forwarder.Server, Set: string.Join(",", wanted)));
         }
 
         foreach (var forwarder in _link.Names.Azure)
         {
-            // Looking costs as much as setting: both run a script in the machine. The step looks first.
-            var isOurs = _owned.Any(o => o.Kind == OwnedKind.AzureForwarder && ResourceIds.Same(o.Id, forwarder.MachineId) && o.Value == forwarder.Zone);
-            if (!IsNew && isOurs && _request.Aspects != LinkAspects.Names) continue;
+            // Looking costs as much as setting: both run a script in the machine. So only the job looks, before it changes
+            // anything. What is written down counts here, unless the last plan stopped before it did that.
+            var wanted = string.Join(",", forwarder.Servers);
+            var ours = _owned.FirstOrDefault(o => o.Kind == OwnedKind.AzureForwarder && ResourceIds.Same(o.Id, forwarder.MachineId) && o.Value == forwarder.Zone);
+            if (ours?.Set == wanted && _request.Known is { IsUnfinished: false } && _request.Aspects != LinkAspects.Names) continue;
 
-            _draft.Add($"dns:{ResourceIds.NameOf(forwarder.MachineId).ToLowerInvariant()}:{forwarder.Zone.ToLowerInvariant()}", ChangeAction.Create,
+            var before = ours?.Set == wanted ? null : ours?.Set;
+            _draft.Add($"dns:{ResourceIds.NameOf(forwarder.MachineId).ToLowerInvariant()}:{forwarder.Zone.ToLowerInvariant()}", before is null ? ChangeAction.Create : ChangeAction.Update,
                 InAzure("DNS server", forwarder.MachineId), $"Ask the lab for names in {forwarder.Zone} on '{ResourceIds.NameOf(forwarder.MachineId)}' in Azure",
-                new SetAzureForwarder(forwarder.MachineId, forwarder.Zone, forwarder.Servers),
-                [new("Forward to", null, string.Join(", ", forwarder.Servers))], TimeSpan.FromMinutes(2), "Remove the link.");
-            Own(new OwnedItem(OwnedKind.AzureForwarder, forwarder.MachineId, Value: forwarder.Zone));
+                new SetAzureForwarder(forwarder.MachineId, forwarder.Zone, forwarder.Servers, ours?.Set?.Split(',').Select(Ipv4Address.Parse).ToList()),
+                [new("Forward to", before?.Replace(",", ", "), string.Join(", ", forwarder.Servers))], TimeSpan.FromMinutes(2), "Remove the link.");
+            Own(new OwnedItem(OwnedKind.AzureForwarder, forwarder.MachineId, Value: forwarder.Zone, Set: wanted));
         }
 
         foreach (var setting in _link.Names.AzureAdapters)
         {
-            var adapter = _facts.Access.Value?.Adapters.FirstOrDefault(a => ResourceIds.Same(a.Id, setting.AdapterId));
             var wanted = setting.Servers.Select(s => s.ToString()).Append(AzureDns).Distinct().ToList();
-            if (adapter?.DnsServers.SequenceEqual(wanted) == true) continue;
 
-            var before = adapter?.DnsServers ?? [];
+            if (_facts.Access.Value?.Adapters.FirstOrDefault(a => ResourceIds.Same(a.Id, setting.AdapterId)) is not { } adapter)
+            {
+                var name = ResourceIds.NameOf(setting.AdapterId);
+                if (_facts.Access.Value is { NotRead.Count: 0 })
+                    _draft.Warn($"The network adapter '{name}' is no longer in this virtual network, so its DNS servers are not changed.");
+                else
+                    // Its present servers are needed to go back to.
+                    _draft.Block($"The network adapter '{name}' in Azure could not be read, so its DNS servers cannot be changed. {_facts.Access.Problem ?? string.Join(" ", _facts.Access.Value?.NotRead ?? [])}".Trim());
+                continue;
+            }
+
+            if (adapter.DnsServers.SequenceEqual(wanted)) continue;
+
+            var before = adapter.DnsServers;
             _draft.Add($"dns:{ResourceIds.NameOf(setting.AdapterId).ToLowerInvariant()}", ChangeAction.Update, InAzure("Network adapter", setting.AdapterId),
-                $"Let '{adapter?.MachineName ?? ResourceIds.NameOf(setting.AdapterId)}' in Azure ask the lab's DNS servers",
+                $"Let '{adapter.MachineName ?? ResourceIds.NameOf(setting.AdapterId)}' in Azure ask the lab's DNS servers",
                 new SetAzureDns(setting.AdapterId, wanted),
                 [new("DNS servers", before.Count == 0 ? "those of the virtual network" : string.Join(", ", before), string.Join(", ", wanted))],
                 TimeSpan.FromSeconds(30), "Set the DNS servers as they were.");
             _draft.Warn("Machines in Azure use new DNS servers after a restart.");
-            Own(new OwnedItem(OwnedKind.AzureAdapterDns, setting.AdapterId, Value: string.Join(",", before)));
+            Own(new OwnedItem(OwnedKind.AzureAdapterDns, setting.AdapterId, Value: string.Join(",", before), Set: string.Join(",", wanted)));
         }
     }
 
@@ -358,16 +392,21 @@ public sealed partial class LinkPlanner
     /// Takes away what was made for an earlier form of this link: the routes of a lab that left it, or the VPN interface in
     /// a machine that another one replaced. A narrow repair leaves such things alone.
     /// </summary>
-    private void RemoveLeftovers()
+    private void RemoveLeftovers(Func<OwnedItem, bool> which)
     {
-        if (_request.Known is not { } known || (_request.Aspects & LinkAspects.Link) != LinkAspects.Link) return;
+        if (!RemovesLeftovers) return;
 
-        var leftovers = _owned.Where(o => !IsNeeded(o)).ToList();
-        if (leftovers.Count == 0) return;
-
-        new RemovalSteps(_draft, known.Link, _facts).Remove(leftovers);
-        _owned.RemoveAll(leftovers.Contains);
+        foreach (var (item, fate) in new RemovalSteps(_draft, _request.Known!.Link, _facts, isLast: false).Remove([.. _owned.Where(o => which(o) && !IsNeeded(o))]))
+        {
+            if (fate == Fate.Gone) _owned.Remove(item);
+            if (fate == Fate.Removed) _leaving.Add(item);
+        }
     }
+
+    /// <summary>True for a plan that makes the whole link as it should be, and not only a part of it.</summary>
+    private bool IsForAll => (_request.Aspects & LinkAspects.Link) == LinkAspects.Link;
+
+    private bool RemovesLeftovers => _request.Known is not null && IsForAll;
 
     private bool IsNeeded(OwnedItem item)
     {
@@ -378,7 +417,9 @@ public sealed partial class LinkPlanner
             OwnedKind.VpnInterface => item.Machine?.Id == _link.HyperV.Gateway?.Id && ResourceIds.Same(item.Id, _link.HyperV.InterfaceName),
             OwnedKind.MachineAdapter => item.Machine?.Id == _link.HyperV.Gateway?.Id
                 && Ipv4Address.TryParse(item.Value, out var address) && _link.HyperV.Networks.Any(n => n.Contains(address)),
-            OwnedKind.MachineRoute => IsAzureRange(item.Id) && IsInLinkedLab(item.Machine),
+            // In the gateway machine itself such a route would lead away from the tunnel. It has one from when it was a lab machine.
+            OwnedKind.MachineRoute => IsAzureRange(item.Id) && IsInLinkedLab(item.Machine) && item.Machine?.Id != _link.HyperV.Gateway?.Id,
+            OwnedKind.AzureRoute => item.Value is not { } lab || _link.HyperV.Networks.Any(n => n.ToString() == lab),
             OwnedKind.LabForwarder => _link.Names.Lab.Any(f => f.Server.Id == item.Machine?.Id && f.Zone.Equals(item.Id, StringComparison.OrdinalIgnoreCase)),
             OwnedKind.AzureForwarder => _link.Names.Azure.Any(f => ResourceIds.Same(f.MachineId, item.Id) && f.Zone == item.Value),
             OwnedKind.AzureAdapterDns => _link.Names.AzureAdapters.Any(a => ResourceIds.Same(a.AdapterId, item.Id)),
@@ -392,30 +433,47 @@ public sealed partial class LinkPlanner
     // --- Lab Manager's list -------------------------------------------------------------------------------------
 
     /// <summary>
-    /// Comes first, so that a link whose plan was interrupted is in the list and can be finished or removed. A plan
-    /// that changes nothing else does not need it.
+    /// Writes the link down before anything is made, as unfinished. So when the plan stops halfway, the list shows it, and
+    /// it can be finished or removed. The second time, everything is done: what the plan took away then leaves the list too.
+    /// Once is enough when nothing lies in between, and a plan that changes nothing about what is written down needs neither.
     /// </summary>
-    private void SaveRecord()
+    /// <param name="done">The place behind the last step that the link needs. A tunnel that does not come up is not unfinished.</param>
+    private void SaveRecord(int done)
     {
         var known = _request.Known;
-        var record = new LinkRecord
+        var resource = new PlanResource("Link", _link.Name, Location: "Lab Manager");
+        LinkRecord Record(IEnumerable<OwnedItem> owned, bool isUnfinished) => new()
         {
-            Link = _link, Owned = _owned, CreatedAt = known?.CreatedAt ?? _request.Now, ChangedAt = _request.Now,
+            Link = _link, Owned = [.. owned], CreatedAt = known?.CreatedAt ?? _request.Now, ChangedAt = _request.Now, IsUnfinished = isUnfinished,
         };
 
-        if (known?.HasSameContentAs(record with { ChangedAt = known.ChangedAt }) == true) return;
-        if (known is null && !_draft.HasChanges) return;
+        // A repair of one part does not know whether the others are complete.
+        var wasUnfinished = known is { IsUnfinished: true };
+        var last = Record(_owned.Where(o => !_leaving.Contains(o)), isUnfinished: wasUnfinished && !IsForAll);
 
-        _draft.AddFirst("link", known is null ? ChangeAction.Create : ChangeAction.Update, new PlanResource("Link", _link.Name, Location: "Lab Manager"),
-            known is null ? $"Add '{_link.Name}' to the links that Lab Manager knows" : $"Remember the new settings of '{_link.Name}'",
-            new SaveLink(record, known?.ChangedAt), "Remove the link.");
+        var isNew = known is null ? _draft.HasChanges : !known.HasSameContentAs(Record(_owned, wasUnfinished) with { ChangedAt = known.ChangedAt });
+        var isCompleted = wasUnfinished && !last.IsUnfinished;
+        var savesTwice = isNew && done > 0;
+
+        if (savesTwice || (!isNew && (_leaving.Count > 0 || isCompleted)))
+            _draft.AddAt(done, "link:done", ChangeAction.Update, resource, $"Note that '{_link.Name}' is set up as planned",
+                new SaveLink(last, savesTwice ? _request.Now : known!.ChangedAt));
+
+        if (isNew)
+            _draft.AddAt(0, "link", known is null ? ChangeAction.Create : ChangeAction.Update, resource,
+                known is null ? $"Add '{_link.Name}' to the links that Lab Manager knows" : $"Remember the new settings of '{_link.Name}'",
+                new SaveLink(savesTwice ? Record(_owned, isUnfinished: true) : last, known?.ChangedAt), "Remove the link.");
     }
 
     // --- Helpers -------------------------------------------------------------------------------------------------
 
     private void Own(OwnedItem item) => Ownership.Add(_owned, item);
 
-    private bool Owns(string id) => _owned.Any(o => o.Kind == OwnedKind.AzureResource && ResourceIds.Same(o.Id, id));
+    /// <summary>True for a resource in Azure that belongs to this link, by its tag or because the link was taken over with it.</summary>
+    private bool IsOurs(string? id, IReadOnlyDictionary<string, string>? tags) => Ownership.IsConfirmed(_owned, _request.Known?.Link.Name ?? _link.Name, id, tags);
+
+    /// <summary>False for a gateway that was there before. Others can depend on its size.</summary>
+    private bool OwnsGateway => IsOurs(Gateway?.Id, Gateway?.Tags);
 
     private static PlanResource OnHost(string kind, string name) => new(kind, name, Location: ThisHost);
 

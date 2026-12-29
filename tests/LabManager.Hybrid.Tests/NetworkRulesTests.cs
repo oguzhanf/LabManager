@@ -32,6 +32,10 @@ public class NetworkRulesTests
         var block = FindBlock(Rule("OnlyFromBastion", 4000, false, "*", "*"));
 
         Assert.Equal(("OnlyFromBastion", true), (block!.Rule.Name, block.IsTotal));
+
+        // One for a single port comes first and must not hide it.
+        block = FindBlock(Rule("DenySsh", 300, false, "*", "*") with { DestinationPorts = ["22"] }, Rule("OnlyFromBastion", 4000, false, "*", "*"));
+        Assert.Equal(("OnlyFromBastion", true), (block!.Rule.Name, block.IsTotal));
     }
 
     [Fact]

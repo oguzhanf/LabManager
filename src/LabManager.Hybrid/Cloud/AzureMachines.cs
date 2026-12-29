@@ -26,9 +26,9 @@ internal sealed class AzureMachines(ArmClient client)
     public Task SetForwarderAsync(string machineId, string zone, IReadOnlyList<Ipv4Address> servers, CancellationToken ct) =>
         RunAsync(machineId, MachineScripts.SetForwarder, new { zone, servers = servers.Select(s => s.ToString()) }, ct);
 
-    public Task RemoveForwarderAsync(string machineId, string zone, CancellationToken ct) =>
-        RunAsync(machineId, MachineScripts.RemoveForwarder, new { zone }, ct);
-
+    /// <param name="servers">The servers it was given. A forwarder that has others now is left alone.</param>
+    public Task RemoveForwarderAsync(string machineId, string zone, IReadOnlyList<Ipv4Address> servers, CancellationToken ct) =>
+        RunAsync(machineId, MachineScripts.RemoveForwarder, new { zone, servers = servers.Select(s => s.ToString()) }, ct);
 
     private async Task<JsonElement> RunAsync(string machineId, string script, object parameters, CancellationToken ct)
     {

@@ -142,7 +142,8 @@ public sealed partial class LinkDetailPage : Page
     private static string Describe(LinkEntry entry)
     {
         var network = ResourceIds.NameOf(entry.Link.Azure.VirtualNetworkId);
-        return !entry.IsOurs ? $"A connection of {network} that ends somewhere else. Lab Manager only shows it."
+        return entry.Doubt is { } doubt ? $"A connection of {network}. {doubt} Lab Manager only shows it."
+            : !entry.IsOurs ? $"A connection of {network} that ends somewhere else. Lab Manager only shows it."
             : entry.Link.Labs.Count > 0 ? $"{string.Join(", ", entry.Link.Labs)} on this host and {network} in Azure"
             : $"This host and {network} in Azure";
     }
