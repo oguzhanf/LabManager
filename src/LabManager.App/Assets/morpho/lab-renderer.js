@@ -13,7 +13,8 @@
 
 import { LayoutEngine } from './vendor/force_layout.js';
 import {
-  CARD, GATEWAY_CARD, SWITCH_CARD, TAB_H, ZONE_TITLE_H, boundaryHull, computeLayout, makeEngineGraph, topologyKey,
+  CARD, GATEWAY_CARD, NETWORK_PAD, SWITCH_CARD, TAB_H, ZONE_TITLE_H, boundaryHull, cardOutline, computeLayout,
+  makeEngineGraph, topologyKey,
 } from './lab-layout.js';
 
 const THEMES = {
@@ -67,8 +68,6 @@ function contrastTheme() {
 
 // The controls lie over the bottom of the canvas. A fitted picture stays above them.
 const HUD_H = 50;
-
-const NETWORK_PAD = 14;
 
 const HEALTH_SUFFIX = {
   DuplicateOfAnotherLab: 'backup copy',
@@ -569,6 +568,7 @@ function draw() {
   drawNetworkBoundaries(colours);
   drawRelations(colours);
   drawTethers(colours);
+  drawGatewayLines(colours);
 
   const tunnels = findTunnels();
   for (const tunnel of tunnels) drawTunnel(tunnel, colours);
@@ -686,7 +686,7 @@ function drawNetworkLabels(colours) {
   }
 }
 
-const domainRelations = () => (data?.relations ?? []).filter(r => r.kind !== 'tunnel');
+const domainRelations = () => (data?.relations ?? []).filter(r => r.kind === 'domain' || r.kind === 'parent');
 
 /// One colour per domain, stable across redraws and shared by the lines, the card text and the legend.
 function domainColour(name, colours) {
@@ -748,10 +748,10 @@ function outlineOf(index) {
   const shape = networkShapes.find(s => s.net.nodeIndex === index);
   if (shape) return shape.hull;
 
-  const size = nodeSize(nodes[index]);
-  const { x, y, w, h } = layout.groups.find(g => g.nodeIndex === index)
-    ?? { x: layout.wx[index] - size.w / 2, y: layout.wy[index] - size.h / 2, w: size.w, h: size.h };
-  return [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }];
+  const group = layout.groups.find(g => g.nodeIndex === index);
+  return group
+    ? cardOutline(group.x + group.w / 2, group.y + group.h / 2, group)
+    : cardOutline(layout.wx[index], layout.wy[index], nodeSize(nodes[index]));
 }
 
 const middleOf = outline => ({
@@ -855,6 +855,26 @@ function drawTunnelLabel({ label, curve: [a, b, c, d], state }, colours) {
   context.textBaseline = 'middle';
   context.font = '600 12px "Segoe UI", system-ui, sans-serif';
   context.fillText(text, x - w / 2 + 29, y + 0.5);
+}
+
+/// Which networks a gateway in no group joins: a thin line, because it is a fact and not a connection with a state.
+function drawGatewayLines(colours) {
+  for (const { gateway, way } of layout.lines) {
+    context.strokeStyle = isAzure(nodes[gateway]) ? colours.azure : colours.lab;
+    context.lineWidth = px(1.5);
+    context.beginPath();
+    context.moveTo(way[0].x, way[0].y);
+
+    // Round corners, as far as the pieces between them are long enough.
+    for (let i = 1; i < way.length - 1; i++) {
+      const [before, corner, after] = [way[i - 1], way[i], way[i + 1]];
+      const room = Math.min(Math.hypot(corner.x - before.x, corner.y - before.y), Math.hypot(after.x - corner.x, after.y - corner.y)) / 2;
+      context.arcTo(corner.x, corner.y, after.x, after.y, Math.min(9, room));
+    }
+
+    context.lineTo(way.at(-1).x, way.at(-1).y);
+    context.stroke();
+  }
 }
 
 function drawTethers(colours) {
@@ -1149,11 +1169,18 @@ function drawLooseSwitch(index, colours) {
   context.stroke();
   context.setLineDash([]);
 
+  const range = (node.subnets ?? []).join(', ');
   context.fillStyle = colours.text;
   context.font = '12px "Segoe UI", system-ui, sans-serif';
   context.textAlign = 'center';
   context.textBaseline = 'middle';
-  context.fillText(clip(networkLabel(node), SWITCH_CARD.w - 20), layout.wx[index], layout.wy[index]);
+  context.fillText(clip(node.label, SWITCH_CARD.w - 20), layout.wx[index], layout.wy[index] - (range ? 7 : 0));
+
+  if (range) {
+    context.fillStyle = colours.muted;
+    context.font = '11px Consolas, ui-monospace, monospace';
+    context.fillText(clip(range, SWITCH_CARD.w - 20), layout.wx[index], layout.wy[index] + 9);
+  }
 }
 
 const isAzure = node => node.platform === 'azure';

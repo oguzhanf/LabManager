@@ -410,6 +410,73 @@ public class ReviewFixTests
         Assert.False(IsInside("lone-gateway"));
     }
 
+    /// <summary>
+    /// Three lab networks behind one NAT, the switch of Windows behind another, both to one network outside, and a VPN
+    /// gateway with its network. Many other networks fill the narrow rows.
+    /// </summary>
+    private static LabGraph WaysOut()
+    {
+        static GraphNode Node(string id, GraphNodeKind kind, string cluster = "", params string[] networks) => new()
+        {
+            Id = id, Kind = kind, Label = id, Cluster = cluster, Switches = networks.Select(n => new GraphSwitchRef(n, [])).ToList(),
+        };
+        static GraphEdge Link(string from, string to) => new() { FromId = from, ToId = to };
+
+        return new LabGraph
+        {
+            Nodes =
+            [
+                Node("lab", GraphNodeKind.Lab, "lab"),
+                Node("vm", GraphNodeKind.Machine, "lab", "net1", "net2", "net3", "default"),
+                Node("gateway-in-lab", GraphNodeKind.Gateway, "lab", "net1"),
+                .. Enumerable.Range(1, 7).Select(i => Node($"unused{i}", GraphNodeKind.Switch)),
+                Node("outside", GraphNodeKind.Switch), Node("default", GraphNodeKind.Switch), Node("net1", GraphNodeKind.Switch),
+                Node("net2", GraphNodeKind.Switch), Node("net3", GraphNodeKind.Switch), Node("vnet", GraphNodeKind.Switch),
+                Node("nat", GraphNodeKind.Gateway), Node("windows-nat", GraphNodeKind.Gateway), Node("vpn", GraphNodeKind.Gateway),
+            ],
+            Edges =
+            [
+                Link("lab", "vm"), Link("vm", "net1"), Link("gateway-in-lab", "net1"),
+                Link("net1", "nat"), Link("net2", "nat"), Link("net3", "nat"), Link("nat", "outside"),
+                Link("default", "windows-nat"), Link("windows-nat", "outside"), Link("vnet", "vpn"),
+                new GraphEdge { FromId = "net1", ToId = "vpn", Kind = GraphEdgeKind.Tunnel, Label = "link1" },
+            ],
+        };
+    }
+
+    [Fact]
+    public void OnlyLinksToAGatewayInNoGroup_AreDrawn()
+    {
+        var graph = WaysOut();
+        string[] expected = ["net1-nat", "net2-nat", "net3-nat", "outside-nat", "default-windows-nat", "outside-windows-nat", "vnet-vpn"];
+
+        Assert.Equal(expected.Order(), graph.FindGatewayLines().Select(l => $"{l.NetworkId}-{l.GatewayId}").Order());
+
+        var data = MorphoGraphAdapter.Build(graph);
+        Assert.Equal(expected.Order(), data.Relations.Where(r => r.Kind == "gateway").Select(r => $"{data.Nodes[r.From].Id}-{data.Nodes[r.To].Id}").Order());
+        Assert.Single(data.Relations, r => r.Kind != "gateway");
+    }
+
+    [Fact]
+    public void LabGraphLayout_NeverRunsALineBehindAnotherCard()
+    {
+        var layout = LabGraphLayout.Compute(WaysOut());
+        var cards = layout.Positions.Where(p => p.Id is not "lab" and not "vm" and not "gateway-in-lab").ToList();
+
+        Assert.Equal(7, layout.Lines.Count);
+
+        foreach (var a in cards)
+            foreach (var b in cards.Where(b => b.Id != a.Id))
+                Assert.False(Math.Abs(a.X - b.X) < LabGraphLayout.CardWidth && Math.Abs(a.Y - b.Y) < LabGraphLayout.PillHeight, $"{a.Id} overlaps {b.Id}");
+
+        foreach (var line in layout.Lines)
+            for (var t = 0.02; t < 1; t += 0.02)
+            {
+                var (x, y) = (line.X1 + t * (line.X2 - line.X1), line.Y1 + t * (line.Y2 - line.Y1));
+                Assert.DoesNotContain(cards, c => Math.Abs(c.X - x) < LabGraphLayout.CardWidth / 2 && Math.Abs(c.Y - y) < LabGraphLayout.PillHeight / 2);
+            }
+    }
+
     [Fact]
     public void LabGraphLayout_IsDeterministic()
     {

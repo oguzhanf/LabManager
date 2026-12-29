@@ -25,7 +25,6 @@ public sealed partial class LabGraphView : UserControl
 {
     private const double NodeWidth = LabGraphLayout.CardWidth;
     private const double MachineNodeHeight = LabGraphLayout.CardHeight;
-    private const double PillNodeHeight = 40;
 
     /// <summary>Free space around the drawing.</summary>
     private const double Edge = 40;
@@ -64,6 +63,7 @@ public sealed partial class LabGraphView : UserControl
 
         DrawLabBoundaries(graph, layout);
         DrawTethers(graph, layout, byId);
+        DrawGatewayLines(graph, layout);
         DrawTunnels(graph, byId);
         DrawNodes(graph, byId);
         ShowFrame();
@@ -175,6 +175,13 @@ public sealed partial class LabGraphView : UserControl
         }
     }
 
+    /// <summary>Which networks a gateway in no group joins.</summary>
+    private void DrawGatewayLines(LabGraph graph, LabGraphLayoutResult layout)
+    {
+        foreach (var line in layout.Lines)
+            DrawLine(line.X1, line.Y1, line.X2, line.Y2, ColourOf(graph.Nodes.First(n => n.Id == line.GatewayId)), 1.5, dashed: false);
+    }
+
     /// <summary>Connections between networks: a line for each, with its name and state at the middle.</summary>
     private void DrawTunnels(LabGraph graph, Dictionary<string, NodePosition> byId)
     {
@@ -220,12 +227,12 @@ public sealed partial class LabGraphView : UserControl
     private static Border BuildPillNode(GraphNode node, string glyph, string address) => new()
     {
         Width = NodeWidth,
-        Height = PillNodeHeight,
+        Height = LabGraphLayout.PillHeight,
         CornerRadius = new CornerRadius(20),
         Background = Brush("CardBackgroundFillColorDefaultBrush"),
         BorderBrush = ColourOf(node),
         BorderThickness = new Thickness(1),
-        Padding = new Thickness(12, 4, 12, 4),
+        Padding = new Thickness(12, 2, 12, 2),
         Child = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -234,13 +241,23 @@ public sealed partial class LabGraphView : UserControl
             Children =
             {
                 new FontIcon { Glyph = glyph, FontSize = 13, Foreground = ColourOf(node) },
-                new TextBlock
+                new StackPanel
                 {
-                    Text = address.Length > 0 ? $"{node.Label}  {address}" : node.Label,
-                    FontSize = 12,
-                    MaxWidth = NodeWidth - 48,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
                     VerticalAlignment = VerticalAlignment.Center,
+                    Children =
+                    {
+                        new TextBlock { Text = node.Label, FontSize = 12, MaxWidth = NodeWidth - 48, TextTrimming = TextTrimming.CharacterEllipsis },
+                        new TextBlock
+                        {
+                            Text = address,
+                            FontSize = 10,
+                            FontFamily = new FontFamily("Consolas"),
+                            Opacity = 0.75,
+                            MaxWidth = NodeWidth - 48,
+                            TextTrimming = TextTrimming.CharacterEllipsis,
+                            Visibility = Show.IfText(address),
+                        },
+                    },
                 },
             },
         },

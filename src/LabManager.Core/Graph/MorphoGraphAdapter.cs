@@ -57,8 +57,8 @@ public sealed record MorphoGraphData
     public required IReadOnlyList<MorphoNodeInfo> Nodes { get; init; }
 
     /// <summary>
-    /// Relationships drawn as lines between cards (domain membership). They are not nets: they
-    /// take no part in the layout, which is decided by lab and switch membership alone.
+    /// Relationships drawn as lines (domains, tunnels, gateways in no group). They are not nets: they
+    /// take no part in the simulation, which is decided by lab and switch membership alone.
     /// </summary>
     [JsonPropertyName("relations")]
     public IReadOnlyList<MorphoRelation> Relations { get; init; } = [];
@@ -72,7 +72,7 @@ public sealed record MorphoRelation
 
     /// <summary>
     /// "domain" for a controller to a member, "parent" for a parent domain to a child domain, "tunnel" for a
-    /// connection between networks.
+    /// connection between networks, "gateway" for a network to a gateway in no group.
     /// </summary>
     [JsonPropertyName("kind")] public required string Kind { get; init; }
 
@@ -209,6 +209,11 @@ public static class MorphoGraphAdapter
             pinNet.Add(net);
             pinCell.Add(to);
         }
+
+        relations.AddRange(graph.FindGatewayLines().Select(line => new MorphoRelation
+        {
+            From = cellIndex[line.NetworkId], To = cellIndex[line.GatewayId], Kind = "gateway",
+        }));
 
         return new MorphoGraphData
         {
