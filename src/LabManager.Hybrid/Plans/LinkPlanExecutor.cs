@@ -2,7 +2,6 @@ using LabManager.Azure;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Networking;
 using LabManager.Core.Plans;
-using LabManager.HyperV;
 using LabManager.HyperV.Networking;
 using LabManager.Hybrid.Cloud;
 using LabManager.Hybrid.Machines;
@@ -15,7 +14,6 @@ namespace LabManager.Hybrid.Plans;
 public sealed record LinkPlanServices
 {
     public required IAzureSession Azure { get; init; }
-    public required IAccessPolicy Access { get; init; }
     public required ILinkStore Links { get; init; }
     public required IGuestRunner Guests { get; init; }
 
@@ -36,7 +34,6 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
 {
     private readonly LinkPlanServices _services;
     private readonly LinkMachines _machines;
-    private readonly HyperVOperations _hyperV;
 
     private LinkPlanPayload _payload = new() { Link = null! };
     private NetworkStepExecutor? _network;
@@ -69,7 +66,6 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
     {
         _services = services;
         _machines = new LinkMachines(services.Guests);
-        _hyperV = new HyperVOperations(services.Access, services.HostNetwork.Runner);
     }
 
     private AzureReader Reader => _reader ?? throw new InvalidOperationException("The plan has no steps in Azure.");
@@ -154,8 +150,8 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
     // --- The network of this host ---------------------------------------------------------------
 
     /// <summary>
-    /// The host's own way to Azure is an extra: the link works without it. It comes last, often an hour after the review,
-    /// and a connection that was opened since then can stand against it.
+    /// The host's own way to Azure is an extra: the link works without it. It comes last, often an hour after the review.
+    /// By then a connection can stand against it that was opened since, or nobody is there any more to notice a loss.
     /// </summary>
     private bool IsExtra(ChangeStep step) => _payload.Network[step.Id] is RouteChange { After: not null } or NameRuleChange { After: not null };
 
@@ -167,7 +163,7 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
         {
             return await network.CheckAsync(step, ct);
         }
-        catch (PlanOutOfDateException ex) when (IsExtra(step))
+        catch (Exception ex) when (ex is not OperationCanceledException && IsExtra(step))
         {
             return StepCheck.NotApplied(ex.Message);
         }
@@ -179,10 +175,35 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
         {
             await network.ApplyAsync(step, context, ct);
         }
-        catch (PlanOutOfDateException ex) when (IsExtra(step))
+        catch (Exception ex) when (ex is not OperationCanceledException && IsExtra(step))
         {
+            if (!await IsAsBeforeAsync(_payload.Network[step.Id])) throw;
+
             _leftForLater[step.Id] = ex.Message;
             context.Log($"The link works, but this is still to do: {step.Title}. {ex.Message} The diagnosis of the link offers it again.", PlanLogLevel.Warning);
+        }
+    }
+
+    /// <summary>
+    /// True when a change that failed has left nothing behind: it was not made, or it was undone again. That it cannot be
+    /// told counts as no.
+    /// </summary>
+    private async Task<bool> IsAsBeforeAsync(NetworkChange change)
+    {
+        if (change.Reverse() is not { } undone) return false;
+
+        try
+        {
+            return undone.Check(await _services.HostNetwork.Reader.ReadAsync(undone.GetParts())).State == StepCheckState.Applied;
+        }
+        catch (PlanOutOfDateException)
+        {
+            // Something else has set it since the review, so the change was never made.
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
         }
     }
 

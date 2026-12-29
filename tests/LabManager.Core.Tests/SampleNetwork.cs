@@ -1,3 +1,4 @@
+using LabManager.Core.Inventory;
 using LabManager.Core.Models;
 using LabManager.Core.Networking;
 
@@ -63,6 +64,25 @@ internal static class SampleNetwork
         };
     }
 
+    /// <summary>An external switch on the adapter that connects the host. Hyper-V moves the address to the host's adapter on the switch.</summary>
+    /// <param name="device">Empty for a switch whose adapter is gone.</param>
+    public static HostNetwork WithExternalSwitch(this HostNetwork network, string name = "office", string device = "Contoso Ethernet")
+    {
+        var ethernet = network.Interfaces.Single(i => i.Name == "Ethernet");
+        var hostSwitch = new HostSwitch { Id = IdOf("switch " + name), Name = name, Type = SwitchType.External, Uplinks = [new SwitchUplink(ethernet.Id, device)] };
+        var onSwitch = Adapter($"vEthernet ({name})", null, HostInterfaceKind.Switch, index: 30) with
+        {
+            SwitchId = hostSwitch.Id, PortName = name, Addresses = ethernet.Addresses, UsesDhcp = ethernet.UsesDhcp, DnsServers = ethernet.DnsServers,
+        };
+
+        return network with
+        {
+            Switches = [.. network.Switches, hostSwitch],
+            Interfaces = [.. network.Interfaces.Select(i => i.Id == ethernet.Id ? i with { HasIpv4 = false, UsesDhcp = false, Addresses = [], DnsServers = [] } : i), onSwitch],
+            Routes = network.Routes.Select(r => r.InterfaceId == ethernet.Id ? r with { InterfaceId = onSwitch.Id } : r).ToList(),
+        };
+    }
+
     public static HostNetwork WithDefaultSwitch(this HostNetwork network) =>
         network.WithSwitch("Default Switch", "172.28.80.1/20", DefaultSwitchId) with
         {
@@ -87,4 +107,30 @@ internal static class SampleNetwork
 
     public static PortMapping Port(int external, string address, int inside) =>
         new() { NatName = "", ExternalPort = external, InternalAddress = A(address), InternalPort = inside };
+
+    /// <summary>A lab whose network and switch have its name. The gateway of its machines is the first address.</summary>
+    public static Lab Lab(string name, string range, params (string Name, string Address)[] machines) => new()
+    {
+        Name = name,
+        DirectoryPath = $@"C:\Labs\{name}",
+        Networks = [new VirtualNetworkDefinition { Name = name, SwitchType = "Internal", AddressSpace = range, UseNat = true }],
+        Machines = machines.Select(m => new LabMachine
+        {
+            Name = m.Name,
+            NetworkAdapters =
+            [
+                new LabNetworkAdapter
+                {
+                    SwitchName = name, SwitchType = "Internal", Ipv4Address = m.Address, Ipv4PrefixLength = P(range).Length, Ipv4Gateway = P(range).FirstUsable.ToString(),
+                },
+            ],
+        }).ToList(),
+    };
+
+    /// <summary>The labs with all their machines running, connected as defined.</summary>
+    public static HostOverview Deployed(params Lab[] labs) => LabInventoryBuilder.Build(labs, labs.SelectMany(l => l.Machines).Select(m => new HostVirtualMachine
+    {
+        Id = IdOf(m.Name), Name = m.Name, State = VmState.Running,
+        NetworkAdapters = m.NetworkAdapters.Select(a => new HostNetworkAdapter { Id = $"{m.Name}-nic", Name = "nic", SwitchId = IdOf("switch " + a.SwitchName), SwitchName = a.SwitchName }).ToList(),
+    }).ToList());
 }

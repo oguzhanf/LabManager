@@ -47,7 +47,7 @@ internal static class HybridBackend
 
     public static LinkPlanServices PlanServices { get; } = new()
     {
-        Azure = Azure, Access = AppServices.Access, Links = Store, Guests = Guests, HostNetwork = NetworkBackend.StepServices,
+        Azure = Azure, Links = Store, Guests = Guests, HostNetwork = NetworkBackend.StepServices,
     };
 
     internal const string PublicAddress = "198.51.100.7";

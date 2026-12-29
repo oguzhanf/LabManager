@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
 using LabManager.Core.Capabilities;
+using LabManager.Core.Models;
 using LabManager.Core.Networking;
 using LabManager.Core.Plans;
 using LabManager.Core.Tests;
@@ -19,6 +20,10 @@ public class NetworkStepExecutorTests
     {
         public HostNetwork Now { get; set; } = start;
         public List<string> Operations { get; } = [];
+        public string LastParameters { get; private set; } = "";
+
+        /// <summary>An operation that reports success and changes nothing.</summary>
+        public string? Ignores { get; init; }
 
         /// <summary>How many scripts report a failure, after they changed the host.</summary>
         public int Failures { get; set; }
@@ -26,13 +31,15 @@ public class NetworkStepExecutorTests
         /// <summary>When Windows notices that the remote user is gone, counted from the change.</summary>
         public TimeSpan? RemoteUserIsLostAfter { get; init; }
 
+        public bool RemoteUserIsLost => _changedAt + RemoteUserIsLostAfter <= DateTime.UtcNow;
+
         private DateTime? _changedAt;
 
         public Task<HostNetwork> ReadAsync(HostNetworkParts parts, CancellationToken cancellationToken = default) =>
             Task.FromResult(Now with
             {
                 Parts = parts,
-                Peers = _changedAt + RemoteUserIsLostAfter <= DateTime.UtcNow ? Now.Peers.Where(p => !p.IsRemoteDesktop).ToList() : Now.Peers,
+                Peers = RemoteUserIsLost ? Now.Peers.Where(p => !p.IsRemoteDesktop).ToList() : Now.Peers,
             });
 
         public Task<HyperVProcessOutput> RunAsync(HyperVInvocation invocation, CancellationToken cancellationToken)
@@ -41,8 +48,9 @@ public class NetworkStepExecutorTests
             Operations.Add(invocation.Operation);
             _changedAt ??= DateTime.UtcNow;
 
+            LastParameters = invocation.ParametersJson;
             using var json = JsonDocument.Parse(invocation.ParametersJson);
-            Apply(invocation.Operation, json.RootElement);
+            if (invocation.Operation != Ignores) Apply(invocation.Operation, json.RootElement);
 
             var answer = Failures-- > 0 ? """{"ok":false,"error":"The parameter is incorrect."}""" : """{"ok":true}""";
             return Task.FromResult(new HyperVProcessOutput(0, "@@LM@@" + answer, "", false));
@@ -103,21 +111,109 @@ public class NetworkStepExecutorTests
                         };
                     break;
 
-                case "SetIpv4":
-                    var after = p.GetProperty("After");
+                case "CreateSwitch":
+                    Now = Text(p, "SwitchType") == "External"
+                        ? Now.WithExternalSwitch(Text(p, "Name"), Text(p, "AdapterDescription"))
+                        : Now.WithSwitch(Text(p, "Name"), null);
+                    break;
+
+                case "ModifySwitch":
+                    Now = Now with { Switches = Now.Switches.Select(s => IsId(s.Id, p, "SwitchId") ? s with { Name = Text(p, "NewName") } : s).ToList() };
+                    break;
+
+                case "RemoveSwitch":
+                    var gone = Now.Switches.Single(s => IsId(s.Id, p, "SwitchId"));
+                    var onSwitch = Now.AdaptersOn(gone).Single();
                     Now = Now with
                     {
-                        Interfaces = Now.Interfaces.Select(i => i.Index != p.GetProperty("InterfaceIndex").GetInt32() ? i : i with
+                        Switches = Now.Switches.Where(s => s != gone).ToList(),
+                        // The physical adapter gets the address of the host back.
+                        Interfaces = Now.Interfaces.Where(i => i != onSwitch).Select(i => gone.Uplinks.Any(u => u.InterfaceId == i.Id)
+                            ? i with { HasIpv4 = true, UsesDhcp = onSwitch.UsesDhcp, Addresses = onSwitch.Addresses, DnsServers = onSwitch.DnsServers } : i).ToList(),
+                        Routes = gone.Uplinks is [var uplink]
+                            ? Now.Routes.Select(r => r.InterfaceId == onSwitch.Id ? r with { InterfaceId = uplink.InterfaceId } : r).ToList()
+                            : Now.Routes.Where(r => r.InterfaceId != onSwitch.Id).ToList(),
+                    };
+                    break;
+
+                case "SetHostAdapter":
+                    var name = Text(p, "Name");
+                    var vlan = p.GetProperty("VlanId") is { ValueKind: JsonValueKind.Number } number ? number.GetInt32() : 0;
+                    if (p.GetProperty("Create").GetBoolean())
+                        Now = Now with { Interfaces = [.. Now.Interfaces, Adapter($"vEthernet ({name})", null, HostInterfaceKind.Switch, 40) with { SwitchId = Text(p, "SwitchId"), PortName = name }] };
+                    Now = Now with
+                    {
+                        Interfaces = Now.Interfaces.Where(i => i.PortName != name || !p.GetProperty("Remove").GetBoolean())
+                            .Select(i => i.PortName == name ? i with { VlanId = vlan, VlanMode = vlan > 0 ? VlanMode.Access : VlanMode.Untagged } : i).ToList(),
+                    };
+                    break;
+
+                case "SetDnsClient":
+                    ChangeAdapter(i => i with
+                    {
+                        HasOwnDnsServers = true, DnsSuffix = Text(p, "Suffix"),
+                        DnsServers = p.GetProperty("Servers").EnumerateArray().Select(s => A(s.GetString()!)).ToList(),
+                    });
+                    break;
+
+                case "EnableAdapter":
+                    ChangeAdapter(i => i with { IsEnabled = true });
+                    break;
+
+                case "StartService":
+                    Now = Now with { Services = Now.Services.Select(s => s.Name == Text(p, "Name") ? s with { State = HostServiceState.Running } : s).ToList() };
+                    break;
+
+                case "SetDhcpServer":
+                    Now = Now with
+                    {
+                        Services = [.. Now.Services, new HostService(HostService.DhcpServer, HostServiceState.Running)],
+                        DhcpAdapters = p.GetProperty("Adapters").EnumerateArray().Select(a => a.GetString()!).ToList(),
+                    };
+                    break;
+
+                case "SetDhcpScope":
+                    var scope = p.GetProperty("After");
+                    Now = Now with
+                    {
+                        DhcpScopes = [new DhcpScope
                         {
-                            UsesDhcp = after.GetProperty("UseDhcp").GetBoolean(),
-                            Addresses = after.GetProperty("Addresses").EnumerateArray()
-                                .Select(a => new InterfaceAddress(Ipv4HostAddress.Parse(a.GetString()!), AddressOrigin.Manual)).ToList(),
+                            Network = P($"{Text(p, "ScopeId")}/24"), Name = Text(scope, "Name"), First = A(Text(scope, "First")), Last = A(Text(scope, "Last")), IsActive = scope.GetProperty("IsActive").GetBoolean(),
+                        }],
+                    };
+                    break;
+
+                case "SetNicVlan":
+                    Now = Now with
+                    {
+                        Machines = Now.Machines.Select(m => m with
+                        {
+                            NetworkAdapters = m.NetworkAdapters.Select(a => a.Id != Text(p, "NicId") ? a
+                                : new HostNetworkAdapter { Id = a.Id, Name = a.Name, SwitchId = a.SwitchId, VlanMode = VlanMode.Access, VlanId = p.GetProperty("VlanId").GetInt32() }).ToList(),
                         }).ToList(),
                     };
                     break;
 
+                case "SetIpv4":
+                    var after = p.GetProperty("After");
+                    ChangeAdapter(i => i with
+                    {
+                        UsesDhcp = after.GetProperty("UseDhcp").GetBoolean(),
+                        Addresses = after.GetProperty("Addresses").EnumerateArray()
+                            .Select(a => new InterfaceAddress(Ipv4HostAddress.Parse(a.GetString()!), AddressOrigin.Manual)).ToList(),
+                    });
+                    break;
+
                 default:
                     throw new InvalidOperationException(operation);
+            }
+
+            static bool IsId(string id, JsonElement e, string name) => string.Equals(id, Text(e, name), StringComparison.OrdinalIgnoreCase);
+
+            void ChangeAdapter(Func<HostInterface, HostInterface> change)
+            {
+                var index = p.GetProperty("InterfaceIndex").GetInt32();
+                Now = Now with { Interfaces = Now.Interfaces.Select(i => i.Index == index ? change(i) : i).ToList() };
             }
         }
     }
@@ -146,6 +242,11 @@ public class NetworkStepExecutorTests
         /// <summary>The computers that answer a test.</summary>
         public Func<HostPeer, bool> Answers { get; init; } = _ => false;
 
+        /// <summary>Whether the user of the app is connected. Null for someone at this host.</summary>
+        public Func<bool?> RemoteUser { get; init; } = () => null;
+
+        public bool? HasRemoteUser() => RemoteUser();
+
         public Task<ConnectionTest> TestAsync(HostNetwork now, CancellationToken cancellationToken = default) =>
             Task.FromResult(new ConnectionTest(!IsDown && RouterAnswers(), Dns: false));
 
@@ -155,16 +256,11 @@ public class NetworkStepExecutorTests
             host.Operations.Count == 0 || afterwards.Length == 0 || afterwards[Math.Min(_next++, afterwards.Length - 1)];
     }
 
-    private sealed class FullAccess : IAccessPolicy
-    {
-        public AccessLevel GetLevel(CapabilityArea area) => AccessLevel.Manage;
-        public event EventHandler<AccessLevelChangedEventArgs>? Changed { add { } remove { } }
-    }
-
     private static NetworkStepServices Services(FakeHost host, IHostNetworkLock? hostLock = null, IHostConnection? connection = null) => new()
     {
         Reader = host,
         Runner = host,
+        HyperV = new HyperVOperations(new FixedAccess(AccessLevel.Manage), host),
         Lock = hostLock ?? new FreeLock(),
         Connection = connection ?? new FakeConnection(host),
         SettleTime = TimeSpan.FromMilliseconds(50),
@@ -175,7 +271,7 @@ public class NetworkStepExecutorTests
     private static async Task<(PlanResult Result, List<PlanEvent> Events)> RunAsync(ChangePlan plan, IPlanExecutor executor)
     {
         var events = new List<PlanEvent>();
-        var result = await new PlanRunner(new FullAccess()).RunAsync(
+        var result = await new PlanRunner(new FixedAccess(AccessLevel.Manage)).RunAsync(
             plan, new PlanApproval(plan.Id, plan.ConfirmationName), executor, onEvent: events.Add);
         return (result, events);
     }
@@ -246,6 +342,91 @@ public class NetworkStepExecutorTests
         Assert.True(result.Succeeded, result.Error);
         Assert.Equal(["192.168.100.1/24", "192.168.110.1/24"],
             host.Now.Interfaces.Single(i => i.PortName == "lab1").Addresses.Select(a => a.Address.ToString()));
+    }
+
+    private static readonly Lab LabWithDc = Lab("lab1", "192.168.100.0/24", ("DC1", "192.168.100.10"));
+
+    /// <summary>The host with its lab. The machines come from the host view, as in the app.</summary>
+    private static NetworkOverview View(HostNetwork network) => new(network with { Parts = HostNetworkParts.Picture }, Deployed(LabWithDc));
+
+    private static readonly string Lab1Adapter = IdOf("vEthernet (lab1)");
+
+    private static readonly SwitchSettings Office = new() { Name = "office", Type = SwitchType.External, Device = "Contoso Ethernet", HostHasAccess = true };
+
+    [Fact]
+    public async Task ANewNetwork_IsMadeInOnePlan_AndASecondRunChangesNothing()
+    {
+        var host = new FakeHost(Lab1);
+        var part = HostNetworkPlanner.CreateNetwork(View(Lab1), new NewNetwork { Name = "lab2", Range = P("192.168.101.0/24") });
+
+        var (first, _) = await RunAsync(part, Services(host));
+
+        Assert.True(first.Succeeded, first.Error);
+        Assert.Equal(["CreateSwitch", "SetIpv4", "SetNat"], host.Operations);
+        Assert.Equal("192.168.101.1/24", Assert.Single(host.Now.Interfaces.Single(i => i.PortName == "lab2").Addresses).Address.ToString());
+
+        var (second, _) = await RunAsync(part, Services(host));
+
+        Assert.All(second.Steps, s => Assert.Equal(StepStatus.AlreadyApplied, s.Status));
+        Assert.Equal(3, host.Operations.Count);
+    }
+
+    [Theory]
+    [InlineData("delete switch", "SetNat, RemoveSwitch")]
+    [InlineData("add adapter", "SetHostAdapter")]
+    [InlineData("set vlan", "SetHostAdapter")]
+    [InlineData("delete adapter", "SetHostAdapter")]
+    [InlineData("set dns", "SetDnsClient")]
+    [InlineData("enable adapter", "EnableAdapter")]
+    [InlineData("start service", "StartService")]
+    [InlineData("set machine vlan", "SetNicVlan")]
+    [InlineData("give out addresses", "SetDhcpServer, SetDhcpScope")]
+    public async Task EachChange_IsMade_AndSeenAfterwards(string request, string operations)
+    {
+        var start = View(Lab1.WithNat("lab1", "192.168.100.0/24")).Network with
+        {
+            Platform = new HostPlatform { IsServer = true },
+            Services = [new HostService(HostService.WinNat, HostServiceState.Stopped)],
+            Interfaces = request == "enable adapter" ? Lab1.Interfaces.Select(i => i.Id == Lab1Adapter ? i with { IsEnabled = false } : i).ToList() : Lab1.Interfaces,
+        };
+        var view = View(start);
+        var dc1 = view.Host.DistinctMachines.Single();
+
+        var part = request switch
+        {
+            "delete switch" => HostNetworkPlanner.DeleteSwitch(view, IdOf("switch lab1")),
+            "add adapter" => HostNetworkPlanner.AddHostAdapter(view, IdOf("switch lab1"), new HostAdapterSettings { Name = "backup", VlanId = 20 }),
+            "set vlan" => HostNetworkPlanner.SetHostAdapterVlan(view, Lab1Adapter, 20),
+            "delete adapter" => HostNetworkPlanner.DeleteHostAdapter(view, Lab1Adapter),
+            "set dns" => HostNetworkPlanner.SetDnsClient(view, Lab1Adapter, new DnsClientSettings { Servers = [A("192.168.100.10")], Suffix = "contoso.com" }),
+            "enable adapter" => HostNetworkPlanner.EnableAdapter(view, Lab1Adapter),
+            "start service" => HostNetworkPlanner.StartService(view, HostService.WinNat),
+            "give out addresses" => HostNetworkPlanner.SetDhcpScope(view, IdOf("switch lab1"),
+                new DhcpScope { Network = P("192.168.100.0/24"), First = A("192.168.100.100"), Last = A("192.168.100.199") }),
+            _ => HostNetworkPlanner.SetMachineVlan(view, dc1, dc1.Host!.NetworkAdapters[0], 20),
+        };
+        Assert.Empty(part.Blockers);
+
+        var host = new FakeHost(view.Network);
+        var (result, _) = await RunAsync(part, Services(host));
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal(operations, string.Join(", ", host.Operations));
+    }
+
+    [Fact]
+    public async Task ARenamedSwitch_KeepsItsAdapterAlone_BecauseSettingItAgainWouldInterruptTheNetwork()
+    {
+        var start = Lab1.WithExternalSwitch();
+        var host = new FakeHost(start);
+
+        var (result, _) = await RunAsync(HostNetworkPlanner.ChangeSwitch(View(start), IdOf("switch office"), Office with { Name = "building" }), Services(host));
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Contains("\"NewName\":\"building\"", host.LastParameters);
+        Assert.Contains("\"AdapterDescription\":null", host.LastParameters);
+        Assert.Contains("\"AllowManagementOs\":null", host.LastParameters);
+        Assert.Contains("\"SwitchType\":null", host.LastParameters);
     }
 
     // ---- two plans at the same time ----
@@ -328,6 +509,21 @@ public class NetworkStepExecutorTests
         Assert.EndsWith("so the change was undone.", result.Error);
         Assert.Equal(Lab1.Routes, host.Now.Routes);
         Assert.Equal(["SetRoute", "SetRoute"], host.Operations);
+    }
+
+    [Theory]
+    [InlineData(null, "so the change was undone.")]
+    [InlineData("RemoveSwitch", "undoing the change failed: Windows does not show the earlier settings.")]
+    public async Task AnExternalSwitchThatCutsTheHostOff_IsRemovedAgain_AndTheMessageSaysWhetherThatWorked(string? ignores, string ending)
+    {
+        var host = new FakeHost(Lab1) { Ignores = ignores };
+
+        var (result, _) = await RunAsync(HostNetworkPlanner.CreateSwitch(View(Lab1), Office), Services(host, connection: new FakeConnection(host, false)));
+
+        Assert.EndsWith(ending, result.Error);
+        Assert.Equal(["CreateSwitch", "RemoveSwitch"], host.Operations);
+        Assert.Equal(ignores is null, host.Now.Switches.All(s => s.Name != "office"));
+        if (ignores is null) Assert.Equal(Lab1.Routes, host.Now.Routes);
     }
 
     [Fact]
@@ -420,6 +616,41 @@ public class NetworkStepExecutorTests
         Assert.Equal(sessionEnds ? 2 : 1, host.Operations.Count);
         Assert.Equal(!sessionEnds, host.Now.Routes.Any(r => r.Destination == P("10.0.0.0/8")));
         if (sessionEnds) Assert.StartsWith("The Remote Desktop session from 10.7.0.21 did not come back", result.Error);
+    }
+
+    /// <summary>This host in the cloud: nothing on it tells from where its user comes.</summary>
+    private static readonly HostNetwork CloudPc = Lab1 with
+    {
+        Platform = new HostPlatform { IsRemoteSession = true }, KnowsRemoteUser = false, Connection = new ConnectionTest(false, false),
+    };
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AUserWhoseAddressIsUnknown_GetsTheChangeUndone_WhenTheirSessionEnds(bool sessionEnds)
+    {
+        // Windows takes a while to notice. Neither the router nor a DNS server answers at any time.
+        var host = new FakeHost(CloudPc) { RemoteUserIsLostAfter = sessionEnds ? TimeSpan.FromMilliseconds(40) : null };
+        var connection = new FakeConnection(host) { IsDown = true, RemoteUser = () => !host.RemoteUserIsLost };
+
+        var (result, _) = await RunAsync(HostNetworkPlanner.SetRoute(CloudPc, P("10.0.0.0/8"), A("192.168.100.4")), Services(host, connection: connection));
+
+        Assert.Equal(!sessionEnds, result.Succeeded);
+        Assert.Equal(!sessionEnds, host.Now.Routes.Any(r => r.Destination == P("10.0.0.0/8")));
+        if (sessionEnds) Assert.StartsWith("Your remote session did not come back within", result.Error);
+    }
+
+    [Fact]
+    public async Task AUserWhoLeftBeforeTheRiskyStep_FindsItNotMade()
+    {
+        // They closed their session while an earlier step ran.
+        var host = new FakeHost(CloudPc);
+        var part = HostNetworkPlanner.ShareNat(CloudPc, P("192.168.100.0/24")).Then(HostNetworkPlanner.SetRoute(CloudPc, P("10.0.0.0/8"), A("192.168.100.4")));
+
+        var (result, _) = await RunAsync(part, Services(host, connection: new FakeConnection(host) { RemoteUser = () => host.Operations.Count == 0 }));
+
+        Assert.StartsWith("Nobody is connected to the session", result.Error);
+        Assert.Equal(["SetNat"], host.Operations);
     }
 
     [Theory]

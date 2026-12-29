@@ -144,12 +144,55 @@ public class LinkPlanExecutorTests : IDisposable
         Assert.Contains("host SetRoute", _world.Scripts);
     }
 
+    [Theory]
+    [InlineData("the user leaves while Azure creates the gateway", "Nobody is connected to the session", 0)]
+    [InlineData("the host loses its network and gets it back by undoing the route", "so the change was undone", 2)]
+    public async Task TheHostsOwnRouteThatCannotStay_IsLeftForLater_WhenTheHostIsAsItWas(string what, string reason, int changes)
+    {
+        var plan = await PlanWithRiskyRouteAsync();
+        _world.RemoteUserIsThere = true;
+        _world.BeforeScript = script => { if (changes > 0 && script == "host SetRoute") _world.HostNetworkAnswers = false; };
+
+        var result = await _world.RunAsync(plan, onEvent: e => { if (changes == 0 && e is PlanEvent.StepStarted { Step.Id: "azure:gateway" }) _world.RemoteUserIsThere = false; });
+
+        Assert.True(result.Succeeded, $"{what}: {result.Error}");
+        Assert.Contains(reason, result.Steps.Single(s => s.StepId == "route:10.0.0.0/16").Message);
+        Assert.Equal(changes, _world.Scripts.Count(s => s == "host SetRoute"));
+        Assert.DoesNotContain(_world.Network.Routes, r => r.Destination == AzureRange);
+        Assert.True(_world.Gateway.Interfaces["Azure-hub"].IsConnected);
+    }
+
     [Fact]
-    public async Task APromiseToUndoThatCannotBeKept_StopsThePlanBeforeTheGatewayIsCreated()
+    public async Task ARouteOfTheHostThatCouldNotBeUndone_FailsTheJob()
+    {
+        var plan = await PlanWithRiskyRouteAsync();
+        _world.BeforeScript = script =>
+        {
+            if (script != "host SetRoute") return;
+            if (!_world.HostNetworkAnswers) throw new InvalidOperationException("Windows did not answer in time.");
+            _world.HostNetworkAnswers = false;
+        };
+
+        var result = await _world.RunAsync(plan);
+
+        Assert.Contains("undoing the change failed: Windows did not answer in time.", result.Error);
+        Assert.Equal(["route:10.0.0.0/16"], StepsWith(result, StepStatus.Failed));
+        Assert.Contains(_world.Network.Routes, r => r.Destination == AzureRange);
+    }
+
+    /// <summary>The new route takes a connection of this host along, and the review promises to undo it if that is lost.</summary>
+    private async Task<ChangePlan> PlanWithRiskyRouteAsync()
     {
         _world.Network = _world.Network.WithPeer("10.0.9.9", port: 445) with { Connection = new ConnectionTest(true, true) };
         var plan = await _world.PlanAsync(Link with { HostUsesLink = true });
         Assert.Contains(plan.Warnings, w => w.Contains("the change is undone"));
+        return plan;
+    }
+
+    [Fact]
+    public async Task APromiseToUndoThatCannotBeKept_StopsThePlanBeforeTheGatewayIsCreated()
+    {
+        var plan = await PlanWithRiskyRouteAsync();
 
         _world.HostNetworkAnswers = false;
         var result = await _world.RunAsync(plan);

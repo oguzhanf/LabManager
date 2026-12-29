@@ -26,6 +26,8 @@ public enum HostNetworkParts
     SystemNetworks = 1 << 5,
 
     Services = 1 << 6,
+
+    /// <summary>The DHCP server of the host, which only Windows Server can have.</summary>
     Dhcp = 1 << 7,
 
     /// <summary>Virtual machines and the switches of their adapters. The app has these in its host view already.</summary>
@@ -80,6 +82,13 @@ public sealed record HostNetwork
 
     public IReadOnlyList<SystemNetwork> SystemNetworks { get; init; } = [];
     public IReadOnlyList<HostService> Services { get; init; } = [];
+
+    /// <summary>What the DHCP server of the host gives out. Empty when it has none.</summary>
+    public IReadOnlyList<DhcpScope> DhcpScopes { get; init; } = [];
+
+    /// <summary>The names of the adapters on which the DHCP server answers.</summary>
+    public IReadOnlyList<string> DhcpAdapters { get; init; } = [];
+
     public IReadOnlyList<HostVirtualMachine> Machines { get; init; } = [];
 
     /// <summary>Each computer once per service, without this host itself.</summary>
@@ -96,6 +105,12 @@ public sealed record HostNetwork
 
     /// <summary>True when someone uses the app remotely and it is not known from which address.</summary>
     public bool HidesRemoteUser => Platform.IsRemoteSession && (!KnowsRemoteUser || !Knows(HostNetworkParts.Peers));
+
+    /// <summary>
+    /// True when a test after a change can show that this host was cut off: its router or a DNS server answers now, or
+    /// the app is used through a remote session, which then ends.
+    /// </summary>
+    public bool NoticesLoss => Connection?.Works == true || Platform.IsRemoteSession;
 
     public IReadOnlyList<HostNetworkProblem> Problems { get; init; } = [];
 
@@ -389,4 +404,14 @@ public sealed record HostService(string Name, HostServiceState State, bool IsDis
     public const string ConnectionSharing = "SharedAccess";
 
     public const string DhcpServer = "DHCPServer";
+
+    /// <summary>What the Services app calls it, or a name people know.</summary>
+    public static string TitleOf(string name) => name switch
+    {
+        WinNat => "Windows NAT",
+        HostNetworkService => "Host Network Service",
+        ConnectionSharing => "Internet Connection Sharing",
+        DhcpServer => "DHCP Server",
+        _ => name,
+    };
 }

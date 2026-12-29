@@ -17,6 +17,9 @@ public sealed record NameRuleChange : NetworkChange
     /// <summary>The names the rule holds: with a leading dot everything in the domain, without it the domain itself.</summary>
     public static IReadOnlyList<string> NamespacesOf(string domain) => [$".{domain}", domain];
 
+    /// <summary>The domain a rule is for, without the leading dot.</summary>
+    public static string DomainOf(NameRule rule) => rule.Namespaces.FirstOrDefault()?.TrimStart('.').ToLowerInvariant() ?? "";
+
     /// <summary>True when a rule is for exactly this domain.</summary>
     public static bool IsFor(NameRule rule, string domain) =>
         rule.Namespaces.Any(n => string.Equals(n.TrimStart('.'), domain, StringComparison.OrdinalIgnoreCase));

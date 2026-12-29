@@ -16,6 +16,12 @@ public interface IHostConnection
     /// do, for example a PC that someone uses this host from.
     /// </summary>
     Task<bool> AnswersAsync(HostPeer peer, CancellationToken cancellationToken = default) => Task.FromResult(false);
+
+    /// <summary>
+    /// True while someone is connected to the remote session that this process runs in, and false when that
+    /// connection has ended. Null when the process does not run in a remote session.
+    /// </summary>
+    bool? HasRemoteUser() => null;
 }
 
 public sealed class HostConnection : IHostConnection
@@ -29,6 +35,8 @@ public sealed class HostConnection : IHostConnection
 
         return new ConnectionTest(await gateway, (await dns).Any(answers => answers));
     }
+
+    public bool? HasRemoteUser() => RemoteSession.HasUser();
 
     public async Task<bool> AnswersAsync(HostPeer peer, CancellationToken cancellationToken = default)
     {

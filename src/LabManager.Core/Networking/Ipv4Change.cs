@@ -123,3 +123,89 @@ public sealed record Ipv4Change : NetworkChange
         return IsConnection(now) || BringsRouter ? [LosesConnection, .. risks] : risks.ToList();
     }
 }
+
+/// <summary>How an adapter of the host finds and announces names.</summary>
+public sealed record DnsClientSettings
+{
+    /// <summary>In the order they are asked, or null to take them from DHCP.</summary>
+    public IReadOnlyList<Ipv4Address>? Servers { get; init; }
+
+    /// <summary>Added to short names: with "contoso.com", dc1 is looked up as dc1.contoso.com.</summary>
+    public string Suffix { get; init; } = "";
+
+    /// <summary>Adds the host's name with the address of this adapter to DNS.</summary>
+    public bool Registers { get; init; } = true;
+
+    public static DnsClientSettings From(HostInterface adapter) => new()
+    {
+        Servers = adapter.HasOwnDnsServers ? adapter.DnsServers : null,
+        Suffix = adapter.DnsSuffix,
+        Registers = adapter.RegistersInDns,
+    };
+
+    public bool HasSameServers(DnsClientSettings other) =>
+        Servers is null == other.Servers is null && (Servers ?? []).SequenceEqual(other.Servers ?? []);
+
+    public bool HasSameSuffix(DnsClientSettings other) => string.Equals(Suffix, other.Suffix, StringComparison.OrdinalIgnoreCase);
+
+    public bool Equals(DnsClientSettings? other) =>
+        other is not null && Registers == other.Registers && HasSameSuffix(other) && HasSameServers(other);
+
+    public override int GetHashCode() => HashCode.Combine(Registers, Servers?.Count);
+}
+
+/// <summary>Sets the DNS client of one adapter of the host.</summary>
+public sealed record DnsClientChange : NetworkChange
+{
+    public required InterfaceRef Interface { get; init; }
+    public required DnsClientSettings Before { get; init; }
+    public required DnsClientSettings After { get; init; }
+
+    public override HostNetworkParts GetParts() => HostNetworkParts.Adapters | HostNetworkParts.Switches | HostNetworkParts.Routes;
+
+    public override StepCheck Check(HostNetwork now)
+    {
+        now.Require(HostNetworkParts.Adapters);
+
+        if (Interface.Find(now) is not { } adapter) throw new PlanOutOfDateException($"The adapter '{Interface.Name}' is gone.");
+
+        var live = DnsClientSettings.From(adapter);
+        if (live == After) return StepCheck.Applied();
+
+        // The settings are made one after the other, so after an interruption each can be the old or the new one.
+        DnsClientSettings[] sides = [Before, After];
+        return sides.Any(live.HasSameServers) && sides.Any(s => live.HasSameSuffix(s)) && sides.Any(s => live.Registers == s.Registers)
+            ? StepCheck.NotApplied()
+            : throw new PlanOutOfDateException($"The DNS settings of '{adapter.Name}' were changed after the plan was made.");
+    }
+
+    public override ChangeStep ToStep()
+    {
+        static string Servers(DnsClientSettings s) => s.Servers is null ? "From DHCP" : s.Servers.Count == 0 ? "None" : string.Join(", ", s.Servers);
+
+        return new ChangeStep
+        {
+            Id = $"dns:{Interface.Name}",
+            Action = ChangeAction.Update,
+            Resource = new PlanResource("DNS settings of this host", Interface.Name, Location: ThisHost),
+            Title = $"Change the DNS settings of '{Interface.Name}'",
+            Changes = new PropertyChange[]
+            {
+                new("DNS servers", Servers(Before), Servers(After)),
+                new("Domain suffix", Before.Suffix.Length > 0 ? Before.Suffix : "None", After.Suffix.Length > 0 ? After.Suffix : "None"),
+                new("Register in DNS", Before.Registers ? "Yes" : "No", After.Registers ? "Yes" : "No"),
+            }.Where(c => c.Before != c.After).ToList(),
+            IsDestructive = false,
+            IsReversible = true,
+            ReversalNote = "Set the DNS settings as they were.",
+            ExpectedDuration = TimeSpan.FromSeconds(5),
+        };
+    }
+
+    public override NetworkChange Reverse() => this with { Before = After, After = Before };
+
+    public override IReadOnlyList<CutOffRisk> FindRisks(HostNetwork now) =>
+        Interface.Find(now) is { } adapter && now.FindConnection()?.Id == adapter.Id
+            ? [new CutOffRisk("This host can stop resolving names.")]
+            : [];
+}

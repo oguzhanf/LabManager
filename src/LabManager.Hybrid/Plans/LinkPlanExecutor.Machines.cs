@@ -175,7 +175,7 @@ public sealed partial class LinkPlanExecutor
         if (await FindAdaptersAsync(add.Machine, add.SwitchId, ct) is { Count: 0 })
         {
             _report($"Adding a network adapter to '{add.Machine.Name}'");
-            var result = await _hyperV.AddNicAsync(add.Machine.Id.ToString("D"), add.SwitchName, add.SwitchId, ct: ct);
+            var result = await _services.HostNetwork.HyperV.AddNicAsync(add.Machine.Id.ToString("D"), add.SwitchName, add.SwitchId, ct: ct);
             if (!result.Success) throw new InvalidOperationException($"'{add.Machine.Name}' did not get a network adapter. {result.Error}");
         }
 
@@ -197,7 +197,7 @@ public sealed partial class LinkPlanExecutor
 
         foreach (var adapter in adapters)
         {
-            var result = await _hyperV.RemoveNicAsync(remove.Machine.Id.ToString("D"), adapter.Id, ct);
+            var result = await _services.HostNetwork.HyperV.RemoveNicAsync(remove.Machine.Id.ToString("D"), adapter.Id, ct);
             if (!result.Success) throw new InvalidOperationException($"The network adapter of '{remove.Machine.Name}' was not removed. {result.Error}");
         }
     }

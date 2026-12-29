@@ -128,6 +128,18 @@ public class HostNetworkPlannerTests
     }
 
     [Fact]
+    public void ASmallerNatRange_DropsThePortMappingsOutsideIt_AndSaysSo()
+    {
+        var now = Lab1.WithNat("wide", "192.168.0.0/16", Port(8080, "192.168.100.40", 80), Port(8081, "192.168.200.40", 80));
+
+        var part = HostNetworkPlanner.SetNatRange(now, P("192.168.100.0/24"));
+
+        Assert.Equal(8080, Assert.Single(Change<NatChange>(part).After!.Mappings).ExternalPort);
+        Assert.Contains(part.Warnings, w => w.Contains("are lost: TCP 8081"));
+        Assert.Equal(ChangeAction.NoChange, Assert.Single(HostNetworkPlanner.SetNatRange(now, P("192.168.0.0/16")).Steps).Action);
+    }
+
+    [Fact]
     public void DeletingNat_IsDestructive_AndNamesTheSwitchesBehindIt()
     {
         var part = HostNetworkPlanner.DeleteNat(Lab1.WithNat("lab1", "192.168.100.0/24"), "lab1");
@@ -245,7 +257,7 @@ public class HostNetworkPlannerTests
 
         Assert.Contains(expected, part.Warnings[0]);
         Assert.Equal(notice, Change<RouteChange>(part).Notice);
-        Assert.Equal(notice == CutOffNotice.WillBeUndone, part.Warnings.Any(w => w.EndsWith(Promise)));
+        Assert.Equal(notice == CutOffNotice.WillBeUndone, part.Warnings.Any(w => w.Contains(Promise)));
         Assert.All(RouteToALab(Office, "10.0.0.0/8").Warnings.Take(4), w => Assert.StartsWith("The route to 10.0.0.0/8 covers 10.", w));
     }
 
@@ -254,11 +266,12 @@ public class HostNetworkPlannerTests
     {
         void Check(ConnectionTest? connection, string reason)
         {
-            var part = RouteToALab(Office with { Connection = connection }, "10.7.0.0/16");
+            // Someone sits at this host. A remote session of their own would show the loss.
+            var part = RouteToALab(Office with { Connection = connection, Platform = new HostPlatform() }, "10.7.0.0/16");
 
             Assert.Equal(CutOffNotice.WillNotBeUndone, Change<RouteChange>(part).Notice);
             Assert.Contains(reason, part.Warnings[^1]);
-            Assert.DoesNotContain(part.Warnings, w => w.EndsWith(Promise));
+            Assert.DoesNotContain(part.Warnings, w => w.Contains(Promise));
         }
 
         Check(null, "was not tested");
@@ -272,8 +285,12 @@ public class HostNetworkPlannerTests
         var now = Office with { KnowsRemoteUser = false };
         var part = RouteToALab(now, "10.1.0.0/16");
 
-        Assert.Contains("the address you connect from could not be determined", Assert.Single(part.Warnings));
-        Assert.Equal(CutOffNotice.WillNotBeUndone, Change<RouteChange>(part).Notice);
+        Assert.Contains("the address you connect from could not be determined", part.Warnings[0]);
+
+        // Their session shows the loss, also when nothing else does. That takes the whole time.
+        Assert.Contains("the change is undone. That includes your own session, so stay connected", part.Warnings[1]);
+        Assert.Equal(CutOffNotice.WillBeUndone, Change<RouteChange>(RouteToALab(now with { Connection = null }, "10.1.0.0/16")).Notice);
+        Assert.True(part.Steps[0].ExpectedDuration > NetworkChange.ConnectionReturnTime);
 
         // Someone in front of the host, or a user whose address is known and not covered.
         Assert.Empty(RouteToALab(now with { Platform = new HostPlatform() }, "10.1.0.0/16").Warnings);
@@ -320,7 +337,7 @@ public class HostNetworkPlannerTests
 
         Assert.Equal("This host can lose its own network connection.", part.Warnings[0]);
         Assert.Contains("You use this host through a remote session, which can end.", part.Warnings);
-        Assert.EndsWith(Promise, part.Warnings[^1]);
+        Assert.Contains(Promise, part.Warnings[^1]);
     }
 
     // ---- the address of the host in a lab ----
@@ -520,7 +537,18 @@ public class HostNetworkPlannerTests
             .Then(HostNetworkPlanner.SetRoute(Lab1, P("10.1.0.0/16"), A("192.168.100.4")))
             .Then(HostNetworkPlanner.SetNameRule(Lab1, "contoso.com", [A("192.168.100.10")]))
             .Then(HostNetworkPlanner.SetPortMapping(Lab1.WithNat("lab1", "192.168.100.0/24"), Port(443, "192.168.100.41", 443)))
-            .Then(HostAddress(Office.WithPeer("192.168.110.7", remoteDesktop: true), "lab1", "192.168.110.1/24"));
+            .Then(HostAddress(Office.WithPeer("192.168.110.7", remoteDesktop: true), "lab1", "192.168.110.1/24"))
+            .Then(NetworkPlanPart.For(new SwitchChange { After = new SwitchSettings { Name = "lab2", Type = SwitchType.Internal, HostHasAccess = true } }))
+            .Then(NetworkPlanPart.For(new HostAdapterChange { SwitchName = "lab2", After = new HostAdapterSettings { Name = "lab2", VlanId = 20 } }))
+            .Then(NetworkPlanPart.For(new DnsClientChange
+            {
+                Interface = InterfaceRef.ToNewSwitch("lab2"), Before = new DnsClientSettings(), After = new DnsClientSettings { Servers = [A("192.168.110.10")], Suffix = "contoso.com" },
+            }))
+            .Then(NetworkPlanPart.For(new EnableAdapterChange { Interface = InterfaceRef.ToNewSwitch("lab2") }))
+            .Then(NetworkPlanPart.For(new StartServiceChange { Name = HostService.WinNat, Title = "Windows NAT" }))
+            .Then(NetworkPlanPart.For(new MachineVlanChange { MachineId = "m1", MachineName = "SRV1", AdapterId = "a1", AdapterName = "lab2", After = 20 }))
+            .Then(NetworkPlanPart.For(new DhcpServerChange { After = ["vEthernet (lab1)"] }))
+            .Then(NetworkPlanPart.For(new DhcpScopeChange { After = new DhcpScope { Network = P("192.168.100.0/24"), First = A("192.168.100.100"), Last = A("192.168.100.199") } }));
 
         var payload = PlanJson.ToElement(new { link = "lab1", network = part.Changes });
         var read = PlanJson.FromElement<Dictionary<string, NetworkChange>>(payload.GetProperty("network"));

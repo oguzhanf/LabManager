@@ -97,10 +97,10 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
 
     public LinkPlanServices Services => new()
     {
-        Azure = Azure, Access = this, Links = this, Guests = this, PublicAddress = new SimulatedAddressService(this), Delay = (_, ct) => { ct.ThrowIfCancellationRequested(); return Task.CompletedTask; },
+        Azure = Azure, Links = this, Guests = this, PublicAddress = new SimulatedAddressService(this), Delay = (_, ct) => { ct.ThrowIfCancellationRequested(); return Task.CompletedTask; },
         HostNetwork = new NetworkStepServices
         {
-            Reader = this, Runner = this, Lock = this, Connection = this,
+            Reader = this, Runner = this, HyperV = new HyperVOperations(this, this), Lock = this, Connection = this,
             SettleTime = TimeSpan.Zero, ConnectionTime = TimeSpan.Zero, PollInterval = TimeSpan.Zero,
         },
     };
@@ -386,6 +386,7 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
     {
         Seen.Append(invocation.ParametersJson);
         Scripts.Add($"host {invocation.Operation}");
+        BeforeScript?.Invoke($"host {invocation.Operation}");
         var p = JsonDocument.Parse(invocation.ParametersJson).RootElement;
         static string Text(JsonElement e, string name) => e.GetProperty(name).GetString()!;
         SimulatedMachine Target() => Machines.Single(m => m.Ref.Id == Guid.Parse(Text(p, "VmId")));
@@ -436,6 +437,11 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
 
     /// <summary>Whether the router and the DNS servers of the host answer a test.</summary>
     public bool HostNetworkAnswers { get; set; } = true;
+
+    /// <summary>Whether the user is still connected to the remote session of the app. Null when the app runs in none.</summary>
+    public bool? RemoteUserIsThere { get; set; }
+
+    public bool? HasRemoteUser() => RemoteUserIsThere;
 
     public Task<ConnectionTest> TestAsync(HostNetwork now, CancellationToken cancellationToken = default) => Task.FromResult(new ConnectionTest(HostNetworkAnswers, HostNetworkAnswers));
     public Task<bool> AnswersAsync(HostPeer peer, CancellationToken cancellationToken = default) => Task.FromResult(true);

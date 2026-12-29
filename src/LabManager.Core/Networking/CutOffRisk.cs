@@ -83,7 +83,7 @@ internal sealed class RouteRisks(HostNetwork now, IReadOnlyList<HostRoute> then)
         if (now.HidesRemoteUser && ranges.Any(IsDiverted))
             yield return new CutOffRisk(
                 "You use this host through a remote session, and the address you connect from could not be determined. " +
-                $"If {char.ToLowerInvariant(item[0])}{item[1..]} covers it, your session ends and the change stays.", IsNoticed: false);
+                $"If {char.ToLowerInvariant(item[0])}{item[1..]} covers it, your session ends.");
     }
 
     private bool IsDiverted(Ipv4Prefix range)

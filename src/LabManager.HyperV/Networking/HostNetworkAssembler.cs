@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using LabManager.Core.Models;
@@ -42,6 +43,13 @@ internal sealed record EthernetPortRow(string DeviceId, string Name, string Mac)
 /// <summary>One name resolution rule in the registry.</summary>
 internal sealed record NameRuleRow(
     string Id, string[] Namespaces, string Servers, string DisplayName, string Comment, bool ComesFromPolicy);
+
+/// <summary>A scope of the DHCP server, as the script returns it. Texts are empty when an option is not set.</summary>
+internal sealed record DhcpScopeRow(
+    string ScopeId, string SubnetMask, string Name, string First, string Last, bool IsActive, string Router, string[] DnsServers, string DnsSuffix);
+
+/// <param name="Adapters">The names of those on which the server answers.</param>
+internal sealed record DhcpRows(DhcpScopeRow[] Scopes, string[] Adapters);
 
 /// <summary>Everything that was read, as it came. A part that was not read or failed stays empty.</summary>
 internal sealed class HostNetworkRows
@@ -426,6 +434,20 @@ internal static partial class HostNetworkAssembler
 
     private static IEnumerable<JsonElement> Items(JsonElement? element) =>
         element is { ValueKind: JsonValueKind.Array } array ? array.EnumerateArray() : [];
+
+    // ---- DHCP server ----
+
+    internal static DhcpScope ToScope(DhcpScopeRow row) => new()
+    {
+        Network = Ipv4Prefix.Containing(Ipv4Address.Parse(row.ScopeId), BitOperations.PopCount(Ipv4Address.Parse(row.SubnetMask).Value)),
+        Name = row.Name,
+        First = Ipv4Address.Parse(row.First),
+        Last = Ipv4Address.Parse(row.Last),
+        IsActive = row.IsActive,
+        Router = Ipv4Address.TryParse(row.Router, out var router) ? router : null,
+        DnsServers = row.DnsServers.Select(Ipv4Address.Parse).ToList(),
+        DnsSuffix = row.DnsSuffix,
+    };
 
     // ---- text ----
 

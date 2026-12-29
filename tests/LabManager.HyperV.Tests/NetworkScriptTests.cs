@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using LabManager.Core.Networking;
 using LabManager.HyperV.Networking;
 
 namespace LabManager.HyperV.Tests;
@@ -194,6 +195,36 @@ public class NetworkScriptTests
 
     // ---- adapters of the host ----
 
+    private const string SwitchStandIns = """
+        $global:Lab1 = [guid]'0A1B5A75-A539-485E-8897-2C419875132C'
+        $global:HostAdapters = New-Object System.Collections.ArrayList
+        function global:HaveAdapter($Name, $SwitchId) { $null = $global:HostAdapters.Add([pscustomobject]@{ Name = $Name; SwitchId = $SwitchId; Key = "$Name on $($SwitchId.ToString().Substring(0, 4))" }) }
+        function global:Get-VMSwitch([guid]$Id, $Name) { [pscustomobject]@{ Name = 'lab1'; Id = $global:Lab1 } }
+        function global:Get-VMNetworkAdapter([switch]$ManagementOS) { $global:HostAdapters.ToArray() }
+        function global:Add-VMNetworkAdapter([switch]$ManagementOS, $SwitchName, $Name) { Say "Add $Name to $SwitchName"; HaveAdapter $Name $global:Lab1 }
+        function global:Remove-VMNetworkAdapter($VMNetworkAdapter) { Say "Remove $($VMNetworkAdapter.Key)" }
+        function global:Set-VMNetworkAdapterVlan($VMNetworkAdapter, [switch]$Access, $VlanId, [switch]$Untagged) { Say "Vlan $($VMNetworkAdapter.Key) $(if ($Untagged) { 'none' } else { $VlanId })" }
+        HaveAdapter 'backup' ([guid]'7B0C6E32-0000-4000-8000-0000000000E1')
+
+        """;
+
+    [Fact]
+    public async Task SetHostAdapter_NeverTouchesAnAdapterWithTheSameNameOnAnotherSwitch()
+    {
+        object Change(bool create = false, bool remove = false, int? vlan = null) =>
+            new { SwitchId = "0A1B5A75-A539-485E-8897-2C419875132C", Name = "backup", Create = create, Remove = remove, VlanId = vlan };
+
+        var (created, _) = await RunAsync(SwitchStandIns, NetworkScripts.SetHostAdapter, Change(create: true, vlan: 20));
+        Assert.Equal(["Add backup to lab1", "Vlan backup on 0a1b 20"], created);
+
+        var (removed, result) = await RunAsync(SwitchStandIns, NetworkScripts.SetHostAdapter, Change(remove: true));
+        Assert.Empty(removed);
+        Assert.Contains("0 adapters named 'backup'", result.Error);
+
+        var (untagged, _) = await RunAsync(SwitchStandIns + "HaveAdapter 'backup' $global:Lab1\n", NetworkScripts.SetHostAdapter, Change());
+        Assert.Equal(["Vlan backup on 0a1b none"], untagged);
+    }
+
     /// <summary>An adapter with index 5 that has an address and a default route from DHCP.</summary>
     private const string AddressStandIns = """
         $global:Addresses = New-Object System.Collections.ArrayList
@@ -275,6 +306,108 @@ public class NetworkScriptTests
         Assert.Equal("Dhcp Enabled", calls[^1]);
         Assert.Equal(calls.Count(c => c.StartsWith("Add 192.168.1.99")) * 2, calls.Count(c => c.StartsWith("Remove 192.168.1.99")));
         Assert.Equal($"{message} The earlier address was put back.", result.Error);
+    }
+
+    [Fact]
+    public async Task SetDnsClient_SetsOnlyWhatItIsGiven()
+    {
+        const string standIns = """
+            function global:Get-DnsClientServerAddress([uint32]$InterfaceIndex, $AddressFamily) { "$AddressFamily servers of $InterfaceIndex" }
+            function global:Set-DnsClientServerAddress($InputObject, [string[]]$ServerAddresses, [switch]$ResetServerAddresses) { Say "$InputObject $(if ($ResetServerAddresses) { 'reset' } else { $ServerAddresses -join ',' })" }
+            function global:Set-DnsClient([uint32]$InterfaceIndex, $ConnectionSpecificSuffix, $RegisterThisConnectionsAddress) { Say "client $($PSBoundParameters.Keys -join ',')" }
+            function global:Clear-DnsClientCache { }
+
+            """;
+
+        var (servers, _) = await RunAsync(standIns, NetworkScripts.SetDnsClient,
+            new { InterfaceIndex = 5, SetServers = true, Servers = new[] { "192.168.100.10", "192.168.1.1" }, Suffix = (string?)null, Registers = (bool?)null });
+        Assert.Equal(["IPv4 servers of 5 192.168.100.10,192.168.1.1"], servers);
+
+        var (reset, _) = await RunAsync(standIns, NetworkScripts.SetDnsClient,
+            new { InterfaceIndex = 5, SetServers = true, Servers = (string[]?)null, Suffix = "", Registers = (bool?)false });
+        Assert.Equal(["IPv4 servers of 5 reset", "client InterfaceIndex,ConnectionSpecificSuffix", "client InterfaceIndex,RegisterThisConnectionsAddress"], reset);
+    }
+
+    [Fact]
+    public async Task EnableAdapter_TurnsOnExactlyTheAdapterItIsGiven()
+    {
+        const string standIns = """
+            function global:Get-NetAdapter([switch]$IncludeHidden) { foreach ($i in 5, 20, 21) { [pscustomobject]@{ InterfaceIndex = [uint32]$i } } }
+            function global:Enable-NetAdapter($InputObject, [switch]$Confirm) { RequireObject $InputObject 'Enable-NetAdapter'; Say "Enable $($InputObject.InterfaceIndex)" }
+
+            """;
+
+        Assert.Equal(["Enable 20"], (await RunAsync(standIns, NetworkScripts.EnableAdapter, new { InterfaceIndex = 20 })).Calls);
+        Assert.Contains("gone", (await RunAsync(standIns, NetworkScripts.EnableAdapter, new { InterfaceIndex = 99 })).Result.Error);
+    }
+
+    // ---- DHCP server ----
+
+    private const string DhcpStandIns = """
+        $global:Scopes = New-Object System.Collections.ArrayList
+        $global:Options = @{}
+        function global:Get-Service($Name) { if ($global:Installed) { [pscustomobject]@{ Name = $Name } } }
+        function global:Install-WindowsFeature($Name, [switch]$IncludeManagementTools) { Say "Install $Name"; [pscustomobject]@{ Success = $true; RestartNeeded = $(if ($global:NeedsRestart) { 'Yes' } else { 'No' }) } }
+        function global:Get-DhcpServerv4Binding { foreach ($a in 'Ethernet', 'vEthernet (lab1)', 'vEthernet (lab2)') { [pscustomobject]@{ InterfaceAlias = $a; BindingState = $a -ne 'vEthernet (lab2)' } } }
+        function global:Set-DhcpServerv4Binding($InterfaceAlias, [bool]$BindingState) { Say "Bind $InterfaceAlias $BindingState" }
+        function global:Get-DhcpServerv4Scope { $global:Scopes.ToArray() }
+        function global:HaveScope { $null = $global:Scopes.Add([pscustomobject]@{ ScopeId = [ipaddress]'192.168.100.0'; SubnetMask = [ipaddress]'255.255.255.0'; Name = 'lab1'; StartRange = [ipaddress]'192.168.100.100'; EndRange = [ipaddress]'192.168.100.199'; State = 'Active' }) }
+        function global:Add-DhcpServerv4Scope($Name, $StartRange, $EndRange, $SubnetMask, $State) { Say "Add $Name $StartRange-$EndRange $SubnetMask $State" }
+        function global:Set-DhcpServerv4Scope($ScopeId, $Name, $StartRange, $EndRange, $State) { Say "Set $ScopeId $Name $StartRange-$EndRange $State" }
+        function global:Remove-DhcpServerv4Scope($ScopeId, [switch]$Force) { Say "Remove $ScopeId" }
+        function global:Get-DhcpServerv4OptionValue($ScopeId, $OptionId) { foreach ($id in $global:Options.Keys) { if (-not $OptionId -or $OptionId -eq $id) { [pscustomobject]@{ OptionId = $id; Value = $global:Options[$id] } } } }
+        function global:Set-DhcpServerv4OptionValue($ScopeId, $OptionId, [string[]]$Value, [switch]$Force) { Say "Option $OptionId $($Value -join ',')" }
+        function global:Remove-DhcpServerv4OptionValue($ScopeId, $OptionId) { Say "Remove option $OptionId" }
+
+        """;
+
+    [Fact]
+    public async Task SetDhcpServer_TurnsItOffEverywhereElse_AfterItIsInstalled()
+    {
+        var wanted = new { Adapters = new[] { "vEthernet (lab2)" } };
+
+        Assert.Equal(["Install DHCP", "Bind Ethernet False", "Bind vEthernet (lab1) False", "Bind vEthernet (lab2) True"], (await RunAsync(DhcpStandIns, NetworkScripts.SetDhcpServer, wanted)).Calls);
+        Assert.DoesNotContain("Install DHCP", (await RunAsync(DhcpStandIns + "$global:Installed = $true\n", NetworkScripts.SetDhcpServer, wanted)).Calls);
+        Assert.Contains("Restart this host", (await RunAsync(DhcpStandIns + "$global:NeedsRestart = $true\n", NetworkScripts.SetDhcpServer, wanted)).Result.Error);
+    }
+
+    [Fact]
+    public async Task SetDhcpScope_SwitchesANewScopeOnLast_AndClearsOptionsThatAreNoLongerWanted()
+    {
+        object Wanted(string? router, params string[] dns) => new
+        {
+            ScopeId = "192.168.100.0",
+            After = new { Name = "lab1", First = "192.168.100.100", Last = "192.168.100.199", SubnetMask = "255.255.255.0", IsActive = true, Router = router, DnsServers = dns, DnsSuffix = "contoso.com" },
+        };
+
+        var (created, result) = await RunAsync(DhcpStandIns, NetworkScripts.SetDhcpScope, Wanted("192.168.100.1", "192.168.100.10", "192.168.100.11"));
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(["Add lab1 192.168.100.100-192.168.100.199 255.255.255.0 InActive", "Option 3 192.168.100.1", "Option 6 192.168.100.10,192.168.100.11", "Option 15 contoso.com", "Set 192.168.100.0  - Active"], created);
+
+        var (changed, _) = await RunAsync(DhcpStandIns + "HaveScope; $global:Options[3] = @('192.168.100.1')\n", NetworkScripts.SetDhcpScope, Wanted(null));
+        Assert.Equal(["Set 192.168.100.0 lab1 192.168.100.100-192.168.100.199", "Remove option 3", "Option 15 contoso.com", "Set 192.168.100.0  - Active"], changed);
+
+        Assert.Equal(["Remove 192.168.100.0"], (await RunAsync(DhcpStandIns, NetworkScripts.SetDhcpScope, new { ScopeId = "192.168.100.0", After = (object?)null })).Calls);
+    }
+
+    [Fact]
+    public async Task ReadDhcp_GivesScopesWithTheirOptions_AlsoWhenSomeAreNotSet()
+    {
+        var (_, full) = await RunAsync(DhcpStandIns + "HaveScope; $global:Options[6] = @('192.168.100.10'); $global:Options[15] = @('contoso.com')\n", NetworkScripts.ReadDhcp, new { });
+        var rows = full.GetData<DhcpRows>()!;
+
+        Assert.Equal(["Ethernet", "vEthernet (lab1)"], rows.Adapters);
+        Assert.Equal(new DhcpScope
+        {
+            Network = Ipv4Prefix.Parse("192.168.100.0/24"), Name = "lab1", First = Ipv4Address.Parse("192.168.100.100"), Last = Ipv4Address.Parse("192.168.100.199"),
+            DnsServers = [Ipv4Address.Parse("192.168.100.10")], DnsSuffix = "contoso.com",
+        }, HostNetworkAssembler.ToScope(Assert.Single(rows.Scopes)));
+
+        var (_, empty) = await RunAsync(DhcpStandIns, NetworkScripts.ReadDhcp, new { });
+        Assert.Empty(empty.GetData<DhcpRows>()!.Scopes);
+
+        var (_, bare) = await RunAsync(DhcpStandIns + "HaveScope\n", NetworkScripts.ReadDhcp, new { });
+        Assert.Empty(HostNetworkAssembler.ToScope(bare.GetData<DhcpRows>()!.Scopes[0]).DnsServers);
     }
 
     /// <summary>Every script of the class, so a new one is covered without a change here.</summary>

@@ -15,7 +15,15 @@ namespace LabManager.Core.Networking;
 [JsonDerivedType(typeof(PortMappingChange), "port")]
 [JsonDerivedType(typeof(RouteChange), "route")]
 [JsonDerivedType(typeof(NameRuleChange), "nameRule")]
+[JsonDerivedType(typeof(SwitchChange), "switch")]
+[JsonDerivedType(typeof(HostAdapterChange), "hostAdapter")]
 [JsonDerivedType(typeof(Ipv4Change), "ipv4")]
+[JsonDerivedType(typeof(DnsClientChange), "dnsClient")]
+[JsonDerivedType(typeof(EnableAdapterChange), "enableAdapter")]
+[JsonDerivedType(typeof(StartServiceChange), "startService")]
+[JsonDerivedType(typeof(MachineVlanChange), "machineVlan")]
+[JsonDerivedType(typeof(DhcpServerChange), "dhcpServer")]
+[JsonDerivedType(typeof(DhcpScopeChange), "dhcpScope")]
 public abstract record NetworkChange
 {
     /// <summary>Where the review says that the items live.</summary>
