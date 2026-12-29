@@ -98,6 +98,7 @@ public class NetworkIntegrationTests
         static string Edges(HostNetwork network) => string.Join(", ", NetworkMap.Build(View(network), View(network).Host).Edges.Select(e => $"{e.FromId}>{e.ToId}"));
 
         Assert.Equal("switch:lab1>network:nat:shared, network:nat:shared>network:host", Edges(Healthy));
+        Assert.Equal("192.168.100.0/24", NetworkMap.Build(View(Healthy), View(Healthy).Host).Nodes.Single(n => n.Kind == GraphNodeKind.Gateway).IpAddress);
 
         // With an external switch, that switch is the way out.
         Assert.Equal("switch:lab1>network:nat:shared, network:nat:shared>switch:office", Edges(Healthy.WithExternalSwitch()));

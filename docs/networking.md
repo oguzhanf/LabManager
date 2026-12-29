@@ -1,7 +1,7 @@
 # Host networking
 
 Lab Manager reads the networks of this host, shows what uses them, plans changes for review, and finds problems.
-The code is in three places:
+The code is in four places:
 
 | Where | What |
 |---|---|
