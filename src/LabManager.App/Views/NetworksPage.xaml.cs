@@ -1,8 +1,9 @@
+using System.Collections.ObjectModel;
+using LabManager.App.Design;
 using LabManager.App.Services;
 using LabManager.App.ViewModels;
-using LabManager.Core.Inventory;
-using LabManager.Core.Models;
-using LabManager.HyperV;
+using LabManager.Core.Capabilities;
+using LabManager.Core.Networking;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
@@ -10,264 +11,189 @@ using Microsoft.UI.Xaml.Navigation;
 namespace LabManager.App.Views;
 
 /// <summary>
-/// Host virtual switches and the lab networks that map onto them. Attaching a lab
-/// to a switch that already exists is a primary workflow, so the switches a new
-/// lab could reuse are listed first.
+/// The networking of this host: what there is, who uses it, and every change to it.
+///
+/// The parameter selects an item by its key ("nat:LabManager-NAT") or a switch by its name. "new:network" and the
+/// other words of <see cref="NetworkActions.FindNew"/> open the form for something new.
 /// </summary>
 public sealed partial class NetworksPage : Page
 {
-    private HostOverview _overview = new();
+    private const string New = "new:";
 
-    public NetworksPage() => InitializeComponent();
+    private readonly NetworkActions _actions;
+    private readonly ObservableCollection<NetworkGroup> _groups = [];
 
-    protected override async void OnNavigatedTo(NavigationEventArgs e)
+    /// <summary>The selected item of the tab that is open.</summary>
+    private string? _selectedId;
+
+    private string? _wanted;
+    private bool _isSyncing;
+
+    public NetworksPage()
+    {
+        _actions = new NetworkActions(() => XamlRoot);
+        InitializeComponent();
+
+        Groups.Source = _groups;
+        foreach (var tab in NetworkEntries.Tabs) TabBar.Items.Add(new SelectorBarItem { Text = tab.Title });
+        TabBar.SelectedItem = TabBar.Items[0];
+        Loaded += (_, _) => StartNew();
+    }
+
+    protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        App.Inventory.Changed += OnInventoryChanged;
-        await LoadAsync();
+
+        _wanted = e.Parameter as string;
+        NetworkMonitor.Shared.Updated += Render;
+        AppServices.Access.Changed += OnLevelChanged;
+        NetworkMonitor.Shared.Open();
+        Render();
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
-        App.Inventory.Changed -= OnInventoryChanged;
+        NetworkMonitor.Shared.Updated -= Render;
+        AppServices.Access.Changed -= OnLevelChanged;
     }
 
-    private bool _loading;
-    private bool _loadAgain;
-
-    private void OnInventoryChanged(object? sender, EventArgs e) =>
-        DispatcherQueue.TryEnqueue(async () => await LoadAsync());
-
-    /// <summary>Reloads in place. A change that arrives during a load schedules one more load.</summary>
-    private async Task LoadAsync()
+    private void Render()
     {
-        if (_loading)
+        if (NetworkMonitor.Shared.Current is not { } state)
         {
-            _loadAgain = true;
+            Header.IsBusy = NetworkMonitor.Shared.Error is null;
             return;
         }
 
-        _loading = true;
-        try
-        {
-            do
-            {
-                _loadAgain = false;
-                await LoadOnceAsync();
-            }
-            while (_loadAgain);
-        }
-        finally
-        {
-            _loading = false;
-        }
+        var now = state.Overview.Network;
+        var entries = NetworkEntries.Tabs.Select(t => t.List(state, _actions).ToList()).ToList();
+
+        Header.IsBusy = false;
+        Header.Summary = Summarize(state);
+        ShowHealth(state.Findings);
+        NewActions.Actions = _actions.New(now);
+        for (var i = 0; i < entries.Count; i++) TabBar.Items[i].Text = $"{NetworkEntries.Tabs[i].Title} ({entries[i].Count})";
+
+        if (_wanted is not null && !_wanted.StartsWith(New, StringComparison.Ordinal)) SelectWanted(entries);
+        StartNew();
+
+        var at = Math.Max(0, TabBar.Items.IndexOf(TabBar.SelectedItem));
+        ShowTab(NetworkEntries.Tabs[at], entries[at], now);
+
+        // Something that was deleted closes its pane.
+        var selected = entries[at].FirstOrDefault(e => e.Id == _selectedId);
+        Side.IsOpen = selected is not null;
+        if (selected is not null) NetworkView.Show(selected, _actions);
+        else _selectedId = null;
     }
 
-    private async Task LoadOnceAsync()
+    private static string Summarize(NetworkState state)
     {
-        try
-        {
-            var result = await App.Inventory.LoadAsync();
-            _overview = result.Overview;
+        var now = state.Overview.Network;
+        var nat = now.NatNetworks.Count == 0 ? (now.Knows(HostNetworkParts.Nat) ? "no NAT" : "") : "NAT for " + string.Join(", ", now.NatNetworks.Select(n => n.Range?.ToString() ?? n.Name));
+        var free = state.Addresses.FindFree() is { } next ? $"next free network {next}" : "no free network left";
 
-            // Live bindings of deployed machines only: a planned binding of a machine
-            // that is not on the host does not use the switch.
-            var usage = SwitchUsage.Compute(_overview);
-
-            SwitchList.ItemsSource = _overview.Switches
-                .Select(s => new SwitchListItem(s, usage.GetValueOrDefault(s.Name) ?? new SwitchUsageInfo()))
-                .ToList();
-
-            LabNetworkList.ItemsSource = _overview.Labs
-                .SelectMany(lab => lab.Definition.Networks.Select(n => new LabNetworkListItem(lab.Name, n)))
-                .ToList();
-
-            var external = _overview.Switches.Count(s => s.SwitchType == Core.Models.SwitchType.External);
-            SummaryText.Text =
-                $"{_overview.Switches.Count} host switches ({external} external)  \u2022  " +
-                $"{_overview.Labs.Sum(l => l.Definition.Networks.Count)} lab network definitions";
-
-            if (result.HyperVError is not null)
-            {
-                StatusBar.Severity = InfoBarSeverity.Warning;
-                StatusBar.Title = "Could not read host switches";
-                StatusBar.Message = result.HyperVError;
-                StatusBar.IsOpen = true;
-            }
-        }
-        catch (Exception ex)
-        {
-            App.Log($"Networks page failed: {ex}");
-            StatusBar.Severity = InfoBarSeverity.Error;
-            StatusBar.Title = "Could not read networks";
-            StatusBar.Message = ex.Message;
-            StatusBar.IsOpen = true;
-        }
+        return string.Join(", ", new[] { Format.Count(now.Switches.Count, "virtual switch", "virtual switches"), nat, free }.Where(t => t.Length > 0));
     }
 
-    private HostVirtualSwitch? FindSwitch(object sender) =>
-        sender is Button { Tag: string id }
-            ? _overview.Switches.FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase))
-            : null;
-
-    /// <summary>Runs one switch operation, reports it in the InfoBar, and reloads.</summary>
-    private async Task RunAsync(string success, Func<Task<HyperVOperationResult>> operation)
+    private void ShowHealth(IReadOnlyList<NetworkFinding> findings)
     {
-        try
-        {
-            var result = await operation();
-            Dialogs.ShowResult(StatusBar, result, success);
-        }
-        catch (Exception ex)
-        {
-            App.Log($"Switch operation failed: {ex}");
-            Dialogs.ShowError(StatusBar, "Operation failed", ex.Message);
-        }
+        var problems = findings.Count(f => f.Severity == FindingSeverity.Problem);
+        var warnings = findings.Count(f => f.Severity == FindingSeverity.Warning);
 
-        await LoadAsync();
+        HealthLink.Visibility = Show.If(problems + warnings > 0);
+        HealthPill.Look = problems > 0
+            ? new StatusLook(StatusKind.Critical, Format.Count(problems, "problem"))
+            : new StatusLook(StatusKind.Caution, Format.Count(warnings, "warning"));
     }
 
-    private async Task<List<HostAdapterInfo>> LoadAdaptersAsync()
+    private void SelectWanted(IReadOnlyList<List<NetworkEntry>> entries)
     {
-        var result = await HyperVHost.Operations.ListHostAdaptersAsync();
-        if (result.Success) return result.GetData<List<HostAdapterInfo>>() ?? [];
-
-        Dialogs.ShowResult(StatusBar, result, "");
-        return [];
-    }
-
-    private static ComboBox AdapterBox(List<HostAdapterInfo> adapters, string? selected = null)
-    {
-        var box = new ComboBox
+        for (var i = 0; i < entries.Count; i++)
         {
-            Header = "Physical adapter (external switches)",
-            MinWidth = 320,
-            ItemsSource = adapters.Select(a =>
-                a.InterfaceDescription + (a.UsedBySwitch ? "  (already used by a switch)" : "")).ToList(),
-        };
+            if (entries[i].FirstOrDefault(e => e.IsNamed(_wanted!)) is not { } found) continue;
 
-        var index = adapters.FindIndex(a => a.InterfaceDescription == selected);
-        if (index >= 0) box.SelectedIndex = index;
-
-        return box;
-    }
-
-    private async void OnCreateSwitchClick(object sender, RoutedEventArgs e)
-    {
-        var adapters = await LoadAdaptersAsync();
-
-        var name = new TextBox { Header = "Name", PlaceholderText = "lab-switch" };
-        var type = new ComboBox
-        {
-            Header = "Type",
-            ItemsSource = new[] { "Internal", "Private", "External" },
-            SelectedIndex = 0,
-            MinWidth = 200,
-        };
-        var adapter = AdapterBox(adapters);
-        var allowOs = new CheckBox { Content = "Allow the host to use this adapter", IsChecked = true };
-
-        var dialog = new ContentDialog
-        {
-            XamlRoot = XamlRoot,
-            Title = "Create virtual switch",
-            Content = new StackPanel { Spacing = 10, Children = { name, type, adapter, allowOs } },
-            PrimaryButtonText = "Create",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-
-        var switchType = (string)type.SelectedItem;
-        var description = adapter.SelectedIndex >= 0 ? adapters[adapter.SelectedIndex].InterfaceDescription : null;
-
-        if (string.IsNullOrWhiteSpace(name.Text))
-        {
-            Dialogs.ShowError(StatusBar, "Name needed", "Give the switch a name.");
-            return;
+            _isSyncing = true;
+            TabBar.SelectedItem = TabBar.Items[i];
+            _isSyncing = false;
+            _selectedId = found.Id;
+            break;
         }
 
-        if (switchType == "External" && description is null)
-        {
-            Dialogs.ShowError(StatusBar, "Adapter needed", "An external switch needs a physical adapter.");
-            return;
-        }
-
-        await RunAsync("Switch created", () => HyperVHost.Operations.CreateSwitchAsync(
-            name.Text.Trim(), switchType, description, allowOs.IsChecked == true));
+        _wanted = null;
     }
 
-    private async void OnModifySwitchClick(object sender, RoutedEventArgs e)
+    /// <summary>Opens the form the search box asked for, once there is a page to show it on and a host to plan for.</summary>
+    private void StartNew()
     {
-        if (FindSwitch(sender) is not { } sw) return;
+        if (!IsLoaded || _wanted?.StartsWith(New, StringComparison.Ordinal) != true || NetworkMonitor.Shared.Current is not { } state) return;
 
-        var external = sw.SwitchType == Core.Models.SwitchType.External;
-        var adapters = external ? await LoadAdaptersAsync() : [];
+        var action = _actions.FindNew(_wanted[New.Length..], state.Overview.Network);
+        _wanted = null;
 
-        var name = new TextBox { Header = "Name", Text = sw.Name };
-        var adapter = AdapterBox(adapters, sw.NetAdapterDescription);
-        var initialAllowOs = sw.ManagementOsAdapterCount > 0;
-        var allowOs = new CheckBox { Content = "Allow the host to use this adapter", IsChecked = initialAllowOs };
-        var type = new ComboBox
-        {
-            Header = "Type",
-            ItemsSource = new[] { "Internal", "Private" },
-            SelectedItem = sw.SwitchType.ToString(),
-            MinWidth = 200,
-        };
-
-        var content = new StackPanel { Spacing = 10 };
-        content.Children.Add(name);
-        if (external)
-        {
-            content.Children.Add(adapter);
-            content.Children.Add(allowOs);
-        }
-        else if (sw.SwitchType is Core.Models.SwitchType.Internal or Core.Models.SwitchType.Private)
-        {
-            content.Children.Add(type);
-        }
-
-        var dialog = new ContentDialog
-        {
-            XamlRoot = XamlRoot,
-            Title = $"Modify '{sw.Name}'",
-            Content = content,
-            PrimaryButtonText = "Apply",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-
-        var newName = name.Text.Trim();
-        var chosenAdapter = adapter.SelectedIndex >= 0 ? adapters[adapter.SelectedIndex].InterfaceDescription : null;
-
-        await RunAsync("Switch updated", () => HyperVHost.Operations.ModifySwitchAsync(
-            sw.Id,
-            newName: newName.Length > 0 && newName != sw.Name ? newName : null,
-            // Only when the user changed it: the initial value is inferred, and a wrong
-            // guess must never flip the host's own connection through this adapter.
-            allowManagementOs: external && (allowOs.IsChecked == true) != initialAllowOs ? allowOs.IsChecked == true : null,
-            adapterDescription: external && chosenAdapter != sw.NetAdapterDescription ? chosenAdapter : null,
-            switchType: !external && type.SelectedItem is string t && t != sw.SwitchType.ToString() ? t : null));
+        if (action is { CanRun: true }) action.Start();
+        else if (action is not null) App.Notify(InfoBarSeverity.Warning, $"{action.Text.TrimEnd('…')}: not possible now", action.Hint);
     }
 
-    private async void OnDeleteSwitchClick(object sender, RoutedEventArgs e)
+    private void ShowTab(NetworkTab tab, IReadOnlyList<NetworkEntry> entries, HostNetwork now)
     {
-        if (FindSwitch(sender) is not { } sw) return;
+        var groups = entries.GroupBy(e => e.Group ?? (e.Lock is null ? "" : tab.Others)).OrderBy(g => g.Key.Length > 0).ToList();
+        var problem = now.FindProblem(tab.Parts);
 
-        var warning = sw.ConnectedAdapterCount > 0
-            ? $" {sw.ConnectedAdapterCount} VM adapter(s) are connected to it and will lose their network."
-            : "";
+        // Filling the list must not look like the user selecting something.
+        _isSyncing = true;
+        _groups.Sync(groups, (group, data) => group.Title == data.Key, data => new NetworkGroup(data.Key, data), (group, data) => group.Update(data));
+        var selected = _groups.SelectMany(g => g).FirstOrDefault(i => i.Entry.Id == _selectedId);
+        if (!ReferenceEquals(ItemList.SelectedItem, selected))
+        {
+            ItemList.SelectedItem = selected;
+            if (selected is not null) ItemList.ScrollIntoView(selected);
+        }
+        _isSyncing = false;
 
-        if (!await Dialogs.ConfirmTypedAsync(XamlRoot, $"Delete switch '{sw.Name}'?",
-                "The virtual switch is removed from Hyper-V." + warning + " Lab definitions that name it will no longer find it.",
-                sw.Name, "Delete"))
-            return;
+        MissingBar.Message = problem ?? "";
+        MissingBar.IsOpen = problem is not null && entries.Count > 0;
 
-        await RunAsync("Switch deleted", () => HyperVHost.Operations.RemoveSwitchAsync(sw.Id));
+        Nothing.Visibility = Show.If(entries.Count == 0);
+        if (entries.Count > 0) return;
+
+        var obstacle = tab.FindObstacle?.Invoke(now);
+        Nothing.Title = problem is null ? tab.Empty.Title : "This could not be read";
+        Nothing.Message = problem ?? obstacle ?? tab.Empty.Message;
+        NothingActions.Actions = problem is null && obstacle is null && tab.Create?.Invoke(_actions, now) is { } create ? new ResourceActions(create, []) : null;
+    }
+
+    private void OnLevelChanged(object? sender, AccessLevelChangedEventArgs e) => DispatcherQueue.TryEnqueue(Render);
+
+    private void OnHealthClick(object sender, RoutedEventArgs e) => App.NavigateTo("NetworkHealth");
+
+    private void OnItemSelected(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isSyncing) return;
+
+        _selectedId = (ItemList.SelectedItem as NetworkItem)?.Entry.Id;
+        Render();
+    }
+
+    private void OnTabChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        if (_isSyncing) return;
+
+        _selectedId = null;
+        Render();
+    }
+
+    private void OnCloseRequested(object? sender, EventArgs e)
+    {
+        _selectedId = null;
+        Render();
+    }
+
+    private async void OnRefreshClick(object sender, RoutedEventArgs e)
+    {
+        Header.IsBusy = true;
+        await NetworkMonitor.Shared.RefreshAsync();
+        Header.IsBusy = false;
     }
 }

@@ -8,8 +8,31 @@ The code is in three places:
 | `src/LabManager.Core/Networking` | Addresses, the model of the host, what uses what, the address plan, changes, planner, diagnosis. Pure code. |
 | `src/LabManager.HyperV/Networking` | Reads Windows, runs the scripts that change it, checks the result. |
 | `src/LabManager.App/Features/Network*.cs`, `Services/NetworkMonitor.cs` | Capability checks, assistant tools, map, search and Home, and the state that all pages share. |
+| `src/LabManager.App/Views/Network*`, `Views/Address*`, `ViewModels/Network*.cs` | The pages. |
 
 Only IPv4 is covered.
+
+## The pages
+
+| Page | Tag | What it shows |
+|---|---|---|
+| Networks | `Networks` | Switches, NAT with port mappings, the adapters of this host, routes, name rules and DHCP, with everything that can be done to them. What belongs to Windows or another program has its own heading and the reason why it stays as it is. |
+| Address plan | `AddressPlan` | The next free network, a check for any other one, conflicts, and all ranges as a picture and as a list. |
+| Network health | `NetworkHealth` | Problems with their evidence, and the change that fixes each. |
+
+To open them from another page:
+
+```csharp
+App.NavigateTo("Networks", "lab1");             // a switch by its name
+App.NavigateTo("Networks", "nat:LabManager-NAT"); // anything else by its key, as in a claim or a finding
+App.NavigateTo("Networks", "new:route");        // the form for something new: network, switch, port, route, name, dhcp
+App.NavigateTo("NetworkHealth", finding.Id);    // a problem
+```
+
+- `NetworkEntries` turns the state into rows. A new kind of item is a new tab there.
+- `NetworkActions` has every action, so the list, the pane and the other pages offer the same.
+- `NetworkForm` asks for what an action needs. It holds no rules: while the user types, it gives the request to the
+  planner and shows the first blocker. The form and the review therefore always agree.
 
 ## Reading
 
@@ -47,6 +70,8 @@ Name rules of other programs, routes from DHCP or a VPN, and rules from Group Po
   be linked until one of them changes.
 - `FindFree` stays away from every range in every zone. New labs start in 192.168.64.0/18, so they stay close
   together and one NAT network can cover them without covering a home or office network.
+- What a **route** leads to counts too, also behind a VPN connection. The default route does not, even when a VPN
+  has split it into two halves.
 
 ### Add the networks of another feature
 
@@ -78,8 +103,11 @@ internal sealed class AzureAddresses : IAddressPlanContributor
 
 A feature that connects networks returns `Links`: `new AddressLink("azure:" + networkId, AddressClaim.HostZone)`.
 
-Throw when the networks cannot be read. The plan then names what is missing, and the page says so next to the free
-network. An empty answer means that there are none, and then their addresses count as free.
+- The plan is built again with every reading of this host, which happens whenever a machine or a job changed
+  something. Answer with what the feature knows already, and refresh that in the background. The pages wait for the
+  answer, and after 15 seconds they go on without it.
+- Throw when the networks are not known. The plan then names what is missing, and the page says so next to the free
+  network. An empty answer means that there are none, and then their addresses count as free.
 
 ## Changes
 
@@ -131,7 +159,8 @@ Two plans can run at once. A lock for the whole computer covers reading, changin
 
 `NetworkDiagnosis` compares what was read with what labs need. Each `NetworkFinding` has an id that stays the same,
 the evidence, and repairs. A repair is a request to the planner, made on a new reading when the user picks it.
-Findings are on Home, on the Capabilities page and in the assistant.
+Findings are on the Network health page, next to the item they are about, on Home, on the Capabilities page and in
+the assistant.
 
 | Finding | Repair |
 |---|---|

@@ -69,6 +69,12 @@ internal sealed class SampleNetworkReader : IHostNetworkReader
             OnSwitch("lab1", 21, "192.168.100.1/24"),
             // This one lost its address, for example because the switch was made again.
             OnSwitch("lab2", 23, address: null),
+            new HostInterface
+            {
+                Id = AdapterId("Woodgrove VPN"), Index = 31, Name = "Woodgrove VPN", Description = "Woodgrove VPN Adapter", Kind = HostInterfaceKind.Other,
+                Metric = 5, Addresses = [new InterfaceAddress(Ipv4HostAddress.Parse("10.90.4.18/32"), AddressOrigin.Manual)],
+                DnsServers = [A("10.90.0.53")], DnsSuffix = "corp.woodgrove.example",
+            },
         ],
         Switches =
         [
@@ -87,9 +93,12 @@ internal sealed class SampleNetworkReader : IHostNetworkReader
             new HostRoute { Destination = Ipv4Prefix.Parse("0.0.0.0/0"), NextHop = A("192.168.1.1"), InterfaceId = AdapterId("External") },
             new HostRoute { Destination = Ipv4Prefix.Parse("10.20.5.0/24"), InterfaceId = AdapterId("Ethernet 2"), Metric = 256 },
             new HostRoute { Destination = Ipv4Prefix.Parse("10.40.0.0/16"), NextHop = A("192.168.100.4"), InterfaceId = AdapterId("lab1"), Metric = 256, IsSaved = true },
+            new HostRoute { Destination = Ipv4Prefix.Parse("10.90.0.0/16"), InterfaceId = AdapterId("Woodgrove VPN"), Metric = 1 },
             new HostRoute { Destination = Ipv4Prefix.Parse("172.28.80.0/20"), InterfaceId = AdapterId("Default Switch"), Metric = 256 },
             new HostRoute { Destination = Ipv4Prefix.Parse("192.168.1.0/24"), InterfaceId = AdapterId("External"), Metric = 256 },
             new HostRoute { Destination = Ipv4Prefix.Parse("192.168.100.0/24"), InterfaceId = AdapterId("lab1"), Metric = 256 },
+            // The VPN also brings the network that lab3 is planned for.
+            new HostRoute { Destination = Ipv4Prefix.Parse("192.168.120.0/24"), InterfaceId = AdapterId("Woodgrove VPN"), Metric = 1 },
         ],
         NatNetworks = [new NatNetwork { Name = NatChange.SharedName, Range = Ipv4Prefix.Parse("192.168.100.0/24") }],
         PortMappings =

@@ -25,6 +25,9 @@ public sealed class NetworkMonitor
     /// <summary>How old a reading may be when a check asks. So checks that run at the same time share one.</summary>
     private static readonly TimeSpan FreshEnough = TimeSpan.FromSeconds(3);
 
+    /// <summary>How long a page that opens shows a reading before it asks for a new one.</summary>
+    private static readonly TimeSpan ShownFor = TimeSpan.FromSeconds(20);
+
     /// <summary>Without the test of the connection, which waits for answers. Only a plan needs that.</summary>
     private const HostNetworkParts ToShow = HostNetworkParts.Picture & ~HostNetworkParts.Connection;
 
@@ -60,6 +63,15 @@ public sealed class NetworkMonitor
         if (App.Host.Current is not null) _ = RefreshAsync();
     }
 
+    /// <summary>
+    /// For a page that opens: follows the host, and reads again unless that was done a moment ago. Nothing tells the
+    /// app when someone changes a route or a NAT network by other means.
+    /// </summary>
+    public void Open()
+    {
+        Watch();
+        if (Current is not { } current || DateTimeOffset.Now - current.ReadAt > ShownFor) _ = RefreshAsync();
+    }
     /// <summary>Reads now, unless the area is off. Call it on the UI thread.</summary>
     public async Task RefreshAsync()
     {
