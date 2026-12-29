@@ -573,6 +573,9 @@ function draw() {
   const tunnels = findTunnels();
   for (const tunnel of tunnels) drawTunnel(tunnel, colours);
 
+  // Over the lines: a peering ends where the label of its network is.
+  drawNetworkLabels(colours);
+
   for (let i = 0; i < nodes.length; i++) {
     if (nodes[i].kind === 'machine') drawMachine(i, colours);
     else if (nodes[i].kind === 'gateway') drawGateway(i, colours);
@@ -640,9 +643,11 @@ function drawLabBoundaries(colours) {
   }
 }
 
+const networkColour = (shape, colours) => colours.networks[shape.hue % colours.networks.length];
+
 function drawNetworkBoundaries(colours) {
   for (const shape of networkShapes) {
-    const colour = colours.networks[shape.hue % colours.networks.length];
+    const colour = networkColour(shape, colours);
     const selected = shape.id === selectedId;
     const hovered = hoverBoundary?.id === shape.id;
 
@@ -655,7 +660,12 @@ function drawNetworkBoundaries(colours) {
     context.lineWidth = px(selected ? 3 : 1.6);
     context.stroke();
     context.setLineDash([]);
+  }
+}
 
+function drawNetworkLabels(colours) {
+  for (const shape of networkShapes) {
+    const colour = networkColour(shape, colours);
     const { tab } = shape;
     const node = nodes[shape.net.nodeIndex];
 
