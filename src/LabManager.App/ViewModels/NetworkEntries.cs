@@ -93,7 +93,7 @@ internal static class NetworkEntries
             var findings = About(state, keys);
 
             var adapters = view.MachinesOn(s).SelectMany(m => m.Host!.NetworkAdapters).Where(a => string.Equals(a.SwitchId, s.Id, StringComparison.OrdinalIgnoreCase)).ToList();
-            var vlans = adapters.Where(a => a.VlanMode == VlanMode.Access).Select(a => a.VlanId.ToString()).Distinct().Order()
+            var vlans = adapters.Where(a => a.VlanMode == VlanMode.Access).Select(a => a.VlanId).Distinct().Order().Select(v => v.ToString())
                 .Concat(adapters.Any(a => a.VlanMode == VlanMode.Trunk) ? ["several on one adapter"] : Array.Empty<string>()).ToList();
 
             return new NetworkEntry
@@ -105,7 +105,7 @@ internal static class NetworkEntries
                 Title = s.Name,
                 Subtitle = For(s.Type.ToString(), labs),
                 Address = string.Join(", ", ranges),
-                Note = Parts(machines.Count == 0 ? "No machine" : Format.Count(machines.Count, "machine"), uplinks.Count > 0 ? List(uplinks) : "", view.FindNat(s) is not null ? "NAT" : ""),
+                Note = Parts(!view.Host.HostStateKnown ? "Machines not known" : machines.Count == 0 ? "No machine" : Format.Count(machines.Count, "machine"), uplinks.Count > 0 ? List(uplinks) : "", view.FindNat(s) is not null ? "NAT" : ""),
                 Look = LookOf(findings),
                 Lock = now.FindLock(s),
                 Findings = findings,
@@ -119,7 +119,7 @@ internal static class NetworkEntries
                         _ => "Machines with each other only",
                     }),
                     .. s.Type == SwitchType.External ? [new Fact("Physical adapter", List(uplinks))] : Array.Empty<Fact>(),
-                    new("This host", own.Count == 0 ? "Not on this switch" : List(own.SelectMany(i => i.Addresses).Select(Describe), "No address"), IsCode: own.Count > 0),
+                    new("This host", !now.Knows(HostNetworkParts.Adapters) ? "Not known" : own.Count == 0 ? "Not on this switch" : List(own.SelectMany(i => i.Addresses).Select(Describe), "No address"), IsCode: own.Count > 0),
                     new("NAT", view.FindNat(s) is { } nat ? $"{nat.Name}, {nat.Range}" : now.Knows(HostNetworkParts.Nat) ? "None" : "Not known"),
                     new("Labs", List(labs)),
                     .. owner is not null ? [new Fact("Belongs to", owner.Title)] : Array.Empty<Fact>(),
@@ -199,6 +199,7 @@ internal static class NetworkEntries
     {
         var view = state.Overview;
         var now = view.Network;
+        var knowsSwitches = now.Knows(HostNetworkParts.Switches | HostNetworkParts.Adapters);
 
         foreach (var nat in now.NatNetworks)
         {
@@ -217,7 +218,7 @@ internal static class NetworkEntries
                 Title = nat.Name,
                 Subtitle = "NAT network",
                 Address = nat.Range?.ToString() ?? "Range not known",
-                Note = behind.Count == 0 ? "No switch behind it" : $"Behind it: {List(behind.Select(s => s.Name))}",
+                Note = behind.Count > 0 ? $"Behind it: {List(behind.Select(s => s.Name))}" : knowsSwitches ? "No switch behind it" : "",
                 Look = LookOf(findings),
                 Lock = locked,
                 Findings = findings,
@@ -225,7 +226,7 @@ internal static class NetworkEntries
                 Facts =
                 [
                     new("Range", nat.Range?.ToString() ?? "Not known", IsCode: true),
-                    new("Switches", List(behind.Select(s => s.Name))),
+                    new("Switches", List(behind.Select(s => s.Name), knowsSwitches ? "None" : "Not known")),
                     new("Port mappings", ports.Count == 0 ? "None" : List(ports.Select(PortMappingChange.Describe))),
                     new("Good to know", "Windows supports one NAT network. All labs share it, so its range covers them all."),
                 ],
@@ -240,7 +241,7 @@ internal static class NetworkEntries
 
                 yield return new NetworkEntry
                 {
-                    Id = $"port:{nat.Name}/{name}",
+                    Id = $"port:{nat.Name}/{name}/{port.RemoteRange}",
                     Keys = [$"port:{name}"],
                     Kind = "Port mapping",
                     Glyph = "\uE71B",

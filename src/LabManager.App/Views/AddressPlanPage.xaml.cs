@@ -119,7 +119,6 @@ public sealed partial class AddressPlanPage : Page
         }
     }
 
-
     private void OnSizeChanged(object sender, SelectionChangedEventArgs e)
     {
         if (NetworkMonitor.Shared.Current is not { } state || Scroller.Visibility != Visibility.Visible) return;
