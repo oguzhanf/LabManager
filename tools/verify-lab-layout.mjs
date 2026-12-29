@@ -16,7 +16,10 @@ process.chdir(root);
 
 const { LayoutEngine } = await import(pathToFileURL(resolve(root, 'vendor/force_layout.js')).href);
 const layoutModule = await import(pathToFileURL(resolve(root, 'lab-layout.js')).href);
-const { computeLayout, shelfPack, suggestWidth, convexHull, orderGroups, topologyKey, CARD } = layoutModule;
+const {
+  computeLayout, shelfPack, suggestWidth, convexHull, orderGroups, topologyKey, cardOutline, wayDown,
+  CARD, GATEWAY_CARD, SWITCH_CARD,
+} = layoutModule;
 
 const failures = [];
 const check = (condition, message) => { if (!condition) failures.push(message); };
@@ -44,6 +47,12 @@ const order = orderGroups([
   { key: 'c', count: 1, switches: ['X'] },
 ]);
 check(order.join() === 'b,a,c', `orderGroups should put the biggest component first and keep switch-sharing labs together, got ${order}`);
+
+// A machine of another network stands below the network, and the gateway right below that machine.
+const [leaves] = wayDown(cardOutline(300, 100, { w: 560, h: 90 }), { x: 300, y: 500 },
+  [{ bottom: 320, groups: [{ x: 0, w: 600 }] }], () => true, [{ x: 300, y: 240 }], 0);
+check(Math.abs(leaves.x - 300) > CARD.w / 2 && Math.abs(leaves.x - 300) < CARD.w && leaves.y === 145,
+  `a line should leave its network just beside the machine below, but leaves at ${leaves.x}, ${leaves.y}`);
 
 // ---- full layout on a synthetic host ----------------------------------------
 
@@ -164,6 +173,80 @@ check(membersOf('switch:lab1') === 'hybrid:router,machine:lab1-DC1,machine:lab1-
 check(membersOf('azure:vnet') === 'azure:gw,azure:vm', `the virtual network has the wrong members: ${membersOf('azure:vnet')}`);
 check(two.loose.map(i => hybridNodes[i].id).join() === 'azure:lone', 'a gateway in no group should be loose');
 
+// ---- Gateways in no group --------------------------------------------------------
+
+// Ten labs in several rows, all behind one NAT, and most with a second network whose machines are in the way. The
+// switch of Windows is behind another NAT, and both lead outside. In Azure there are only networks and gateways, so
+// that half is as narrow as one card.
+const loose = (id, kind, platform = 'hyperv') => ({ id, label: id, kind, platform, cluster: '', switches: [], labs: [], roles: [], subnets: [], state: 'Running' });
+const wayLabs = Array.from({ length: 10 }, (_, i) => `lab${i}`);
+const wayNodes = [
+  ...wayLabs.flatMap((lab, i) => [
+    { id: `lab:${lab}`, label: lab, kind: 'lab', cluster: lab, platform: 'hyperv' },
+    ...Array.from({ length: 2 + i * 5 % 7 }, (_, k) => machine(`${lab}-VM${k}`, lab, [k % 2 ? `${lab}-second` : `${lab}-net`])),
+    loose(`${lab}-net`, 'switch'), loose(`${lab}-second`, 'switch'),
+  ]),
+  machine('agent', '(unmanaged)', ['default'], []),
+  // A network of so many labs that its boundary reaches into another row, over labs that are not part of it.
+  ...['lab0', 'lab1', 'lab3', 'lab7', 'lab8'].map(lab => machine(`${lab}-shared`, lab, ['shared-net'])), loose('shared-net', 'switch'),
+  ...['outside', 'default', 'isolated1', 'isolated2', 'isolated3'].map(id => loose(id, 'switch')),
+  ...['nat', 'windows-nat'].map(id => loose(id, 'gateway')),
+  ...['vnet1', 'vnet2', 'vnet3'].map(id => loose(id, 'switch', 'azure')),
+  ...['vpn1', 'vpn2', 'vpn3'].map(id => loose(id, 'gateway', 'azure')),
+];
+const wayIndex = id => wayNodes.findIndex(n => n.id === id);
+const wayLinks = [
+  ...wayLabs.map(lab => [`${lab}-net`, 'nat']), ['shared-net', 'nat'], ['outside', 'nat'], ['default', 'windows-nat'], ['outside', 'windows-nat'],
+  ['vnet1', 'vpn1'], ['vnet2', 'vpn2'], ['vnet3', 'vpn3'],
+];
+const ways = computeLayout({
+  nodes: wayNodes, pinNet: [], pinCell: [], netDriverCell: [],
+  relations: wayLinks.map(([network, gateway]) => ({ from: wayIndex(network), to: wayIndex(gateway), kind: 'gateway' })),
+}, LayoutEngine);
+
+const boxes = wayNodes.map((n, i) => ({ n, i, ...(n.kind === 'machine' ? CARD : n.kind === 'gateway' ? GATEWAY_CARD : SWITCH_CARD) }))
+  .filter(b => b.n.kind === 'machine' || ways.loose.includes(b.i));
+const rows = new Set(ways.groups.filter(g => !g.azure).map(g => g.y)).size;
+
+check(rows >= 3, `this case needs at least three rows of labs, got ${rows}`);
+check(ways.lines.length === wayLinks.length, `expected ${wayLinks.length} lines to gateways, got ${ways.lines.length}`);
+for (const a of boxes) {
+  for (const b of boxes) {
+    check(a === b || Math.abs(ways.wx[a.i] - ways.wx[b.i]) >= (a.w + b.w) / 2 || Math.abs(ways.wy[a.i] - ways.wy[b.i]) >= (a.h + b.h) / 2,
+      `${a.n.id} overlaps ${b.n.id}`);
+  }
+}
+for (const { gateway, network, way } of ways.lines) {
+  const name = `the line from ${wayNodes[network].id} to ${wayNodes[gateway].id}`;
+  const members = ways.networks.find(n => n.nodeIndex === network)?.members ?? [];
+  const foreign = ways.groups.filter(g => !g.members.some(m => members.includes(m)));
+  const passed = new Set();
+
+  for (let i = 1; i < way.length; i++) {
+    const [a, b] = [way[i - 1], way[i]];
+    check(Math.abs(a.x - b.x) < 0.5 || Math.abs(a.y - b.y) < 0.5, `${name} is not made of level and upright pieces`);
+    const steps = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 2);
+
+    for (let s = 1; s < steps; s++) {
+      const x = a.x + (b.x - a.x) * s / steps, y = a.y + (b.y - a.y) * s / steps;
+      for (const box of boxes) if (Math.abs(x - ways.wx[box.i]) < box.w / 2 && Math.abs(y - ways.wy[box.i]) < box.h / 2) passed.add(`behind ${box.n.id}`);
+      for (const g of foreign) if (x > g.x && x < g.x + g.w && y > g.y && y < g.y + g.h) passed.add(`across ${g.name}`);
+    }
+  }
+
+  check(passed.size === 0, `${name} runs ${[...passed].join(', ')}`);
+}
+const reach = ways.networks.find(n => n.name === 'shared-net').members.map(m => ways.groups.find(g => g.members.includes(m)).y);
+check(new Set(reach).size > 1, 'the shared network should reach over several rows of labs');
+
+// A line between the two halves makes no sense, but it must not stop the map.
+const across = structuredClone(hybrid);
+across.relations.push({ from: at('azure:vnet'), to: hybridNodes.length, kind: 'gateway' });
+across.nodes.push(loose('local-gateway', 'gateway'));
+check(computeLayout(across, LayoutEngine).lines[0]?.way.every(p => Number.isFinite(p.x) && Number.isFinite(p.y)),
+  'a line from one half to the other has no way');
+
+console.log(`ways out   : ${ways.lines.length} lines around ${rows} rows of labs, ${ways.loose.length} cards outside the groups`);
 console.log(`zones      : ${two.zones.map(z => `${z.name}(${Math.round(z.w)}x${Math.round(z.h)})`).join(', ')}`);
 console.log(`groups     : ${layout.groups.map(g => `${g.name}(${Math.round(g.w)}x${Math.round(g.h)})`).join(', ')}`);
 console.log(`networks   : ${layout.networks.map(n => `${n.name}:${n.members.length}`).join(', ')}`);
