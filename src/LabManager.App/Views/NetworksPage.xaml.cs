@@ -73,7 +73,11 @@ public sealed partial class NetworksPage : Page
         Header.Summary = Summarize(state);
         ShowHealth(state.Findings);
         NewActions.Actions = _actions.New(now);
-        for (var i = 0; i < entries.Count; i++) TabBar.Items[i].Text = $"{NetworkEntries.Tabs[i].Title} ({entries[i].Count})";
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var tab = NetworkEntries.Tabs[i];
+            TabBar.Items[i].Text = $"{tab.Title} ({(entries[i].Count == 0 && !now.Knows(tab.Parts) ? "?" : entries[i].Count)})";
+        }
 
         if (_wanted is not null && !_wanted.StartsWith(New, StringComparison.Ordinal)) SelectWanted(entries);
         StartNew();

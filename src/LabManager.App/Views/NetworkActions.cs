@@ -33,9 +33,10 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
     private Task ReviewAsync(string title, Func<NetworkOverview, NetworkPlanPart> request, string? confirm = null) =>
         ReviewAsync(title, (view, _) => request(view), confirm);
 
-    private async Task AskAsync(NetworkForm form, string title, Func<NetworkRequest> read)
+    /// <param name="isNew">True for a form that starts empty. It says what is missing only when the user has begun.</param>
+    private async Task AskAsync(NetworkForm form, string title, Func<NetworkRequest> read, bool isNew)
     {
-        if (await form.AskAsync(root()!, title, read) is { } request) await ReviewAsync(request.Title, request.Plan);
+        if (await form.AskAsync(root()!, title, read, isNew) is { } request) await ReviewAsync(request.Title, request.Plan);
     }
 
     // ---- repairs ----
@@ -95,7 +96,7 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
         [
             Change("Change…", "\uE70F", () => ChangeSwitchAsync(hostSwitch)),
             Change("Address of this host…", "\uE839", () => ChangeAddressesAsync(own[0]), own.Count == 1,
-                own.Count switch { 0 => "This host is not on the switch", 1 => "", _ => "This host has several adapters on it. See This host." }),
+                own.Count switch { 0 => "This host is not on the switch", 1 => "", _ => "This host has several adapters on it. Choose one on the tab This host" }),
             Change("Add an adapter of this host…", "\uE710", () => AddHostAdapterAsync(hostSwitch), hostSwitch.Type != SwitchType.Private,
                 hostSwitch.Type == SwitchType.Private ? "This host cannot be on a private switch" : "For example for another VLAN"),
             isInternal ? GiveOut(now, hostSwitch) : GiveOut(now, hostSwitch) with { IsEnabled = false, Hint = "Only on an internal switch, where no other network is" },
@@ -205,7 +206,7 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
                 Name = name.Text.Trim(), Range = Ipv4Prefix.Parse(range.Text), HostAddress = NetworkForm.ReadOptional(address.Text), UseNat = nat.IsChecked == true,
             };
             return new NetworkRequest($"Create the network '{wanted.Name}'", (v, a) => HostNetworkPlanner.CreateNetwork(v, wanted, a));
-        });
+        }, isNew: true);
     }
 
     private async Task ChangeSwitchAsync(HostSwitch? hostSwitch)
@@ -240,7 +241,7 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
             return hostSwitch is null
                 ? new NetworkRequest($"Create the switch '{wanted.Name}'", (v, _) => HostNetworkPlanner.CreateSwitch(v, wanted))
                 : new NetworkRequest($"Change the switch '{hostSwitch.Name}'", (v, _) => HostNetworkPlanner.ChangeSwitch(v, hostSwitch.Id, wanted));
-        });
+        }, isNew: before is null);
     }
 
     private async Task AddHostAdapterAsync(HostSwitch hostSwitch)
@@ -255,7 +256,7 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
         {
             var wanted = new HostAdapterSettings { Name = name.Text.Trim(), VlanId = tagged.IsChecked == true ? NetworkForm.ReadNumber(vlan) : null };
             return new NetworkRequest($"Add the adapter '{wanted.Name}'", (v, _) => HostNetworkPlanner.AddHostAdapter(v, hostSwitch.Id, wanted));
-        });
+        }, isNew: true);
     }
 
     // ---- adapters of this host ----
@@ -271,7 +272,7 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
         {
             int? wanted = tagged.IsChecked == true ? NetworkForm.ReadNumber(vlan) : null;
             return new NetworkRequest($"Change the VLAN of '{adapter.Name}'", (v, _) => HostNetworkPlanner.SetHostAdapterVlan(v, adapter.Id, wanted));
-        });
+        }, isNew: false);
     }
 
     private async Task ChangeAddressesAsync(HostInterface adapter)
@@ -294,7 +295,7 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
             var wanted = source.SelectedIndex == 0 ? new Ipv4Settings { UseDhcp = true }
                 : new Ipv4Settings { Addresses = NetworkForm.Split(list.Text).Select(Ipv4HostAddress.Parse).ToList(), Gateway = NetworkForm.ReadOptional(router.Text) };
             return new NetworkRequest($"Change the addresses of '{adapter.Name}'", (v, _) => HostNetworkPlanner.SetAddresses(v, adapter.Id, wanted));
-        });
+        }, isNew: false);
     }
 
     private async Task ChangeDnsAsync(HostInterface adapter)
@@ -315,7 +316,7 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
                 Servers = source.SelectedIndex == 0 ? null : NetworkForm.ReadAddresses(servers.Text), Suffix = suffix.Text, Registers = registers.IsChecked == true,
             };
             return new NetworkRequest($"Change the DNS settings of '{adapter.Name}'", (v, _) => HostNetworkPlanner.SetDnsClient(v, adapter.Id, wanted));
-        });
+        }, isNew: false);
     }
 
     // ---- NAT ----
@@ -329,7 +330,7 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
         {
             var wanted = Ipv4Prefix.Parse(range.Text);
             return new NetworkRequest($"Change the range of '{nat.Name}'", (v, _) => HostNetworkPlanner.SetNatRange(v.Network, wanted));
-        });
+        }, isNew: false);
     }
 
     /// <summary>The machines whose address is known, as "name (address)".</summary>
@@ -376,7 +377,7 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
             };
             return new NetworkRequest(before is null ? $"Add the port mapping {PortMappingChange.Describe(wanted)}" : $"Change the port mapping {PortMappingChange.Describe(before)}",
                 (v, _) => HostNetworkPlanner.SetPortMapping(v.Network, wanted, before));
-        });
+        }, isNew: before is null);
     }
 
     // ---- routes and names ----
@@ -396,7 +397,7 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
             var through = router.Text.Trim().Length == 0 ? throw new FormatException("Choose the machine that is the router, or type its address.") : ReadMachine(router.Text);
             var number = NetworkForm.ReadNumber(metric);
             return new NetworkRequest(before is null ? $"Add a route to {network}" : $"Change the route to {network}", (v, _) => HostNetworkPlanner.SetRoute(v.Network, network, through, metric: number));
-        });
+        }, isNew: before is null);
     }
 
     private async Task ChangeNameRuleAsync(NameRule? before)
@@ -413,11 +414,14 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
         var servers = form.Text("DNS servers", before is null ? ServersOf(domain.Text) : string.Join(Environment.NewLine, before.Servers), "192.168.100.10",
             "One on each line. For a lab, its domain controllers.", hasManyLines: true);
 
-        // Follows the domain as long as the user has not typed servers of their own.
+        // Follows the domain as long as the user has not typed servers of their own. The box returns other line ends
+        // than it gets, so what was filled in is read back.
         var filled = servers.Text;
         domain.TextChanged += (_, _) =>
         {
-            if (servers.Text == filled && ServersOf(domain.Text) is { Length: > 0 } found) servers.Text = filled = found;
+            if (servers.Text != filled || ServersOf(domain.Text) is not { Length: > 0 } found) return;
+            servers.Text = found;
+            filled = servers.Text;
         };
 
         await AskAsync(form, before is null ? "New name rule" : $"Change the rule for {NameRuleChange.DomainOf(before)}", () =>
@@ -425,7 +429,7 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
             var name = domain.Text.Trim();
             var wanted = NetworkForm.ReadAddresses(servers.Text);
             return new NetworkRequest($"Ask the DNS servers of {name} for its names", (v, _) => HostNetworkPlanner.SetNameRule(v.Network, name, wanted));
-        });
+        }, isNew: before is null);
     }
 
     // ---- DHCP ----
@@ -472,6 +476,6 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
                 DnsServers = NetworkForm.ReadAddresses(servers.Text), DnsSuffix = suffix.Text,
             };
             return new NetworkRequest($"Give out addresses in {wanted.Network}", (v, _) => HostNetworkPlanner.SetDhcpScope(v, chosen.Id, wanted));
-        });
+        }, isNew: false);
     }
 }

@@ -110,8 +110,9 @@ internal sealed class NetworkForm
     /// Turns the fields into a request. A <see cref="FormatException"/> or <see cref="ArgumentException"/> says what is
     /// not right yet.
     /// </param>
+    /// <param name="isNew">True for a form that starts empty. It says what is missing only when the user has begun.</param>
     /// <returns>The request, or null when the user cancelled.</returns>
-    public async Task<NetworkRequest?> AskAsync(XamlRoot root, string title, Func<NetworkRequest> read)
+    public async Task<NetworkRequest?> AskAsync(XamlRoot root, string title, Func<NetworkRequest> read, bool isNew)
     {
         NetworkRequest? request = null;
         var problem = new InfoBar { IsClosable = false, IsOpen = false, Severity = InfoBarSeverity.Warning, Margin = new Thickness(0, 16, 0, 0) };
@@ -137,7 +138,7 @@ internal sealed class NetworkForm
             DefaultButton = ContentDialogButton.Primary,
         };
 
-        void Update(bool wasEdited)
+        void Update(bool saysWhy)
         {
             foreach (var (group, condition) in _conditions) group.Visibility = Show.If(condition());
 
@@ -160,13 +161,12 @@ internal sealed class NetworkForm
 
             dialog.IsPrimaryButtonEnabled = why.Length == 0 && hasChanges;
 
-            // An empty form is not wrong yet.
             problem.Message = why;
-            problem.IsOpen = wasEdited && why.Length > 0;
+            problem.IsOpen = saysWhy && why.Length > 0;
         }
 
-        _changed = () => Update(wasEdited: true);
-        Update(wasEdited: false);
+        _changed = () => Update(saysWhy: true);
+        Update(saysWhy: !isNew);
 
         return await dialog.ShowAsync() == ContentDialogResult.Primary ? request : null;
     }

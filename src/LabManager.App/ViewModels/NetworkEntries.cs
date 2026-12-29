@@ -403,6 +403,10 @@ internal static class NetworkEntries
 
     // ---- DHCP ----
 
+    /// <summary>".199" after 192.168.100.100, so that both fit in a row.</summary>
+    private static string Shorten(Ipv4Address first, Ipv4Address last) =>
+        Ipv4Prefix.Containing(first, 24).Contains(last) ? last.ToString()[last.ToString().LastIndexOf('.')..] : last.ToString();
+
     private static IEnumerable<NetworkEntry> Dhcp(NetworkState state, NetworkActions actions)
     {
         var view = state.Overview;
@@ -415,7 +419,7 @@ internal static class NetworkEntries
             Glyph = "\uE8FD",
             Title = s.Network.ToString(),
             Subtitle = s.Name,
-            Address = $"{s.First} to {s.Last}",
+            Address = $"{s.First} to {Shorten(s.First, s.Last)}",
             Note = s.Router is { } router ? $"Gateway {router}" : "No gateway",
             Look = s.IsActive ? new(StatusKind.Success, "Gives out addresses") : new(StatusKind.Neutral, "Off"),
             Facts =
