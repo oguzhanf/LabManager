@@ -19,8 +19,11 @@ internal static class LockCheck
             foreach (var found in locks)
             {
                 var scope = found.Id[..Math.Max(0, found.Id.IndexOf("/providers/Microsoft.Authorization/locks/", StringComparison.OrdinalIgnoreCase))];
+                bool IsIn(string id, string parent) => ArmId.Same(id, parent) || id.StartsWith(parent + "/", StringComparison.OrdinalIgnoreCase);
+
+                // A lock covers everything below it, and whatever is deleted goes with everything in it.
                 var stopped = steps.FirstOrDefault(s => (found.IsReadOnly || s.Action == ChangeAction.Delete)
-                    && (ArmId.Same(s.Resource.Id, scope) || s.Resource.Id!.StartsWith(scope + "/", StringComparison.OrdinalIgnoreCase)));
+                    && (IsIn(s.Resource.Id!, scope) || (s.Action == ChangeAction.Delete && IsIn(scope, s.Resource.Id!))));
                 if (stopped is not null)
                     plan.Blockers.Add($"The lock '{found.Name}' on '{ArmId.NameOf(scope)}' does not let anyone {(found.IsReadOnly ? "change" : "delete")} '{stopped.Resource.Name}'. " +
                         "Remove it in the Azure portal first, if that is what you want.");

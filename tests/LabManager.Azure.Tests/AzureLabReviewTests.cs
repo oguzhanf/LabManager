@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using LabManager.App.SampleData;
 using LabManager.Azure.Arm;
 using LabManager.Azure.Inventory;
@@ -29,20 +30,17 @@ public sealed partial class AzureLabReviewTests : IDisposable
     private readonly AzurePrices _prices = new(new SamplePrices());
     private readonly AzureLabReviews _reviews;
     private readonly AzureLabPlans _plans;
-    private readonly string _store = Path.Combine(Path.GetTempPath(), "azreview-" + Guid.NewGuid().ToString("N"));
+    private readonly TestLabStore _store = new();
 
     public AzureLabReviewTests()
     {
         _session = new FakeAzureSession(_azure);
         _limits = new AzureLimits(_session);
-        _reviews = new AzureLabReviews(_session, _limits, _prices, () => Task.FromResult(SampleAzure.HostId), _clock);
-        _plans = new AzureLabPlans(_session, _limits, _prices, new AzureMachinePlans(_session, _limits, _prices));
-
-        var folder = Directory.CreateDirectory(Path.Combine(_store, "azlab1")).FullName;
-        foreach (var file in Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "AzureFixtures", "azlab1"))) File.Copy(file, Path.Combine(folder, Path.GetFileName(file)));
+        _reviews = new AzureLabReviews(_session, _limits, _prices, _store.Reader, () => Task.FromResult(SampleAzure.HostId), _clock);
+        _plans = new AzureLabPlans(_session, _limits, _prices, new AzureMachinePlans(_session, _limits, _prices), _store.Reader);
     }
 
-    public void Dispose() => Directory.Delete(_store, recursive: true);
+    public void Dispose() => _store.Dispose();
 
     private sealed class FixedClock : TimeProvider
     {
@@ -52,18 +50,16 @@ public sealed partial class AzureLabReviewTests : IDisposable
 
     private static string Id(string type, string name) => InMemoryArm.Id("azlab1", type, name);
 
-    private Lab Definition => new LabStoreReader(_store).ReadLab(Path.Combine(_store, "azlab1"));
+    private Lab Definition => _store.Definition;
 
-    private async Task<LabOverview> LabAsync(Lab? definition = null) => LabInventoryBuilder.Build([definition ?? Definition], [],
+    private async Task<LabOverview> LabAsync() => LabInventoryBuilder.Build([Definition], [],
         azure: (await AzureReader.ReadAsync(new ArmApi(_session.GetArmClient()), _session.Current)).ToMachineView()).Labs.Single();
 
     /// <summary>The sample lab as somebody would have made it with AutomatedLab alone.</summary>
-    private Lab MadeElsewhere()
+    private void MadeElsewhere()
     {
-        var file = Path.Combine(_store, "azlab1", "Lab.xml");
-        File.WriteAllText(file, File.ReadAllText(file).Replace(LabNotes.LabId, "SomethingElse"));
+        _store.ForgetId();
         _azure.AddGroup("azlab1", SampleAzure.Region, (AzureTags.AutomatedLab, "azlab1"));
-        return Definition;
     }
 
     /// <summary>A new lab: a domain controller, a database server from an image, and a client.</summary>
@@ -161,7 +157,7 @@ public sealed partial class AzureLabReviewTests : IDisposable
         var given = new[]
         {
             await _reviews.DeployAsync(NewLab()), await _reviews.FinishAsync(lab, ["Domains"], []), await _reviews.AddAsync(lab, Change(lab, d => AddTo(d, "azlab1-WEB2"))),
-            await _reviews.RemoveAsync(Definition),
+            await _reviews.RemoveAsync("azlab1"),
         }.SelectMany(j => j.Parameters.Keys).ToHashSet();
 
         Assert.Empty(read.Except(given).Except(["signIn", "installationPassword"])); // the app adds these two when the job starts
@@ -308,9 +304,8 @@ public sealed partial class AzureLabReviewTests : IDisposable
     [Fact]
     public async Task FinishingALab_CreatesWhatIsMissing_WithTheDisksOfItsDefinition()
     {
-        var file = Path.Combine(_store, "azlab1", "Machines.xml");
-        const string Name = "<Name>azlab1-DC1</Name>";
-        await File.WriteAllTextAsync(file, (await File.ReadAllTextAsync(file)).Replace(Name, Name + "<Disks><Disk><Name>logs</Name><DiskSize>32</DiskSize></Disk></Disks>"));
+        _store.Edit("Machines.xml", d => d.Descendants("Machine").First(m => (string?)m.Element("Name") == "azlab1-DC1")
+            .Add(XElement.Parse("<Disks><Disk><Name>logs</Name><DiskSize>32</DiskSize></Disk></Disks>")));
         var lab = await LabAsync();
         _azure.Remove(Id(ArmTypes.VirtualMachines, "azlab1-DC1"));
         _azure.Remove(Id(ArmTypes.LoadBalancers, "lb0"));
@@ -328,7 +323,8 @@ public sealed partial class AzureLabReviewTests : IDisposable
     [Fact]
     public async Task ALabMadeElsewhere_CannotBeFinishedOrExtendedHere()
     {
-        var lab = await LabAsync(MadeElsewhere());
+        MadeElsewhere();
+        var lab = await LabAsync();
 
         Assert.Contains("was not deployed by Lab Manager", Assert.Single((await _reviews.FinishAsync(lab, null, [])).Review.Blockers));
         Assert.Contains("was not deployed by Lab Manager", Assert.Single((await _reviews.AddAsync(lab, Change(lab, d => AddTo(d, "azlab1-WEB2")))).Review.Blockers));
@@ -339,7 +335,7 @@ public sealed partial class AzureLabReviewTests : IDisposable
     [Fact]
     public async Task RemovingALab_ListsEverythingInItsGroup_AndNeedsItsName()
     {
-        var job = await _reviews.RemoveAsync(Definition);
+        var job = await _reviews.RemoveAsync("azlab1");
 
         // One machine is not in the definition. It carries the lab's tag, so it is the lab's all the same.
         Assert.Empty(job.Review.Blockers);
@@ -389,19 +385,19 @@ public sealed partial class AzureLabReviewTests : IDisposable
             case "other": _azure.AddGroup("azlab1", SampleAzure.Region, (AzureTags.AutomatedLab, "azlab1"), (AzureTags.Lab, "77777777-7777-7777-7777-777777777777")); break;
         }
 
-        Assert.Contains(blocker, Assert.Single((await _reviews.RemoveAsync(Definition)).Review.Blockers));
+        Assert.Contains(blocker, Assert.Single((await _reviews.RemoveAsync("azlab1")).Review.Blockers));
     }
 
     [Fact]
     public async Task ALabMadeElsewhere_IsProvenByItsDefinition()
     {
-        var lab = MadeElsewhere();
+        MadeElsewhere();
 
         // The third machine of the group is not in the definition.
-        Assert.Contains("does not have these machines or networks: azlab1-CL1", Assert.Single((await _reviews.RemoveAsync(lab)).Review.Blockers));
+        Assert.Contains("does not have these machines or networks: azlab1-CL1", Assert.Single((await _reviews.RemoveAsync("azlab1")).Review.Blockers));
 
         foreach (var part in _azure.Children(InMemoryArm.Group("azlab1")).Select(r => (string)r["id"]!).Where(id => id.Contains("azlab1-CL1"))) _azure.Remove(part);
-        Assert.Empty((await _reviews.RemoveAsync(lab)).Review.Blockers);
+        Assert.Empty((await _reviews.RemoveAsync("azlab1")).Review.Blockers);
     }
 
     [Fact]
@@ -409,23 +405,34 @@ public sealed partial class AzureLabReviewTests : IDisposable
     {
         // AutomatedLab would delete both groups, because both carry the name.
         _azure.AddGroup("colleague", SampleAzure.Region, (AzureTags.AutomatedLab, "azlab1"));
-        var lab = Definition;
-        var both = lab.Azure! with { ResourceGroups = [new("azlab1", "westeurope", "azlab1"), new("colleague", "westeurope", "azlab1")] };
-
-        var job = await _reviews.RemoveAsync(new Lab
+        _store.Edit("Lab.xml", d =>
         {
-            Name = lab.Name, DirectoryPath = lab.DirectoryPath, Azure = both, LabManagerId = lab.LabManagerId, Machines = lab.Machines, Networks = lab.Networks,
-            DefaultVirtualizationEngine = lab.DefaultVirtualizationEngine,
+            var other = d.Descendants("AzureRmResourceGroup").Last();
+            other.SetElementValue("ResourceGroupName", "colleague");
+            other.Element("Tags")!.Add(XElement.Parse("<item><key><string>AutomatedLab</string></key><value><string>azlab1</string></value></item>"));
         });
+        Assert.Equal(["azlab1", "colleague"], Definition.Azure!.ResourceGroups.Where(g => g.LabTag == "azlab1").Select(g => g.Name));
 
-        Assert.Contains("the resource group 'colleague' is this lab's", Assert.Single(job.Review.Blockers));
+        Assert.Contains("the resource group 'colleague' is this lab's", Assert.Single((await _reviews.RemoveAsync("azlab1")).Review.Blockers));
+    }
+
+    [Fact]
+    public async Task ADefinitionThatOthersCanChange_DecidesNothing()
+    {
+        var store = new LabStoreReader(_store.Root, _ => TrustedOpen.Untrusted("can be changed by everyone"));
+        var reviews = new AzureLabReviews(_session, _limits, _prices, store, () => Task.FromResult(SampleAzure.HostId), _clock);
+        var plans = new AzureLabPlans(_session, _limits, _prices, new AzureMachinePlans(_session, _limits, _prices), store);
+        var lab = await LabAsync();
+
+        foreach (var decide in new Func<Task>[] { () => reviews.RemoveAsync("azlab1"), () => plans.ChangeAsync(lab, ["azlab1-WEB1"], []) })
+            Assert.Contains("is not used, because other people can change it", (await Assert.ThrowsAsync<InvalidOperationException>(decide)).Message);
     }
 
     // ---- Deleting and resizing machines of a lab ----
 
     private async Task<PlanResult> ApplyAsync(ChangePlan plan)
     {
-        var executor = new AzureLabPlanExecutor(new ArmPlanExecutor(_session, client => new ArmApi(client, (_, _) => Task.CompletedTask)), new LabDefinitionEditor(_store));
+        var executor = new AzureLabPlanExecutor(new ArmPlanExecutor(_session, client => new ArmApi(client, (_, _) => Task.CompletedTask)), new LabDefinitionEditor(_store.Root));
         return await new PlanRunner(new FixedAccess()).RunAsync(plan, new PlanApproval(plan.Id, plan.ConfirmationName), executor);
     }
 

@@ -23,15 +23,22 @@ public sealed record AzureLabPlanPayload : ArmPlanPayload
 /// Plans that delete or resize machines of a lab. AutomatedLab is not needed for either, but it has to know: it
 /// describes the whole lab when a machine is added, and would create a machine again that is still in the definition.
 /// </summary>
-public sealed class AzureLabPlans(IAzureSession session, AzureLimits limits, AzurePrices prices, AzureMachinePlans machines)
+/// <param name="labs">Lab definitions, read in a way that notices files other people could have changed.</param>
+public sealed class AzureLabPlans(IAzureSession session, AzureLimits limits, AzurePrices prices, AzureMachinePlans machines, ILabStore labs)
 {
     /// <param name="lab">As it was read last. A machine that is not in Azure only leaves the definition.</param>
     /// <param name="resize">The new size of each machine.</param>
-    /// <exception cref="ArmException">Azure did not answer, or a machine does not exist any more.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The definition cannot be trusted. An <see cref="ArmException"/> when Azure did not answer or a machine does not exist any more.
+    /// </exception>
     public async Task<ChangePlan> ChangeAsync(
         LabOverview lab, IReadOnlyCollection<string> remove, IReadOnlyCollection<(string Machine, string Size)> resize, CancellationToken cancellationToken = default)
     {
         var settings = lab.Definition.Azure ?? throw new ArgumentException("The lab is not in Azure.", nameof(lab));
+        var trusted = (await TrustedDefinition.ReadAsync(labs, lab.Name, cancellationToken)).Azure;
+        if (!ArmId.Same(trusted?.SubscriptionId, settings.SubscriptionId) || !ArmId.Same(trusted?.ResourceGroup, settings.ResourceGroup))
+            throw new InvalidOperationException($"The definition of '{lab.Name}' names another place in Azure by now. Refresh first.");
+
         var arm = new ArmPlanBuilder(session.Current, TitleOf(lab.Name, remove, resize), LabReview.ScopeOf(settings.SubscriptionId, settings.ResourceGroup));
         if (lab.Machines.Any(m => m.HostStateUnknown)) arm.Blockers.Add("It is not known which machines of the lab exist. Read Azure again first.");
 

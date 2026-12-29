@@ -42,10 +42,13 @@ public sealed class AzureFeature : FeatureModule
     public static AzureMachineOperations Machines => LazyMachines.Value;
 
     /// <summary>What AutomatedLab will do to a lab in Azure. <see cref="AzureLabJobs"/> starts the reviewed job.</summary>
-    public static AzureLabReviews LabReviews { get; } = new(Session, Limits, Prices, AzureBackend.GetInstallationIdAsync);
+    public static AzureLabReviews LabReviews { get; } = new(Session, Limits, Prices, AzureBackend.TrustedLabs, AzureBackend.GetInstallationIdAsync);
 
     /// <summary>Plans that delete or resize machines of a lab.</summary>
-    public static AzureLabPlans LabPlans { get; } = new(Session, Limits, Prices, MachinePlans);
+    public static AzureLabPlans LabPlans { get; } = new(Session, Limits, Prices, MachinePlans, AzureBackend.TrustedLabs);
+
+    /// <summary>Finds and removes what labs left behind.</summary>
+    public static AzureLeftovers Leftovers { get; } = new(Session, Limits, Prices, MachinePlans, AzureBackend.TrustedLabs, AzureBackend.GetInstallationIdAsync);
 
     public override IReadOnlyList<PlanExecutorRegistration> PlanExecutors =>
     [

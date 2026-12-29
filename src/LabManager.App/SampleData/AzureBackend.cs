@@ -4,6 +4,7 @@ using Azure.ResourceManager;
 using LabManager.App.SampleData;
 using LabManager.Azure;
 using LabManager.Azure.Prices;
+using LabManager.Core.LabStore;
 
 namespace LabManager.App.Services;
 
@@ -13,6 +14,8 @@ internal static class AzureBackend
     public static IAzureSignIn CreateSession() => new SampleSession();
 
     public static AzurePrices CreatePrices() => new(new SamplePrices());
+
+    public static ILabStore TrustedLabs => Backend.LabStore;
 
     public static Task<string> GetInstallationIdAsync() => Task.FromResult(SampleAzure.HostId);
 

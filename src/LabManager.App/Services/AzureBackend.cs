@@ -3,6 +3,8 @@ using System.Text;
 using LabManager.Automation;
 using LabManager.Azure;
 using LabManager.Azure.Prices;
+using LabManager.Core.LabStore;
+using LabManager.HyperV;
 
 namespace LabManager.App.Services;
 
@@ -15,6 +17,13 @@ internal static class AzureBackend
     public static IAzureSignIn CreateSession() => new AzureSession(new AzureSessionOptions { File = new SignInFile(), Browser = new ShellBrowser() });
 
     public static AzurePrices CreatePrices() => new();
+
+    /// <summary>
+    /// Lab definitions for deciding what is deleted in Azure, read the way Cleanup reads them: a file that others could
+    /// have changed is not used, and its lab says so.
+    /// </summary>
+    public static ILabStore TrustedLabs { get; } =
+        new LabStoreReader(Backend.LabStore.StorePath, LabTrustChecker.CreateOpener(Backend.LabStore.StorePath));
 
     /// <summary>
     /// Tells the labs of this computer from those that others have in the same subscription: it becomes a tag of each

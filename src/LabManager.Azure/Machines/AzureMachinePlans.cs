@@ -228,9 +228,11 @@ public sealed class AzureMachinePlans(IAzureSession session, AzureLimits limits,
         }
     }
 
+    internal const string SchedulePrefix = "shutdown-computevm-";
+
     /// <summary>Azure finds the schedule of a machine by this name.</summary>
     public static string ScheduleOf(string machineId) =>
-        ArmId.Of(ArmId.SubscriptionOf(machineId), ArmId.GroupOf(machineId), ArmTypes.Schedules, $"shutdown-computevm-{ArmId.NameOf(machineId)}");
+        ArmId.Of(ArmId.SubscriptionOf(machineId), ArmId.GroupOf(machineId), ArmTypes.Schedules, SchedulePrefix + ArmId.NameOf(machineId));
 
     // ---- Shared ----
 

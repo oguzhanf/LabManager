@@ -65,13 +65,23 @@ public sealed class ArmPlanExecutor : IPlanExecutor
         if (change.Operation == ArmOperation.Power) return await CheckPowerAsync(change, cancellationToken);
 
         var live = await Api.GetAsync(change.ResourceId, cancellationToken);
-        return change.Operation switch
+        var check = change.Operation switch
         {
             ArmOperation.Register => CheckRegistration(live),
             ArmOperation.Create => CheckCreate(step, change, live),
             ArmOperation.Update => CheckUpdate(step, change, live),
             _ => CheckDelete(step, change, live),
         };
+
+        if (change.Contents is { } reviewed && check.State == StepCheckState.NotApplied) await RequireSameContentsAsync(change.ResourceId, reviewed, cancellationToken);
+        return check;
+    }
+
+    private async Task RequireSameContentsAsync(string groupId, IReadOnlyList<string> reviewed, CancellationToken cancellationToken)
+    {
+        var now = await Api.ListAsync($"{groupId}/resources", ArmTypes.Get(ArmTypes.ResourceGroups).ApiVersion, cancellationToken);
+        if (now.FirstOrDefault(r => !reviewed.Contains(r.Id(), StringComparer.OrdinalIgnoreCase)) is { } added)
+            throw new PlanOutOfDateException($"'{added.Name()}' came into the resource group '{ArmId.NameOf(groupId)}' after you reviewed the plan.");
     }
 
     private StepCheck CheckCreate(ChangeStep step, ArmChange change, JsonObject? live)

@@ -33,6 +33,12 @@ public sealed record ArmChange
     /// </summary>
     public JsonObject? AtReview { get; init; }
 
+    /// <summary>
+    /// Delete of a resource group: the ids of what was in it at the review. Azure deletes whatever is in it, so one
+    /// more resource makes the plan out of date.
+    /// </summary>
+    public IReadOnlyList<string>? Contents { get; init; }
+
     /// <summary>Power: true to start the machine.</summary>
     public bool Start { get; init; }
 
@@ -121,7 +127,15 @@ public sealed class ArmPlanBuilder(AzureSessionInfo session, string title, strin
     /// Paths of values that tell this resource from a later one of the same name, such as "properties.vmId".
     /// </param>
     /// <param name="lost">What is lost, in one sentence.</param>
-    public ArmPlanBuilder Delete(string resourceId, JsonObject live, string lost, params string[] identity)
+    public ArmPlanBuilder Delete(string resourceId, JsonObject live, string lost, params string[] identity) => Delete(resourceId, live, lost, null, identity);
+
+    /// <summary>Deletes a resource group with everything in it.</summary>
+    /// <param name="contents">Everything in it, as it was read for the review.</param>
+    /// <param name="identity">See <see cref="Delete(string, JsonObject, string, string[])"/>. A group has no id of its own but its name, so name a tag.</param>
+    public ArmPlanBuilder DeleteGroup(string groupId, JsonObject live, IReadOnlyList<string> contents, string lost, params string[] identity) =>
+        Delete(groupId, live, lost, contents, identity);
+
+    private ArmPlanBuilder Delete(string resourceId, JsonObject live, string lost, IReadOnlyList<string>? contents, string[] identity)
     {
         var atReview = new JsonObject();
         foreach (var path in identity)
@@ -136,11 +150,12 @@ public sealed class ArmPlanBuilder(AzureSessionInfo session, string title, strin
             Id = StepId("delete", resourceId),
             Action = ChangeAction.Delete,
             Resource = Describe(resourceId, live.Text("location")),
-            Title = $"Delete {Mention(resourceId)}",
+            Title = $"Delete {Mention(resourceId)}{(contents is { Count: > 0 } ? " with everything in it" : "")}",
+            Changes = [.. (contents ?? []).Select(c => new PropertyChange(TypeName(c), ArmId.NameOf(c), null))],
             IsDestructive = true,
             IsReversible = false,
             ReversalNote = lost,
-        }, new ArmChange { StepId = "", ResourceId = resourceId, Operation = ArmOperation.Delete, AtReview = atReview });
+        }, new ArmChange { StepId = "", ResourceId = resourceId, Operation = ArmOperation.Delete, AtReview = atReview, Contents = contents });
     }
 
     /// <param name="beforeUpdate">True when the machine is only stopped so that an update in this plan can be made.</param>
@@ -225,8 +240,7 @@ public sealed class ArmPlanBuilder(AzureSessionInfo session, string title, strin
             location.Length > 0 && group.Length > 0 ? $"{group}, {ArmJson.Region(location)}" : group);
     }
 
-    private static string TypeName(string resourceId) =>
-        ArmTypes.Find(resourceId)?.Name ?? new global::Azure.Core.ResourceIdentifier(resourceId).ResourceType.ToString();
+    private static string TypeName(string resourceId) => ArmTypes.NameOf(ArmId.TypeOf(resourceId));
 
     /// <summary>"the subnet 'servers' in 'hub'"</summary>
     internal static string Mention(string resourceId)

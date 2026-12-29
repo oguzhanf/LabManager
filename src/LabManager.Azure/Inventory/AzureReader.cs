@@ -79,6 +79,7 @@ public static class AzureReader
             }))),
             Machines = [.. ToMachines(await machines, await states, await adapters, await addresses, await balancers, await disks, await schedules)
                 .OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase)],
+            Adapters = Sorted((await adapters).Select(a => With(a, new AzureAdapter { MachineId = OrNull(a.Text("properties.virtualMachine.id")) }))),
             Disks = Sorted((await disks).Select(d => With(d, new AzureDisk
             {
                 SizeGb = d.Number("properties.diskSizeGB"), Sku = d.Text("sku.name"), MachineId = OrNull(d.Text("managedBy")),

@@ -56,6 +56,32 @@ public sealed record LabContent
 
     public bool Has(string type, string name) => Resources.Any(r => ArmId.Same(r.Type, type) && ArmId.Same(r.Name, name));
 
+    /// <summary>Why the group must not be deleted with everything in it, ready to show. Empty when it can be.</summary>
+    /// <param name="networks">All networks of the subscription.</param>
+    public IReadOnlyList<string> FindObstacles(IReadOnlyList<AzureNetwork> networks)
+    {
+        static string Names(IEnumerable<LabResource> all) => string.Join(", ", all.Select(r => r.Title));
+
+        var found = new List<string>();
+        if (Doubt is not null) found.Add($"It is not certain that the resource group '{Group}' is this lab's, so it cannot be deleted with it. {Doubt}");
+
+        var links = OwnedBy(ResourceOwner.Link).ToList();
+        if (links.Count > 0)
+            found.Add($"A hybrid link uses the resource group '{Group}': {Names(links)}. Remove the link on the Hybrid links page first.");
+        else if (networks.FirstOrDefault(n => ArmId.Same(n.Group, Group) && n.HasGateway) is { } connected)
+            found.Add($"The virtual network '{connected.Name}' has a gateway. Remove its link on the Hybrid links page first, or Azure stops the deletion halfway.");
+
+        if (OwnedBy(ResourceOwner.Unknown).ToList() is { Count: > 0 } others)
+            found.Add($"Nothing connects these resources in '{Group}' to the lab: {Names(others)}. They would be deleted with it. Move them to another resource group or delete them first.");
+        return found;
+    }
+
+    /// <summary>Peerings of other networks that lead nowhere once the group is deleted, ready to show.</summary>
+    public IEnumerable<string> FindBrokenPeerings(IReadOnlyList<AzureNetwork> networks) =>
+        from peering in networks.Where(n => ArmId.Same(n.Group, Group)).SelectMany(n => n.Peerings)
+        from remote in networks.Where(n => ArmId.Same(n.Id, peering.RemoteNetworkId) && !ArmId.Same(n.Group, Group))
+        select $"The virtual network '{remote.Name}' keeps a peering that leads nowhere. Delete it on the Azure networks page afterwards.";
+
     /// <param name="snapshots">Snapshots carry no tag. This says which disks they were made from.</param>
     /// <exception cref="ArmException">Azure did not answer.</exception>
     public static async Task<LabContent> ReadAsync(
@@ -98,8 +124,14 @@ public sealed record LabContent
         var disks = resources.Where(r => Is(r, ArmTypes.ManagedDisks) && (IsMarked(r) || machines.Contains(r.Text("managedBy"))))
             .Select(r => r.Id()).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        bool IsPart(string id) => disks.Contains(id)
-            || machines.Any(m => id.StartsWith(m + "/", StringComparison.OrdinalIgnoreCase) || ArmId.Same(id, AzureMachinePlans.ScheduleOf(m)))
+        // Azure finds the schedule of a machine by its name, in the same group. When that machine is gone, the
+        // schedule does nothing, and it is nobody's but the group's.
+        var strangers = resources.Where(r => Is(r, ArmTypes.VirtualMachines) && !machines.Contains(r.Id())).Select(r => AzureMachinePlans.ScheduleOf(r.Id())).ToList();
+        bool IsSchedule(string id) => ArmId.NameOf(id).StartsWith(AzureMachinePlans.SchedulePrefix, StringComparison.OrdinalIgnoreCase)
+            && ArmId.TypeOf(id).Equals(ArmTypes.Schedules, StringComparison.OrdinalIgnoreCase) && !strangers.Contains(id, StringComparer.OrdinalIgnoreCase);
+
+        bool IsPart(string id) => disks.Contains(id) || IsSchedule(id)
+            || machines.Any(m => id.StartsWith(m + "/", StringComparison.OrdinalIgnoreCase))
             || snapshots.Any(s => ArmId.Same(s.Id, id) && disks.Contains(s.SourceId));
 
         return [.. resources.Select(r => new LabResource(r.Id(), r.Text("type"), r.Name(),

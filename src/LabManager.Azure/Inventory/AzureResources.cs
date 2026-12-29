@@ -186,6 +186,12 @@ public sealed record AzureDisk : AzureResource
     public string? MachineId { get; init; }
 }
 
+public sealed record AzureAdapter : AzureResource
+{
+    /// <summary>The machine it belongs to, or null when nothing uses it.</summary>
+    public string? MachineId { get; init; }
+}
+
 /// <summary>A copy of a disk at one time. AutomatedLab makes them as the checkpoints of a machine.</summary>
 public sealed record AzureSnapshot : AzureResource
 {
@@ -213,6 +219,7 @@ public sealed record AzureInventory
     public IReadOnlyList<AzureLoadBalancer> LoadBalancers { get; init; } = [];
     public IReadOnlyList<AzureDnsZone> PrivateZones { get; init; } = [];
     public IReadOnlyList<AzureMachine> Machines { get; init; } = [];
+    public IReadOnlyList<AzureAdapter> Adapters { get; init; } = [];
     public IReadOnlyList<AzureDisk> Disks { get; init; } = [];
     public IReadOnlyList<AzureSnapshot> Snapshots { get; init; } = [];
 

@@ -5,6 +5,7 @@ using LabManager.Azure.Limits;
 using LabManager.Azure.Prices;
 using LabManager.Core.Builder;
 using LabManager.Core.Inventory;
+using LabManager.Core.LabStore;
 using LabManager.Core.Models;
 using LabManager.Core.Plans;
 
@@ -15,8 +16,10 @@ namespace LabManager.Azure.Labs;
 ///
 /// The names are the ones AutomatedLab gives. A lab has one virtual network, so its counters stay at 0.
 /// </summary>
+/// <param name="labs">Lab definitions, read in a way that notices files other people could have changed.</param>
 /// <param name="hostId">Names this installation of Lab Manager. It becomes a tag of the lab's resource group.</param>
-public sealed class AzureLabReviews(IAzureSession session, AzureLimits limits, AzurePrices prices, Func<Task<string>> hostId, TimeProvider? clock = null)
+public sealed class AzureLabReviews(
+    IAzureSession session, AzureLimits limits, AzurePrices prices, ILabStore labs, Func<Task<string>> hostId, TimeProvider? clock = null)
 {
     private const string SecurityGroup = "nsg", PublicAddress = "lbip0", LoadBalancer = "lb0";
 
@@ -124,10 +127,11 @@ public sealed class AzureLabReviews(IAzureSession session, AzureLimits limits, A
     /// Everything Remove-Lab will delete. AutomatedLab deletes whole resource groups, chosen by the name of the lab, so
     /// each one has to be proven to be this lab's and to hold nothing else.
     /// </summary>
-    /// <exception cref="InvalidOperationException">See <see cref="DeployAsync"/>.</exception>
-    public async Task<AzureLabJob> RemoveAsync(Lab lab, CancellationToken cancellationToken = default)
+    /// <exception cref="InvalidOperationException">See <see cref="DeployAsync"/>. Also when the definition cannot be trusted.</exception>
+    public async Task<AzureLabJob> RemoveAsync(string labName, CancellationToken cancellationToken = default)
     {
-        var settings = lab.Azure ?? throw new ArgumentException("The lab is not in Azure.", nameof(lab));
+        var lab = await TrustedDefinition.ReadAsync(labs, labName, cancellationToken);
+        var settings = lab.Azure ?? throw new ArgumentException("The lab is not in Azure.", nameof(labName));
         RequireSubscription(settings.SubscriptionId, settings.SubscriptionName);
 
         var api = Api();
@@ -166,23 +170,9 @@ public sealed class AzureLabReviews(IAzureSession session, AzureLimits limits, A
             return;
         }
 
-        if (content.Doubt is { } doubt) review.Blockers.Add($"It is not certain that the resource group '{content.Group}' is this lab's, so it cannot be deleted with it. {doubt}");
-
-        var links = content.OwnedBy(ResourceOwner.Link).ToList();
-        var networks = inventory.Networks.Where(n => ArmId.Same(n.Group, content.Group)).ToList();
-        if (links.Count > 0)
-            review.Blockers.Add($"A hybrid link uses the resource group '{content.Group}': {Names(links)}. Remove the link on the Hybrid links page first.");
-        else if (networks.FirstOrDefault(n => n.HasGateway) is { } connected)
-            review.Blockers.Add($"The virtual network '{connected.Name}' has a gateway. Remove its link on the Hybrid links page first, or Azure stops the deletion halfway.");
-
-        if (content.OwnedBy(ResourceOwner.Unknown).ToList() is { Count: > 0 } others)
-            review.Blockers.Add($"Nothing connects these resources in '{content.Group}' to the lab: {Names(others)}. They would be deleted with it. Move them to another resource group or delete them first.");
-
+        review.Blockers.AddRange(content.FindObstacles(inventory.Networks));
+        review.Warnings.AddRange(content.FindBrokenPeerings(inventory.Networks));
         await review.CheckLocksAsync(limits, content.Group, deletes: true, cancellationToken);
-
-        foreach (var peering in networks.SelectMany(n => n.Peerings))
-            if (inventory.Networks.FirstOrDefault(n => ArmId.Same(n.Id, peering.RemoteNetworkId)) is { } remote && !ArmId.Same(remote.Group, content.Group))
-                review.Warnings.Add($"The virtual network '{remote.Name}' keeps a peering that leads nowhere. Delete it on the Azure networks page afterwards.");
 
         // A machine is one step together with its parts, and everything else is a step of its own.
         var shown = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -200,7 +190,6 @@ public sealed class AzureLabReviews(IAzureSession session, AzureLimits limits, A
 
         void Delete(string id, string kind, string name, string lost, IReadOnlyList<PropertyChange> parts) => review.Add(
             ChangeAction.Delete, new PlanResource(kind, name, id, $"{content.Group}, {review.Region}"), $"Delete {ArmPlanBuilder.Mention(id)}", parts, lost, isLoss: true);
-        static string Names(IEnumerable<LabResource> all) => string.Join(", ", all.Select(r => r.Title));
     }
 
     // ---- Shared by everything that creates ----

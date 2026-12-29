@@ -125,6 +125,9 @@ public static class ArmId
 
     public static string SubscriptionOf(string resourceId) => new ResourceIdentifier(resourceId).SubscriptionId ?? "";
 
+    /// <summary>"Microsoft.Compute/disks"</summary>
+    public static string TypeOf(string resourceId) => new ResourceIdentifier(resourceId).ResourceType.ToString();
+
     /// <summary>The resource a child belongs to: the virtual network of a subnet.</summary>
     public static string ParentOf(string resourceId) => resourceId[..resourceId[..resourceId.LastIndexOf('/')].LastIndexOf('/')];
 
