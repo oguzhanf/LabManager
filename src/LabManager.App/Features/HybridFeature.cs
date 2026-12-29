@@ -1,7 +1,11 @@
 using LabManager.Agent.Tools;
 using LabManager.App.Services;
+using LabManager.App.Shell;
+using LabManager.App.Views;
 using LabManager.Core.Capabilities;
+using LabManager.Core.Features;
 using LabManager.Core.Graph;
+using LabManager.Core.Inventory;
 using LabManager.Core.Plans;
 using LabManager.Hybrid;
 using LabManager.Hybrid.Plans;
@@ -20,6 +24,37 @@ public sealed class HybridFeature : FeatureModule
     public static LinkService Links => LazyLinks.Value;
 
     private LinkTools? _tools;
+
+    public override IReadOnlyList<FeaturePage> Pages =>
+    [
+        new()
+        {
+            Tag = "Links", Title = "Hybrid links", PageType = typeof(LinksPage), Section = NavigationSection.Hybrid, Area = CapabilityArea.Hybrid, Glyph = "\uE71B",
+            Description = "VPN tunnels between labs on this host and Azure", Keywords = ["VPN", "site-to-site", "S2S", "tunnel", "gateway", "Azure"],
+        },
+        new() { Tag = LinkMap.PageTag, Title = "Hybrid link", PageType = typeof(LinkDetailPage), Section = NavigationSection.Hybrid, Area = CapabilityArea.Hybrid, OpenedFrom = "Links" },
+        new() { Tag = LinkActions.FormPage, Title = "New link", PageType = typeof(LinkFormPage), Section = NavigationSection.Hybrid, Area = CapabilityArea.Hybrid, OpenedFrom = "Links" },
+        new() { Tag = LinkActions.ChangePage, Title = "Change link", PageType = typeof(LinkFormPage), Section = NavigationSection.Hybrid, Area = CapabilityArea.Hybrid, OpenedFrom = "Links" },
+    ];
+
+    public override IEnumerable<PaletteItem> GetPaletteItems() =>
+    [
+        .. Links.Latest.Links.Where(l => l.IsOurs).Select(l => new PaletteItem(l.Link.Name, "Hybrid link", "\uE71B", () => App.NavigateTo(LinkMap.PageTag, l.Link.Id.ToString()))
+        {
+            Area = CapabilityArea.Hybrid, Detail = l.StatusText, Keywords = ["VPN", "tunnel", .. l.Link.Labs],
+        }),
+        new PaletteItem("New hybrid link", "Action", "\uE710", () => App.NavigateTo(LinkActions.FormPage))
+        {
+            Area = CapabilityArea.Hybrid, IsChange = true, Detail = "Connect a lab with a virtual network in Azure", Keywords = ["VPN", "site-to-site", "S2S", "tunnel"],
+        },
+    ];
+
+    public override IEnumerable<AttentionItem> GetAttentionItems()
+    {
+        // Home shows what is known. What is read here appears when it draws the next time.
+        if (AppServices.Access.CanView(CapabilityArea.Hybrid)) Links.RefreshInBackground(TimeSpan.FromMinutes(5));
+        return LinkAttention.Find(Links.Latest, link => LinkActions.RunningOn(link.Link.Id) is not null);
+    }
 
     public override IReadOnlyList<ICapabilityProvider> CreateCapabilityProviders() => LinkCapabilities.Create(Links, HybridBackend.Sources);
 

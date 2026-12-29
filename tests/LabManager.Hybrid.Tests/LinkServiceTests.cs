@@ -183,7 +183,7 @@ public class LinkServiceTests : IDisposable
 
         var labs = await _world.Service.ReadLabsAsync(default);
         var lab1 = labs.Single(l => l.Name == "lab1");
-        var network = await _world.Service.ReadNetworkAsync((await _world.Service.ListNetworksAsync(default)).Single(), default);
+        var network = await _world.Service.ReadNetworkAsync((await _world.Service.ListNetworksAsync(default)).Single().Id, default);
         var address = await _world.Service.FindPublicAddressAsync(lab1.Machines[0].Machine, default);
 
         // The router first, the domain controller last.

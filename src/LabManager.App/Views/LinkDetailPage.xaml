@@ -1,0 +1,177 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="LabManager.App.Views.LinkDetailPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:design="using:LabManager.App.Design"
+    xmlns:vm="using:LabManager.App.ViewModels">
+
+    <Grid Margin="{StaticResource PageContentMargin}" RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup x:Name="TunnelStates">
+                <VisualState x:Name="Unknown" />
+                <VisualState x:Name="Up">
+                    <VisualState.Setters>
+                        <Setter Target="TunnelLine.Fill" Value="{ThemeResource LmSuccessSolidBrush}" />
+                        <Setter Target="TunnelSign.BorderBrush" Value="{ThemeResource LmSuccessSolidBrush}" />
+                        <Setter Target="TunnelGlyph.Foreground" Value="{ThemeResource LmSuccessTextBrush}" />
+                        <Setter Target="TunnelGlyph.Glyph" Value="&#xE72E;" />
+                    </VisualState.Setters>
+                </VisualState>
+                <VisualState x:Name="Down">
+                    <VisualState.Setters>
+                        <Setter Target="TunnelLine.Fill" Value="{ThemeResource LmCriticalSolidBrush}" />
+                        <Setter Target="TunnelSign.BorderBrush" Value="{ThemeResource LmCriticalSolidBrush}" />
+                        <Setter Target="TunnelGlyph.Foreground" Value="{ThemeResource LmCriticalTextBrush}" />
+                        <Setter Target="TunnelGlyph.Glyph" Value="&#xE711;" />
+                    </VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+
+        <design:PageHeader x:Name="Header" BackText="Hybrid links" BackPage="Links" IsBusy="True">
+            <design:PageHeader.Status>
+                <design:StatusPill x:Name="StatePill" Visibility="Collapsed" />
+            </design:PageHeader.Status>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button x:Name="CheckButton" Content="Check again" Click="OnCheckClick" Visibility="Collapsed" />
+                <design:ActionButtons x:Name="LinkButtons" IsMainAccent="True" />
+            </StackPanel>
+        </design:PageHeader>
+
+        <StackPanel Grid.Row="1" Spacing="8">
+            <design:AccessNotice Area="Hybrid" />
+            <InfoBar x:Name="ProblemBar" IsClosable="False" />
+        </StackPanel>
+
+        <ScrollViewer Grid.Row="2" Padding="0,0,16,0" Margin="0,0,-16,0">
+            <StackPanel Spacing="20">
+                <Border x:Name="JobCard" Style="{StaticResource LmCardStyle}" Visibility="Collapsed">
+                    <design:JobProgress x:Name="Job" Finished="OnJobFinished" />
+                </Border>
+
+                <!-- The two ends with the tunnel between them. Below each other in a narrow window. -->
+                <Grid x:Name="EndsPanel" SizeChanged="OnEndsSizeChanged" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition x:Name="TunnelColumn" Width="180" />
+                        <ColumnDefinition x:Name="AzureColumn" Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <design:DetailPane x:Name="HyperVEnd" CanClose="False">
+                        <design:DetailPane.Status>
+                            <design:StatusPill x:Name="HyperVPill" />
+                        </design:DetailPane.Status>
+                        <design:FactList x:Name="HyperVFacts" />
+                    </design:DetailPane>
+
+                    <StackPanel x:Name="Tunnel" Grid.Column="1" VerticalAlignment="Center" Spacing="8" Padding="0,8,0,8">
+                        <TextBlock x:Name="FromAzureText" Style="{StaticResource LmCaptionStyle}" HorizontalAlignment="Center" TextAlignment="Center" />
+                        <Grid>
+                            <Rectangle x:Name="TunnelLine" Height="2" Fill="{ThemeResource LmNeutralSolidBrush}" VerticalAlignment="Center" />
+                            <Border x:Name="TunnelSign" Width="34" Height="34" CornerRadius="17" BorderThickness="2" HorizontalAlignment="Center"
+                                    BorderBrush="{ThemeResource LmNeutralSolidBrush}" Background="{ThemeResource SolidBackgroundFillColorTertiaryBrush}">
+                                <FontIcon x:Name="TunnelGlyph" Glyph="&#xE9CE;" FontSize="14" Foreground="{ThemeResource LmNeutralTextBrush}" />
+                            </Border>
+                        </Grid>
+                        <TextBlock x:Name="ToAzureText" Style="{StaticResource LmCaptionStyle}" HorizontalAlignment="Center" TextAlignment="Center" />
+                    </StackPanel>
+
+                    <design:DetailPane x:Name="AzureEnd" Grid.Column="2" CanClose="False">
+                        <design:DetailPane.Status>
+                            <design:StatusPill x:Name="AzurePill" />
+                        </design:DetailPane.Status>
+                        <design:FactList x:Name="AzureFacts" />
+                    </design:DetailPane>
+                </Grid>
+
+                <StackPanel x:Name="ChecksPanel" Spacing="8" Visibility="Collapsed">
+                    <design:SectionHeader x:Name="ChecksHeader" Title="Checks" />
+                    <Border Style="{StaticResource LmPanelStyle}">
+                        <StackPanel>
+                            <StackPanel x:Name="WaitingPanel" Orientation="Horizontal" Spacing="12" Padding="16,14,16,14">
+                                <ProgressRing x:Name="WaitingRing" Width="18" Height="18" MinWidth="0" MinHeight="0" />
+                                <TextBlock x:Name="WaitingText" Style="{StaticResource LmSecondaryStyle}" AutomationProperties.LiveSetting="Polite" />
+                            </StackPanel>
+                            <ItemsControl x:Name="CheckList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:LinkCheckItem">
+                                        <Expander IsExpanded="{x:Bind IsOpen, Mode=TwoWay}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                                  CornerRadius="0" BorderThickness="0" AutomationProperties.Name="{x:Bind Title}">
+                                            <Expander.Resources>
+                                                <Thickness x:Key="ExpanderHeaderBorderThickness">0,0,0,1</Thickness>
+                                                <Thickness x:Key="ExpanderContentDownBorderThickness">0,0,0,1</Thickness>
+                                                <Thickness x:Key="ExpanderContentPadding">162,10,16,16</Thickness>
+                                            </Expander.Resources>
+                                            <Expander.Header>
+                                                <Grid ColumnSpacing="14" MinHeight="44" Padding="0,6,0,6">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="132" />
+                                                        <ColumnDefinition Width="210" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <design:StatusPill Look="{x:Bind Look}" VerticalAlignment="Center" />
+                                                    <TextBlock Grid.Column="1" Text="{x:Bind Title}" Style="{StaticResource LmStrongStyle}" TextWrapping="Wrap"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBlock Grid.Column="2" Text="{x:Bind Text}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                                    <design:ActionButtons Grid.Column="3" Actions="{x:Bind Actions}" VerticalAlignment="Center" />
+                                                </Grid>
+                                            </Expander.Header>
+
+                                            <StackPanel Spacing="12">
+                                                <StackPanel Spacing="4" Visibility="{x:Bind design:Show.IfText(Evidence)}">
+                                                    <TextBlock Text="What was seen" Style="{StaticResource LmColumnHeaderStyle}" />
+                                                    <TextBlock Text="{x:Bind Evidence}" TextWrapping="Wrap" IsTextSelectionEnabled="True" LineHeight="22" />
+                                                </StackPanel>
+                                                <StackPanel Spacing="4" Visibility="{x:Bind design:Show.IfText(Advice)}">
+                                                    <TextBlock Text="What to do" Style="{StaticResource LmColumnHeaderStyle}" />
+                                                    <TextBlock Text="{x:Bind Advice}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                                </StackPanel>
+                                                <TextBlock Text="There is nothing more to see here." Style="{StaticResource LmSecondaryStyle}"
+                                                           Visibility="{x:Bind design:Show.If(HasNothingMore)}" />
+                                            </StackPanel>
+                                        </Expander>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <Grid x:Name="SettingsPanel" ColumnSpacing="16" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition x:Name="OwnedColumn" Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="8">
+                        <design:SectionHeader Title="Settings" />
+                        <Border Style="{StaticResource LmCardStyle}">
+                            <design:FactList x:Name="SettingFacts" />
+                        </Border>
+                    </StackPanel>
+                    <StackPanel x:Name="OwnedPanel" Grid.Column="1" Spacing="8">
+                        <design:SectionHeader Title="What belongs to this link" />
+                        <Border Style="{StaticResource LmCardStyle}">
+                            <StackPanel Spacing="12">
+                                <TextBlock Text="Removing the link deletes these, and nothing else." Style="{StaticResource LmCaptionStyle}" />
+                                <design:FactList x:Name="OwnedFacts" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Grid>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Page>

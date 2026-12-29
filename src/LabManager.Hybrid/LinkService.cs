@@ -214,6 +214,15 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
     {
         var facts = await _reader.ReadAsync(entry.Link, LinkParts.Everything, report, ct);
         var link = entry.Record is null ? ForeignLinks.WithInterface(entry.Link, facts) : entry.Link;
+
+        // The list learns from it too.
+        if (link.HyperV.Gateway is not null)
+        {
+            var tunnel = facts.Machine.Value is { } machine ? Reading.Of(machine.FindInterface(link.HyperV.InterfaceName))
+                : Reading.Unknown<VpnInterfaceFacts>(facts.Machine.Problem ?? $"'{link.HyperV.Gateway.Name}' does not exist.");
+            Publish(list => list with { Links = [.. list.Links.Select(l => l.Link.Id == link.Id ? l with { Tunnel = tunnel, TunnelReadAt = facts.ReadAt } : l)] });
+        }
+
         return new LinkReport(entry, link, facts, LinkDiagnoser.Diagnose(link, facts));
     }
 
@@ -274,9 +283,10 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
     }
 
     /// <summary>A virtual network with its gateway, machines and DNS servers.</summary>
-    public async Task<NetworkChoice> ReadNetworkAsync(NetworkFacts network, CancellationToken ct)
+    public async Task<NetworkChoice> ReadNetworkAsync(string networkId, CancellationToken ct)
     {
         var reader = RequireAzure();
+        var network = await reader.GetNetworkAsync(networkId, ct) ?? throw new InvalidOperationException($"The virtual network '{ResourceIds.NameOf(networkId)}' does not exist any more.");
         var gateway = reader.FindGatewayAsync(network, ct);
         var access = reader.GetAccessAsync(network, ct);
         var adapters = (await access).Adapters.Where(a => a.MachineId is not null).ToList();

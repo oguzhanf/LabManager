@@ -28,8 +28,8 @@ namespace LabManager.App.Services;
 /// </summary>
 internal static class HybridBackend
 {
-    private static readonly SampleGuests Guests = new();
-    private static readonly SampleAzureSession Azure = new();
+    private static readonly SampleLinkScripts Guests = new();
+    private static readonly SampleLinkSession Azure = new();
 
     public static ILinkStore Store { get; } = new SampleLinks();
 
@@ -53,7 +53,7 @@ internal static class HybridBackend
     internal const string PublicAddress = "198.51.100.7";
 
     internal static string Id(string type, string name) =>
-        $"/subscriptions/{SampleAzureSession.Subscription}/resourceGroups/{(name.StartsWith("s2s") || name.Contains("azlab") || name == "onpremgw" ? "azlab" : "rg-network")}/providers/Microsoft.{(type == "virtualMachines" ? "Compute" : "Network")}/{type}/{name}";
+        $"/subscriptions/{SampleLinkSession.Subscription}/resourceGroups/{(name.StartsWith("s2s") || name.Contains("azlab") || name == "onpremgw" ? "azlab" : "rg-network")}/providers/Microsoft.{(type == "virtualMachines" ? "Compute" : "Network")}/{type}/{name}";
 
     internal static MachineRef Machine(string name)
     {
@@ -129,7 +129,7 @@ internal sealed class SampleLinks : ILinkStore
 }
 
 /// <summary>What the scripts would report from inside the sample machines.</summary>
-internal sealed class SampleGuests : IGuestRunner
+internal sealed class SampleLinkScripts : IGuestRunner
 {
     public Task<JsonElement> RunAsync(MachineRef machine, string script, IReadOnlyDictionary<string, object?> parameters, TimeSpan limit, CancellationToken ct)
     {
@@ -190,12 +190,12 @@ internal sealed class SampleGuests : IGuestRunner
     }
 }
 
-/// <summary>A session that is signed in, with a client that talks to <see cref="SampleAzure"/>.</summary>
-internal sealed class SampleAzureSession : IAzureSession
+/// <summary>A session that is signed in, with a client that talks to <see cref="SampleLinkAzure"/>.</summary>
+internal sealed class SampleLinkSession : IAzureSession
 {
     public const string Subscription = "00000000-0000-0000-0000-000000000001";
 
-    private readonly ArmClient _client = new(new SampleCredential(), Subscription, new ArmClientOptions { Transport = new HttpClientTransport(new SampleAzure()) });
+    private readonly ArmClient _client = new(new SampleCredential(), Subscription, new ArmClientOptions { Transport = new HttpClientTransport(new SampleLinkAzure()) });
 
     public AzureSessionInfo Current { get; } = new()
     {
@@ -218,11 +218,11 @@ internal sealed class SampleAzureSession : IAzureSession
 }
 
 /// <summary>Answers the reading requests to Azure Resource Manager and refuses the rest. Nothing leaves this computer.</summary>
-internal sealed class SampleAzure : HttpMessageHandler
+internal sealed class SampleLinkAzure : HttpMessageHandler
 {
     private readonly Dictionary<string, JsonObject> _resources = new(StringComparer.OrdinalIgnoreCase);
 
-    public SampleAzure()
+    public SampleLinkAzure()
     {
         AddNetwork("vnet-hub", "10.40.0.0/16", "vpngw-hub", dnsServer: "10.40.1.4");
         AddNetwork("vnet-branch", "10.50.0.0/16", "vpngw-branch");

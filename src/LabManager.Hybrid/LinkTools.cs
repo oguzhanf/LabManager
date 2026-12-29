@@ -109,7 +109,7 @@ public sealed class LinkTools(LinkService service, StartPlan start)
 
                 context.Report("Finding out the public address");
                 var address = await service.FindPublicAddressAsync(machine.Machine, ct);
-                var choice = await service.ReadNetworkAsync(network, ct);
+                var choice = await service.ReadNetworkAsync(network.Id, ct);
                 return Remember(await service.PlanCreateAsync(new LinkChoices
                 {
                     Network = choice, Labs = [lab], Gateway = machine.Machine,

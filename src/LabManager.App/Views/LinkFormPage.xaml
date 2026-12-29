@@ -1,0 +1,208 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="LabManager.App.Views.LinkFormPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:design="using:LabManager.App.Design"
+    xmlns:hybrid="using:LabManager.Hybrid"
+    xmlns:vm="using:LabManager.App.ViewModels">
+
+    <Page.Resources>
+        <DataTemplate x:Key="OptionTemplate" x:DataType="vm:LinkOption">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <TextBlock Text="{x:Bind Title}" />
+                <TextBlock Text="{x:Bind Detail}" Style="{StaticResource LmSecondaryStyle}" TextWrapping="NoWrap" />
+            </StackPanel>
+        </DataTemplate>
+    </Page.Resources>
+
+    <Grid Margin="{StaticResource PageContentMargin}" RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <design:PageHeader x:Name="Header" Title="New link" BackText="Hybrid links" BackPage="Links" IsBusy="True"
+                           Summary="Connects labs on this host with a virtual network in Azure over a VPN tunnel. You see the whole plan with its costs before anything is made.">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <TextBlock x:Name="MissingText" Style="{StaticResource LmSecondaryStyle}" MaxWidth="380" TextAlignment="Right" VerticalAlignment="Center"
+                           AutomationProperties.LiveSetting="Polite" />
+                <design:ManageScope Area="Hybrid" VerticalAlignment="Center">
+                    <Button x:Name="PlanButton" Content="Review the plan" Style="{StaticResource AccentButtonStyle}" Click="OnPlanClick" IsEnabled="False" />
+                </design:ManageScope>
+            </StackPanel>
+        </design:PageHeader>
+
+        <StackPanel Grid.Row="1" Spacing="8">
+            <design:AccessNotice Area="Hybrid" />
+            <InfoBar x:Name="ProblemBar" IsClosable="False">
+                <InfoBar.ActionButton>
+                    <Button Content="What is needed" Click="OnNeedsClick" />
+                </InfoBar.ActionButton>
+            </InfoBar>
+        </StackPanel>
+
+        <ScrollViewer x:Name="Form" Grid.Row="2" Padding="0,0,16,0" Margin="0,0,-16,0" Visibility="Collapsed">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" MaxWidth="980" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Spacing="20">
+                    <StackPanel x:Name="NetworkPanel" Spacing="8">
+                        <design:SectionHeader Title="Virtual network in Azure" />
+                        <Border Style="{StaticResource LmCardStyle}">
+                            <StackPanel Spacing="12">
+                                <ComboBox x:Name="NetworkBox" PlaceholderText="Choose a virtual network" HorizontalAlignment="Stretch"
+                                          ItemTemplate="{StaticResource OptionTemplate}" SelectionChanged="OnNetworkChosen" AutomationProperties.Name="Virtual network" />
+                                <StackPanel x:Name="ReadingNetwork" Orientation="Horizontal" Spacing="10" Visibility="Collapsed">
+                                    <ProgressRing Width="16" Height="16" MinWidth="0" MinHeight="0" />
+                                    <TextBlock Text="Looking at the network" Style="{StaticResource LmSecondaryStyle}" />
+                                </StackPanel>
+                                <TextBlock x:Name="GatewayText" Style="{StaticResource LmSecondaryStyle}" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- Only for a network without a gateway. -->
+                    <StackPanel x:Name="SizePanel" Spacing="8">
+                        <design:SectionHeader Title="VPN gateway to create" Description="It costs money from the moment it exists, also while no machine runs." />
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border Style="{StaticResource LmCardStyle}">
+                                <RadioButton x:Name="BasicSize" GroupName="Size" Checked="OnChoiceChanged" VerticalContentAlignment="Top" HorizontalContentAlignment="Stretch">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="Basic" Style="{StaticResource LmStrongStyle}" />
+                                        <TextBlock x:Name="BasicPrice" />
+                                        <TextBlock x:Name="BasicLimits" Style="{StaticResource LmCaptionStyle}" />
+                                    </StackPanel>
+                                </RadioButton>
+                            </Border>
+                            <Border Grid.Column="1" Style="{StaticResource LmCardStyle}">
+                                <RadioButton x:Name="BetterSize" GroupName="Size" Checked="OnChoiceChanged" VerticalContentAlignment="Top" HorizontalContentAlignment="Stretch">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="VpnGw1AZ" Style="{StaticResource LmStrongStyle}" />
+                                        <TextBlock x:Name="BetterPrice" />
+                                        <TextBlock x:Name="BetterLimits" Style="{StaticResource LmCaptionStyle}" />
+                                    </StackPanel>
+                                </RadioButton>
+                            </Border>
+                        </Grid>
+                        <TextBlock x:Name="PriceBasis" Style="{StaticResource LmCaptionStyle}" />
+                    </StackPanel>
+
+                    <StackPanel Spacing="8">
+                        <design:SectionHeader Title="Labs on this host" Description="Their machines get a route to Azure, and Azure learns their networks." />
+                        <Border Style="{StaticResource LmCardStyle}">
+                            <StackPanel>
+                                <ItemsControl x:Name="LabList">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:LinkLabOption">
+                                            <CheckBox IsChecked="{x:Bind IsChosen}" IsEnabled="{x:Bind CanChoose}" Tag="{x:Bind}" Click="OnLabClick" MinHeight="40">
+                                                <StackPanel>
+                                                    <StackPanel Orientation="Horizontal" Spacing="12">
+                                                        <TextBlock Text="{x:Bind Name}" />
+                                                        <TextBlock Text="{x:Bind Networks}" Style="{StaticResource LmSecondaryStyle}" />
+                                                    </StackPanel>
+                                                    <design:StatusPill Kind="Critical" Text="{x:Bind Overlap}" IsQuiet="True" Visibility="{x:Bind design:Show.IfText(Overlap)}" />
+                                                </StackPanel>
+                                            </CheckBox>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <TextBlock x:Name="NoLabs" Text="There is no lab on this host yet." Style="{StaticResource LmSecondaryStyle}" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <StackPanel Spacing="8">
+                        <design:SectionHeader Title="End of the tunnel on this side" />
+                        <Border Style="{StaticResource LmCardStyle}">
+                            <StackPanel Spacing="4">
+                                <RadioButton x:Name="MachineOption" GroupName="End" Checked="OnChoiceChanged" Content="A machine of the lab with Windows Server. The plan sets it up." />
+                                <ComboBox x:Name="MachineBox" PlaceholderText="Choose a machine" MinWidth="420" Margin="28,0,0,8"
+                                          ItemTemplate="{StaticResource OptionTemplate}" SelectionChanged="OnMachineChosen" AutomationProperties.Name="Gateway machine" />
+                                <InfoBar x:Name="NoMachineBar" IsClosable="False" Severity="Warning" Margin="28,0,0,8" Title="No machine can end the tunnel"
+                                         Message="It takes a running machine with Windows Server, best one with the role Routing. One network adapter on the network of the lab is enough.">
+                                    <InfoBar.ActionButton>
+                                        <Button x:Name="AddMachineButton" Click="OnAddMachineClick" />
+                                    </InfoBar.ActionButton>
+                                </InfoBar>
+                                <TextBlock x:Name="CannotMoveText" Style="{StaticResource LmCaptionStyle}" Margin="28,0,0,8"
+                                           Text="Give the link a new shared key before you move it. Lab Manager then knows what belongs to it, and can take it out of the machine it leaves." />
+                                <RadioButton x:Name="RouterOption" GroupName="End" Checked="OnChoiceChanged" Content="My own router. I set it up with the settings that Lab Manager writes down." />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <StackPanel Spacing="8">
+                        <design:SectionHeader Title="Public address of this side" Description="Azure accepts the tunnel only from this address." />
+                        <Border Style="{StaticResource LmCardStyle}">
+                            <StackPanel Spacing="4">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <RadioButton x:Name="SeenOption" GroupName="Address" Checked="OnChoiceChanged">
+                                        <TextBlock x:Name="SeenText" TextWrapping="Wrap" />
+                                    </RadioButton>
+                                    <ProgressRing x:Name="SeenRing" Width="16" Height="16" MinWidth="0" MinHeight="0" IsActive="False" />
+                                    <HyperlinkButton x:Name="LookButton" Content="Look again" Click="OnLookClick" Padding="4,2,4,3" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <RadioButton x:Name="AddressOption" GroupName="Address" Checked="OnChoiceChanged" Content="This address:" MinWidth="150" />
+                                    <TextBox x:Name="AddressBox" Width="260" PlaceholderText="203.0.113.7" TextChanged="OnTextChanged" AutomationProperties.Name="Public address" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <RadioButton x:Name="DnsNameOption" GroupName="Address" Checked="OnChoiceChanged" Content="This DNS name:" MinWidth="150" />
+                                    <TextBox x:Name="DnsNameBox" Width="260" PlaceholderText="lab.contoso.com" TextChanged="OnTextChanged" AutomationProperties.Name="DNS name" />
+                                </StackPanel>
+                                <TextBlock Text="Choose a DNS name when the address changes from time to time. Azure looks it up again when the tunnel is down."
+                                           Style="{StaticResource LmCaptionStyle}" Margin="0,4,0,0" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <StackPanel Spacing="8">
+                        <design:SectionHeader Title="Names" Description="Without this, machines on the two sides reach each other only by address.">
+                            <Button x:Name="AddDnsButton" Content="Add a DNS server in Azure…" Click="OnAddDnsClick" />
+                        </design:SectionHeader>
+                        <Border Style="{StaticResource LmCardStyle}">
+                            <StackPanel>
+                                <ItemsControl x:Name="NameList">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="hybrid:NameOption">
+                                            <CheckBox IsChecked="{x:Bind IsOn}" Tag="{x:Bind Id}" Click="OnNameClick">
+                                                <TextBlock Text="{x:Bind Text}" TextWrapping="Wrap" />
+                                            </CheckBox>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <TextBlock x:Name="NoNames" Style="{StaticResource LmSecondaryStyle}"
+                                           Text="No DNS server is known on either side. Domain controllers of a lab are found by themselves." />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <StackPanel Spacing="8">
+                        <design:SectionHeader Title="More" />
+                        <Border Style="{StaticResource LmCardStyle}">
+                            <StackPanel Spacing="12">
+                                <CheckBox x:Name="HostBox" Click="OnChoiceChanged" Content="This computer uses the link too, not only the machines of the lab" />
+                                <StackPanel x:Name="NewPanel" Spacing="12">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="Shared key" />
+                                        <RadioButton x:Name="RandomKey" GroupName="Key" Checked="OnChoiceChanged" Content="A random key. Both ends get it from the plan, and nobody has to know it." />
+                                        <RadioButton x:Name="OwnKey" GroupName="Key" Checked="OnChoiceChanged" Content="A key that I enter in the review" />
+                                    </StackPanel>
+                                    <TextBox x:Name="NameBox" Header="Name of the link" MaxLength="80" Width="420" HorizontalAlignment="Left" TextChanged="OnTextChanged" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </StackPanel>
+            </Grid>
+        </ScrollViewer>
+    </Grid>
+</Page>

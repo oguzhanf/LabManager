@@ -1,5 +1,6 @@
 using LabManager.Core.Plans;
 using LabManager.Hybrid.Model;
+using LabManager.Hybrid.Plans;
 
 namespace LabManager.Hybrid.Storage;
 
@@ -40,7 +41,24 @@ public enum OwnedKind
 /// <summary>Something the app made for a link, so removing the link can take it away again and nothing else.</summary>
 /// <param name="Id">What it is: a resource id, a range, a zone or a name.</param>
 /// <param name="Machine">The machine it is in, or null when it is in Azure or on this host.</param>
-public sealed record OwnedItem(OwnedKind Kind, string Id, MachineRef? Machine = null, string? Value = null);
+public sealed record OwnedItem(OwnedKind Kind, string Id, MachineRef? Machine = null, string? Value = null)
+{
+    /// <summary>For a list of what belongs to a link: "VPN interface Azure-vnet-hub". It does not say where the item is.</summary>
+    public string Title => Kind switch
+    {
+        OwnedKind.AzureAddressRange => $"Range {Value} of {ResourceIds.NameOf(Id)}",
+        OwnedKind.AzureRoute => $"Route {ResourceIds.NameOf(Id)}",
+        OwnedKind.AzureSecurityRule => $"Rule {ResourceIds.NameOf(Id)}",
+        OwnedKind.AzureForwarder => $"Forwarder for {Value} on {ResourceIds.NameOf(Id)}",
+        OwnedKind.AzureAdapterDns => $"DNS servers of {ResourceIds.NameOf(Id)}",
+        OwnedKind.VpnInterface => $"VPN interface {Id}",
+        OwnedKind.MachineRoute => $"Route to {Id}",
+        OwnedKind.LabForwarder => $"Forwarder for {Id}",
+        OwnedKind.MachineAdapter => $"Network adapter with {Value}",
+        OwnedKind.Host => HostParts.TitleOf(this),
+        _ => ResourceIds.NameOf(Id),
+    };
+}
 
 /// <summary>What Lab Manager remembers about a link. It never holds the shared key.</summary>
 public sealed record LinkRecord

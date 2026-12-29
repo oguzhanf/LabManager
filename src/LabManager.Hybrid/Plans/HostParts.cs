@@ -13,6 +13,10 @@ internal static class HostParts
 
     public static OwnedItem NameRule(string zone) => new(OwnedKind.Host, $"{NamePrefix}{zone.ToLowerInvariant()}");
 
+    public static string TitleOf(OwnedItem item) =>
+        item.Id.StartsWith(RoutePrefix, StringComparison.Ordinal) ? $"Route to {item.Id[RoutePrefix.Length..]}"
+        : item.Id.StartsWith(NamePrefix, StringComparison.Ordinal) ? $"Name rule for {item.Id[NamePrefix.Length..]}" : item.Id;
+
     /// <summary>True when a link to these ranges, with these zones, still needs the item.</summary>
     public static bool IsNeeded(OwnedItem item, IEnumerable<Ipv4Prefix> ranges, IEnumerable<string> zones) =>
         ranges.Any(r => item.Id == $"{RoutePrefix}{r}") || zones.Any(z => item.Id == $"{NamePrefix}{z.ToLowerInvariant()}");
