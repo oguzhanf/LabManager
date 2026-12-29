@@ -27,6 +27,12 @@ public class AzureSignInTests
         $$"""{"value":[{{string.Join(',', all.Select(s =>
             $$"""{"id":"/subscriptions/{{s.Id}}","subscriptionId":"{{s.Id}}","displayName":"{{s.Name}}","state":"Enabled"}"""))}}]}""";
 
+    /// <summary>
+    /// A token that has to be renewed before it is used again. One that still lives for a minute would do as well, but the
+    /// Azure SDK renews that in the background, at a time no test controls.
+    /// </summary>
+    private const int OldToken = 0;
+
     /// <summary>A session as a new process creates it. All of them share the file.</summary>
     private AzureSession NewProcess(string? clientId = ClientId) => new(new AzureSessionOptions
     {
@@ -138,10 +144,11 @@ public class AzureSignInTests
         var session = NewProcess();
         using var cancel = new CancellationTokenSource();
 
-        var waiting = session.SignInAsync(new AzureSignInRequest(ShowLink: _ => cancel.CancelAfter(100)), cancel.Token);
+        var waiting = session.SignInAsync(new AzureSignInRequest(), cancel.Token);
         Assert.Equal(AzureSessionState.SigningIn, session.Current.State);
         await Assert.ThrowsAsync<AzureSignInException>(() => session.SignInAsync(new AzureSignInRequest()));
 
+        cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
         Assert.Equal(AzureSessionState.SignedOut, session.Current.State);
 
@@ -193,7 +200,7 @@ public class AzureSignInTests
     [Fact]
     public async Task AnOldToken_IsRenewedInTheJob_AndTheOthersGetTheNewOne()
     {
-        _service.LifetimeSeconds = 60; // MSAL renews five minutes before the end
+        _service.LifetimeSeconds = OldToken;
         await SignedInAsync();
         _service.LifetimeSeconds = 3600;
 
@@ -208,7 +215,7 @@ public class AzureSignInTests
     [Fact]
     public async Task WithoutANetwork_TheSignInIsKept()
     {
-        _service.LifetimeSeconds = 60;
+        _service.LifetimeSeconds = OldToken;
         await SignedInAsync();
         _service.Offline = true;
 
@@ -220,7 +227,7 @@ public class AzureSignInTests
     [Fact]
     public async Task AnExpiredSignIn_IsReportedAsExpired_NotAsSignedOut()
     {
-        _service.LifetimeSeconds = 60;
+        _service.LifetimeSeconds = OldToken;
         await SignedInAsync();
         _service.Refuse = (_, grant) => grant == "refresh_token" ? ("invalid_grant", "AADSTS700082: The refresh token has expired.") : null;
 
@@ -242,7 +249,7 @@ public class AzureSignInTests
     [Fact]
     public async Task ASignInThatExpiresWhileInUse_IsNoticedByTheNextRequest()
     {
-        _service.LifetimeSeconds = 60;
+        _service.LifetimeSeconds = OldToken;
         var session = await SignedInAsync();
         var states = new List<AzureSessionState>();
         session.Changed += (_, _) => states.Add(session.Current.State);
@@ -295,7 +302,7 @@ public class AzureSignInTests
     [Fact]
     public async Task SigningOut_DeletesTheTokens_ForRunningJobsToo()
     {
-        _service.LifetimeSeconds = 60;
+        _service.LifetimeSeconds = OldToken;
         var session = await SignedInAsync();
         var job = NewProcess();
         await job.TryRestoreAsync();
