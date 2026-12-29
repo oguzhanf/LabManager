@@ -23,13 +23,23 @@ public class NetworkStepExecutorTests
         /// <summary>How many scripts report a failure, after they changed the host.</summary>
         public int Failures { get; set; }
 
+        /// <summary>When Windows notices that the remote user is gone, counted from the change.</summary>
+        public TimeSpan? RemoteUserIsLostAfter { get; init; }
+
+        private DateTime? _changedAt;
+
         public Task<HostNetwork> ReadAsync(HostNetworkParts parts, CancellationToken cancellationToken = default) =>
-            Task.FromResult(Now with { Parts = parts });
+            Task.FromResult(Now with
+            {
+                Parts = parts,
+                Peers = _changedAt + RemoteUserIsLostAfter <= DateTime.UtcNow ? Now.Peers.Where(p => !p.IsRemoteDesktop).ToList() : Now.Peers,
+            });
 
         public Task<HyperVProcessOutput> RunAsync(HyperVInvocation invocation, CancellationToken cancellationToken)
         {
             Assert.False(cancellationToken.CanBeCanceled, "A change that has started must not be stopped half way.");
             Operations.Add(invocation.Operation);
+            _changedAt ??= DateTime.UtcNow;
 
             using var json = JsonDocument.Parse(invocation.ParametersJson);
             Apply(invocation.Operation, json.RootElement);
@@ -93,6 +103,19 @@ public class NetworkStepExecutorTests
                         };
                     break;
 
+                case "SetIpv4":
+                    var after = p.GetProperty("After");
+                    Now = Now with
+                    {
+                        Interfaces = Now.Interfaces.Select(i => i.Index != p.GetProperty("InterfaceIndex").GetInt32() ? i : i with
+                        {
+                            UsesDhcp = after.GetProperty("UseDhcp").GetBoolean(),
+                            Addresses = after.GetProperty("Addresses").EnumerateArray()
+                                .Select(a => new InterfaceAddress(Ipv4HostAddress.Parse(a.GetString()!), AddressOrigin.Manual)).ToList(),
+                        }).ToList(),
+                    };
+                    break;
+
                 default:
                     throw new InvalidOperationException(operation);
             }
@@ -110,13 +133,26 @@ public class NetworkStepExecutorTests
         public void Dispose() { }
     }
 
-    /// <summary>Answers each test with the next result, and then with the last one again.</summary>
-    private sealed class ScriptedConnection(params bool[] answers) : IHostConnection
+    /// <summary>
+    /// The router answers until the first change. After it, each test gives the next result, and then the last one
+    /// again. Without results the router answers all the time.
+    /// </summary>
+    private sealed class FakeConnection(FakeHost host, params bool[] afterwards) : IHostConnection
     {
         private int _next;
 
+        public bool IsDown { get; init; }
+
+        /// <summary>The computers that answer a test.</summary>
+        public Func<HostPeer, bool> Answers { get; init; } = _ => false;
+
         public Task<ConnectionTest> TestAsync(HostNetwork now, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new ConnectionTest(answers[Math.Min(_next++, answers.Length - 1)], Dns: false));
+            Task.FromResult(new ConnectionTest(!IsDown && RouterAnswers(), Dns: false));
+
+        public Task<bool> AnswersAsync(HostPeer peer, CancellationToken cancellationToken = default) => Task.FromResult(Answers(peer));
+
+        private bool RouterAnswers() =>
+            host.Operations.Count == 0 || afterwards.Length == 0 || afterwards[Math.Min(_next++, afterwards.Length - 1)];
     }
 
     private sealed class FullAccess : IAccessPolicy
@@ -130,7 +166,7 @@ public class NetworkStepExecutorTests
         Reader = host,
         Runner = host,
         Lock = hostLock ?? new FreeLock(),
-        Connection = connection ?? new ScriptedConnection(true),
+        Connection = connection ?? new FakeConnection(host),
         SettleTime = TimeSpan.FromMilliseconds(50),
         ConnectionTime = TimeSpan.FromMilliseconds(80),
         PollInterval = TimeSpan.FromMilliseconds(5),
@@ -198,6 +234,18 @@ public class NetworkStepExecutorTests
         Assert.True(result.Succeeded, result.Error);
         var route = Assert.Single(host.Now.Routes, r => r.Destination == P("10.1.0.0/16"));
         Assert.True(route is { IsSaved: true, Metric: 256 });
+    }
+
+    [Fact]
+    public async Task TheHostGetsItsAddressOnALabSwitch()
+    {
+        var host = new FakeHost(Lab1);
+
+        var (result, _) = await RunAsync(HostNetworkPlanner.SetHostAddress(Lab1, "lab1", Ipv4HostAddress.Parse("192.168.110.1/24")), Services(host));
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal(["192.168.100.1/24", "192.168.110.1/24"],
+            host.Now.Interfaces.Single(i => i.PortName == "lab1").Addresses.Select(a => a.Address.ToString()));
     }
 
     // ---- two plans at the same time ----
@@ -273,11 +321,11 @@ public class NetworkStepExecutorTests
     {
         var host = new FakeHost(Lab1);
 
-        var (result, _) = await RunAsync(RiskyRoute(), Services(host, connection: new ScriptedConnection(true, false)));
+        var (result, _) = await RunAsync(RiskyRoute(), Services(host, connection: new FakeConnection(host, false)));
 
         Assert.Equal(PlanOutcome.Failed, result.Outcome);
-        Assert.Contains("lost its network connection", result.Error);
-        Assert.Contains("the change was undone", result.Error);
+        Assert.StartsWith("The network connection of this host did not come back", result.Error);
+        Assert.EndsWith("so the change was undone.", result.Error);
         Assert.Equal(Lab1.Routes, host.Now.Routes);
         Assert.Equal(["SetRoute", "SetRoute"], host.Operations);
     }
@@ -287,7 +335,7 @@ public class NetworkStepExecutorTests
     {
         var host = new FakeHost(Lab1);
 
-        var (result, _) = await RunAsync(RiskyRoute(), Services(host, connection: new ScriptedConnection(true, false, false, true)));
+        var (result, _) = await RunAsync(RiskyRoute(), Services(host, connection: new FakeConnection(host, false, false, true)) with { ConnectionTime = TimeSpan.FromSeconds(30) });
 
         Assert.True(result.Succeeded, result.Error);
         Assert.Equal(["SetRoute"], host.Operations);
@@ -300,22 +348,102 @@ public class NetworkStepExecutorTests
     {
         var host = new FakeHost(Lab1) { Failures = failures };
 
-        var (result, _) = await RunAsync(RiskyRoute(), Services(host, connection: new ScriptedConnection(true, false)));
+        var (result, _) = await RunAsync(RiskyRoute(), Services(host, connection: new FakeConnection(host, false)));
 
-        Assert.StartsWith("The parameter is incorrect. This host lost its network connection", result.Error);
+        Assert.StartsWith("The parameter is incorrect. The network connection of this host did not come back", result.Error);
         Assert.EndsWith(ending, result.Error);
         Assert.Equal(Lab1.Routes, host.Now.Routes);
     }
 
     [Fact]
-    public async Task WhenNothingAnsweredBefore_ALostConnectionCannotBeSeen_SoTheChangeStaysWithAWarning()
+    public async Task WhenAPromisedUndoCouldNotWork_ThePlanStopsBeforeItsFirstStep()
     {
         var host = new FakeHost(Lab1);
+        var part = HostNetworkPlanner.ShareNat(Lab1, P("192.168.100.0/24")).Then(RiskyRoute());
 
-        var (result, events) = await RunAsync(RiskyRoute(), Services(host, connection: new ScriptedConnection(false)));
+        var (result, _) = await RunAsync(part, Services(host, connection: new FakeConnection(host) { IsDown = true }));
+
+        Assert.Equal(PlanOutcome.Failed, result.Outcome);
+        Assert.StartsWith("Neither the router nor a DNS server of this host answers a test.", result.Error);
+        Assert.Empty(host.Operations);
+    }
+
+    [Fact]
+    public async Task WhenTheConnectionFailsBeforeTheRiskyStep_ThatStepIsNotMade()
+    {
+        var host = new FakeHost(Lab1);
+        var part = HostNetworkPlanner.ShareNat(Lab1, P("192.168.100.0/24")).Then(RiskyRoute());
+
+        var (result, _) = await RunAsync(part, Services(host, connection: new FakeConnection(host, false)));
+
+        Assert.EndsWith("It was not made.", result.Error);
+        Assert.Equal(["SetNat"], host.Operations);
+    }
+
+    [Fact]
+    public async Task WhenTheReviewSaidThatNothingIsUndone_TheChangeIsMadeWithoutAWorkingTest()
+    {
+        var host = new FakeHost(Lab1);
+        var part = HostNetworkPlanner.SetRoute(Lab1 with { Connection = new ConnectionTest(false, false) }, P("0.0.0.0/0"), A("192.168.100.4"), metric: 1);
+
+        var (result, _) = await RunAsync(part, Services(host, connection: new FakeConnection(host) { IsDown = true }));
 
         Assert.True(result.Succeeded, result.Error);
-        Assert.Contains("would not be undone", Assert.Single(events.OfType<PlanEvent.Log>(), l => l.Level == PlanLogLevel.Warning).Message);
+        Assert.Equal(["SetRoute"], host.Operations);
+    }
+
+    [Fact]
+    public async Task ARiskThatTheReviewDidNotName_NeedsANewReview()
+    {
+        // The user connected after the plan was made.
+        var part = HostNetworkPlanner.SetRoute(Lab1, P("10.0.0.0/8"), A("192.168.100.4"));
+        var host = new FakeHost(Lab1.WithPeer("10.7.0.21", remoteDesktop: true));
+
+        var (result, _) = await RunAsync(part, Services(host));
+
+        Assert.True(result.NeedsNewPlan);
+        Assert.Empty(host.Operations);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARemoteUserWhoseSessionEnds_GetsTheChangeUndone_AlthoughTheRouterStillAnswers(bool sessionEnds)
+    {
+        // Windows lists the dead connection for a while. The PC of the user answers no test, as most do not.
+        var now = Lab1.WithPeer("10.7.0.21", remoteDesktop: true);
+        var host = new FakeHost(now) { RemoteUserIsLostAfter = sessionEnds ? TimeSpan.FromMilliseconds(40) : null };
+
+        var (result, _) = await RunAsync(HostNetworkPlanner.SetRoute(now, P("10.0.0.0/8"), A("192.168.100.4")), Services(host));
+
+        Assert.Equal(!sessionEnds, result.Succeeded);
+        Assert.Equal(sessionEnds ? 2 : 1, host.Operations.Count);
+        Assert.Equal(!sessionEnds, host.Now.Routes.Any(r => r.Destination == P("10.0.0.0/8")));
+        if (sessionEnds) Assert.StartsWith("The Remote Desktop session from 10.7.0.21 did not come back", result.Error);
+    }
+
+    [Theory]
+    [InlineData(false, false, 0, "It was not made.")] // it does not answer before the change
+    [InlineData(true, false, 2, "so the change was undone.")] // the lab router leads nowhere
+    [InlineData(true, true, 1, null)] // the lab router passes the packets on
+    public async Task AServerThatTheRouteCovers_HasToAnswerBeforeAndAfterTheChange(bool before, bool after, int operations, string? error)
+    {
+        var now = Lab1.WithPeer("10.8.0.5", port: 445).WithPeer("10.9.0.9");
+        var host = new FakeHost(now);
+        var connection = new FakeConnection(host)
+        {
+            Answers = p => p.IsServer && (host.Now.FindRouteTo(p.Address)!.Destination.Length == 0 ? before : after),
+        };
+
+        var (result, _) = await RunAsync(HostNetworkPlanner.SetRoute(now, P("10.0.0.0/8"), A("192.168.100.4")), Services(host, connection: connection));
+
+        Assert.Equal(operations, host.Operations.Count);
+        Assert.Equal(error is null, result.Succeeded);
+        if (error is not null)
+        {
+            Assert.Contains("The connection with 10.8.0.5".ToLowerInvariant(), result.Error!.ToLowerInvariant());
+            Assert.EndsWith(error, result.Error);
+        }
     }
 
     [Theory]
@@ -357,7 +485,7 @@ public class NetworkStepExecutorTests
         public Task PrepareAsync(PlanContext context, CancellationToken cancellationToken)
         {
             _network = new NetworkStepExecutor(context.GetPayload<Payload>().Network, services);
-            return Task.CompletedTask;
+            return _network.PrepareAsync(cancellationToken);
         }
 
         public Task<StepCheck> CheckAsync(ChangeStep step, PlanContext context, CancellationToken cancellationToken) =>

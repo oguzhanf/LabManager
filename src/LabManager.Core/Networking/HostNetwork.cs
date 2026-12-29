@@ -31,8 +31,14 @@ public enum HostNetworkParts
     /// <summary>Virtual machines and the switches of their adapters. The app has these in its host view already.</summary>
     Machines = 1 << 8,
 
+    /// <summary>The computers this host is connected with right now.</summary>
+    Peers = 1 << 9,
+
+    /// <summary>Whether the router and the DNS servers of this host answer. This sends a ping and a DNS query.</summary>
+    Connection = 1 << 10,
+
     /// <summary>What the picture of the host needs on top of the app's own host view.</summary>
-    Picture = Adapters | Switches | Routes | Nat | NameRules | SystemNetworks | Services | Dhcp,
+    Picture = Adapters | Switches | Routes | Nat | NameRules | SystemNetworks | Services | Dhcp | Peers | Connection,
 }
 
 /// <summary>A part that could not be read, and why. Nothing may be concluded from what is missing in it.</summary>
@@ -76,6 +82,21 @@ public sealed record HostNetwork
     public IReadOnlyList<HostService> Services { get; init; } = [];
     public IReadOnlyList<HostVirtualMachine> Machines { get; init; } = [];
 
+    /// <summary>Each computer once per service, without this host itself.</summary>
+    public IReadOnlyList<HostPeer> Peers { get; init; } = [];
+
+    /// <summary>What answered when the host was read, or null when nothing was tested.</summary>
+    public ConnectionTest? Connection { get; init; }
+
+    /// <summary>
+    /// False when the app is used through a remote session that does not come in through the Remote Desktop port of
+    /// this host. Cloud PCs and Azure Virtual Desktop work like that. Nothing on this host then tells where the user is.
+    /// </summary>
+    public bool KnowsRemoteUser { get; init; } = true;
+
+    /// <summary>True when someone uses the app remotely and it is not known from which address.</summary>
+    public bool HidesRemoteUser => Platform.IsRemoteSession && (!KnowsRemoteUser || !Knows(HostNetworkParts.Peers));
+
     public IReadOnlyList<HostNetworkProblem> Problems { get; init; } = [];
 
     /// <summary>True when all of these parts were read.</summary>
@@ -98,6 +119,9 @@ public sealed record HostNetwork
     public HostSwitch? FindSwitch(string id) =>
         Switches.FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase));
 
+    public HostService? FindService(string name) =>
+        Services.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
+
     /// <summary>The host's own adapters on a switch.</summary>
     public IEnumerable<HostInterface> AdaptersOn(HostSwitch hostSwitch) =>
         Interfaces.Where(i => string.Equals(i.SwitchId, hostSwitch.Id, StringComparison.OrdinalIgnoreCase));
@@ -112,9 +136,20 @@ public sealed record HostNetwork
 
     /// <summary>The route to everything that no other route covers, as Windows uses it now. Null without one.</summary>
     public HostRoute? FindDefaultRoute() =>
-        Routes.Where(r => r is { IsDefault: true, IsActive: true })
-            .OrderBy(r => r.Metric + (FindInterface(r.InterfaceId)?.Metric ?? 0))
-            .FirstOrDefault();
+        Routes.Where(r => r is { IsDefault: true, IsActive: true }).OrderBy(TotalMetric).FirstOrDefault();
+
+    /// <summary>The route Windows uses for an address, or null when it cannot be reached.</summary>
+    public HostRoute? FindRouteTo(Ipv4Address address) => FindRouteTo(Ipv4Prefix.Containing(address, 32));
+
+    /// <summary>
+    /// The route Windows uses for a network, apart from routes to parts of it: the one with the smallest network
+    /// around it, and of several the one with the lowest metric.
+    /// </summary>
+    public HostRoute? FindRouteTo(Ipv4Prefix network) =>
+        Routes.Where(r => r.IsActive && r.Destination.Contains(network))
+            .OrderByDescending(r => r.Destination.Length).ThenBy(TotalMetric).FirstOrDefault();
+
+    private int TotalMetric(HostRoute route) => route.Metric + (FindInterface(route.InterfaceId)?.Metric ?? 0);
 
     /// <summary>The adapter through which this host reaches other networks, or null when it reaches none.</summary>
     public HostInterface? FindConnection() =>

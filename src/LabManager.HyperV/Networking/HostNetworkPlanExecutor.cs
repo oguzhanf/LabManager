@@ -13,7 +13,7 @@ public sealed class HostNetworkPlanExecutor(NetworkStepServices services) : IPla
     public Task PrepareAsync(PlanContext context, CancellationToken cancellationToken)
     {
         _steps = new NetworkStepExecutor(context.GetPayload<HostNetworkPayload>().Changes, services);
-        return Task.CompletedTask;
+        return _steps.PrepareAsync(cancellationToken);
     }
 
     public Task<StepCheck> CheckAsync(ChangeStep step, PlanContext context, CancellationToken cancellationToken) =>

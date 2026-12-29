@@ -5,23 +5,17 @@ using LabManager.Core.Networking;
 
 namespace LabManager.HyperV.Networking;
 
-/// <summary>What answers this host from its own network.</summary>
-/// <param name="Gateway">The router of its default route answers a ping. Some never do.</param>
-/// <param name="Dns">One of its DNS servers answers a query.</param>
-public sealed record ConnectionTest(bool Gateway, bool Dns)
-{
-    /// <summary>False when nothing answers, so nothing can be learned from a later test.</summary>
-    public bool Works => Gateway || Dns;
-
-    /// <summary>True when everything that answered then answers now.</summary>
-    public bool IsAsGoodAs(ConnectionTest earlier) => (Gateway || !earlier.Gateway) && (Dns || !earlier.Dns);
-}
-
 /// <summary>Tests the connection of this host around a change that can interrupt it.</summary>
 public interface IHostConnection
 {
     /// <param name="now">Tells the router and the DNS servers, which the change can have replaced.</param>
     Task<ConnectionTest> TestAsync(HostNetwork now, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// True when a computer answers a ping or accepts a connection to the service this host uses there. Many never
+    /// do, for example a PC that someone uses this host from.
+    /// </summary>
+    Task<bool> AnswersAsync(HostPeer peer, CancellationToken cancellationToken = default) => Task.FromResult(false);
 }
 
 public sealed class HostConnection : IHostConnection
@@ -34,6 +28,30 @@ public sealed class HostConnection : IHostConnection
         var dns = Task.WhenAll((now.FindConnection()?.DnsServers ?? []).Select(s => AnswersDnsAsync(new IPEndPoint(ToAddress(s), 53), cancellationToken)));
 
         return new ConnectionTest(await gateway, (await dns).Any(answers => answers));
+    }
+
+    public async Task<bool> AnswersAsync(HostPeer peer, CancellationToken cancellationToken = default)
+    {
+        if (await PingAsync(peer.Address)) return true;
+        if (peer.ServicePort is not { } port) return false;
+
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(Timeout);
+
+        try
+        {
+            using var client = new TcpClient(AddressFamily.InterNetwork);
+            await client.ConnectAsync(ToAddress(peer.Address), port, limit.Token);
+            return true;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
     }
 
     private static async Task<bool> PingAsync(Ipv4Address? address)

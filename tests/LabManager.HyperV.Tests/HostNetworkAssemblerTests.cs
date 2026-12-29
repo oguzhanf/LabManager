@@ -1,3 +1,4 @@
+using System.Net;
 using LabManager.Core.Models;
 using LabManager.Core.Networking;
 using LabManager.HyperV.Networking;
@@ -235,4 +236,27 @@ public class HostNetworkAssemblerTests
         Assert.False(network.Knows(HostNetworkParts.SystemNetworks));
         Assert.Contains("not known whether", network.FindLock(network.Switches[0]));
     }
-}
+
+    [Fact]
+    public void OpenConnections_TellWhoUsesThisHost_AndWhichServersItUses()
+    {
+        static IPEndPoint At(string address, int port) => new(IPAddress.Parse(address), port);
+
+        var peers = HostNetworkReader.ToPeers(
+        [
+            (At("192.168.1.10", 3390), At("10.7.0.21", 51000)), // Remote Desktop, not on its usual port
+            (At("192.168.1.10", 445), At("10.9.0.9", 51001)),
+            (At("192.168.1.10", 445), At("10.9.0.9", 51002)),
+            (At("192.168.1.10", 52000), At("10.8.0.5", 445)),
+            (At("192.168.1.10", 52001), At("192.168.1.10", 445)),
+            (At("127.0.0.1", 52002), At("127.0.0.1", 5000)),
+            (At("fd00::10", 52003), At("fd00::5", 443)),
+        ], listening: new HashSet<int> { 445, 3390 }, remoteDesktopPort: 3390);
+
+        Assert.Equal(
+        [
+            new HostPeer { Address = A("10.7.0.21"), IsRemoteDesktop = true },
+            new HostPeer { Address = A("10.8.0.5"), ServicePort = 445 },
+            new HostPeer { Address = A("10.9.0.9") },
+        ], peers);
+    }}

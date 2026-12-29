@@ -1,3 +1,4 @@
+using LabManager.Core.Models;
 using LabManager.Core.Plans;
 
 namespace LabManager.Core.Networking;
@@ -14,6 +15,10 @@ public static partial class HostNetworkPlanner
 
     private const HostNetworkParts Everything =
         HostNetworkParts.Adapters | HostNetworkParts.Switches | HostNetworkParts.Routes | HostNetworkParts.Nat | HostNetworkParts.SystemNetworks;
+
+    /// <summary>For changes that can take traffic from a connection this host has now.</summary>
+    private const HostNetworkParts Ways =
+        HostNetworkParts.Adapters | HostNetworkParts.Switches | HostNetworkParts.Routes | HostNetworkParts.SystemNetworks | HostNetworkParts.Peers;
 
     // ---- NAT ----
 
@@ -164,7 +169,7 @@ public static partial class HostNetworkPlanner
     public static NetworkPlanPart SetRoute(
         HostNetwork now, Ipv4Prefix destination, Ipv4Address nextHop, InterfaceRef? through = null, int metric = RouteSettings.DefaultMetric)
     {
-        if (now.FindProblem(Everything) is { } problem) return NetworkPlanPart.Blocked($"The route to {destination} cannot be planned. {problem}");
+        if (now.FindProblem(Ways) is { } problem) return NetworkPlanPart.Blocked($"The route to {destination} cannot be planned. {problem}");
 
         if (through is null)
         {
@@ -217,16 +222,13 @@ public static partial class HostNetworkPlanner
 
         if (before is not null) warnings.Add($"This host has a route to {destination} already, through {before.NextHop?.ToString() ?? before.Interface.Name}. It is replaced.");
 
-        var change = new RouteChange { Before = before, After = after };
-        warnings.AddRange(CutOffWarnings(now, change));
-
-        return NetworkPlanPart.For(change, warnings, blockers.Distinct().ToList());
+        return Make(now, new RouteChange { Before = before, After = after }, warnings, blockers.Distinct().ToList());
     }
 
     /// <param name="nextHop">The router of the route, or null for one that goes directly through an adapter.</param>
     public static NetworkPlanPart DeleteRoute(HostNetwork now, Ipv4Prefix destination, Ipv4Address? nextHop)
     {
-        if (now.FindProblem(Everything) is { } problem) return NetworkPlanPart.Blocked($"The route to {destination} cannot be deleted. {problem}");
+        if (now.FindProblem(Ways) is { } problem) return NetworkPlanPart.Blocked($"The route to {destination} cannot be deleted. {problem}");
 
         if (now.Routes.FirstOrDefault(r => r.Destination == destination && r.NextHop == nextHop) is not { } route)
             return NetworkPlanPart.Blocked($"There is no such route to {destination}.");
@@ -234,7 +236,7 @@ public static partial class HostNetworkPlanner
         if (!route.IsSaved)
             return NetworkPlanPart.Blocked($"The route to {destination} comes from Windows, DHCP or a VPN connection. It would come back, so it is not deleted.");
 
-        var change = new RouteChange
+        return Make(now, new RouteChange
         {
             Before = new RouteSettings
             {
@@ -243,9 +245,60 @@ public static partial class HostNetworkPlanner
                 Interface = new InterfaceRef { Id = route.InterfaceId, Name = now.FindInterface(route.InterfaceId)?.Name ?? "an adapter that is gone" },
                 Metric = route.Metric,
             },
+        });
+    }
+
+    // ---- addresses of the host ----
+
+    /// <summary>
+    /// Gives this host an address on the switch of a lab, next to those it has there. Machines on the switch use it
+    /// as their gateway, and NAT does not work without it.
+    /// </summary>
+    public static NetworkPlanPart SetHostAddress(HostNetwork now, string switchName, Ipv4HostAddress address)
+    {
+        if (now.FindProblem(Ways) is { } problem) return NetworkPlanPart.Blocked($"The address {address} cannot be planned. {problem}");
+
+        var switches = now.Switches.Where(s => string.Equals(s.Name, switchName, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (switches is not [var hostSwitch])
+            return NetworkPlanPart.Blocked(switches.Count == 0
+                ? $"This host has no switch '{switchName}'."
+                : $"This host has {switches.Count} switches named '{switchName}', so it is not clear which one is meant.");
+
+        if (now.FindLock(hostSwitch) is { } locked) return NetworkPlanPart.Blocked(locked);
+
+        if (hostSwitch.Type != SwitchType.Internal)
+            return NetworkPlanPart.Blocked(hostSwitch.Type == SwitchType.Private
+                ? $"'{switchName}' is a private switch, so this host is not on it."
+                : $"'{switchName}' is an external switch. This host's address there belongs to your own network, not to a lab.");
+
+        if (now.AdaptersOn(hostSwitch).ToList() is not [var adapter])
+            return NetworkPlanPart.Blocked($"This host does not have exactly one adapter on '{switchName}', so it is not clear which one gets the address.");
+
+        if (address.Network.Length < 31 && (address.Address == address.Network.Network || address.Address == address.Network.Last))
+            return NetworkPlanPart.Blocked($"{address.Address} is the first or last address of {address.Network}, which no computer can have. Use one from {address.Network.FirstUsable} to {address.Network.LastUsable}.");
+
+        var before = Ipv4Settings.From(adapter, now);
+        if (before.Addresses.Contains(address))
+            return NetworkPlanPart.Unchanged($"address:{adapter.Name}", new PlanResource("Address of this host", adapter.Name, Location: Host),
+                $"Keep the address {address} on '{adapter.Name}'");
+
+        var blockers = now.Interfaces.Where(i => i.Id != adapter.Id)
+            .SelectMany(i => i.Addresses, (i, a) => (Adapter: i, a.Address.Network))
+            .Where(x => x.Network.Overlaps(address.Network))
+            .Select(x => $"{address.Network} overlaps {x.Network}, where this host is through '{x.Adapter.Name}'. It could then no longer tell the two networks apart.")
+            .Concat(now.Routes
+                .Where(r => r.Destination == address.Network && r.NextHop is not null)
+                .Select(r => $"This host reaches {address.Network} through the router {r.NextHop} already."))
+            .Distinct().ToList();
+
+        // With the same address in another network length, the longer one would stay in force.
+        var after = new Ipv4Settings
+        {
+            Addresses = [.. before.Addresses.Where(a => a.Address != address.Address), address],
+            Gateway = before.Gateway,
         };
 
-        return NetworkPlanPart.For(change, CutOffWarnings(now, change));
+        return Make(now, new Ipv4Change { Interface = InterfaceRef.To(adapter), Before = before, After = after }, [], blockers);
     }
 
     // ---- name resolution ----
@@ -310,14 +363,33 @@ public static partial class HostNetworkPlanner
 
     // ---- shared ----
 
-    /// <summary>What the review says when a change can interrupt the connection of this host.</summary>
-    private static IReadOnlyList<string> CutOffWarnings(HostNetwork now, NetworkChange change)
+    /// <summary>
+    /// Makes the part of a plan for a change, with what the review has to say about the connections of this host. The
+    /// change remembers it, and the executor keeps to it.
+    /// </summary>
+    private static NetworkPlanPart Make(
+        HostNetwork now, NetworkChange change, IReadOnlyList<string>? warnings = null, IReadOnlyList<string>? blockers = null)
     {
-        if (!change.CanCutOffHost(now)) return [];
+        var risks = change.FindRisks(now);
+        if (risks.Count == 0) return NetworkPlanPart.For(change, warnings, blockers);
 
-        var warning = "This host can lose its own network connection.";
-        if (change.Reverse() is not null) warning += " If it does not come back within 90 seconds, the change is undone.";
-        if (now.Platform.IsRemoteSession) warning += " You are connected through Remote Desktop, so your session can end.";
-        return [warning];
+        var said = (warnings ?? []).Concat(risks.Select(r => r.Text)).ToList();
+
+        if (now.Platform.IsRemoteSession && risks.Contains(NetworkChange.LosesConnection))
+            said.Add("You use this host through a remote session, which can end.");
+
+        if (!risks.Any(r => r.IsNoticed))
+            return NetworkPlanPart.For(change with { Notice = CutOffNotice.WillNotBeUndone }, said, blockers);
+
+        var seconds = $"{NetworkChange.ConnectionReturnTime.TotalSeconds:0}";
+        var whyNot = change.Reverse() is null ? "Nothing undoes this change by itself."
+            : now.Connection is null ? "The connection of this host was not tested, so nothing undoes this change by itself."
+            : !now.Connection.Works ? "Neither the router nor a DNS server of this host answers a test. So a lost connection would not be noticed, and nothing undoes this change by itself."
+            : null;
+
+        said.Add(whyNot ?? $"If a connection does not come back within {seconds} seconds, the change is undone.");
+
+        return NetworkPlanPart.For(
+            change with { Notice = whyNot is null ? CutOffNotice.WillBeUndone : CutOffNotice.WillNotBeUndone }, said, blockers);
     }
 }

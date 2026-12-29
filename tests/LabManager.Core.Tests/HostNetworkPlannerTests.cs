@@ -1,3 +1,4 @@
+using LabManager.Core.Models;
 using LabManager.Core.Networking;
 using LabManager.Core.Plans;
 using static LabManager.Core.Tests.SampleNetwork;
@@ -211,29 +212,185 @@ public class HostNetworkPlannerTests
         Assert.Equal(ChangeAction.NoChange, HostNetworkPlanner.SetRoute(now, P("10.1.0.0/16"), A("192.168.100.9")).Steps[0].Action);
     }
 
-    [Theory]
-    [InlineData("0.0.0.0/0", true)]
-    [InlineData("10.0.0.0/8", true)] // holds the DNS server
-    [InlineData("10.1.0.0/16", false)]
-    public void ARouteThatCanCutOffTheHost_SaysSoBeforehand(string destination, bool canCutOff)
-    {
-        var now = Lab1 with
-        {
-            Platform = new HostPlatform { IsRemoteSession = true },
-            Interfaces = Lab1.Interfaces.Select(i => i.Name == "Ethernet" ? i with { DnsServers = [A("10.200.0.4")] } : i).ToList(),
-        };
-
-        var warnings = string.Join(" ", HostNetworkPlanner.SetRoute(now, P(destination), A("192.168.100.4")).Warnings);
-
-        Assert.Equal(canCutOff, warnings.Contains("can lose its own network connection"));
-        Assert.Equal(canCutOff, warnings.Contains("Remote Desktop"));
-    }
-
     [Fact]
     public void OnlySavedRoutesAreDeleted_BecauseOthersComeBack()
     {
         Assert.Contains("would come back", Blocker(HostNetworkPlanner.DeleteRoute(Lab1, P("0.0.0.0/0"), A("192.168.1.1"))));
         Assert.Contains("no such route", Blocker(HostNetworkPlanner.DeleteRoute(Lab1, P("10.1.0.0/16"), A("192.168.100.4"))));
+    }
+
+    // ---- the connections of the host ----
+
+    private const string Promise = "the change is undone.";
+
+    /// <summary>A host in a company network. Someone uses it from a PC there, and a colleague uses a share on it.</summary>
+    private static readonly HostNetwork Office = (Lab1 with
+        {
+            Platform = new HostPlatform { IsRemoteSession = true },
+            Interfaces = Lab1.Interfaces.Select(i => i.Name == "Ethernet" ? i with { DnsServers = [A("10.6.0.4")] } : i).ToList(),
+        })
+        .WithPeer("10.7.0.21", remoteDesktop: true).WithPeer("10.8.0.5", port: 445).WithPeer("10.9.0.9");
+
+    private static NetworkPlanPart RouteToALab(HostNetwork now, string destination) =>
+        HostNetworkPlanner.SetRoute(now, P(destination), A("192.168.100.4"));
+
+    [Theory]
+    [InlineData("10.6.0.0/16", "covers 10.6.0.4, which this host asks for names", CutOffNotice.WillBeUndone)]
+    [InlineData("10.7.0.0/16", "covers 10.7.0.21, from where this host is used through Remote Desktop", CutOffNotice.WillBeUndone)]
+    [InlineData("10.8.0.0/16", "covers 10.8.0.5, which this host is connected with now", CutOffNotice.WillBeUndone)]
+    [InlineData("10.9.0.0/16", "covers 10.9.0.9, from where this host is used now", CutOffNotice.WillNotBeUndone)]
+    public void ARouteToALab_NamesWhatElseItTakesAway_AndWhetherALossIsUndone(string destination, string expected, CutOffNotice notice)
+    {
+        var part = RouteToALab(Office, destination);
+
+        Assert.Contains(expected, part.Warnings[0]);
+        Assert.Equal(notice, Change<RouteChange>(part).Notice);
+        Assert.Equal(notice == CutOffNotice.WillBeUndone, part.Warnings.Any(w => w.EndsWith(Promise)));
+        Assert.All(RouteToALab(Office, "10.0.0.0/8").Warnings.Take(4), w => Assert.StartsWith("The route to 10.0.0.0/8 covers 10.", w));
+    }
+
+    [Fact]
+    public void AnUndo_IsNotPromised_WhenALossWouldNotBeNoticed()
+    {
+        void Check(ConnectionTest? connection, string reason)
+        {
+            var part = RouteToALab(Office with { Connection = connection }, "10.7.0.0/16");
+
+            Assert.Equal(CutOffNotice.WillNotBeUndone, Change<RouteChange>(part).Notice);
+            Assert.Contains(reason, part.Warnings[^1]);
+            Assert.DoesNotContain(part.Warnings, w => w.EndsWith(Promise));
+        }
+
+        Check(null, "was not tested");
+        Check(new ConnectionTest(Gateway: false, Dns: false), "Neither the router nor a DNS server");
+    }
+
+    [Fact]
+    public void WhenTheAddressOfARemoteUserIsUnknown_TheReviewSaysSo()
+    {
+        // For example a Cloud PC, where this host only knows the service in between.
+        var now = Office with { KnowsRemoteUser = false };
+        var part = RouteToALab(now, "10.1.0.0/16");
+
+        Assert.Contains("the address you connect from could not be determined", Assert.Single(part.Warnings));
+        Assert.Equal(CutOffNotice.WillNotBeUndone, Change<RouteChange>(part).Notice);
+
+        // Someone in front of the host, or a user whose address is known and not covered.
+        Assert.Empty(RouteToALab(now with { Platform = new HostPlatform() }, "10.1.0.0/16").Warnings);
+        Assert.Empty(RouteToALab(Office, "10.1.0.0/16").Warnings);
+
+        // Nobody can use this host from an address that leads to a lab now.
+        var withRoute = now with
+        {
+            Routes = [.. now.Routes, new HostRoute { Destination = P("10.1.0.0/16"), NextHop = A("192.168.100.4"), InterfaceId = IdOf("vEthernet (lab1)"), IsSaved = true }],
+        };
+        Assert.Empty(HostNetworkPlanner.DeleteRoute(withRoute, P("10.1.0.0/16"), A("192.168.100.4")).Warnings);
+    }
+
+    [Fact]
+    public void ConnectionsThatKeepTheirWay_AreNotMentioned()
+    {
+        // One is in the lab, the other in the network of the host itself. Both have a smaller route of their own.
+        var now = Lab1.WithPeer("192.168.100.40", port: 3389).WithPeer("192.168.1.20", port: 445);
+
+        var part = RouteToALab(now, "192.168.0.0/16");
+
+        Assert.Equal(CutOffNotice.None, Change<RouteChange>(part).Notice);
+        Assert.Empty(part.Warnings);
+    }
+
+    [Fact]
+    public void DeletingTheRouteThatLeadsToTheUser_IsARiskToo()
+    {
+        var now = Office with
+        {
+            Routes = [.. Office.Routes, new HostRoute { Destination = P("10.7.0.0/16"), NextHop = A("192.168.1.254"), InterfaceId = IdOf("Ethernet"), IsSaved = true }],
+        };
+
+        var part = HostNetworkPlanner.DeleteRoute(now, P("10.7.0.0/16"), A("192.168.1.254"));
+
+        Assert.Contains("10.7.0.21", part.Warnings[0]);
+        Assert.Equal(CutOffNotice.WillBeUndone, Change<RouteChange>(part).Notice);
+    }
+
+    [Fact]
+    public void ANewDefaultRoute_PutsTheWholeConnectionAtRisk()
+    {
+        var part = RouteToALab(Office, "0.0.0.0/0");
+
+        Assert.Equal("This host can lose its own network connection.", part.Warnings[0]);
+        Assert.Contains("You use this host through a remote session, which can end.", part.Warnings);
+        Assert.EndsWith(Promise, part.Warnings[^1]);
+    }
+
+    // ---- the address of the host in a lab ----
+
+    private static NetworkPlanPart HostAddress(HostNetwork now, string switchName, string address) =>
+        HostNetworkPlanner.SetHostAddress(now, switchName, Ipv4HostAddress.Parse(address));
+
+    [Fact]
+    public void TheHostGetsAnAddressOnALabSwitch_NextToTheOnesItHasThere()
+    {
+        var change = Change<Ipv4Change>(HostAddress(Lab1, "lab1", "192.168.110.1/24"));
+
+        Assert.Equal(["192.168.100.1/24", "192.168.110.1/24"], change.After.Addresses.Select(a => a.ToString()));
+        Assert.Equal("Give 'vEthernet (lab1)' the address 192.168.110.1/24", change.ToStep().Title);
+
+        // Windows made up an address, because the switch has no DHCP server. It does not stay.
+        var lab2 = Lab1.WithSwitch("lab2", null) with { };
+        lab2 = lab2 with
+        {
+            Interfaces = lab2.Interfaces.Select(i => i.PortName != "lab2" ? i : i with
+            {
+                UsesDhcp = true, Addresses = [new InterfaceAddress(Ipv4HostAddress.Parse("169.254.10.20/16"), AddressOrigin.LinkLocal)],
+            }).ToList(),
+        };
+        change = Change<Ipv4Change>(HostAddress(lab2, "lab2", "192.168.110.1/24"));
+
+        Assert.True(change.Before!.UseDhcp);
+        Assert.Equal(new Ipv4Settings { Addresses = [Ipv4HostAddress.Parse("192.168.110.1/24")] }, change.After);
+    }
+
+    [Fact]
+    public void AnAddressTheHostHasAlready_StaysAsItIs_AndWithAnotherLengthItIsReplaced()
+    {
+        Assert.Equal(ChangeAction.NoChange, Assert.Single(HostAddress(Lab1, "lab1", "192.168.100.1/24").Steps).Action);
+        Assert.Equal("192.168.100.1/25", Assert.Single(Change<Ipv4Change>(HostAddress(Lab1, "lab1", "192.168.100.1/25")).After.Addresses).ToString());
+    }
+
+    [Theory]
+    [InlineData("lab9", "192.168.110.1/24", "no switch 'lab9'")]
+    [InlineData("Default Switch", "192.168.110.1/24", "Default Switch")]
+    [InlineData("isolated", "192.168.110.1/24", "private switch")]
+    [InlineData("office", "192.168.110.1/24", "external switch")]
+    [InlineData("lab1", "192.168.110.0/24", "first or last address")]
+    [InlineData("lab1", "192.168.110.255/24", "first or last address")]
+    [InlineData("lab1", "192.168.1.200/24", "overlaps 192.168.1.0/24, where this host is through 'Ethernet'")]
+    [InlineData("lab1", "172.28.81.1/24", "overlaps 172.28.80.0/20")]
+    [InlineData("lab1", "10.50.0.1/16", "through the router 192.168.1.254 already")]
+    public void AnAddressThatCannotWork_IsRefusedWithTheReason(string switchName, string address, string reason)
+    {
+        var now = Lab1 with
+        {
+            Switches =
+            [
+                .. Lab1.Switches,
+                new HostSwitch { Id = IdOf("isolated"), Name = "isolated", Type = SwitchType.Private },
+                new HostSwitch { Id = IdOf("office"), Name = "office", Type = SwitchType.External },
+            ],
+            Routes = [.. Lab1.Routes, new HostRoute { Destination = P("10.50.0.0/16"), NextHop = A("192.168.1.254"), InterfaceId = IdOf("Ethernet"), IsSaved = true }],
+        };
+
+        Assert.Contains(reason, Blocker(HostAddress(now, switchName, address)));
+    }
+
+    [Fact]
+    public void AnAddressWhoseNetworkHoldsTheUser_IsARisk()
+    {
+        var part = HostAddress(Office.WithPeer("192.168.110.7", remoteDesktop: true), "lab1", "192.168.110.1/24");
+
+        Assert.StartsWith("The network 192.168.110.0/24 covers 192.168.110.7, from where", part.Warnings[0]);
+        Assert.Equal(CutOffNotice.WillBeUndone, Change<Ipv4Change>(part).Notice);
     }
 
     // ---- name resolution ----
@@ -326,6 +483,24 @@ public class HostNetworkPlannerTests
     }
 
     [Fact]
+    public void AnAddressChange_IsFinishedAfterAnInterruption_AndStopsWhenSomeoneElseSetAnAddress()
+    {
+        var change = Change<Ipv4Change>(HostAddress(Lab1, "lab1", "192.168.110.1/24"));
+        HostNetwork With(params string[] addresses) => Lab1 with
+        {
+            Interfaces = Lab1.Interfaces.Select(i => i.PortName != "lab1" ? i : i with
+            {
+                Addresses = addresses.Select(a => new InterfaceAddress(Ipv4HostAddress.Parse(a), AddressOrigin.Manual)).ToList(),
+            }).ToList(),
+        };
+
+        Assert.Equal(StepCheckState.NotApplied, change.Check(Lab1).State);
+        Assert.Equal(StepCheckState.NotApplied, change.Check(With("192.168.110.1/24")).State);
+        Assert.Equal(StepCheckState.Applied, change.Check(With("192.168.110.1/24", "192.168.100.1/24")).State);
+        Assert.Throws<PlanOutOfDateException>(() => change.Check(With("192.168.100.1/24", "192.168.120.1/24")));
+    }
+
+    [Fact]
     public void ANameRuleChange_StopsWhenSomeoneElseMadeARuleMeanwhile()
     {
         var change = Change<NameRuleChange>(HostNetworkPlanner.SetNameRule(Lab1, "contoso.com", [A("192.168.100.10")]));
@@ -344,12 +519,15 @@ public class HostNetworkPlannerTests
         var part = HostNetworkPlanner.ShareNat(Lab1.WithNat("lab1", "192.168.100.0/24", Port(8080, "192.168.100.40", 80)), P("192.168.101.0/24"))
             .Then(HostNetworkPlanner.SetRoute(Lab1, P("10.1.0.0/16"), A("192.168.100.4")))
             .Then(HostNetworkPlanner.SetNameRule(Lab1, "contoso.com", [A("192.168.100.10")]))
-            .Then(HostNetworkPlanner.SetPortMapping(Lab1.WithNat("lab1", "192.168.100.0/24"), Port(443, "192.168.100.41", 443)));
+            .Then(HostNetworkPlanner.SetPortMapping(Lab1.WithNat("lab1", "192.168.100.0/24"), Port(443, "192.168.100.41", 443)))
+            .Then(HostAddress(Office.WithPeer("192.168.110.7", remoteDesktop: true), "lab1", "192.168.110.1/24"));
 
         var payload = PlanJson.ToElement(new { link = "lab1", network = part.Changes });
         var read = PlanJson.FromElement<Dictionary<string, NetworkChange>>(payload.GetProperty("network"));
 
-        Assert.Equal(["nat", "route:10.1.0.0/16", "name:contoso.com", "port:tcp:443"], part.Steps.Select(s => s.Id));
+        Assert.Equal(["nat", "route:10.1.0.0/16", "name:contoso.com", "port:tcp:443"], part.Steps.Take(4).Select(s => s.Id));
+        Assert.Equal(typeof(NetworkChange).Assembly.GetTypes().Count(t => t.IsSubclassOf(typeof(NetworkChange))), part.Changes.Values.DistinctBy(c => c.GetType()).Count());
+        Assert.Equal(CutOffNotice.WillBeUndone, read["address:vEthernet (lab1)"].Notice);
         Assert.Equal(part.Steps.Select(s => s.Id), read.Keys);
         Assert.Equal(PlanJson.ToElement(part.Changes).GetRawText(), PlanJson.ToElement<IReadOnlyDictionary<string, NetworkChange>>(read).GetRawText());
         Assert.Equal(part.Steps.Select(s => s.Title), read.Values.Select(c => c.ToStep().Title));

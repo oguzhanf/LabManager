@@ -41,6 +41,7 @@ internal static class SampleNetwork
             new HostRoute { Destination = P("192.168.1.0/24"), InterfaceId = IdOf("Ethernet"), Metric = 256 },
         ],
         Services = [new HostService(HostService.WinNat, HostServiceState.Running), new HostService(HostService.HostNetworkService, HostServiceState.Running)],
+        Connection = new ConnectionTest(Gateway: true, Dns: true),
     };
 
     /// <summary>Adds an internal switch with the host's adapter on it.</summary>
@@ -71,6 +72,12 @@ internal static class SampleNetwork
                 new SystemNetwork { Id = DefaultSwitchId, Name = "Default Switch", Type = "ICS", Ranges = [P("172.28.80.0/20")] },
             ],
         };
+
+    /// <param name="port">Of the service this host uses there. Null when the other computer made the connection.</param>
+    public static HostNetwork WithPeer(this HostNetwork network, string address, int? port = null, bool remoteDesktop = false) => network with
+    {
+        Peers = [.. network.Peers, new HostPeer { Address = A(address), ServicePort = port, IsRemoteDesktop = remoteDesktop }],
+    };
 
     public static HostNetwork WithNat(this HostNetwork network, string name, string range, params PortMapping[] mappings) => network with
     {
