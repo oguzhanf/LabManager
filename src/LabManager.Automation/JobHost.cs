@@ -30,6 +30,13 @@ public sealed class JobHost
 
     public const string UpdateCommand = "UpdateAutomatedLab";
 
+    /// <summary>
+    /// The area a command changes. A script is free text and can change anything, so it has its own. A command
+    /// that works on Azure or on something else that is not a lab has to be named here.
+    /// </summary>
+    internal static CapabilityArea AreaOf(string command) =>
+        command == "RunScript" ? CapabilityArea.HostScripts : CapabilityArea.Labs;
+
     private const string WorkerProcessName = "powershell";
 
     private readonly WorkerHost _host;
@@ -76,15 +83,18 @@ public sealed class JobHost
 
     // ---- start ----
 
+    /// <exception cref="AccessDeniedException">The area the command changes is not at Manage.</exception>
     public async Task<string> StartJobAsync(
         string command,
         IReadOnlyDictionary<string, object?> parameters,
+        IAccessPolicy access,
         CancellationToken cancellationToken = default,
         TimeSpan? startTimeout = null)
     {
         if (!LongCommands.Contains(command))
             throw new ArgumentException($"'{command}' is not a job command.", nameof(command));
 
+        access.RequireManage(AreaOf(command), "This job");
         _files.RequireVetted(_host.StateDirectory);
 
         if (command == UpdateCommand && ListSnapshots().Any(s => s.IsRunning))

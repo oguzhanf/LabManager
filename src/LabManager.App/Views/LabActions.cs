@@ -1,325 +1,244 @@
-using LabManager.App.ViewModels;
-using LabManager.Automation.Protocol;
+using LabManager.App.Design;
+using LabManager.App.Services;
 using LabManager.Core.Builder;
+using LabManager.Core.Capabilities;
+using LabManager.Core.Inventory;
 using LabManager.Core.LabStore;
+using LabManager.Core.Models;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
 namespace LabManager.App.Views;
 
 /// <summary>
-/// What can be done to a lab: start, stop, install, remove, checkpoint, export, delete its definition,
-/// remove one machine. Shared by the Labs page and the lab detail page, so the confirmations and the
-/// job handling exist once. It owns no UI: the page supplies where to show a message and how to refresh.
+/// What can be done to a lab, and to a machine as a part of its lab. The same on every page, so the confirmations
+/// exist once. Long work runs as a job through AutomatedLab: the lab shows it while it runs, and the window says
+/// how it ended.
 /// </summary>
-internal sealed class LabActions(
-    Func<XamlRoot?> root,
-    Action<InfoBarSeverity, string, string> show,
-    Func<CancellationToken> token,
-    Func<Task> refresh)
+internal static class LabActions
 {
-    // ---- Lab buttons ----
+    /// <summary>Labs whose job is being started and is not in the job list yet.</summary>
+    private static readonly HashSet<string> Starting = new(StringComparer.OrdinalIgnoreCase);
 
-    public Task StartLabAsync(LabListItem lab) => RunLabJobAsync(lab, "StartLab", "Starting");
+    /// <summary>Whether something is being done to the lab right now.</summary>
+    private static bool IsBusy(LabOverview lab) => Starting.Contains(lab.Name) || App.Jobs.RunningOnLab(lab.Name) is not null;
 
-    public Task StopLabAsync(LabListItem lab) => RunLabJobAsync(lab, "StopLab", "Stopping");
-
-    public Task InstallLabAsync(LabListItem lab) => RunLabJobAsync(lab, "InstallLab", "Installing");
-
-    public Task StartMachineAsync(LabListItem lab, LabMachineItem machine) =>
-        RunMachineJobAsync(lab, machine, "StartLabVM", "Starting");
-
-    public Task StopMachineAsync(LabListItem lab, LabMachineItem machine) =>
-        RunMachineJobAsync(lab, machine, "StopLabVM", "Stopping");
-
-    private Task RunMachineJobAsync(LabListItem lab, LabMachineItem machine, string command, string verb) =>
-        RunLabJobAsync(lab, command, $"{verb} {machine.Name} in", new Dictionary<string, object?>
-        {
-            ["labName"] = lab.Name,
-            ["machineName"] = machine.Name,
-        });
-
-    public async Task RemoveLabAsync(LabListItem lab)
+    /// <param name="isOpen">True on the page of the lab, which needs no action that opens it.</param>
+    public static ResourceActions For(LabOverview lab, Func<XamlRoot?> root, bool isOpen = false)
     {
-        // Defence in depth: the button is hidden for these labs, and the job refuses
-        // too, but the reason is worth stating where the user is looking.
-        if (lab.IsDuplicate)
-        {
-            show(InfoBarSeverity.Warning, $"'{lab.Name}' cannot be removed",
-                $"Every machine in '{lab.Name}' is also defined by another lab, so removing it would delete " +
-                "that lab's virtual machines. Use \"Delete definition only\" to remove just this lab's folder.");
-            return;
-        }
+        var idle = !IsBusy(lab);
+        var isCopy = lab.IsDuplicateOfAnotherLab;
+        var hasMachines = idle && lab.DeployedCount > 0;
+        var canInstall = idle && !isCopy && lab.Health is LabHealth.NotDeployed or LabHealth.PartiallyDeployed;
 
-        var shared = lab.Source.Machines.Where(m => m.IsSharedAcrossLabs).ToList();
+        ResourceAction Change(string text, string glyph, bool isEnabled, Func<Task> run, string hint = "") =>
+            new(text, glyph, run, CapabilityArea.Labs) { IsEnabled = isEnabled, Hint = hint };
+
+        var open = ResourceAction.Open("Open", "\uE8A7", () => App.NavigateTo("LabDetail", lab.Name));
+        var modify = ModifyOf(lab);
+        var start = Change("Start", "\uE768", hasMachines && lab.RunningCount < lab.DeployedCount, () => RunAsync(lab, "StartLab"), "Starts its machines in the right order");
+        var stop = Change("Stop", "\uE71A", hasMachines && lab.RunningCount > 0, () => RunAsync(lab, "StopLab"), "Shuts its machines down");
+        var install = Change(lab.DeployedCount > 0 ? "Install remaining" : "Install", "\uE896", canInstall, () => RunAsync(lab, "InstallLab"),
+            "Creates the machines that are not on this host");
+
+        // The page of the lab shows Modify as a button of its own.
+        var more = isOpen ? new List<ResourceAction>() : [open, modify];
+        more.AddRange(
+        [
+            start with { StartsGroup = true },
+            stop,
+            install,
+            Change("Create checkpoint…", "\uE722", hasMachines, () => CheckpointAsync(lab, root)) with { StartsGroup = true },
+            Change("Restore checkpoint…", "\uE7A7", hasMachines, () => RestoreCheckpointAsync(lab, root)),
+            Change("Remove checkpoint…", "\uE738", hasMachines, () => RemoveCheckpointAsync(lab, root)),
+            Change("Export…", "\uEDE1", hasMachines, () => ExportAsync(lab, root)) with { StartsGroup = true },
+        ]);
+
+        // For a backup copy, Remove would delete the machines of the original. The job refuses that as well.
+        if (!isCopy)
+            more.Add(Change("Remove lab…", "\uE74D", idle, () => RemoveAsync(lab, root), "Deletes the machines and disks of this lab") with { StartsGroup = true });
+
+        // Safe when the lab has no machines of its own on this host.
+        if (isCopy || lab.Health is LabHealth.NotDeployed or LabHealth.NoMachinesDefined or LabHealth.Unreadable)
+            more.Add(Change("Delete definition only…", "\uE74D", idle, () => DeleteDefinitionAsync(lab, root),
+                "Deletes only the folder of this lab. No machine is touched.") with { StartsGroup = isCopy });
+
+        var main = App.Jobs.RunningOnLab(lab.Name) is { } job ? ResourceAction.Open("Open job", "\uE9D5", () => App.NavigateTo("Jobs", job.JobId))
+            : canInstall ? install
+            : isCopy || lab.Health == LabHealth.Unreadable ? null
+            : lab.Machines.Count == 0 ? modify
+            : lab.DeployedCount == 0 ? null
+            : lab.RunningCount < lab.DeployedCount ? start
+            : stop;
+        return new ResourceActions(main, more);
+    }
+
+    public static ResourceAction ModifyOf(LabOverview lab) => ResourceAction.Open("Modify…", "\uE70F", () => App.NavigateTo("ModifyLab", lab.Name)) with
+    {
+        Area = CapabilityArea.Labs,
+        IsEnabled = !IsBusy(lab) && lab.Health != LabHealth.Unreadable,
+        Hint = "Add or remove machines, or change their size",
+    };
+
+    /// <summary>What can be done to a machine through its lab. For the rest, open the machine.</summary>
+    public static ResourceActions ForMachine(LabOverview lab, MachineOverview machine, Func<XamlRoot?> root)
+    {
+        var idle = !IsBusy(lab) && !MachineActions.IsBusy(machine);
+        var canStart = machine.State is VmState.Off or VmState.Saved or VmState.Paused;
+        var canStop = machine.State == VmState.Running;
+
+        ResourceAction Change(string text, string glyph, bool isEnabled, Func<Task> run, string hint = "") =>
+            new(text, glyph, run, CapabilityArea.Labs) { IsEnabled = idle && isEnabled, Hint = hint };
+
+        Dictionary<string, object?> OnMachine() => new() { ["labName"] = lab.Name, ["machineName"] = machine.Name };
+
+        var start = Change("Start", "\uE768", canStart, () => RunAsync(lab, "StartLabVM", OnMachine()), "Starts it and waits until it answers");
+        var stop = Change("Stop", "\uE71A", canStop, () => RunAsync(lab, "StopLabVM", OnMachine()), "Shuts it down and waits until it is off");
+
+        return new ResourceActions(canStop ? stop : canStart ? start : null,
+        [
+            start,
+            stop,
+            .. machine.Host is { } host
+                ? [
+                    ResourceAction.Open("Open machine", "\uE977", () => App.NavigateTo("Machines", machine.Name)) with { StartsGroup = true },
+                    ResourceAction.Open("Guest access", "\uE756", () => App.NavigateTo("Guest", host.Name)),
+                ]
+                : Array.Empty<ResourceAction>(),
+            Change("Remove from lab…", "\uE74D", true, () => RemoveMachineAsync(lab, machine, root), "Shows what changes before anything happens")
+                with { StartsGroup = true },
+        ]);
+    }
+
+    // ---- Removing ----
+
+    private static async Task RemoveAsync(LabOverview lab, Func<XamlRoot?> root)
+    {
+        var shared = lab.Machines.Where(m => m.IsSharedAcrossLabs).ToList();
         if (shared.Count > 0)
         {
             var others = string.Join(", ", shared.SelectMany(m => m.SharedWithLabs).Distinct());
-
-            show(InfoBarSeverity.Warning, $"'{lab.Name}' shares machines with other labs",
-                $"{shared.Count} of its machines are also defined by {others}. Removing '{lab.Name}' would delete " +
-                "virtual machines those labs use. Delete the other labs' definitions first (use \"Delete definition only\" " +
-                "on backup copies), then remove this lab.");
+            App.Notify(InfoBarSeverity.Warning, $"{lab.Name} shares machines with other labs",
+                $"{shared.Count} of its machines are also defined by {others}. Removing {lab.Name} would delete machines " +
+                "those labs use. Delete the definitions of the other labs first (use \"Delete definition only\" for backup copies), " +
+                "then remove this lab.");
             return;
         }
 
-        // Removing a lab destroys its virtual machines and disks. Requiring the
-        // name to be typed makes that deliberate rather than a misclick.
-        if (!await ConfirmByTypingAsync(lab.Name, $"Remove '{lab.Name}'?", "Remove",
-                $"This deletes the virtual machines and disks belonging to '{lab.Name}'. It cannot be undone."))
-            return;
-
-        await RunLabJobAsync(lab, "RemoveLab", "Removing");
+        if (await Dialogs.ConfirmTypedAsync(root()!, $"Remove '{lab.Name}'?",
+                $"This deletes the virtual machines and disks of '{lab.Name}'. It cannot be undone.", lab.Name, "Remove"))
+            await RunAsync(lab, "RemoveLab");
     }
 
-    public async Task DeleteDefinitionAsync(LabListItem lab)
+    private static async Task DeleteDefinitionAsync(LabOverview lab, Func<XamlRoot?> root)
     {
-        var directory = lab.Source.Definition.DirectoryPath;
-        var storeRoot = App.Inventory.LabStorePath;
+        var directory = lab.Definition.DirectoryPath;
+        var store = App.Inventory.LabStorePath;
 
-        if (!LabDefinitionDeleter.IsInsideStore(directory, storeRoot))
+        if (!LabDefinitionDeleter.IsInsideStore(directory, store))
         {
-            show(InfoBarSeverity.Error, "Not deleted",
-                $"'{directory}' is not inside the AutomatedLab lab store '{storeRoot}', so Lab Manager will not delete it.");
+            App.Notify(InfoBarSeverity.Error, "Not deleted",
+                $"'{directory}' is not inside the AutomatedLab lab store '{store}', so Lab Manager will not delete it.");
             return;
         }
 
-        var consequence = lab.IsDuplicate
+        var consequence = lab.IsDuplicateOfAnotherLab
             ? "The virtual machines are not touched, and the original lab keeps working."
             : "No virtual machines, disks or switches are touched.";
-
-        if (!await ConfirmByTypingAsync(lab.Name, $"Delete the definition of '{lab.Name}'?", "Delete definition",
-                $"This deletes only the folder\n{directory}\n{consequence} It cannot be undone."))
+        if (!await Dialogs.ConfirmTypedAsync(root()!, $"Delete the definition of '{lab.Name}'?",
+                $"This deletes only the folder\n{directory}\n{consequence} It cannot be undone.", lab.Name, "Delete definition"))
             return;
 
-        lab.SetBusy(true, "Deleting definition…");
-
-        try
-        {
-            await Task.Run(() => LabDefinitionDeleter.Delete(directory, storeRoot));
-            show(InfoBarSeverity.Success, $"Deleted the definition of '{lab.Name}'", directory);
-        }
-        catch (Exception ex)
-        {
-            App.Log($"Deleting the definition of '{lab.Name}' failed: {ex}");
-            show(InfoBarSeverity.Error, $"Could not delete the definition of '{lab.Name}'", ex.Message);
-        }
-        finally
-        {
-            lab.SetBusy(false);
-        }
-
-        await refresh();
-    }
-
-    public async Task CheckpointAsync(LabListItem lab)
-    {
-        var name = await PromptAsync($"Checkpoint '{lab.Name}'",
-            "Takes a checkpoint of every machine in the lab.", "Checkpoint name", "Create",
-            $"{lab.Name}-{DateTime.Now:yyyyMMdd-HHmm}");
-
-        if (name is not null) await RunCheckpointAsync(lab, "CheckpointLab", "Creating checkpoint for", name);
-    }
-
-    public async Task RestoreCheckpointAsync(LabListItem lab)
-    {
-        var name = await PromptAsync($"Restore a checkpoint of '{lab.Name}'",
-            "Every machine in the lab returns to this checkpoint. Changes made since are lost.",
-            "Checkpoint name", "Restore");
-
-        if (name is not null) await RunCheckpointAsync(lab, "RestoreLabCheckpoint", "Restoring checkpoint of", name);
-    }
-
-    public async Task RemoveCheckpointAsync(LabListItem lab)
-    {
-        var name = await PromptAsync($"Remove a checkpoint of '{lab.Name}'",
-            "Deletes the named checkpoint from every machine in the lab.", "Checkpoint name", "Remove");
-
-        if (name is not null) await RunCheckpointAsync(lab, "RemoveLabCheckpoint", "Removing checkpoint of", name);
-    }
-
-    private Task RunCheckpointAsync(LabListItem lab, string command, string verb, string checkpointName) =>
-        RunLabJobAsync(lab, command, verb, new Dictionary<string, object?>
-        {
-            ["labName"] = lab.Name,
-            ["checkpointName"] = checkpointName,
-        });
-
-    public async Task ExportAsync(LabListItem lab)
-    {
-        var defaultPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "LabExports", lab.Name);
-
-        var destination = await PromptAsync($"Export '{lab.Name}'",
-            "Exports the lab's virtual machines to this folder. This can take a long time and a lot of disk space.",
-            "Destination folder", "Export", defaultPath);
-
-        if (destination is null) return;
-
-        await RunLabJobAsync(lab, "ExportLab", "Exporting", new Dictionary<string, object?>
-        {
-            ["labName"] = lab.Name,
-            ["destinationPath"] = destination,
-        });
+        Backend.RequireRealMachine();
+        await Task.Run(() => LabDefinitionDeleter.Delete(directory, store, AppServices.Access));
+        App.Notify(InfoBarSeverity.Success, $"The definition of {lab.Name} was deleted", directory);
+        await App.Host.RefreshAsync();
     }
 
     /// <summary>
-    /// Removes one machine from a lab. This is a one-machine change plan: it is planned, validated and
-    /// confirmed exactly as in the Modify page (the lab name is typed when a VM is deleted), then run as a
-    /// ModifyLab job.
+    /// Removes one machine from a lab. This is a one-machine change plan: it is planned, validated and confirmed
+    /// exactly as on the Modify page (the lab name is typed when a VM is deleted), then runs as a ModifyLab job.
     /// </summary>
-    public async Task RemoveMachineAsync(LabListItem lab, LabMachineItem machine)
+    private static async Task RemoveMachineAsync(LabOverview lab, MachineOverview machine, Func<XamlRoot?> root)
     {
-        var baseline = LabDraftFromDefinition.Create(lab.Source);
-        var draft = LabDraftFromDefinition.Create(lab.Source);
+        var baseline = LabDraftFromDefinition.Create(lab);
+        var draft = LabDraftFromDefinition.Create(lab);
         draft.RemoveMachines(draft.Machines.Where(m => m.ExistingName.Equals(machine.Name, StringComparison.OrdinalIgnoreCase)).ToList());
 
         // A removal needs no host capacity; the names keep the validator's clash checks meaningful.
         var host = new HostCapacity
         {
-            ExistingVmNames = lab.Source.Machines.Select(m => m.Name).ToList(),
+            ExistingVmNames = lab.Machines.Select(m => m.Name).ToList(),
             ExistingLabNames = [lab.Name],
         };
 
-        var plan = LabModifyPlanner.Plan(baseline, draft, host, ModifyContext.From(lab.Source));
-
+        var plan = LabModifyPlanner.Plan(baseline, draft, host, ModifyContext.From(lab));
         if (!plan.CanApply)
         {
             var reasons = plan.Errors.Select(e => e.Message).ToList();
-            show(InfoBarSeverity.Warning, $"'{machine.Name}' cannot be removed",
-                reasons.Count > 0
-                    ? string.Join(" ", reasons)
-                    : "The change has nothing to do.");
+            App.Notify(InfoBarSeverity.Warning, $"{machine.Name} cannot be removed",
+                reasons.Count > 0 ? string.Join(" ", reasons) : "The change has nothing to do.");
             return;
         }
 
-        var xamlRoot = root();
-        if (xamlRoot is null) return;
+        if (await ModifyApply.ConfirmAsync(root()!, lab.Name, plan))
+            await RunAsync(lab, "ModifyLab", ModifyApply.Parameters(lab.Name, plan));
+    }
 
-        if (!await ModifyApply.ConfirmAsync(xamlRoot, lab.Name, plan)) return;
+    // ---- Checkpoints and export ----
 
-        await RunLabJobAsync(lab, "ModifyLab", $"Removing {machine.Name} from", ModifyApply.Parameters(lab.Name, plan));
+    private static async Task CheckpointAsync(LabOverview lab, Func<XamlRoot?> root)
+    {
+        var name = await Dialogs.PromptAsync(root()!, $"Checkpoint '{lab.Name}'", "Checkpoint name",
+            $"{lab.Name}-{DateTime.Now:yyyyMMdd-HHmm}", "Create", "Takes a checkpoint of every machine in the lab.");
+        if (name is not null) await RunAsync(lab, "CheckpointLab", OnCheckpoint(lab, name));
+    }
+
+    private static async Task RestoreCheckpointAsync(LabOverview lab, Func<XamlRoot?> root)
+    {
+        var name = await Dialogs.PromptAsync(root()!, $"Restore a checkpoint of '{lab.Name}'", "Checkpoint name", confirmText: "Restore",
+            message: "Every machine in the lab returns to this checkpoint. Changes made since are lost.");
+        if (name is not null) await RunAsync(lab, "RestoreLabCheckpoint", OnCheckpoint(lab, name));
+    }
+
+    private static async Task RemoveCheckpointAsync(LabOverview lab, Func<XamlRoot?> root)
+    {
+        var name = await Dialogs.PromptAsync(root()!, $"Remove a checkpoint of '{lab.Name}'", "Checkpoint name", confirmText: "Remove",
+            message: "Deletes the checkpoint with this name from every machine in the lab.");
+        if (name is not null) await RunAsync(lab, "RemoveLabCheckpoint", OnCheckpoint(lab, name));
+    }
+
+    private static Dictionary<string, object?> OnCheckpoint(LabOverview lab, string name) =>
+        new() { ["labName"] = lab.Name, ["checkpointName"] = name };
+
+    private static async Task ExportAsync(LabOverview lab, Func<XamlRoot?> root)
+    {
+        var folder = await Dialogs.PromptAsync(root()!, $"Export '{lab.Name}'", "Destination folder",
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "LabExports", lab.Name), "Export",
+            "Exports the virtual machines of the lab to this folder. This can take a long time and a lot of disk space.");
+        if (folder is null) return;
+
+        await RunAsync(lab, "ExportLab", new() { ["labName"] = lab.Name, ["destinationPath"] = folder });
     }
 
     // ---- Jobs ----
 
-    private Task RunLabJobAsync(LabListItem lab, string command, string verb) =>
-        RunLabJobAsync(lab, command, verb, new Dictionary<string, object?> { ["labName"] = lab.Name });
-
-    /// <summary>
-    /// Starts a long command as a detached job, follows it to completion with a
-    /// visible running state, reports failure in an error bar, and refreshes. The job
-    /// outlives the page and the app; leaving the page only stops following it.
-    /// </summary>
-    private async Task RunLabJobAsync(
-        LabListItem lab, string command, string verb, IReadOnlyDictionary<string, object?> parameters)
+    /// <summary>Starts a job on a lab. It is a process of its own, so it goes on without this page and without the app.</summary>
+    private static async Task RunAsync(LabOverview lab, string command, Dictionary<string, object?>? parameters = null)
     {
-        if (lab.IsBusy) return;
-
-        var cancel = token();
-        string? failure = null;
-
-        lab.SetBusy(true, $"{verb} '{lab.Name}'…");
-        show(InfoBarSeverity.Informational, $"{verb} '{lab.Name}'",
-            "Progress is also on the Jobs page. This continues even if you close Lab Manager.");
-
+        if (!Starting.Add(lab.Name)) return;
         try
         {
-            var jobId = await App.Automation.StartJobAsync(command, parameters, cancel);
+            var id = await App.Automation.StartJobAsync(command, parameters ?? new() { ["labName"] = lab.Name });
+            await App.Jobs.RefreshAsync();
 
-            await foreach (var record in App.Automation.FollowJobAsync(jobId, cancel))
-            {
-                if (record.Type == WorkerRecordType.Progress && record.StageCount > 0)
-                    lab.SetBusy(true, $"{record.Message} ({record.StageIndex}/{record.StageCount})");
-                else if (record.Type == WorkerRecordType.Error)
-                    failure = record.Message.Length > 0 ? record.Message : record.Details;
-            }
+            var title = App.Jobs.Find(id)?.Title ?? command;
+            App.Notify(InfoBarSeverity.Informational, $"Started: {title}", "It goes on even if you close Lab Manager.",
+                "Open job", () => App.NavigateTo("Jobs", id));
         }
-        catch (OperationCanceledException)
+        finally
         {
-            // Left the page. The job carries on; nothing more to report here.
-            lab.SetBusy(false);
-            return;
+            Starting.Remove(lab.Name);
         }
-        catch (Exception ex)
-        {
-            App.Log($"{command} failed for '{lab.Name}': {ex}");
-            failure = ex.Message;
-        }
-
-        lab.SetBusy(false);
-
-        if (failure is null)
-            show(InfoBarSeverity.Success, $"{command} finished for '{lab.Name}'", "");
-        else
-            show(InfoBarSeverity.Error, $"{command} failed for '{lab.Name}'", failure);
-
-        await refresh();
-    }
-
-    // ---- Dialogs ----
-
-    /// <summary>Asks the user to type the lab's name before something destructive happens.</summary>
-    private async Task<bool> ConfirmByTypingAsync(string name, string title, string action, string body)
-    {
-        var xamlRoot = root();
-        if (xamlRoot is null) return false;
-
-        var input = new TextBox { PlaceholderText = name };
-
-        var dialog = new ContentDialog
-        {
-            XamlRoot = xamlRoot,
-            Title = title,
-            Content = new StackPanel
-            {
-                Spacing = 12,
-                Children =
-                {
-                    new TextBlock { Text = body, TextWrapping = TextWrapping.Wrap },
-                    new TextBlock { Text = $"Type '{name}' to confirm:" },
-                    input,
-                },
-            },
-            PrimaryButtonText = action,
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Close,
-        };
-
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return false;
-
-        if (string.Equals(input.Text.Trim(), name, StringComparison.Ordinal)) return true;
-
-        show(InfoBarSeverity.Warning, "Nothing was changed", "The name did not match.");
-        return false;
-    }
-
-    /// <summary>Asks for a single value. Null when cancelled or left empty.</summary>
-    private async Task<string?> PromptAsync(
-        string title, string body, string placeholder, string action, string initial = "")
-    {
-        var xamlRoot = root();
-        if (xamlRoot is null) return null;
-
-        var input = new TextBox { PlaceholderText = placeholder, Text = initial };
-
-        var dialog = new ContentDialog
-        {
-            XamlRoot = xamlRoot,
-            Title = title,
-            Content = new StackPanel
-            {
-                Spacing = 12,
-                Children = { new TextBlock { Text = body, TextWrapping = TextWrapping.Wrap }, input },
-            },
-            PrimaryButtonText = action,
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return null;
-
-        var value = input.Text.Trim();
-        return value.Length == 0 ? null : value;
     }
 }

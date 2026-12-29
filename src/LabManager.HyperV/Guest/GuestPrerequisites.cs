@@ -49,8 +49,14 @@ public sealed record GuestReadiness
         : $"{Blocker.Code}: {Blocker.Message}";
 }
 
+/// <summary>Finds out whether a guest can be reached. Only reads.</summary>
+public interface IGuestChecker
+{
+    Task<GuestReadiness> CheckAsync(string vmName, CancellationToken cancellationToken = default);
+}
+
 /// <summary>Read-only prerequisite checks for guest access.</summary>
-public sealed class GuestPrerequisites(string? powerShellPath = null)
+public sealed class GuestPrerequisites(string? powerShellPath = null) : IGuestChecker
 {
     private readonly string _powerShell = powerShellPath ?? GuestInvocation.DefaultPowerShell;
 

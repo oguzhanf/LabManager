@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="LabManager.App.Views.ApprovalCard"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:design="using:LabManager.App.Design"
+    IsTabStop="False" HorizontalContentAlignment="Stretch">
+
+    <Border x:Name="Card" Style="{StaticResource LmCardStyle}" BorderBrush="{ThemeResource LmCautionSolidBrush}">
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup>
+                <VisualState x:Name="Changes" />
+                <VisualState x:Name="Destroys">
+                    <VisualState.Setters>
+                        <Setter Target="Card.BorderBrush" Value="{ThemeResource LmCriticalSolidBrush}" />
+                    </VisualState.Setters>
+                </VisualState>
+                <VisualState x:Name="Decided">
+                    <VisualState.Setters>
+                        <Setter Target="Card.BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                    </VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+
+        <StackPanel Spacing="12">
+            <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Spacing="1">
+                    <TextBlock x:Name="TitleText" Style="{StaticResource LmSectionTitleStyle}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="ToolText" Style="{StaticResource LmCaptionStyle}" />
+                </StackPanel>
+                <design:StatusPill x:Name="StatePill" Grid.Column="1" VerticalAlignment="Top" />
+            </Grid>
+
+            <!-- What runs, first. This text is what the user approves. -->
+            <StackPanel x:Name="CodePanel" Spacing="6">
+                <TextBlock x:Name="CodeLabel" Style="{StaticResource LmColumnHeaderStyle}" />
+                <Border Style="{StaticResource LmInsetStyle}">
+                    <ScrollViewer x:Name="CodeScroll" MaxHeight="260" HorizontalScrollBarVisibility="Disabled"
+                                  ViewChanged="OnCodeScrolled" SizeChanged="OnCodeSizeChanged">
+                        <TextBlock x:Name="CodeText" Style="{StaticResource LmMonoStyle}" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                    </ScrollViewer>
+                </Border>
+                <TextBlock x:Name="ScrollHint" Text="Scroll to the end of the script to turn on Approve." Style="{StaticResource LmCaptionStyle}" Visibility="Collapsed" />
+            </StackPanel>
+
+            <design:FactList x:Name="Fields" />
+
+            <StackPanel x:Name="SummaryPanel" Spacing="1">
+                <TextBlock Text="What the model says about it. Nobody has checked this." Style="{StaticResource LmCaptionStyle}" />
+                <TextBlock x:Name="SummaryText" FontStyle="Italic" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+            </StackPanel>
+
+            <TextBox x:Name="ConfirmBox" TextChanged="OnConfirmChanged" MaxWidth="420" Width="420" HorizontalAlignment="Left" Visibility="Collapsed" />
+
+            <StackPanel x:Name="Buttons" Orientation="Horizontal" Spacing="8">
+                <Button x:Name="ApproveButton" Content="Approve" Style="{StaticResource AccentButtonStyle}" Click="OnApproveClick" IsEnabled="False" />
+                <Button Content="Reject" Click="OnRejectClick" />
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</UserControl>

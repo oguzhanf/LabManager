@@ -18,9 +18,11 @@ public sealed record GuestCredentialMatch(GuestCredentialScope Scope, string Tar
 ///
 /// Lookup order is VM, then lab, then default.
 /// </summary>
-public sealed class GuestCredentialStore(string targetPrefix = GuestCredentialStore.DefaultPrefix)
+public sealed class GuestCredentialStore(string targetPrefix = GuestCredentialStore.DefaultPrefix, ICredentialVault? vault = null)
 {
     public const string DefaultPrefix = "LabManager:guest:";
+
+    private readonly ICredentialVault _vault = vault ?? new WindowsCredentialVault();
 
     public string TargetFor(GuestCredentialScope scope, string? name = null) => scope switch
     {
@@ -32,59 +34,13 @@ public sealed class GuestCredentialStore(string targetPrefix = GuestCredentialSt
     public void Save(GuestCredentialScope scope, string? name, GuestCredential credential)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(credential.UserName);
-        var blob = Encoding.Unicode.GetBytes(credential.Password);
-        var handle = GCHandle.Alloc(blob, GCHandleType.Pinned);
-        try
-        {
-            var native = new NativeCredential
-            {
-                Type = CredTypeGeneric,
-                TargetName = TargetFor(scope, name),
-                CredentialBlobSize = (uint)blob.Length,
-                CredentialBlob = handle.AddrOfPinnedObject(),
-                Persist = CredPersistLocalMachine,
-                UserName = credential.UserName,
-            };
-            if (!CredWriteW(ref native, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
-        }
-        finally
-        {
-            handle.Free();
-            Array.Clear(blob);
-        }
+        _vault.Write(TargetFor(scope, name), credential);
     }
 
-    public GuestCredential? Read(GuestCredentialScope scope, string? name = null)
-    {
-        if (!CredReadW(TargetFor(scope, name), CredTypeGeneric, 0, out var ptr))
-        {
-            var error = Marshal.GetLastWin32Error();
-            if (error == ErrorNotFound) return null;
-            throw new Win32Exception(error);
-        }
-
-        try
-        {
-            var native = Marshal.PtrToStructure<NativeCredential>(ptr);
-            var password = native.CredentialBlobSize == 0
-                ? ""
-                : Marshal.PtrToStringUni(native.CredentialBlob, (int)native.CredentialBlobSize / 2);
-            return new GuestCredential(native.UserName ?? "", password ?? "");
-        }
-        finally
-        {
-            CredFree(ptr);
-        }
-    }
+    public GuestCredential? Read(GuestCredentialScope scope, string? name = null) => _vault.Read(TargetFor(scope, name));
 
     /// <summary>Deletes a credential. Returns false when none was stored.</summary>
-    public bool Delete(GuestCredentialScope scope, string? name = null)
-    {
-        if (CredDeleteW(TargetFor(scope, name), CredTypeGeneric, 0)) return true;
-        var error = Marshal.GetLastWin32Error();
-        if (error == ErrorNotFound) return false;
-        throw new Win32Exception(error);
-    }
+    public bool Delete(GuestCredentialScope scope, string? name = null) => _vault.Delete(TargetFor(scope, name));
 
     /// <summary>VM credential, else the lab's, else the default. Null when none exists.</summary>
     public GuestCredentialMatch? Resolve(string vmName, string? labName)
@@ -122,6 +78,77 @@ public sealed class GuestCredentialStore(string targetPrefix = GuestCredentialSt
 
     private static string Require(string? name) =>
         string.IsNullOrWhiteSpace(name) ? throw new ArgumentException("A name is required for this scope.") : name;
+}
+
+/// <summary>Keeps user names and passwords under a target name. Replaceable, for sample data.</summary>
+public interface ICredentialVault
+{
+    /// <summary>Null when nothing is stored under the name.</summary>
+    GuestCredential? Read(string target);
+
+    void Write(string target, GuestCredential credential);
+
+    /// <summary>Returns false when nothing was stored under the name.</summary>
+    bool Delete(string target);
+}
+
+/// <summary>Windows Credential Manager: generic credentials of the current user, on this computer only.</summary>
+public sealed class WindowsCredentialVault : ICredentialVault
+{
+    public GuestCredential? Read(string target)
+    {
+        if (!CredReadW(target, CredTypeGeneric, 0, out var ptr))
+        {
+            var error = Marshal.GetLastWin32Error();
+            if (error == ErrorNotFound) return null;
+            throw new Win32Exception(error);
+        }
+
+        try
+        {
+            var native = Marshal.PtrToStructure<NativeCredential>(ptr);
+            var password = native.CredentialBlobSize == 0
+                ? ""
+                : Marshal.PtrToStringUni(native.CredentialBlob, (int)native.CredentialBlobSize / 2);
+            return new GuestCredential(native.UserName ?? "", password ?? "");
+        }
+        finally
+        {
+            CredFree(ptr);
+        }
+    }
+
+    public void Write(string target, GuestCredential credential)
+    {
+        var blob = Encoding.Unicode.GetBytes(credential.Password);
+        var handle = GCHandle.Alloc(blob, GCHandleType.Pinned);
+        try
+        {
+            var native = new NativeCredential
+            {
+                Type = CredTypeGeneric,
+                TargetName = target,
+                CredentialBlobSize = (uint)blob.Length,
+                CredentialBlob = handle.AddrOfPinnedObject(),
+                Persist = CredPersistLocalMachine,
+                UserName = credential.UserName,
+            };
+            if (!CredWriteW(ref native, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        finally
+        {
+            handle.Free();
+            Array.Clear(blob);
+        }
+    }
+
+    public bool Delete(string target)
+    {
+        if (CredDeleteW(target, CredTypeGeneric, 0)) return true;
+        var error = Marshal.GetLastWin32Error();
+        if (error == ErrorNotFound) return false;
+        throw new Win32Exception(error);
+    }
 
     private const uint CredTypeGeneric = 1;
     private const uint CredPersistLocalMachine = 2;

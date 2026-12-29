@@ -1,8 +1,11 @@
 using LabManager.App.Features;
 using LabManager.Automation;
 using LabManager.Core.Capabilities;
+using LabManager.Core.Cleanup;
 using LabManager.Core.LabStore;
 using LabManager.HyperV;
+using LabManager.HyperV.Guest;
+using LabManager.HyperV.Readiness;
 
 namespace LabManager.App.Services;
 
@@ -34,6 +37,19 @@ internal static class Backend
 
     public static IHyperVProcessRunner HyperVRunner { get; } = new PowerShellProcessRunner();
 
+    /// <summary>What the capability checks find on this computer.</summary>
+    public static IComputerProbe Computer { get; } = new ComputerProbe();
+
+    public static GuestAccessService CreateGuestAccess(Func<string, string?> labOfVm, IAccessPolicy access) =>
+        new(new GuestCredentialStore(), labOfVm, access);
+
+    /// <summary>Everything Cleanup looks at. Only reads.</summary>
+    public static Task<CleanupInventory> LoadCleanupInventoryAsync(CancellationToken cancellationToken) =>
+        new CleanupInventoryLoader().LoadAsync(cancellationToken);
+
+    /// <summary>Carries the assistant's requests. No redirects: one must never take the API key to another host.</summary>
+    public static HttpMessageHandler CreateAssistantHandler() => new HttpClientHandler { AllowAutoRedirect = false };
+
     /// <summary>Answers a quick worker command without a worker. Null: ask the worker.</summary>
     public static Func<string, object?>? WorkerAnswers => null;
 
@@ -51,6 +67,12 @@ internal static class Backend
 
     /// <summary>Makes the state folder safe to use. Runs before anything else touches it.</summary>
     public static SecureStateRoot.EnsureResult PrepareState() => SecureStateRoot.Ensure();
+
+    /// <summary>
+    /// Throws in a sample-data build, before something that would touch files or software of the real computer.
+    /// Hyper-V and jobs have their own refusal.
+    /// </summary>
+    public static void RequireRealMachine() { }
 
     /// <summary>Throws unless jobs and the worker may run: the state folder must have passed the full check.</summary>
     public static void RequireReady() => SecureStateRoot.RequireVetted(StateDirectory);

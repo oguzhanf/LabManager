@@ -32,12 +32,12 @@ internal static class SampleScreenshots
         _timer.Interval = TimeSpan.FromMilliseconds(200);
         _timer.Tick += async (_, _) =>
         {
-            if (_busy || !File.Exists(Request)) return;
+            if (_busy || ReadRequest() is not { } path) return;
 
             _busy = true;
             try
             {
-                await SaveAsync(window, (await File.ReadAllTextAsync(Request)).Trim());
+                await SaveAsync(window, path);
             }
             catch (Exception ex)
             {
@@ -50,6 +50,19 @@ internal static class SampleScreenshots
             }
         };
         _timer.Start();
+    }
+
+    /// <summary>The path to save to. Null while nobody asks, or while the file is still being written.</summary>
+    private static string? ReadRequest()
+    {
+        try
+        {
+            return File.Exists(Request) && File.ReadAllText(Request).Trim() is { Length: > 0 } path ? path : null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
     }
 
     private static async Task SaveAsync(Window window, string path)
@@ -70,8 +83,16 @@ internal static class SampleScreenshots
 
         // Dialogs, menus and lists that are open.
         foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot).Reverse())
-            if (popup.Child is FrameworkElement { ActualWidth: > 0, ActualHeight: > 0 } child)
-                picture.PutOnTop(await Layer.OfAsync(child), PositionOf(child), root.XamlRoot.RasterizationScale);
+        {
+            if (popup.Child is not FrameworkElement { ActualWidth: > 0, ActualHeight: > 0 } child) continue;
+
+            var layer = await Layer.OfAsync(child);
+
+            // In place of the acrylic behind a menu.
+            if (child is MenuFlyoutPresenter or FlyoutPresenter)
+                layer.PutBehind(Application.Current.RequestedTheme == ApplicationTheme.Dark ? (byte)0x2C : (byte)0xF9);
+            picture.PutOnTop(layer, PositionOf(child), root.XamlRoot.RasterizationScale);
+        }
 
         await picture.SaveAsync(path);
     }

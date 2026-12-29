@@ -53,6 +53,16 @@ public static class AccessPolicyExtensions
         if (actual < required) throw new AccessDeniedException(area, required, actual, operation);
     }
 
+    /// <summary>
+    /// The refusal as text, for services that report failures instead of throwing. Null when the area has the level.
+    /// </summary>
+    public static string? WhyNot(
+        this IAccessPolicy policy, CapabilityArea area, AccessLevel required, string operation)
+    {
+        var actual = policy.GetLevel(area);
+        return actual < required ? new AccessDeniedException(area, required, actual, operation).Message : null;
+    }
+
     public static void RequireView(this IAccessPolicy policy, CapabilityArea area, string operation) =>
         policy.Require(area, AccessLevel.View, operation);
 

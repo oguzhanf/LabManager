@@ -12,7 +12,7 @@ public static class GuestServices
     private static readonly object Gate = new();
     private static IReadOnlyList<Lab>? _labs;
 
-    public static GuestAccessService Access { get; } = new(new GuestCredentialStore(), LabOfVm);
+    public static GuestAccessService Access { get; } = Backend.CreateGuestAccess(LabOfVm, AppServices.Access);
 
     /// <summary>Re-reads lab definitions so VM-to-lab lookups reflect new or removed labs.</summary>
     public static IReadOnlyList<Lab> RefreshLabs()

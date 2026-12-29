@@ -60,6 +60,13 @@ public sealed class CapabilityService : IDisposable
         }
     }
 
+    /// <summary>
+    /// What the user should know about without looking for it: something that does not work until it is set up,
+    /// in an area the user lets the app manage. What is only blocked by it is left out.
+    /// </summary>
+    public IReadOnlyList<CapabilityStatus> NeedAttention =>
+        Current.Where(s => s.State == ReadinessState.NeedsSetup && !s.Definition.IsOptional && _access.CanManage(s.Definition.Area)).ToList();
+
     /// <summary>The latest status of one capability, or null when none has this id.</summary>
     public CapabilityStatus? Find(string id)
     {

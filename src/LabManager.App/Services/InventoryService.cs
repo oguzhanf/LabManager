@@ -47,7 +47,8 @@ public sealed class InventoryService(ILabStore labStore, IHyperVInventory hyperV
     private int _polling;
 
     /// <summary>What the guests last reported, so a new load does not lose the addresses until they are read again.</summary>
-    private IReadOnlyDictionary<string, IReadOnlyList<string>> _addresses = new Dictionary<string, IReadOnlyList<string>>();
+    private IReadOnlyDictionary<string, IReadOnlyDictionary<string, IReadOnlyList<string>>> _addresses =
+        new Dictionary<string, IReadOnlyDictionary<string, IReadOnlyList<string>>>();
 
     public string LabStorePath => _labStore.StorePath;
 
@@ -255,7 +256,7 @@ public sealed class InventoryService(ILabStore labStore, IHyperVInventory hyperV
 
             return new InventoryResult
             {
-                Overview = WithAddresses(overview, _addresses.Where(a => running.Contains(a.Key)).ToDictionary()),
+                Overview = GuestAddressAttacher.Attach(overview, _addresses.Where(a => running.Contains(a.Key)).ToDictionary()),
                 HyperVError = hyperVError,
                 LabStoreError = labStoreError,
             };
@@ -269,11 +270,11 @@ public sealed class InventoryService(ILabStore labStore, IHyperVInventory hyperV
         HostOverview overview, CancellationToken cancellationToken = default) =>
         Task.Run(() =>
         {
-            IReadOnlyDictionary<string, IReadOnlyList<string>> addresses;
+            IReadOnlyDictionary<string, IReadOnlyDictionary<string, IReadOnlyList<string>>> addresses;
 
             try
             {
-                addresses = _hyperV.GetGuestIpAddresses();
+                addresses = _hyperV.GetGuestIpAddressesByAdapter();
             }
             catch (Exception)
             {
@@ -284,25 +285,6 @@ public sealed class InventoryService(ILabStore labStore, IHyperVInventory hyperV
 
             cancellationToken.ThrowIfCancellationRequested();
             _addresses = addresses;
-            return WithAddresses(overview, addresses);
+            return GuestAddressAttacher.Attach(overview, addresses);
         }, cancellationToken);
-
-    private static HostOverview WithAddresses(
-        HostOverview overview, IReadOnlyDictionary<string, IReadOnlyList<string>> addresses) =>
-        addresses.Count == 0 ? overview : overview with
-        {
-            Labs = overview.Labs
-                .Select(lab => lab with { Machines = lab.Machines.Select(m => Attach(m, addresses)).ToList() })
-                .ToList(),
-            UnmanagedMachines = overview.UnmanagedMachines.Select(m => Attach(m, addresses)).ToList(),
-        };
-
-    private static MachineOverview Attach(
-        MachineOverview machine, IReadOnlyDictionary<string, IReadOnlyList<string>> addresses)
-    {
-        if (machine.Host is null) return machine;
-        if (!addresses.TryGetValue(machine.Host.Id, out var ips)) return machine;
-
-        return machine with { Host = machine.Host with { GuestIpAddresses = ips } };
-    }
 }

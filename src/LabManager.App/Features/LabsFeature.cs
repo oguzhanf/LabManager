@@ -24,6 +24,8 @@ public sealed class LabsFeature : FeatureModule
         },
     ];
 
+    public override IReadOnlyList<ICapabilityProvider> CreateCapabilityProviders() => LabCapabilities.Create();
+
     public override void AddAssistantTools(ToolRegistry registry, IAgentHost host) =>
         BuiltInTools.AddLabTools(registry, host);
 

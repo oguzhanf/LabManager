@@ -17,6 +17,10 @@ public sealed partial class DetailPane : UserControl
     public static readonly DependencyProperty StatusProperty = DependencyProperty.Register(
         nameof(Status), typeof(object), typeof(DetailPane), new PropertyMetadata(null));
 
+    public static readonly DependencyProperty ToolbarProperty = DependencyProperty.Register(
+        nameof(Toolbar), typeof(object), typeof(DetailPane), new PropertyMetadata(null, (sender, e) =>
+            ((DetailPane)sender).ToolbarHost.Visibility = Show.IfAny(e.NewValue)));
+
     public static readonly DependencyProperty BodyProperty = DependencyProperty.Register(
         nameof(Body), typeof(object), typeof(DetailPane), new PropertyMetadata(null));
 
@@ -32,6 +36,9 @@ public sealed partial class DetailPane : UserControl
     public string Subtitle { get => (string)GetValue(SubtitleProperty); set => SetValue(SubtitleProperty, value); }
 
     public object? Status { get => GetValue(StatusProperty); set => SetValue(StatusProperty, value); }
+
+    /// <summary>Buttons and tabs that stay in place while the content scrolls.</summary>
+    public object? Toolbar { get => GetValue(ToolbarProperty); set => SetValue(ToolbarProperty, value); }
 
     public object? Body { get => GetValue(BodyProperty); set => SetValue(BodyProperty, value); }
 

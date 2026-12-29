@@ -88,7 +88,7 @@ public sealed class ChatClient : IChatClient
                     }
 
                     throw new ChatClientException(
-                        $"Strata returned {(int)response.StatusCode}: {Truncate(body, 300)}",
+                        $"The model server returned {(int)response.StatusCode}: {Truncate(body, 300)}",
                         (int)response.StatusCode);
                 }
             }
@@ -113,7 +113,7 @@ public sealed class ChatClient : IChatClient
     }
 
     private static ChatClientException Offline(Exception inner) =>
-        new($"Cannot reach the Strata model server: {inner.Message}", null, inner);
+        new($"Cannot reach the model server: {inner.Message}", null, inner);
 
     private async Task<HttpResponseMessage> SendAsync(
         StrataConnection connection, ChatRequest request, CancellationToken ct)

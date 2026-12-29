@@ -1,4 +1,5 @@
 using LabManager.App.Services;
+using LabManager.Core.Capabilities;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -114,12 +115,14 @@ public partial class App : Application
         Backend.OnWindowOpened(_window);
         Host.Watch(_window.DispatcherQueue, visible: true);
         Jobs.Start(_window.DispatcherQueue);
+        Jobs.Finished += HostReadiness.OnJobFinished;
+        HostReadiness.CheckSoon();
 
         if (StateRootError is not null || Backend.IsSample) return;
 
         // Neither blocks the window: the worker import takes 7-8 seconds, and the
         // first update check waits 30 seconds so it never competes with start-up.
-        Automation.StartWarmWorkerInBackground();
+        if (AppServices.Access.CanView(CapabilityArea.Labs)) Automation.StartWarmWorkerInBackground();
         AutoUpdate.Start();
         AppUpdate.Start();
     }

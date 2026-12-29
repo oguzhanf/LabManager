@@ -52,10 +52,12 @@ public sealed partial class MainWindow : Window
 
         StartNotices();
         AppServices.Access.Changed += OnAccessChanged;
+        AppServices.Capabilities.StatusChanged += OnCapabilityChanged;
         VisibilityChanged += (_, e) => App.Host.Watch(DispatcherQueue, e.Visible);
         Closed += (_, _) =>
         {
             AppServices.Access.Changed -= OnAccessChanged;
+            AppServices.Capabilities.StatusChanged -= OnCapabilityChanged;
             App.Host.Watch(DispatcherQueue, visible: false);
             StopNotices();
         };
@@ -96,6 +98,19 @@ public sealed partial class MainWindow : Window
             foreach (var item in items) parent.MenuItems.Add(item);
             target.Add(parent);
         }
+
+        ShowCapabilityBadge();
+    }
+
+    private void OnCapabilityChanged(object? sender, CapabilityStatus status) => DispatcherQueue.TryEnqueue(ShowCapabilityBadge);
+
+    /// <summary>The menu says how many capabilities do not work, on whatever page the user is.</summary>
+    private void ShowCapabilityBadge()
+    {
+        if (TopItems.FirstOrDefault(i => Equals(i.Tag, "Capabilities")) is not { } item) return;
+
+        var count = AppServices.Capabilities.NeedAttention.Count(s => s.State == ReadinessState.NeedsSetup);
+        item.InfoBadge = count > 0 ? new InfoBadge { Value = count } : null;
     }
 
     private static NavigationViewItem ItemFor(FeaturePage page, SectionInfo section)
