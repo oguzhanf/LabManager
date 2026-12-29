@@ -22,4 +22,9 @@
     <ProjectReference Include="..\..\src\LabManager.Azure\LabManager.Azure.csproj" />
   </ItemGroup>
 
+  <!-- The in-memory subscription of the sample-data build. The tests run against the same one. -->
+  <ItemGroup>
+    <Compile Include="..\..\src\LabManager.App\SampleData\InMemoryArm.cs" Link="InMemoryArm.cs" />
+  </ItemGroup>
+
 </Project>

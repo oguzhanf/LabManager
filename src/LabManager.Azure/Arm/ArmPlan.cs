@@ -1,0 +1,211 @@
+using System.Text.Json.Nodes;
+using LabManager.Core.Capabilities;
+using LabManager.Core.Plans;
+
+namespace LabManager.Azure.Arm;
+
+public enum ArmOperation
+{
+    Create,
+    Update,
+    Delete,
+
+    /// <summary>Starts a machine, or stops it so that it is no longer billed.</summary>
+    Power,
+}
+
+/// <summary>What one step of a plan does to one resource.</summary>
+public sealed record ArmChange
+{
+    public required string StepId { get; init; }
+    public required string ResourceId { get; init; }
+    public required ArmOperation Operation { get; init; }
+
+    /// <summary>Create: the resource. Update: a JSON merge patch with only the values that change.</summary>
+    public JsonObject? Body { get; init; }
+
+    /// <summary>
+    /// Update and delete: the values the user saw at the review. When Azure has others by now, nothing is changed
+    /// and the user reviews a new plan.
+    /// </summary>
+    public JsonObject? AtReview { get; init; }
+
+    /// <summary>Power: true to start the machine.</summary>
+    public bool Start { get; init; }
+}
+
+/// <summary>What <see cref="ArmPlanExecutor"/> applies. Logged with the plan, so it holds no secret.</summary>
+public sealed record ArmPlanPayload
+{
+    /// <summary>The directory the plan was made in. Another sign-in must not apply it.</summary>
+    public required string TenantId { get; init; }
+    public required string TenantName { get; init; }
+    public required IReadOnlyList<ArmChange> Changes { get; init; }
+}
+
+/// <summary>
+/// Builds a plan for Azure resources. Each call adds the step the user sees and the change that is made, so the
+/// two cannot drift apart.
+/// </summary>
+/// <param name="scope">What the plan changes as a whole. See <see cref="ChangePlan.Scope"/>.</param>
+public sealed class ArmPlanBuilder(AzureSessionInfo session, string title, string scope)
+{
+    private readonly List<ChangeStep> _steps = [];
+    private readonly List<ArmChange> _changes = [];
+
+    public string Title { get; set; } = title;
+    public string Summary { get; set; } = "";
+
+    /// <summary>The areas the plan changes, the owning one first.</summary>
+    public IReadOnlyList<CapabilityArea> Areas { get; set; } = [CapabilityArea.Azure];
+
+    public List<string> Warnings { get; } = [];
+    public List<string> Blockers { get; } = [];
+    public CostEstimate? Cost { get; set; }
+
+    /// <summary>What the user types when the plan destroys something. Without it: the name of the first thing lost.</summary>
+    public string? ConfirmationName { get; set; }
+
+    public IReadOnlyList<ChangeStep> Steps => _steps;
+
+    public ArmPlanBuilder Create(string resourceId, JsonObject body, params PropertyChange[] shown) =>
+        Add(new ChangeStep
+        {
+            Id = StepId("create", resourceId),
+            Action = ChangeAction.Create,
+            Resource = Describe(resourceId, body.Text("location")),
+            Title = $"Create {Mention(resourceId)}",
+            Changes = shown,
+            IsDestructive = false,
+            IsReversible = true,
+            ReversalNote = "It can be deleted again.",
+            ExpectedDuration = ArmTypes.Find(resourceId)?.CreationTime,
+        }, new ArmChange { StepId = "", ResourceId = resourceId, Operation = ArmOperation.Create, Body = body });
+
+    /// <summary>Adds nothing when the resource already has these values.</summary>
+    /// <param name="live">The resource as it was read for the review.</param>
+    /// <param name="patch">A JSON merge patch: only what changes, and null for what is removed.</param>
+    /// <param name="losesSomething">Set when the change interrupts or destroys something. Says what.</param>
+    public ArmPlanBuilder Update(
+        string resourceId, JsonObject live, JsonObject patch, IReadOnlyList<PropertyChange> shown, string? losesSomething = null, string? title = null)
+    {
+        if (ArmJson.Has(live, patch)) return this;
+
+        return Add(new ChangeStep
+        {
+            Id = StepId("update", resourceId),
+            Action = ChangeAction.Update,
+            Resource = Describe(resourceId, live.Text("location")),
+            Title = title ?? $"Change {Mention(resourceId)}",
+            Changes = shown,
+            IsDestructive = losesSomething is not null,
+            IsReversible = losesSomething is null,
+            ReversalNote = losesSomething ?? "The old values can be set again.",
+        }, new ArmChange
+        {
+            StepId = "", ResourceId = resourceId, Operation = ArmOperation.Update, Body = patch, AtReview = ArmJson.ValuesFor(patch, live),
+        });
+    }
+
+    /// <param name="live">The resource as it was read for the review.</param>
+    /// <param name="identity">
+    /// Paths of values that tell this resource from a later one of the same name, such as "properties.vmId".
+    /// </param>
+    /// <param name="lost">What is lost, in one sentence.</param>
+    public ArmPlanBuilder Delete(string resourceId, JsonObject live, string lost, params string[] identity)
+    {
+        var atReview = new JsonObject();
+        foreach (var path in identity)
+        {
+            var parts = path.Split('.');
+            var parent = parts[..^1].Aggregate(atReview, (node, part) => node[part] as JsonObject ?? (JsonObject)(node[part] = new JsonObject()));
+            parent[parts[^1]] = live.At(path)?.DeepClone();
+        }
+
+        return Add(new ChangeStep
+        {
+            Id = StepId("delete", resourceId),
+            Action = ChangeAction.Delete,
+            Resource = Describe(resourceId, live.Text("location")),
+            Title = $"Delete {Mention(resourceId)}",
+            IsDestructive = true,
+            IsReversible = false,
+            ReversalNote = lost,
+        }, new ArmChange { StepId = "", ResourceId = resourceId, Operation = ArmOperation.Delete, AtReview = atReview });
+    }
+
+    public ArmPlanBuilder Power(string machineId, bool start, string location) =>
+        Add(new ChangeStep
+        {
+            Id = StepId(start ? "start" : "stop", machineId),
+            Action = ChangeAction.Update,
+            Resource = Describe(machineId, location),
+            Title = start ? $"Start {Mention(machineId)}" : $"Stop {Mention(machineId)}",
+            Changes = [start ? new("Power", "Stopped", "Running") : new("Power", "Running", "Stopped (deallocated)")],
+            IsDestructive = false,
+            IsReversible = true,
+            ReversalNote = start ? "It can be stopped again." : "It can be started again.",
+            ExpectedDuration = TimeSpan.FromMinutes(2),
+        }, new ArmChange { StepId = "", ResourceId = machineId, Operation = ArmOperation.Power, Start = start });
+
+    private ArmPlanBuilder Add(ChangeStep step, ArmChange change)
+    {
+        _steps.Add(step);
+        _changes.Add(change with { StepId = step.Id });
+        return this;
+    }
+
+    public ChangePlan Build() => new()
+    {
+        Id = Guid.NewGuid(),
+        Kind = ArmPlanExecutor.Kind,
+        Areas = Areas,
+        Scope = scope,
+        Title = Title,
+        Summary = Summary,
+        Steps = _steps,
+        Warnings = Warnings,
+        Blockers = Blockers,
+        Cost = Cost,
+        ConfirmationName = _steps.Any(s => s.IsDestructive)
+            ? ConfirmationName ?? _steps.First(s => s.IsDestructive).Resource.Name : null,
+        CreatedAt = DateTimeOffset.UtcNow,
+        Payload = PlanJson.ToElement(new ArmPlanPayload
+        {
+            TenantId = session.Tenant?.TenantId ?? "",
+            TenantName = session.Tenant?.DisplayName ?? "",
+            Changes = _changes,
+        }),
+    };
+
+    /// <summary>Made from the resource alone, so the same change has the same id in a new plan.</summary>
+    private static string StepId(string verb, string resourceId)
+    {
+        const string groups = "/resourceGroups/";
+        var start = resourceId.IndexOf(groups, StringComparison.OrdinalIgnoreCase);
+        return $"{verb}:{(start < 0 ? resourceId : resourceId[(start + groups.Length)..]).ToLowerInvariant()}";
+    }
+
+    private static PlanResource Describe(string resourceId, string location)
+    {
+        var group = ArmId.GroupOf(resourceId);
+        return new PlanResource(
+            TypeName(resourceId), ArmId.NameOf(resourceId), resourceId,
+            location.Length > 0 && group.Length > 0 ? $"{group}, {ArmJson.Region(location)}" : group);
+    }
+
+    private static string TypeName(string resourceId) =>
+        ArmTypes.Find(resourceId)?.Name ?? new global::Azure.Core.ResourceIdentifier(resourceId).ResourceType.ToString();
+
+    /// <summary>"the subnet 'servers' in 'hub'"</summary>
+    internal static string Mention(string resourceId)
+    {
+        var name = TypeName(resourceId);
+        var type = new global::Azure.Core.ResourceIdentifier(resourceId).ResourceType.Type;
+        var plain = name.StartsWith("NAT", StringComparison.Ordinal) || name.StartsWith("DNS", StringComparison.Ordinal) || name.StartsWith("VPN", StringComparison.Ordinal)
+            ? name : char.ToLowerInvariant(name[0]) + name[1..];
+        return type.Contains('/')
+            ? $"the {plain} '{ArmId.NameOf(resourceId)}' in '{ArmId.NameOf(ArmId.ParentOf(resourceId))}'"
+            : $"the {plain} '{ArmId.NameOf(resourceId)}'";
+    }
+}
