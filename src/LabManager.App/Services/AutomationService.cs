@@ -118,7 +118,7 @@ public sealed class AutomationService : IAsyncDisposable
     /// <summary>
     /// Starts a long-running command in its own detached job process and returns
     /// its job id once the process has registered itself. The job outlives the app;
-    /// its log is the source of truth.
+    /// its log is the source of truth. Refused unless the area it changes is at Manage.
     /// </summary>
     public async Task<string> StartJobAsync(
         string command,
@@ -126,7 +126,7 @@ public sealed class AutomationService : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         GuardStateRoot();
-        var jobId = await _jobs.StartJobAsync(command, parameters, cancellationToken);
+        var jobId = await _jobs.StartJobAsync(command, parameters, AppServices.Access, cancellationToken);
         JobsChanged?.Invoke();
         return jobId;
     }

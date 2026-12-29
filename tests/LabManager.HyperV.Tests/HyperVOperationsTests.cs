@@ -1,4 +1,5 @@
 using System.Text.Json;
+using LabManager.Core.Capabilities;
 
 namespace LabManager.HyperV.Tests;
 
@@ -31,7 +32,7 @@ public class HyperVOperationsTests
     private static (HyperVOperations Ops, FakeRunner Runner) Create(FakeRunner? runner = null)
     {
         runner ??= new FakeRunner("@@LM@@{\"ok\":true,\"data\":null}");
-        return (new HyperVOperations(runner), runner);
+        return (new HyperVOperations(new FixedAccess(AccessLevel.Manage), runner), runner);
     }
 
     private static object[] Op(Func<HyperVOperations, string, Task<HyperVOperationResult>> call) => [call];

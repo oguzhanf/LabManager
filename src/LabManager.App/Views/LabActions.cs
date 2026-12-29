@@ -1,3 +1,4 @@
+using LabManager.App.Services;
 using LabManager.App.ViewModels;
 using LabManager.Automation.Protocol;
 using LabManager.Core.Builder;
@@ -96,7 +97,7 @@ internal sealed class LabActions(
 
         try
         {
-            await Task.Run(() => LabDefinitionDeleter.Delete(directory, storeRoot));
+            await Task.Run(() => LabDefinitionDeleter.Delete(directory, storeRoot, AppServices.Access));
             show(InfoBarSeverity.Success, $"Deleted the definition of '{lab.Name}'", directory);
         }
         catch (Exception ex)

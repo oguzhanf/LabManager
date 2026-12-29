@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using LabManager.Core.Capabilities;
 
 namespace LabManager.Core.Cleanup;
 
@@ -39,8 +40,12 @@ public sealed record ActionResult(CleanupAction Action, bool Success, string Mes
 
 public sealed record ExecutionReport(IReadOnlyList<ActionResult> Results, string? LogPath);
 
+/// <summary>
+/// Carries out what the user selected. Each action needs Cleanup at Manage, and also the area of what it removes:
+/// a machine that Cleanup finds is still a machine.
+/// </summary>
 public sealed class CleanupExecutor(
-    CleanupRoots roots, ICleanupHyperV hyperV, Func<string, string?> logWriter, Func<DateTime>? clock = null)
+    CleanupRoots roots, ICleanupHyperV hyperV, Func<string, string?> logWriter, IAccessPolicy access, Func<DateTime>? clock = null)
 {
     private readonly Func<DateTime> _clock = clock ?? (() => DateTime.Now);
 
@@ -128,6 +133,9 @@ public sealed class CleanupExecutor(
     /// <summary>The safety checks, shared by the dry run and the real run.</summary>
     private string? Check(CleanupAction a)
     {
+        foreach (var area in AreasOf(a.Kind))
+            if (access.WhyNot(area, AccessLevel.Manage, "This action") is { } refusal) return refusal;
+
         switch (a.Kind)
         {
             case CleanupActionKind.RemoveVm or CleanupActionKind.RemoveSwitch:
@@ -159,6 +167,14 @@ public sealed class CleanupExecutor(
 
         return null;
     }
+
+    private static CapabilityArea[] AreasOf(CleanupActionKind kind) => kind switch
+    {
+        CleanupActionKind.DeleteLabFolder => [CapabilityArea.Cleanup, CapabilityArea.Labs],
+        CleanupActionKind.RemoveSwitch => [CapabilityArea.Cleanup, CapabilityArea.Network],
+        CleanupActionKind.DeleteStateFile => [CapabilityArea.Cleanup],
+        _ => [CapabilityArea.Cleanup, CapabilityArea.Machines],
+    };
 
     private string? RootFor(CleanupActionKind kind, string full) => kind switch
     {

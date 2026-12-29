@@ -1,4 +1,5 @@
 using LabManager.App.Services;
+using LabManager.Core.Capabilities;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -119,7 +120,7 @@ public partial class App : Application
 
         // Neither blocks the window: the worker import takes 7-8 seconds, and the
         // first update check waits 30 seconds so it never competes with start-up.
-        Automation.StartWarmWorkerInBackground();
+        if (AppServices.Access.CanView(CapabilityArea.Labs)) Automation.StartWarmWorkerInBackground();
         AutoUpdate.Start();
         AppUpdate.Start();
     }

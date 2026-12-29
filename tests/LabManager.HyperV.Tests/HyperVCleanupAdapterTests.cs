@@ -1,4 +1,5 @@
 using System.Text.Json;
+using LabManager.Core.Capabilities;
 using LabManager.Core.Models;
 
 namespace LabManager.HyperV.Tests;
@@ -28,7 +29,7 @@ public class HyperVCleanupAdapterTests
     private static HostVirtualSwitch Switch(string name, string id = SwitchId) => new() { Id = id, Name = name };
 
     private static HyperVCleanupAdapter Adapter(Runner runner, params HostVirtualMachine[] vms) =>
-        new(new HyperVOperations(runner), () => vms, () => [Switch("lab-net")]);
+        new(new HyperVOperations(new FixedAccess(AccessLevel.Manage), runner), () => vms, () => [Switch("lab-net")]);
 
     [Fact]
     public async Task RemoveVm_ResolvesTheNameToAnId_AndKeepsDisksUnlessAsked()

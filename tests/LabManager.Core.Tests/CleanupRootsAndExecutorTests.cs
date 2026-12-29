@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using LabManager.Core.Capabilities;
 using LabManager.Core.Cleanup;
 
 namespace LabManager.Core.Tests;
@@ -96,7 +97,8 @@ public class CleanupExecutorTests : IDisposable
         return path;
     }
 
-    private CleanupExecutor Executor() => new(_roots, _hyperV, WriteLog, () => new DateTime(2026, 12, 2, 10, 30, 0));
+    private CleanupExecutor Executor(params (CapabilityArea Area, AccessLevel Level)[] levels) =>
+        new(_roots, _hyperV, WriteLog, MemoryAccessStore.Policy(levels), () => new DateTime(2026, 12, 2, 10, 30, 0));
 
     private static Dictionary<string, string> Typed(params CleanupAction[] actions) =>
         actions.ToDictionary(a => a.Id, a => a.ConfirmationName);
@@ -262,13 +264,33 @@ public class CleanupExecutorTests : IDisposable
     [Fact]
     public async Task UnavailableHyperV_FailsWithAClearMessage()
     {
-        var executor = new CleanupExecutor(_roots, new UnavailableCleanupHyperV(), WriteLog);
+        var executor = new CleanupExecutor(_roots, new UnavailableCleanupHyperV(), WriteLog, MemoryAccessStore.Policy());
         var action = new CleanupAction { Kind = CleanupActionKind.RemoveSwitch, Target = "net", Description = "d" };
 
         var report = await executor.ExecuteAsync([action], new Dictionary<string, string>());
 
         Assert.False(report.Results.Single().Success);
         Assert.Contains("not connected", report.Results.Single().Message);
+    }
+
+    [Fact]
+    public async Task AnAction_NeedsCleanupAndTheAreaOfWhatItRemoves()
+    {
+        var folder = LabFolder("backup");
+        var vm = new CleanupAction { Kind = CleanupActionKind.RemoveVm, Target = "scratch", Description = "d", Destructive = true };
+        var net = new CleanupAction { Kind = CleanupActionKind.RemoveSwitch, Target = "net", Description = "d" };
+        CleanupAction[] all = [folder, vm, net];
+
+        async Task<IEnumerable<string>> Done(CleanupExecutor executor) =>
+            (await executor.ExecuteAsync(all, Typed(all))).Results.Where(r => r.Success).Select(r => r.Action.Target);
+
+        // The review says so before anything is typed.
+        Assert.All(Executor((CapabilityArea.Cleanup, AccessLevel.View)).DryRun(all), e => Assert.Contains("Cleanup", e.BlockedReason));
+        Assert.Empty(await Done(Executor((CapabilityArea.Cleanup, AccessLevel.View))));
+        Assert.True(Directory.Exists(folder.Target));
+
+        Assert.Equal(["net"], await Done(Executor((CapabilityArea.Labs, AccessLevel.View), (CapabilityArea.Machines, AccessLevel.Off))));
+        Assert.True(Directory.Exists(folder.Target));
     }
 
     [Fact]

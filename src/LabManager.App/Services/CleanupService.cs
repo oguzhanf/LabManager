@@ -41,5 +41,5 @@ public sealed class CleanupService(ICleanupHyperV hyperV, CleanupInventoryLoader
 
     public CleanupExecutor CreateExecutor() => new(
         _roots ?? throw new InvalidOperationException("Scan before executing."), _hyperV,
-        text => SecureLogFile.WriteNew(LogDirectory, text, DateTime.Now));
+        text => SecureLogFile.WriteNew(LogDirectory, text, DateTime.Now), AppServices.Access);
 }

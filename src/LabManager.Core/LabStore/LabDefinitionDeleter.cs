@@ -1,3 +1,5 @@
+using LabManager.Core.Capabilities;
+
 namespace LabManager.Core.LabStore;
 
 /// <summary>
@@ -31,8 +33,11 @@ public static class LabDefinitionDeleter
     /// is outside the store or is a link (a junction could point anywhere), and
     /// <see cref="DirectoryNotFoundException"/> when it does not exist.
     /// </summary>
-    public static void Delete(string labDirectory, string storeRoot)
+    /// <exception cref="AccessDeniedException">Labs is not at Manage.</exception>
+    public static void Delete(string labDirectory, string storeRoot, IAccessPolicy access)
     {
+        access.RequireManage(CapabilityArea.Labs, "Deleting a lab definition");
+
         if (!IsInsideStore(labDirectory, storeRoot))
             throw new InvalidOperationException(
                 $"'{labDirectory}' is not inside the lab store '{storeRoot}', so it was not deleted.");
