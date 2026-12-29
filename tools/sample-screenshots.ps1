@@ -4,7 +4,8 @@
 .DESCRIPTION
   Builds src/LabManager.App with -p:SampleData=true and starts it once for each picture. That build shows
   made-up labs, needs no administrator rights and cannot change this machine. The app draws the picture
-  itself, so this also works while the desktop is locked or a remote session is disconnected.
+  itself, so this also works while the desktop is locked or a remote session is disconnected. Its window opens
+  out of sight and does not take the focus, so you can go on working.
 
   A page is given by its tag (FeaturePage.Tag). Add a parameter after a colon: "LabDetail:lab1".
   Every area is at Manage. -Levels shows how the pages look at another access level.
@@ -66,7 +67,7 @@ foreach ($page in $Pages) {
     $tag, $parameter = $page -split ':', 2
 
     foreach ($theme in $Themes) {
-        $arguments = @('--page', $tag, '--theme', $theme, '--size', "${Width}x$Height", '--instance', $instance)
+        $arguments = @('--page', $tag, '--theme', $theme, '--size', "${Width}x$Height", '--instance', $instance, '--background', $PID)
         if ($Levels) { $arguments += @('--levels', ($Levels -join ',')) }
         if ($parameter) { $arguments += @('--param', $parameter) }
 
