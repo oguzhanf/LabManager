@@ -1,0 +1,49 @@
+namespace LabManager.Hybrid.Model;
+
+/// <summary>
+/// Everything known about both ends of a link at one moment. It is read once and then only looked at, so a
+/// diagnosis or a plan always describes one consistent state.
+/// </summary>
+public sealed record LinkFacts
+{
+    public required DateTimeOffset ReadAt { get; init; }
+
+    // --- Azure ---------------------------------------------------------------
+
+    public Reading<NetworkFacts> Network { get; init; } = NotAsked<NetworkFacts>();
+
+    /// <summary>The gateway of the virtual network. Absent when it has none.</summary>
+    public Reading<GatewayFacts> Gateway { get; init; } = NotAsked<GatewayFacts>();
+
+    public Reading<LocalGatewayFacts> LocalGateway { get; init; } = NotAsked<LocalGatewayFacts>();
+
+    public Reading<ConnectionFacts> Connection { get; init; } = NotAsked<ConnectionFacts>();
+
+    /// <summary>The other links of the same gateway.</summary>
+    public IReadOnlyList<OtherLinkFacts> OtherLinks { get; init; } = [];
+
+    public Reading<AccessFacts> Access { get; init; } = NotAsked<AccessFacts>();
+
+    public Reading<PermissionFacts> Permissions { get; init; } = NotAsked<PermissionFacts>();
+
+    // --- This host -----------------------------------------------------------
+
+    public Reading<HostFacts> Host { get; init; } = NotAsked<HostFacts>();
+
+    /// <summary>The gateway machine. Absent when the user's own router ends the tunnel.</summary>
+    public Reading<GatewayMachineFacts> Machine { get; init; } = NotAsked<GatewayMachineFacts>();
+
+    /// <summary>Where the tunnel leaves to the internet. Absent when the machine cannot get out.</summary>
+    public Reading<PublicAddressFacts> PublicAddress { get; init; } = NotAsked<PublicAddressFacts>();
+
+    /// <summary>The other machines of the linked labs, also those that could not be looked at.</summary>
+    public IReadOnlyList<LabMachineFacts> LabMachines { get; init; } = [];
+
+    /// <summary>The networks of all labs on this host.</summary>
+    public IReadOnlyList<LabNetworkFacts> LabNetworks { get; init; } = [];
+
+    /// <summary>The address the DNS name of the local network gateway leads to now. Null when it has none.</summary>
+    public Reading<PublicAddressFacts>? DnsNameAddress { get; init; }
+
+    private static Reading<T> NotAsked<T>() where T : class => Reading.Unknown<T>("It was not looked at.");
+}
