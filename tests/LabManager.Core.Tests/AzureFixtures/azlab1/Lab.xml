@@ -1,0 +1,197 @@
+<?xml version="1.0"?>
+<Lab>
+  <Name>azlab1</Name>
+  <Domains />
+  <MachineDefinitionFiles>
+    <MachineDefinitionFile Path="C:\ProgramData\AutomatedLab\Labs\azlab1\Machines.xml" />
+  </MachineDefinitionFiles>
+  <Sources>
+    <ISOs />
+  </Sources>
+  <Target>
+    <ReferenceDiskSizeInGB>0</ReferenceDiskSizeInGB>
+  </Target>
+  <VirtualNetworks>
+    <VirtualNetwork Name="azlab1" SwitchType="Internal" LocationName="westeurope" HostType="Azure" EnableManagementAdapter="true">
+      <UseNat>false</UseNat>
+      <Subnets>
+        <AzureSubnet>
+          <Name>servers</Name>
+          <AddressSpace SerializationNetworkAddress="169083136" SerializationAddressFamily="InterNetwork" SerializationCidr="24">
+            <IpAddress AddressAsString="10.20.1.0" />
+          </AddressSpace>
+        </AzureSubnet>
+        <AzureSubnet>
+          <Name>clients</Name>
+          <AddressSpace SerializationNetworkAddress="169083392" SerializationAddressFamily="InterNetwork" SerializationCidr="24">
+            <IpAddress AddressAsString="10.20.2.0" />
+          </AddressSpace>
+        </AzureSubnet>
+      </Subnets>
+      <AddressSpace SerializationNetworkAddress="169082880" SerializationAddressFamily="InterNetwork" SerializationCidr="16">
+        <IpAddress AddressAsString="10.20.0.0" />
+      </AddressSpace>
+      <ConnectToVnets />
+      <DnsServers>
+        <IPAddress AddressAsString="10.20.1.10" />
+      </DnsServers>
+      <IssuedIpAddresses />
+      <ManagementAdapter>
+        <Ipv4Address />
+        <Ipv4Gateway />
+        <Ipv4DnsServers />
+        <Ipv6Address />
+        <Ipv6Gateway />
+        <Ipv6DnsServers />
+        <AppendParentSuffixes>false</AppendParentSuffixes>
+        <AppendDNSSuffixes />
+        <RegisterInDNS>false</RegisterInDNS>
+        <DnsSuffixInDnsRegistration>false</DnsSuffixInDnsRegistration>
+        <NetBIOSOptions>Default</NetBIOSOptions>
+        <EnableLMHostsLookup>false</EnableLMHostsLookup>
+        <UseDhcp>false</UseDhcp>
+        <AccessVLANID>0</AccessVLANID>
+        <Default>false</Default>
+      </ManagementAdapter>
+    </VirtualNetwork>
+  </VirtualNetworks>
+  <LabFilePath>C:\ProgramData\AutomatedLab\Labs\azlab1\Lab.xml</LabFilePath>
+  <MaxMemory>0</MaxMemory>
+  <UseStaticMemory>false</UseStaticMemory>
+  <DefaultVirtualizationEngine>Azure</DefaultVirtualizationEngine>
+  <DefaultInstallationCredential>
+    <UserName>labadmin</UserName>
+    <Password>ExamplePassw0rd</Password>
+  </DefaultInstallationCredential>
+  <Notes>
+    <Timestamp>
+      <dateTime>0001-01-01T00:00:00</dateTime>
+    </Timestamp>
+    <ID>
+      <guid>00000000-0000-0000-0000-000000000000</guid>
+    </ID>
+    <Metadata>
+      <ArrayOfString />
+    </Metadata>
+    <item>
+      <key>
+        <string>LabManagerLabId</string>
+      </key>
+      <value>
+        <string>44444444-4444-4444-4444-444444444444</string>
+      </value>
+    </item>
+  </Notes>
+  <DiskDefinitionFiles />
+  <AzureSettings>
+    <LoadBalancerPortCounter>5000</LoadBalancerPortCounter>
+    <AutoShutdownTime>02:00:00</AutoShutdownTime>
+    <AutoShutdownTimeZone>UTC</AutoShutdownTimeZone>
+    <AllowBastionHost>false</AllowBastionHost>
+    <Environment>AzureCloud</Environment>
+    <IsAzureStack>false</IsAzureStack>
+    <StorageAccounts>
+      <AzureRmStorageAccount>
+        <NonMappedProperties />
+        <StorageAccountName>automatedlabsourcesabcde</StorageAccountName>
+        <CreationTime d5p1:nil="true" xmlns:d5p1="http://www.w3.org/2001/XMLSchema-instance" />
+        <AccessTier d5p1:nil="true" xmlns:d5p1="http://www.w3.org/2001/XMLSchema-instance" />
+        <LastGeoFailoverTime d5p1:nil="true" xmlns:d5p1="http://www.w3.org/2001/XMLSchema-instance" />
+        <ProvisioningState d5p1:nil="true" xmlns:d5p1="http://www.w3.org/2001/XMLSchema-instance" />
+        <StatusOfPrimary d5p1:nil="true" xmlns:d5p1="http://www.w3.org/2001/XMLSchema-instance" />
+        <StatusOfSecondary d5p1:nil="true" xmlns:d5p1="http://www.w3.org/2001/XMLSchema-instance" />
+        <StorageAccountKey>not-a-real-key</StorageAccountKey>
+      </AzureRmStorageAccount>
+    </StorageAccounts>
+    <DefaultLocation>
+      <NonMappedProperties />
+      <Location>westeurope</Location>
+      <DisplayName>West Europe</DisplayName>
+    </DefaultLocation>
+    <VmImages />
+    <DefaultResourceGroup>
+      <NonMappedProperties />
+      <Location>westeurope</Location>
+      <ResourceGroupName>azlab1</ResourceGroupName>
+      <ResourceId>/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/azlab1</ResourceId>
+      <Tags>
+        <Timestamp>
+          <dateTime>0001-01-01T00:00:00</dateTime>
+        </Timestamp>
+        <ID>
+          <guid>00000000-0000-0000-0000-000000000000</guid>
+        </ID>
+        <Metadata>
+          <ArrayOfString />
+        </Metadata>
+        <item>
+          <key>
+            <string>AutomatedLab</string>
+          </key>
+          <value>
+            <string>azlab1</string>
+          </value>
+        </item>
+      </Tags>
+    </DefaultResourceGroup>
+    <Subscriptions />
+    <DefaultSubscription>
+      <NonMappedProperties />
+      <Id>22222222-2222-2222-2222-222222222222</Id>
+      <Name>Contoso labs</Name>
+      <TenantId>11111111-1111-1111-1111-111111111111</TenantId>
+      <SubscriptionId>22222222-2222-2222-2222-222222222222</SubscriptionId>
+    </DefaultSubscription>
+    <Locations />
+    <RoleSizes />
+    <ResourceGroups>
+      <AzureRmResourceGroup>
+        <NonMappedProperties />
+        <Location>westeurope</Location>
+        <ResourceGroupName>azlab1</ResourceGroupName>
+        <ResourceId>/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/azlab1</ResourceId>
+        <Tags>
+          <Timestamp>
+            <dateTime>0001-01-01T00:00:00</dateTime>
+          </Timestamp>
+          <ID>
+            <guid>00000000-0000-0000-0000-000000000000</guid>
+          </ID>
+          <Metadata>
+            <ArrayOfString />
+          </Metadata>
+          <item>
+            <key>
+              <string>AutomatedLab</string>
+            </key>
+            <value>
+              <string>azlab1</string>
+            </value>
+          </item>
+        </Tags>
+      </AzureRmResourceGroup>
+      <AzureRmResourceGroup>
+        <NonMappedProperties />
+        <Location>westeurope</Location>
+        <ResourceGroupName>rg-shared</ResourceGroupName>
+        <ResourceId>/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/rg-shared</ResourceId>
+        <Tags>
+          <Timestamp>
+            <dateTime>0001-01-01T00:00:00</dateTime>
+          </Timestamp>
+          <ID>
+            <guid>00000000-0000-0000-0000-000000000000</guid>
+          </ID>
+          <Metadata>
+            <ArrayOfString />
+          </Metadata>
+        </Tags>
+      </AzureRmResourceGroup>
+    </ResourceGroups>
+    <VmDisks />
+  </AzureSettings>
+  <AzureResources>
+    <Services />
+    <ServicePlans />
+  </AzureResources>
+</Lab>

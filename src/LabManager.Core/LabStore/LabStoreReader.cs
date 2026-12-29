@@ -60,8 +60,13 @@ public sealed class LabStoreReader : ILabStore
         try
         {
             var problems = new List<string>();
-            var labDoc = TryLoad(Path.Combine(labDirectory, "Lab.xml"), problems);
-            var machines = ReadMachines(labDirectory, problems);
+            // A damaged definition file must not look like a lab that defines nothing: that lab could be cleaned
+            // up, and the damaged file is what says whether it has machines in Azure.
+            var damaged = new List<string>();
+            var labDoc = TryLoad(Path.Combine(labDirectory, "Lab.xml"), problems, damaged: damaged);
+            var engine = labDoc?.Root?.Element("DefaultVirtualizationEngine")?.Value ?? "";
+            var platform = LabPlatforms.Parse(engine);
+            var machines = ReadMachines(labDirectory, platform, problems, damaged);
             var switches = ReadCreatedSwitches(labDirectory, problems);
 
             return new Lab
@@ -69,12 +74,14 @@ public sealed class LabStoreReader : ILabStore
                 Name = name,
                 DirectoryPath = labDirectory,
                 Machines = machines,
-                Networks = ReadNetworks(labDoc),
+                Networks = ReadNetworks(labDoc, platform),
                 CreatedSwitches = switches,
                 TrustProblem = problems.Count == 0 ? null : string.Join("; ", problems),
+                ParseError = damaged.Count == 0 ? null : string.Join("; ", damaged),
                 VmPath = labDoc?.Root?.Element("Target")?.Attribute("Path")?.Value ?? "",
-                DefaultVirtualizationEngine =
-                    labDoc?.Root?.Element("DefaultVirtualizationEngine")?.Value ?? "",
+                DefaultVirtualizationEngine = engine,
+                Azure = ReadAzureSettings(labDoc),
+                LabManagerId = ReadItems(labDoc?.Root?.Element("Notes")).GetValueOrDefault("LabManagerLabId", ""),
             };
         }
         catch (Exception ex)
@@ -84,9 +91,47 @@ public sealed class LabStoreReader : ILabStore
     }
 
     /// <summary>Reads the lab's virtual networks from Lab.xml.</summary>
-    private static List<VirtualNetworkDefinition> ReadNetworks(XDocument? labDoc) =>
+    private static List<VirtualNetworkDefinition> ReadNetworks(XDocument? labDoc, LabPlatform labPlatform) =>
         labDoc?.Root?.Element("VirtualNetworks")?.Elements("VirtualNetwork")
-            .Select(ParseNetwork).ToList() ?? [];
+            .Select(e => ParseNetwork(e, labPlatform)).ToList() ?? [];
+
+    /// <summary>Takes single values by name, so the storage account keys next to them stay unread.</summary>
+    private static AzureLabSettings? ReadAzureSettings(XDocument? labDoc)
+    {
+        if (labDoc?.Root?.Element("AzureSettings") is not { } settings) return null;
+
+        var subscription = settings.Element("DefaultSubscription");
+
+        return new AzureLabSettings
+        {
+            SubscriptionId = subscription?.Element("SubscriptionId")?.Value ?? subscription?.Element("Id")?.Value ?? "",
+            SubscriptionName = subscription?.Element("Name")?.Value ?? "",
+            TenantId = subscription?.Element("TenantId")?.Value ?? "",
+            Location = settings.Element("DefaultLocation")?.Element("Location")?.Value ?? "",
+            ResourceGroup = settings.Element("DefaultResourceGroup")?.Element("ResourceGroupName")?.Value ?? "",
+            ResourceGroups = settings.Element("ResourceGroups")?.Elements("AzureRmResourceGroup")
+                .Select(g => new AzureLabResourceGroup(
+                    g.Element("ResourceGroupName")?.Value ?? "",
+                    g.Element("Location")?.Value ?? "",
+                    ReadItems(g.Element("Tags")).GetValueOrDefault("AutomatedLab", "")))
+                .Where(g => g.Name.Length > 0)
+                .ToList() ?? [],
+        };
+    }
+
+    /// <summary>
+    /// Reads AutomatedLab's string dictionary format: item elements with a key and a value. It can hold a key
+    /// twice; the last one counts.
+    /// </summary>
+    private static Dictionary<string, string> ReadItems(XElement? parent) =>
+        parent?.Elements("item")
+            .Select(i => (
+                Key: i.Element("key")?.Element("string")?.Value ?? "",
+                Value: i.Element("value")?.Element("string")?.Value ?? ""))
+            .Where(p => p.Key.Length > 0)
+            .GroupBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Last().Value, StringComparer.OrdinalIgnoreCase)
+        ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Reads the Network_&lt;switch&gt;.xml marker files AutomatedLab drops when it
@@ -108,13 +153,7 @@ public sealed class LabStoreReader : ILabStore
             var doc = TryLoad(file, problems, mustExist: true);
             if (doc?.Root is null) continue;
 
-            var values = doc.Root.Elements("item")
-                .Select(i => (
-                    Key: i.Element("key")?.Element("string")?.Value ?? "",
-                    Value: i.Element("value")?.Element("string")?.Value ?? ""))
-                .Where(p => p.Key.Length > 0)
-                .GroupBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(g => g.Key, g => g.Last().Value, StringComparer.OrdinalIgnoreCase);
+            var values = ReadItems(doc.Root);
 
             // "Network_external.xml" -> switch name "external"
             var switchName = Path.GetFileNameWithoutExtension(file);
@@ -140,20 +179,35 @@ public sealed class LabStoreReader : ILabStore
         return records;
     }
 
-    private static VirtualNetworkDefinition ParseNetwork(XElement e) => new()
+    private static VirtualNetworkDefinition ParseNetwork(XElement e, LabPlatform labPlatform)
     {
-        Name = e.Attribute("Name")?.Value ?? "",
-        SwitchType = e.Attribute("SwitchType")?.Value ?? "",
-        AdapterName = e.Attribute("AdapterName")?.Value ?? "",
-        HostType = e.Attribute("HostType")?.Value ?? "",
-        UseNat = ParseBool(e.Element("UseNat")?.Value),
-        AddressSpace = ParseAddressSpace(e.Element("AddressSpace")),
-        Subnets = e.Element("Subnets")?.Descendants()
+        var azureSubnets = e.Element("Subnets")?.Elements("AzureSubnet")
+            .Select(s => new AzureSubnetDefinition(s.Element("Name")?.Value ?? "", ParseAddressSpace(s.Element("AddressSpace"))))
+            .Where(s => s.AddressSpace.Length > 0)
+            .ToList() ?? [];
+
+        return new VirtualNetworkDefinition
+        {
+            Name = e.Attribute("Name")?.Value ?? "",
+            SwitchType = e.Attribute("SwitchType")?.Value ?? "",
+            AdapterName = e.Attribute("AdapterName")?.Value ?? "",
+            HostType = e.Attribute("HostType")?.Value ?? "",
+            Platform = LabPlatforms.Parse(e.Attribute("HostType")?.Value, labPlatform),
+            UseNat = ParseBool(e.Element("UseNat")?.Value),
+            AddressSpace = ParseAddressSpace(e.Element("AddressSpace")),
+            AzureSubnets = azureSubnets,
+            DnsServers = e.Element("DnsServers")?.Elements("IPAddress")
+                          .Select(d => d.Attribute("AddressAsString")?.Value ?? "")
+                          .Where(v => v.Length > 0).ToList() ?? [],
+            Subnets = azureSubnets.Count > 0
+                ? azureSubnets.Select(s => s.AddressSpace).ToList()
+                : e.Element("Subnets")?.Descendants()
                    .Where(d => d.Name.LocalName is "IpAddress" or "IPNetwork")
                    .Select(d => d.Attribute("AddressAsString")?.Value ?? d.Value)
                    .Where(v => !string.IsNullOrWhiteSpace(v))
                    .ToList() ?? [],
-    };
+        };
+    }
 
     /// <summary>
     /// AutomatedLab writes a network's address space as
@@ -167,22 +221,25 @@ public sealed class LabStoreReader : ILabStore
         return string.IsNullOrWhiteSpace(address) || string.IsNullOrWhiteSpace(cidr) ? "" : $"{address}/{cidr}";
     }
 
-    private List<LabMachine> ReadMachines(string labDirectory, List<string> problems)
+    private List<LabMachine> ReadMachines(
+        string labDirectory, LabPlatform labPlatform, List<string> problems, List<string> damaged)
     {
-        var doc = TryLoad(Path.Combine(labDirectory, "Machines.xml"), problems);
+        var doc = TryLoad(Path.Combine(labDirectory, "Machines.xml"), problems, damaged: damaged);
         if (doc?.Root is null) return [];
 
         return doc.Root.Elements()
             .Where(e => e.Name.LocalName == "Machine")
-            .Select(ParseMachine)
+            .Select(e => ParseMachine(e, labPlatform))
             .OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
 
-    private static LabMachine ParseMachine(XElement e) => new()
+    private static LabMachine ParseMachine(XElement e, LabPlatform labPlatform) => new()
     {
         Name = e.Element("Name")?.Value ?? "",
         FriendlyName = e.Element("FriendlyName")?.Value ?? "",
+        Platform = LabPlatforms.Parse(e.Element("HostType")?.Value, labPlatform),
+        AzureProperties = ReadItems(e.Element("AzureProperties")),
         DomainName = e.Element("DomainName")?.Value ?? "",
         IsDomainJoined = ParseBool(e.Element("IsDomainJoined")?.Value),
         MemoryBytes = ParseLong(e.Element("Memory")?.Value),
@@ -210,15 +267,7 @@ public sealed class LabStoreReader : ILabStore
         return roles.Select(r => new MachineRole
         {
             Name = r.Attribute("Name")?.Value ?? "",
-            Properties = r.Element("Properties")?.Elements("item")
-                .Select(i => (
-                    Key: i.Element("key")?.Element("string")?.Value ?? "",
-                    Value: i.Element("value")?.Element("string")?.Value ?? ""))
-                .Where(p => p.Key.Length > 0)
-                // AutomatedLab can emit a duplicate key; last write wins.
-                .GroupBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(g => g.Key, g => g.Last().Value, StringComparer.OrdinalIgnoreCase)
-                ?? new Dictionary<string, string>(),
+            Properties = ReadItems(r.Element("Properties")),
         })
         .Where(r => r.Name.Length > 0)
         .ToList();
@@ -288,18 +337,20 @@ public sealed class LabStoreReader : ILabStore
     }
 
     /// <param name="mustExist">True for enumerated files: vanishing before open is a trust failure.</param>
-    private XDocument? TryLoad(string path, List<string> problems, bool mustExist = false)
+    /// <param name="damaged">Collects files that are not valid XML. Left out, such a file is skipped.</param>
+    private XDocument? TryLoad(string path, List<string> problems, bool mustExist = false, List<string>? damaged = null)
     {
+        var file = Path.GetFileName(path);
+
         if (_opener is null)
         {
             if (!File.Exists(path)) return null;
             try { return XDocument.Load(path); }
-            catch (System.Xml.XmlException) { return null; }
+            catch (System.Xml.XmlException ex) { damaged?.Add($"{file}: {ex.Message}"); return null; }
         }
 
         var opened = _opener(path);
         using var stream = opened.Stream;
-        var file = Path.GetFileName(path);
 
         if (opened.Problem is not null) { problems.Add($"{file}: {opened.Problem}"); return null; }
         if (stream is null)
@@ -309,7 +360,7 @@ public sealed class LabStoreReader : ILabStore
         }
 
         try { return XDocument.Load(stream); }
-        catch (System.Xml.XmlException) { return null; }
+        catch (System.Xml.XmlException ex) { damaged?.Add($"{file}: {ex.Message}"); return null; }
     }
 
     private static bool ParseBool(string? v) =>

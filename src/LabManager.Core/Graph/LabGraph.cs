@@ -261,6 +261,7 @@ public static class LabGraphBuilder
                 Kind = GraphNodeKind.Lab,
                 Label = lab.Name,
                 Cluster = lab.Name,
+                Platform = PlatformOf(lab.Definition.Platform),
                 Health = lab.Health,
             });
         }
@@ -275,6 +276,7 @@ public static class LabGraphBuilder
                 Kind = GraphNodeKind.Machine,
                 Label = machine.Name,
                 Cluster = machine.LabName.Length > 0 ? machine.LabName : UnmanagedCluster,
+                Platform = PlatformOf(machine.Platform),
                 IpAddress = machine.DisplayIpAddress,
                 Roles = machine.RoleNames,
                 Domain = machine.Definition?.DomainName ?? "",
@@ -321,6 +323,9 @@ public static class LabGraphBuilder
         return new LabGraph { Nodes = nodes, Edges = edges };
     }
 
+    private static GraphPlatform PlatformOf(LabPlatform platform) =>
+        platform == LabPlatform.Azure ? GraphPlatform.Azure : GraphPlatform.HyperV;
+
     private static IReadOnlyList<string> SubnetsOf(
         Dictionary<string, SortedSet<string>> map, string switchName) =>
         map.TryGetValue(switchName, out var set) ? [.. set] : [];
@@ -346,10 +351,11 @@ public static class LabGraphBuilder
 
         foreach (var lab in overview.Labs)
         {
-            foreach (var network in lab.Definition.Networks)
+            // An Azure network can have the name of a switch here and is still another network.
+            foreach (var network in lab.Definition.Networks.Where(n => n.Platform == LabPlatform.HyperV))
                 foreach (var subnet in network.Subnets) Add(network.Name, subnet);
 
-            foreach (var machine in lab.Machines)
+            foreach (var machine in lab.Machines.Where(m => m.Platform == LabPlatform.HyperV))
             {
                 foreach (var adapter in machine.Definition?.NetworkAdapters ?? [])
                     Add(adapter.SwitchName, NetworkOf(adapter.Ipv4Address, adapter.Ipv4PrefixLength));

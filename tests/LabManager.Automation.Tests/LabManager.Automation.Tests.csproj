@@ -26,4 +26,8 @@
     <ProjectReference Include="..\..\src\LabManager.Core\LabManager.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="..\LabManager.Core.Tests\AzureFixtures\**\*" CopyToOutputDirectory="PreserveNewest" LinkBase="AzureFixtures" />
+  </ItemGroup>
+
 </Project>

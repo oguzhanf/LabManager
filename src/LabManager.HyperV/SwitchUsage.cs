@@ -48,13 +48,12 @@ public static class SwitchUsage
             var nics = live.SelectMany(x => x.Nics).ToList();
 
             var planned = machines
-                .Count(m => m.Host is null && m.Definition is not null
-                    && m.Definition.NetworkAdapters.Any(a =>
-                        string.Equals(a.SwitchName, sw.Name, StringComparison.OrdinalIgnoreCase)));
+                .Count(m => m.Host is null && m.SwitchNames.Contains(sw.Name, StringComparer.OrdinalIgnoreCase));
 
             var labNetworks = overview.Labs
                 .SelectMany(l => l.Definition.Networks.Select(n => (Lab: l.Name, Network: n)))
-                .Where(x => string.Equals(x.Network.Name, sw.Name, StringComparison.OrdinalIgnoreCase))
+                .Where(x => x.Network.Platform == LabPlatform.HyperV
+                    && string.Equals(x.Network.Name, sw.Name, StringComparison.OrdinalIgnoreCase))
                 .Select(x => $"{x.Lab} / {x.Network.Name}")
                 .ToList();
 

@@ -28,8 +28,8 @@ public static class LabDefinitionDeleter
 
     /// <summary>
     /// Deletes the folder. Throws <see cref="InvalidOperationException"/> when the folder
-    /// is outside the store or is a link (a junction could point anywhere), and
-    /// <see cref="DirectoryNotFoundException"/> when it does not exist.
+    /// is outside the store, is a link (a junction could point anywhere) or belongs to a lab
+    /// in Azure, and <see cref="DirectoryNotFoundException"/> when it does not exist.
     /// </summary>
     public static void Delete(string labDirectory, string storeRoot)
     {
@@ -45,6 +45,8 @@ public static class LabDefinitionDeleter
         if (new DirectoryInfo(full).Attributes.HasFlag(FileAttributes.ReparsePoint))
             throw new InvalidOperationException(
                 $"'{full}' is a link rather than a folder, so it was not deleted.");
+
+        if (AzureDefinitionCheck.Find(full) is { } reason) throw new InvalidOperationException(reason);
 
         Directory.Delete(full, recursive: true);
     }

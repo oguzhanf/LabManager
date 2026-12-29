@@ -54,6 +54,9 @@ public sealed record ModifyContext
     /// <summary>Machines whose name more than one VM on the host carries. Which VM would go is ambiguous.</summary>
     public IReadOnlyCollection<string> CollidingMachines { get; init; } = [];
 
+    /// <summary>True when part of the lab is not on Hyper-V. This plan could not change that part, or see it.</summary>
+    public bool HasPartsElsewhere { get; init; }
+
     /// <summary>Every IPv4 address the lab's guests report, so a new machine never takes one that is in use.</summary>
     public IReadOnlyCollection<string> LiveAddresses { get; init; } = [];
 
@@ -63,6 +66,7 @@ public sealed record ModifyContext
         DuplicateOf = lab.DuplicateOf,
         SharedMachines = lab.Machines.Where(m => m.IsSharedAcrossLabs).Select(m => m.Name).ToList(),
         CollidingMachines = lab.Machines.Where(m => m.HostNameCollision).Select(m => m.Name).ToList(),
+        HasPartsElsewhere = !lab.Definition.IsHyperVOnly,
         LiveAddresses = lab.Machines
             .SelectMany(m => m.Host?.GuestIpAddresses ?? [])
             .Where(IpAddressRules.IsUsableIpv4)
@@ -130,6 +134,9 @@ public static class LabModifyPlanner
         if (context.IsDuplicateOfAnotherLab)
             Error($"'{baseline.Name}' is a copy of {string.Join(", ", context.DuplicateOf)}: its machines belong to that lab. " +
                   "Modify the original lab instead.", "lab");
+
+        if (context.HasPartsElsewhere)
+            Error($"'{baseline.Name}' is not a Hyper-V lab, so it cannot be modified here.", "lab");
 
         var baselineByName = baseline.Machines.ToDictionary(m => m.ExistingName, StringComparer.OrdinalIgnoreCase);
         var kept = draft.Machines.Where(m => m.IsExisting).ToList();

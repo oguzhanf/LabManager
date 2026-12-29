@@ -32,8 +32,9 @@ public sealed record MachineOverview
     public bool IsSharedAcrossLabs => SharedWithLabs.Count > 0;
 
     /// <summary>
-    /// True when Hyper-V could not be queried, so "not on the host" cannot be
-    /// concluded. Such a machine is neither deployed nor missing: its state is unknown.
+    /// True when the platform the machine is on has not answered, so "not on the host" cannot be concluded:
+    /// Hyper-V could not be queried, or the machine is in Azure and Azure has not been read. Such a machine is
+    /// neither deployed nor missing: its state is unknown.
     /// </summary>
     public bool HostStateUnknown { get; init; }
 
@@ -44,13 +45,21 @@ public sealed record MachineOverview
     /// </summary>
     public bool HostNameCollision { get; init; }
 
+    /// <summary>Where the machine lives. A VM no lab defines is on this host.</summary>
+    public LabPlatform Platform => Definition?.Platform ?? LabPlatform.HyperV;
+
+    /// <summary>What makes the name unique beyond this host, see <see cref="Lab.ScopeOf"/>. Empty for Hyper-V.</summary>
+    public string Scope { get; init; } = "";
+
     /// <summary>
     /// Identifies the physical machine. Uses the Hyper-V id when deployed so the
     /// graph can collapse the same VM claimed by several labs into one node. A
-    /// machine that is not on the host is keyed by name alone: several labs can
-    /// define the same absent machine, and it must still be drawn once.
+    /// machine that is not on the host is keyed by name and scope: several labs can
+    /// define the same absent machine, and it must still be drawn once, while a
+    /// machine of that name in Azure is another machine.
     /// </summary>
-    public string IdentityKey => Host?.Id ?? $"defined:{Name}";
+    public string IdentityKey => Host?.Id ??
+        (Scope.Length == 0 ? $"defined:{Definition?.ResourceName ?? Name}" : $"defined:{Scope}/{Definition?.ResourceName ?? Name}");
 
     public string Name => Definition?.Name ?? Host?.Name ?? "";
 
@@ -81,11 +90,16 @@ public sealed record MachineOverview
     /// <summary>True when any NIC's live address differs from its planned one (per NIC, see <see cref="AddressDrift"/>).</summary>
     public bool HasAddressDrift => AddressDrift.HasDrift(Definition, Host);
 
-    /// <summary>Switches this machine is attached to, from whichever source knows.</summary>
+    /// <summary>
+    /// Virtual switches this machine is attached to, from whichever source knows. Empty for a machine in Azure:
+    /// its networks are not on this host, whatever their names.
+    /// </summary>
     public IReadOnlyList<string> SwitchNames
     {
         get
         {
+            if (Platform != LabPlatform.HyperV) return [];
+
             var live = Host?.NetworkAdapters
                 .Where(a => a.IsConnected)
                 .Select(a => a.SwitchName) ?? [];
@@ -189,8 +203,9 @@ public sealed record HostOverview
 public static class LabInventoryBuilder
 {
     /// <summary>
-    /// Builds the joined view. Machines are matched to VMs by name, which is how
-    /// AutomatedLab names them on the host.
+    /// Builds the joined view. Hyper-V machines are matched to VMs by the name
+    /// AutomatedLab gives them on the host. A machine on another platform is never
+    /// matched: a VM here with the same name is a different machine.
     /// </summary>
     /// <param name="hostStateKnown">
     /// False when Hyper-V could not be queried. <paramref name="hostMachines"/> is then
@@ -215,15 +230,16 @@ public static class LabInventoryBuilder
                 g => g.OrderBy(m => m.Id, StringComparer.Ordinal).ToList(),
                 StringComparer.OrdinalIgnoreCase);
 
-        // Which labs name each machine. An extension lab legitimately reuses
-        // machines from another, so a name can belong to more than one lab.
-        var labsByMachineName = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        // Which labs define each machine. An extension lab legitimately reuses
+        // machines from another, so a machine can belong to more than one lab.
+        var labsByMachine = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var lab in labs)
         {
             foreach (var machine in lab.Machines)
             {
-                if (!labsByMachineName.TryGetValue(machine.Name, out var owners))
-                    labsByMachineName[machine.Name] = owners = [];
+                var key = MachineKey(lab, machine);
+                if (!labsByMachine.TryGetValue(key, out var owners))
+                    labsByMachine[key] = owners = [];
 
                 owners.Add(lab.Name);
             }
@@ -240,15 +256,16 @@ public static class LabInventoryBuilder
             {
                 HostVirtualMachine? host = null;
                 var collision = false;
+                var onThisHost = definition.Platform == LabPlatform.HyperV;
 
-                if (hostByName.TryGetValue(definition.Name, out var candidates))
+                if (onThisHost && hostByName.TryGetValue(definition.ResourceName, out var candidates))
                 {
                     host = candidates[0];
                     collision = candidates.Count > 1;
                     claimedIds.Add(host.Id);
                 }
 
-                var shared = labsByMachineName[definition.Name]
+                var shared = labsByMachine[MachineKey(lab, definition)]
                     .Where(n => !string.Equals(n, lab.Name, StringComparison.OrdinalIgnoreCase))
                     .ToList();
 
@@ -258,7 +275,8 @@ public static class LabInventoryBuilder
                     Host = host,
                     LabName = lab.Name,
                     SharedWithLabs = shared,
-                    HostStateUnknown = !hostStateKnown,
+                    Scope = lab.ScopeOf(definition),
+                    HostStateUnknown = !onThisHost || !hostStateKnown,
                     HostNameCollision = collision,
                 };
             }).ToList();
@@ -296,6 +314,9 @@ public static class LabInventoryBuilder
         };
     }
 
+    /// <summary>The same for two definitions only when they mean the same machine.</summary>
+    private static string MachineKey(Lab lab, LabMachine machine) => $"{lab.ScopeOf(machine)}/{machine.ResourceName}";
+
     /// <summary>
     /// Finds labs whose machines are all defined by another lab.
     ///
@@ -311,7 +332,7 @@ public static class LabInventoryBuilder
             .Where(l => l.ParseError is null && l.Machines.Count > 0)
             .ToDictionary(
                 l => l.Name,
-                l => l.Machines.Select(m => m.Name).ToHashSet(StringComparer.OrdinalIgnoreCase),
+                l => l.Machines.Select(m => MachineKey(l, m)).ToHashSet(StringComparer.OrdinalIgnoreCase),
                 StringComparer.OrdinalIgnoreCase);
 
         var result = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
@@ -350,12 +371,23 @@ public static class LabInventoryBuilder
     private static bool PreferredOriginal(string candidate, string other) =>
         CompareOriginals(candidate, other) < 0;
 
+    private static bool UsesOtherPlatform(Lab lab) =>
+        lab.Platform == LabPlatform.Other || lab.Machines.Any(m => m.Platform == LabPlatform.Other)
+        || lab.Networks.Any(n => n.Platform == LabPlatform.Other);
+
     private static (LabHealth Health, string Detail) AssessHealth(
         Lab lab, IReadOnlyList<MachineOverview> machines, bool hostStateKnown,
         IReadOnlyList<string> duplicateOf)
     {
         if (lab.ParseError is not null)
             return (LabHealth.Unreadable, $"The lab definition could not be read: {lab.ParseError}");
+
+        // Before the machine count: an Azure lab without machines can still have networks there.
+        if (!lab.IsHyperVOnly)
+            return (LabHealth.Unknown, UsesOtherPlatform(lab)
+                ? "This lab uses a platform Lab Manager does not manage, so it is not known which machines exist."
+                : "This lab uses Azure, and Azure has not been read, so it is not known which machines exist. " +
+                  "Nothing is reported as missing until Azure answers.");
 
         if (machines.Count == 0)
         {

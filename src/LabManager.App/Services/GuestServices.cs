@@ -35,6 +35,6 @@ public static class GuestServices
     }
 
     private static string? LabOfVm(string vmName) =>
-        Labs().FirstOrDefault(l => l.Machines.Any(m =>
-            string.Equals(m.Name, vmName, StringComparison.OrdinalIgnoreCase)))?.Name;
+        Labs().FirstOrDefault(l => l.Machines.Any(m => m.Platform == LabPlatform.HyperV
+            && string.Equals(m.ResourceName, vmName, StringComparison.OrdinalIgnoreCase)))?.Name;
 }
