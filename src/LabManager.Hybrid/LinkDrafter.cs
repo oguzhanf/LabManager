@@ -113,6 +113,31 @@ public static partial class LinkDrafter
     }
 
     /// <summary>
+    /// The link with what the user chose differently. What the choices do not cover stays as it is: the names and settings in
+    /// Azure, and networks behind the Hyper-V end that belong to no lab.
+    /// </summary>
+    /// <param name="labs">Every lab on this host, so the networks of one that leaves the link are known.</param>
+    public static LinkDefinition Change(LinkDefinition link, LinkChoices choices, IReadOnlyList<LabChoice> labs)
+    {
+        var wanted = choices.Labs.SelectMany(l => l.Networks).Select(n => n.Range).ToList();
+        var left = labs.Where(l => !choices.Labs.Any(c => c.Name == l.Name)).SelectMany(l => l.Networks).Select(n => n.Range).Except(wanted);
+
+        return link with
+        {
+            Labs = [.. choices.Labs.Select(l => l.Name)],
+            HyperV = link.HyperV with
+            {
+                Gateway = choices.Gateway,
+                InterfaceName = choices.Gateway is null ? "" : link.HyperV.InterfaceName is { Length: > 0 } name ? name : $"Azure-{Clean(choices.Network.Network.Name)}",
+                PublicEndpoint = choices.PublicEndpoint,
+                Networks = [.. link.HyperV.Networks.Except(left).Union(wanted)],
+            },
+            Names = choices.Names,
+            HostUsesLink = choices.HostUsesLink,
+        };
+    }
+
+    /// <summary>
     /// Forwarders in both directions, for labs whose domains are known. One domain controller of each lab is enough,
     /// because its forest passes the forwarder on.
     /// </summary>

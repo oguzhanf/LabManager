@@ -22,6 +22,9 @@ public sealed record LinkPrices
         GatewayPerHour.TryGetValue(size, out var price) ? decimal.Round(price * HoursPerMonth, 2) : null;
 
     public decimal? PublicIpPerMonth => PublicIpPerHour is { } price ? decimal.Round(price * HoursPerMonth, 2) : null;
+
+    /// <summary>What a gateway of this size and its public IP cost together. Null when one of the prices is not known.</summary>
+    public decimal? TogetherPerMonth(string size) => GatewayPerMonth(size) + PublicIpPerMonth;
 }
 
 /// <summary>Looks up prices. The Azure part of the app has the real lookup.</summary>

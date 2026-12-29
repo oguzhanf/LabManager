@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using LabManager.Azure;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Models;
@@ -31,6 +32,13 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
     /// <summary>Raised when <see cref="Latest"/> changed, on any thread.</summary>
     public event EventHandler? Updated;
 
+    /// <summary>
+    /// How long the word of a gateway machine is kept when only Azure is read again. It bridges the time until the machine
+    /// has answered again, and is short enough never to hide what Azure has learned since.
+    /// </summary>
+    private static readonly TimeSpan TunnelLasts = TimeSpan.FromMinutes(3);
+
+    private readonly object _gate = new();
     private int _isRefreshing;
 
     /// <summary>
@@ -107,9 +115,38 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
             entries.AddRange(await Task.WhenAll(strangers.Select(async c => await DescribeAsync(reader!, c, await gateways[c.GatewayId], labs, machines, ct))));
         }
 
-        Latest = new LinkList { ReadAt = DateTimeOffset.Now, Links = [.. entries.OrderBy(e => !e.IsOurs).ThenBy(e => e.Link.Name, StringComparer.CurrentCultureIgnoreCase)], Problems = problems };
+        var now = DateTimeOffset.Now;
+        return Publish(before => new LinkList
+        {
+            ReadAt = now, Problems = problems,
+            Links = [.. entries.OrderBy(e => !e.IsOurs).ThenBy(e => e.Link.Name, StringComparer.CurrentCultureIgnoreCase).Select(e =>
+                before.Find(e.Link.Id) is { Tunnel: { } tunnel, TunnelReadAt: var at } && now - at < TunnelLasts ? e with { Tunnel = tunnel, TunnelReadAt = at } : e)],
+        });
+    }
+
+    /// <summary>Asks the gateway machines for their end of the links in <see cref="Latest"/>, and adds the answers to it.</summary>
+    /// <param name="only">One link, or null for all.</param>
+    public async Task<LinkList> ReadTunnelsAsync(Guid? only, CancellationToken ct)
+    {
+        var answers = new ConcurrentDictionary<Guid, Reading<VpnInterfaceFacts>>();
+        await Parallel.ForEachAsync(
+            Latest.Links.Where(l => l.IsOurs && l.Link.HyperV.Gateway is not null && (only is null || l.Link.Id == only)),
+            new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct },
+            async (entry, token) => answers[entry.Link.Id] = await ReadTunnelAsync(entry, token));
+
+        var now = DateTimeOffset.Now;
+        return Publish(list => list with
+        {
+            Links = [.. list.Links.Select(l => answers.TryGetValue(l.Link.Id, out var tunnel) ? l with { Tunnel = tunnel, TunnelReadAt = now } : l)],
+        });
+    }
+
+    private LinkList Publish(Func<LinkList, LinkList> change)
+    {
+        LinkList list;
+        lock (_gate) Latest = list = change(Latest);
         Updated?.Invoke(this, EventArgs.Empty);
-        return Latest;
+        return list;
     }
 
     private sealed record Found(IReadOnlyList<ConnectionFacts> Connections);
@@ -163,7 +200,7 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
     /// <summary>
     /// The tunnel as the gateway machine sees it. Absent when no machine on this host ends it, or it has no such interface.
     /// </summary>
-    public Task<Reading<VpnInterfaceFacts>> ReadTunnelAsync(LinkEntry entry, CancellationToken ct) => Reading.TryAsync(async () =>
+    private Task<Reading<VpnInterfaceFacts>> ReadTunnelAsync(LinkEntry entry, CancellationToken ct) => Reading.TryAsync(async () =>
     {
         sources.Access.RequireView(CapabilityArea.Hybrid, "Reading a link");
         if (entry.Link.HyperV.Gateway is not { } gateway) return null;
@@ -295,11 +332,17 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
     }
 
     /// <summary>Plans what makes a link as the user now wants it.</summary>
-    public async Task<ChangePlan> PlanChangeAsync(LinkEntry entry, LinkDefinition wanted, Action<string>? report, CancellationToken ct)
+    /// <param name="change">
+    /// Turns the link as it is into the wanted one. It gets the live state, so what someone changed in Azure stays.
+    /// </param>
+    public async Task<ChangePlan> PlanChangeAsync(LinkEntry entry, Func<LinkDefinition, LinkDefinition> change, Action<string>? report, CancellationToken ct)
     {
         EnsureOurs(entry);
-        var facts = await _reader.ReadAsync(wanted, LinkParts.Everything, report, ct, before: entry.Link);
-        return LinkPlanner.Plan(await RequestAsync(wanted, facts, entry.Record, store.Load().Records, ct) with { Title = $"Change the link '{wanted.Name}'" });
+
+        // Only the machine itself knows what the interface of a link is called that something else made.
+        var now = await _reader.ReadAsync(entry.Link, entry.Record is null ? LinkParts.Machine : LinkParts.Basics, report, ct);
+        var link = entry.Record is null ? ForeignLinks.WithInterface(entry.Link, now) : entry.Link;
+        return await PlanAsync(entry, change(CurrentLink.Of(link, now)), $"Change the link '{entry.Link.Name}'", report, ct);
     }
 
     /// <summary>Looks at the link again and plans the repair of what is wrong.</summary>
@@ -328,7 +371,17 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
     }
 
     /// <summary>Plans what is missing from a link whose plan did not finish.</summary>
-    public Task<ChangePlan> PlanFinishAsync(LinkEntry entry, Action<string>? report, CancellationToken ct) => PlanChangeAsync(entry, entry.Link, report, ct);
+    public Task<ChangePlan> PlanFinishAsync(LinkEntry entry, Action<string>? report, CancellationToken ct)
+    {
+        EnsureOurs(entry);
+        return PlanAsync(entry, entry.Link, $"Finish the link '{entry.Link.Name}'", report, ct);
+    }
+
+    private async Task<ChangePlan> PlanAsync(LinkEntry entry, LinkDefinition wanted, string title, Action<string>? report, CancellationToken ct)
+    {
+        var facts = await _reader.ReadAsync(wanted, LinkParts.Everything, report, ct, before: entry.Link);
+        return LinkPlanner.Plan(await RequestAsync(wanted, facts, entry.Record, store.Load().Records, ct) with { Title = title });
+    }
 
     public async Task<ChangePlan> PlanRemovalAsync(LinkEntry entry, Action<string>? report, CancellationToken ct)
     {

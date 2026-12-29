@@ -36,6 +36,14 @@ public sealed record LinkEntry
     /// <summary>Why Azure's side is not known, or null.</summary>
     public string? Problem { get; init; }
 
+    /// <summary>
+    /// The VPN interface as the gateway machine sees it. Null until the machine was asked, and always for a link that no
+    /// machine of this host ends.
+    /// </summary>
+    public Reading<VpnInterfaceFacts>? Tunnel { get; init; }
+
+    public DateTimeOffset TunnelReadAt { get; init; }
+
     /// <summary>True when the link was written down, but Azure has no connection for it: its plan did not finish, or someone deleted it.</summary>
     public bool IsUnfinished => Record is not null && Problem is null && Connection is null;
 
@@ -45,17 +53,19 @@ public sealed record LinkEntry
     /// </summary>
     public bool IsOurs => Record is not null || Origin == LinkOrigin.AutomatedLab || Link.Labs.Count > 0;
 
-    /// <summary>Whether the tunnel is up as far as Azure knows. Null when that is not known.</summary>
-    public bool? IsUp => Problem is not null ? null : Connection?.IsConnected == true;
+    /// <summary>
+    /// Whether the tunnel is up. The gateway machine knows at once, and Azure only after minutes, so the machine's word
+    /// counts more. Null when neither end can be asked.
+    /// </summary>
+    public bool? IsUp => Tunnel?.Value is { } tunnel ? tunnel.IsConnected : Problem is not null ? null : Connection?.IsConnected == true;
 
     /// <summary>For one line: "Connected", "Not connected", "Not finished".</summary>
     public string StatusText => this switch
     {
-        { Problem: not null } => "Not known",
         { IsUnfinished: true } => Gateway is { State: "Updating" } ? "Azure is creating the gateway" : "Not finished",
+        { IsUp: null } => "Not known",
         { IsUp: true } => "Connected",
-        { Connection.Status: "Connecting" } => "Connecting",
-        _ => "Not connected",
+        _ => string.Equals(Tunnel?.Value?.State ?? Connection?.Status, "Connecting", StringComparison.OrdinalIgnoreCase) ? "Connecting" : "Not connected",
     };
 }
 
@@ -68,6 +78,8 @@ public sealed record LinkList
 
     /// <summary>What could not be read, ready to show.</summary>
     public IReadOnlyList<string> Problems { get; init; } = [];
+
+    public LinkEntry? Find(Guid linkId) => Links.FirstOrDefault(l => l.Link.Id == linkId);
 }
 
 /// <summary>Works out what a connection in Azure is that this app did not make.</summary>
