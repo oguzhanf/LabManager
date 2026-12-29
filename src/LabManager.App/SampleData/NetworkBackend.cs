@@ -15,7 +15,7 @@ internal static class NetworkBackend
 
     /// <summary>The runner refuses every change.</summary>
     public static NetworkStepServices StepServices { get; } =
-        new() { Reader = Reader, Runner = Backend.HyperVRunner };
+        new() { Reader = Reader, Runner = Backend.HyperVRunner, HyperV = HyperVHost.Operations };
 }
 
 internal sealed class SampleNetworkReader : IHostNetworkReader

@@ -274,22 +274,10 @@ public static partial class HostNetworkPlanner
         if (now.AdaptersOn(hostSwitch).ToList() is not [var adapter])
             return NetworkPlanPart.Blocked($"This host does not have exactly one adapter on '{switchName}', so it is not clear which one gets the address.");
 
-        if (address.Network.Length < 31 && (address.Address == address.Network.Network || address.Address == address.Network.Last))
-            return NetworkPlanPart.Blocked($"{address.Address} is the first or last address of {address.Network}, which no computer can have. Use one from {address.Network.FirstUsable} to {address.Network.LastUsable}.");
-
         var before = Ipv4Settings.From(adapter, now);
         if (before.Addresses.Contains(address))
             return NetworkPlanPart.Unchanged($"address:{adapter.Name}", new PlanResource("Address of this host", adapter.Name, Location: Host),
                 $"Keep the address {address} on '{adapter.Name}'");
-
-        var blockers = now.Interfaces.Where(i => i.Id != adapter.Id)
-            .SelectMany(i => i.Addresses, (i, a) => (Adapter: i, a.Address.Network))
-            .Where(x => x.Network.Overlaps(address.Network))
-            .Select(x => $"{address.Network} overlaps {x.Network}, where this host is through '{x.Adapter.Name}'. It could then no longer tell the two networks apart.")
-            .Concat(now.Routes
-                .Where(r => r.Destination == address.Network && r.NextHop is not null)
-                .Select(r => $"This host reaches {address.Network} through the router {r.NextHop} already."))
-            .Distinct().ToList();
 
         // With the same address in another network length, the longer one would stay in force.
         var after = new Ipv4Settings
@@ -298,7 +286,31 @@ public static partial class HostNetworkPlanner
             Gateway = before.Gateway,
         };
 
-        return Make(now, new Ipv4Change { Interface = InterfaceRef.To(adapter), Before = before, After = after }, [], blockers);
+        return Make(now, new Ipv4Change { Interface = InterfaceRef.To(adapter), Before = before, After = after }, [], FindAddressProblems(now, adapter, [address]));
+    }
+
+    /// <summary>What stops an adapter of this host from getting these addresses.</summary>
+    private static List<string> FindAddressProblems(HostNetwork now, HostInterface adapter, IEnumerable<Ipv4HostAddress> added)
+    {
+        var problems = new List<string>();
+
+        foreach (var address in added)
+        {
+            var network = address.Network;
+
+            if (network.Length < 31 && (address.Address == network.Network || address.Address == network.Last))
+                problems.Add($"{address.Address} is the first or last address of {network}, which no computer can have. Use one from {network.FirstUsable} to {network.LastUsable}.");
+
+            problems.AddRange(now.Interfaces.Where(i => i.Id != adapter.Id)
+                .SelectMany(i => i.Addresses, (i, a) => (Adapter: i, a.Address.Network))
+                .Where(x => x.Network.Overlaps(network))
+                .Select(x => $"{network} overlaps {x.Network}, where this host is through '{x.Adapter.Name}'. It could then no longer tell the two networks apart."));
+
+            problems.AddRange(now.Routes.Where(r => r.Destination == network && r.NextHop is not null)
+                .Select(r => $"This host reaches {network} through the router {r.NextHop} already."));
+        }
+
+        return problems.Distinct().ToList();
     }
 
     // ---- name resolution ----
@@ -381,15 +393,21 @@ public static partial class HostNetworkPlanner
         if (!risks.Any(r => r.IsNoticed))
             return NetworkPlanPart.For(change with { Notice = CutOffNotice.WillNotBeUndone }, said, blockers);
 
-        var seconds = $"{NetworkChange.ConnectionReturnTime.TotalSeconds:0}";
         var whyNot = change.Reverse() is null ? "Nothing undoes this change by itself."
+            : now.NoticesLoss ? null
             : now.Connection is null ? "The connection of this host was not tested, so nothing undoes this change by itself."
-            : !now.Connection.Works ? "Neither the router nor a DNS server of this host answers a test. So a lost connection would not be noticed, and nothing undoes this change by itself."
-            : null;
+            : "Neither the router nor a DNS server of this host answers a test. So a lost connection would not be noticed, and nothing undoes this change by itself.";
 
-        said.Add(whyNot ?? $"If a connection does not come back within {seconds} seconds, the change is undone.");
+        if (whyNot is not null)
+            return NetworkPlanPart.For(change with { Notice = CutOffNotice.WillNotBeUndone }, [.. said, whyNot], blockers);
 
-        return NetworkPlanPart.For(
-            change with { Notice = whyNot is null ? CutOffNotice.WillBeUndone : CutOffNotice.WillNotBeUndone }, said, blockers);
+        said.Add($"If a connection does not come back within {NetworkChange.ConnectionReturnTime.TotalSeconds:0} seconds, the change is undone."
+            + (now.Platform.IsRemoteSession ? " That includes your own session, so stay connected during this time." : ""));
+
+        var part = NetworkPlanPart.For(change with { Notice = CutOffNotice.WillBeUndone }, said, blockers);
+
+        // A session that has ended shows only after a while, so the step takes the whole time.
+        return !now.Platform.IsRemoteSession && !change.FindDiverted(now).Any(p => p.IsRemoteDesktop) ? part
+            : part with { Steps = part.Steps.Select(s => s with { ExpectedDuration = s.ExpectedDuration + NetworkChange.ConnectionReturnTime }).ToList() };
     }
 }

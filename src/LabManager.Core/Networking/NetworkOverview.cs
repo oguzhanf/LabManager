@@ -1,0 +1,104 @@
+using LabManager.Core.Inventory;
+using LabManager.Core.Models;
+
+namespace LabManager.Core.Networking;
+
+/// <summary>A network that a lab defines. AutomatedLab makes a virtual switch with the same name for it.</summary>
+/// <param name="Range">Null when the definition has none that can be read.</param>
+public sealed record LabNetwork(LabOverview Lab, VirtualNetworkDefinition Definition, Ipv4Prefix? Range)
+{
+    public string SwitchName => Definition.Name;
+
+    /// <summary>True for a switch that only machines and this host are on.</summary>
+    public bool IsInternal => Definition.SwitchType.Equals(nameof(SwitchType.Internal), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True when at least one machine of the lab exists.</summary>
+    public bool IsDeployed => Lab.DeployedCount > 0;
+}
+
+/// <summary>The networking of this host joined with its labs and machines: who uses what.</summary>
+public sealed class NetworkOverview
+{
+    /// <param name="network">Read without <see cref="HostNetworkParts.Machines"/>: these come from the host view.</param>
+    public NetworkOverview(HostNetwork network, HostOverview host)
+    {
+        Network = host.HostStateKnown && (network.Parts & HostNetworkParts.Machines) == 0
+            ? network with
+            {
+                Parts = network.Parts | HostNetworkParts.Machines,
+                Machines = host.DistinctMachines.Select(m => m.Host).OfType<HostVirtualMachine>().ToList(),
+            }
+            : network;
+        Host = host;
+
+        // A copy of a lab names the same networks as the lab itself.
+        LabNetworks = host.Labs.Where(l => !l.IsDuplicateOfAnotherLab)
+            .SelectMany(l => l.Definition.Networks, (l, n) => new LabNetwork(l, n, Ipv4Prefix.TryParse(n.AddressSpace, out var range) ? range : null))
+            .ToList();
+    }
+
+    public HostNetwork Network { get; }
+    public HostOverview Host { get; }
+
+    /// <summary>Every network of every lab, also of labs that are not deployed.</summary>
+    public IReadOnlyList<LabNetwork> LabNetworks { get; }
+
+    /// <summary>The networks that labs define for a switch. An extension of a lab names the switch of that lab.</summary>
+    public IReadOnlyList<LabNetwork> LabNetworksOn(string switchName) =>
+        LabNetworks.Where(n => string.Equals(n.SwitchName, switchName, StringComparison.OrdinalIgnoreCase)).ToList();
+
+    /// <summary>The machines with an adapter on a switch.</summary>
+    public IReadOnlyList<MachineOverview> MachinesOn(HostSwitch hostSwitch) =>
+        Host.DistinctMachines
+            .Where(m => m.Host?.NetworkAdapters.Any(a => string.Equals(a.SwitchId, hostSwitch.Id, StringComparison.OrdinalIgnoreCase)) == true)
+            .OrderBy(m => m.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+
+    /// <summary>
+    /// The networks on a switch: those this host has an address in, and those labs define for it. Normally that is
+    /// one and the same.
+    /// </summary>
+    public IReadOnlyList<Ipv4Prefix> RangesOn(HostSwitch hostSwitch) =>
+        Network.AdaptersOn(hostSwitch).SelectMany(i => i.Addresses)
+            .Where(a => a.Origin != AddressOrigin.LinkLocal).Select(a => a.Address.Network)
+            .Concat(LabNetworksOn(hostSwitch.Name).Select(n => n.Range).OfType<Ipv4Prefix>())
+            .Distinct().Order().ToList();
+
+    /// <summary>The switches whose machines reach other networks through a NAT network.</summary>
+    public IReadOnlyList<HostSwitch> SwitchesBehind(NatNetwork nat) =>
+        nat.Range is not { } range ? []
+        : Network.Switches.Where(s => s.Type == SwitchType.Internal && RangesOn(s).Any(range.Contains)).ToList();
+
+    /// <summary>The NAT network that serves a switch, or null.</summary>
+    public NatNetwork? FindNat(HostSwitch hostSwitch) =>
+        Network.NatNetworks.FirstOrDefault(n => SwitchesBehind(n).Contains(hostSwitch));
+
+    /// <summary>
+    /// The machine that has an address: as the machine itself reports it, or else as its lab plans it. Reported
+    /// addresses are only there when the overview was loaded with them.
+    /// </summary>
+    public MachineOverview? FindMachine(Ipv4Address address)
+    {
+        var text = address.ToString();
+
+        return Host.DistinctMachines.FirstOrDefault(m => m.Host?.GuestIpAddresses.Contains(text) == true
+                || m.Host?.NetworkAdapters.Any(a => a.GuestIpAddresses.Contains(text)) == true)
+            ?? Host.DistinctMachines.FirstOrDefault(m => m.Definition?.NetworkAdapters.Any(a => a.Ipv4Address == text) == true);
+    }
+
+    /// <summary>
+    /// The address this host should have on the switch of a lab: like AutomatedLab, the first one that no machine
+    /// has. Null when the network has no range or this host is not on it.
+    /// </summary>
+    public Ipv4HostAddress? FindHostAddress(LabNetwork network)
+    {
+        if (!network.IsInternal || network.Range is not { Length: < 31 } range) return null;
+
+        var taken = Host.Labs.SelectMany(l => l.Definition.Machines).SelectMany(m => m.NetworkAdapters)
+            .Select(a => a.Ipv4Address).ToHashSet();
+
+        for (long i = 1; i < range.AddressCount - 1; i++)
+            if (!taken.Contains(range.AddressAt(i).ToString())) return new Ipv4HostAddress(range.AddressAt(i), range.Length);
+
+        return null;
+    }
+}

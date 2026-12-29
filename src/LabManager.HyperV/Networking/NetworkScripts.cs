@@ -147,6 +147,23 @@ internal static class NetworkScripts
     // ---- adapters of the host ----
 
     /// <summary>
+    /// The adapter of the host on a switch. Create and Remove: flags. VlanId: a number, or null for none.
+    /// </summary>
+    internal const string SetHostAdapter = """
+        $switch = Get-VMSwitch -Id ([guid]$P.SwitchId)
+        if ($P.Create) {
+            # The cmdlet only takes a name, and Hyper-V allows several switches with one name.
+            if (@(Get-VMSwitch -Name $switch.Name).Count -ne 1) { throw "This host has several switches named '$($switch.Name)'." }
+            Add-VMNetworkAdapter -ManagementOS -SwitchName $switch.Name -Name $P.Name
+        }
+        $found = @(Get-VMNetworkAdapter -ManagementOS | Where-Object { $_.SwitchId -eq $switch.Id -and $_.Name -eq $P.Name })
+        if ($found.Count -ne 1) { throw "This host has $($found.Count) adapters named '$($P.Name)' on the switch '$($switch.Name)'." }
+        if ($P.Remove) { Remove-VMNetworkAdapter -VMNetworkAdapter $found[0] }
+        elseif ($null -ne $P.VlanId) { Set-VMNetworkAdapterVlan -VMNetworkAdapter $found[0] -Access -VlanId ([int]$P.VlanId) }
+        else { Set-VMNetworkAdapterVlan -VMNetworkAdapter $found[0] -Untagged }
+        """;
+
+    /// <summary>
     /// After: what to set. Before: what to put back when that fails, or null. Both have UseDhcp, Addresses as
     /// "address/length" and Gateway.
     /// </summary>
@@ -209,6 +226,30 @@ internal static class NetworkScripts
             throw "$problem The earlier address was put back."
         }
         """;
+
+    /// <summary>
+    /// SetServers: a flag. Servers: addresses, or null to take them from DHCP. Suffix and Registers: null leaves the
+    /// setting alone, because setting the same suffix by hand would make it independent of DHCP.
+    /// </summary>
+    internal const string SetDnsClient = """
+        $index = [uint32]$P.InterfaceIndex
+        if ($P.SetServers) {
+            $dns = Get-DnsClientServerAddress -InterfaceIndex $index -AddressFamily IPv4
+            if ($null -ne $P.Servers) { Set-DnsClientServerAddress -InputObject $dns -ServerAddresses ([string[]]@($P.Servers)) }
+            else { Set-DnsClientServerAddress -InputObject $dns -ResetServerAddresses }
+        }
+        if ($null -ne $P.Suffix) { Set-DnsClient -InterfaceIndex $index -ConnectionSpecificSuffix $P.Suffix }
+        if ($null -ne $P.Registers) { Set-DnsClient -InterfaceIndex $index -RegisterThisConnectionsAddress ([bool]$P.Registers) }
+        Clear-DnsClientCache
+        """;
+
+    internal const string EnableAdapter = """
+        $found = @(Get-NetAdapter -IncludeHidden | Where-Object { [uint32]$_.InterfaceIndex -eq [uint32]$P.InterfaceIndex })
+        if ($found.Count -ne 1) { throw 'The adapter is gone.' }
+        Enable-NetAdapter -InputObject $found[0] -Confirm:$false
+        """;
+
+    internal const string StartService = "Start-Service -Name $P.Name";
 
     // ---- name resolution ----
 

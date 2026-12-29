@@ -1,0 +1,166 @@
+using LabManager.Core.Capabilities;
+
+namespace LabManager.Core.Networking;
+
+/// <summary>
+/// Adds the networks of a feature to the address plan. The feature's module implements IAddressPlanFeature to
+/// return it.
+/// </summary>
+public interface IAddressPlanContributor
+{
+    /// <summary>The contributor is not asked while this area is off. The plan then says what is missing.</summary>
+    CapabilityArea Area { get; }
+
+    /// <summary>
+    /// The networks as they are now. Throw when they cannot be read: an empty answer means that there are none, and
+    /// then their addresses count as free.
+    /// </summary>
+    Task<AddressContribution> ContributeAsync(CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// Builds the address plan from the networks of this host and those of other features. A contributor that fails or
+/// is slow costs only its own part, and the plan names it.
+/// </summary>
+public sealed class AddressPlanner(
+    IReadOnlyList<IAddressPlanContributor> contributors, IAccessPolicy access, TimeSpan? contributorTimeout = null)
+{
+    private readonly TimeSpan _timeout = contributorTimeout ?? TimeSpan.FromSeconds(15);
+
+    public async Task<AddressPlan> BuildAsync(NetworkOverview overview, CancellationToken cancellationToken = default)
+    {
+        var answers = await Task.WhenAll(contributors.Select(c => AskAsync(c, cancellationToken)));
+
+        const HostNetworkParts needed =
+            HostNetworkParts.Adapters | HostNetworkParts.Switches | HostNetworkParts.Routes | HostNetworkParts.Nat | HostNetworkParts.SystemNetworks;
+
+        var problems = overview.Network.Problems.Where(p => (p.Part & needed) != 0).Select(p => $"A part of this host is missing: {p.Message}")
+            .Concat(overview.Host.Labs.Where(l => l.Definition.ParseError is not null).Select(l => $"The networks of lab '{l.Name}' are missing: {l.Definition.ParseError}"))
+            .Concat(answers.Select(a => a.Problem).OfType<string>());
+
+        return new AddressPlan([HostAddresses.From(overview), .. answers.Select(a => a.Contribution)], problems.ToList());
+    }
+
+    private async Task<(AddressContribution Contribution, string? Problem)> AskAsync(IAddressPlanContributor contributor, CancellationToken cancellationToken)
+    {
+        var nothing = new AddressContribution();
+        var title = AreaCatalog.Get(contributor.Area).Title;
+
+        if (!access.CanView(contributor.Area)) return (nothing, $"The networks of {title} are missing, because the area is off.");
+
+        try
+        {
+            return (await Task.Run(() => contributor.ContributeAsync(cancellationToken), cancellationToken).WaitAsync(_timeout, cancellationToken), null);
+        }
+        catch (TimeoutException)
+        {
+            return (nothing, $"The networks of {title} are missing: it took too long to answer.");
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            return (nothing, $"The networks of {title} are missing: {ex.Message}");
+        }
+    }
+}
+
+/// <summary>The addresses that this host, its labs and the features of Windows use.</summary>
+public static class HostAddresses
+{
+    public const string PageTag = "Networks";
+
+    /// <summary>Names the network of a virtual switch in <see cref="AddressClaim.Network"/>.</summary>
+    public static string SwitchKey(string switchName) => $"switch:{switchName}";
+
+    public static AddressContribution From(NetworkOverview overview)
+    {
+        var network = overview.Network;
+        var claims = new List<AddressClaim>();
+
+        foreach (var adapter in network.Interfaces)
+        {
+            var hostSwitch = network.FindSwitch(adapter.SwitchId);
+            if (network.FindOwner(adapter) is not null) continue;
+
+            claims.AddRange(adapter.Addresses.Where(a => a.Origin != AddressOrigin.LinkLocal).Select(a => new AddressClaim
+            {
+                Network = hostSwitch is null ? $"adapter:{adapter.Id}" : SwitchKey(hostSwitch.Name),
+                Range = a.Address.Network,
+                Owner = hostSwitch is null || !network.IsInternal(adapter) ? $"the network of '{adapter.Name}'" : $"switch '{hostSwitch.Name}'",
+                Description = $"This host is {a.Address.Address}",
+                PageTag = PageTag,
+            }));
+        }
+
+        claims.AddRange(network.SystemNetworks.SelectMany(n => n.Ranges, (n, range) => new AddressClaim
+        {
+            Network = $"system:{n.Id}",
+            Range = range,
+            Owner = n.Title,
+            Description = "Windows chooses these addresses",
+            PageTag = PageTag,
+        }));
+
+        foreach (var lab in overview.LabNetworks)
+        {
+            if (lab.Range is not { } range) continue;
+
+            var hostSwitch = network.Switches.FirstOrDefault(s => string.Equals(s.Name, lab.SwitchName, StringComparison.OrdinalIgnoreCase));
+            if (hostSwitch is not null && network.FindOwner(hostSwitch) is not null) continue;
+
+            claims.Add(new AddressClaim
+            {
+                Network = SwitchKey(lab.SwitchName),
+                Range = range,
+                Owner = $"lab '{lab.Lab.Name}'",
+                Description = $"Virtual switch '{lab.SwitchName}'",
+                Exists = hostSwitch is not null || lab.IsDeployed,
+                PageTag = PageTag,
+            });
+        }
+
+        // Whatever is on an internal switch may be in the range of a NAT network.
+        var inside = claims.Where(c => network.Switches.All(s => SwitchKey(s.Name) != c.Network || s.Type == Models.SwitchType.Internal)
+            && c.Network.StartsWith("switch:", StringComparison.Ordinal)).Select(c => c.Network).Distinct().ToList();
+
+        claims.AddRange(network.NatNetworks.Where(n => n.Range is not null).Select(n => new AddressClaim
+        {
+            Network = $"nat:{n.Name}",
+            Range = n.Range!.Value,
+            Owner = $"NAT network '{n.Name}'",
+            Description = "Machines in this range reach other networks through this host",
+            Use = AddressUse.Container,
+            Holds = network.FindOwner(n) is { } owner ? [$"system:{owner.Id}", .. inside] : inside,
+            PageTag = PageTag,
+        }));
+
+        claims.AddRange(network.Routes.Where(r => !r.IsDefault && r.NextHop is not null).Select(r => new AddressClaim
+        {
+            Network = $"route:{r.Destination}",
+            Range = r.Destination,
+            Owner = "the network behind a route",
+            Description = $"Through {(overview.FindMachine(r.NextHop!.Value) is { } machine ? $"'{machine.Name}' ({r.NextHop})" : r.NextHop.ToString())}"
+                + $" on '{network.FindInterface(r.InterfaceId)?.Name}'",
+            Use = AddressUse.Remote,
+            PageTag = PageTag,
+        }));
+
+        // A DNS server in another building: a lab with its address would take it away from this host.
+        var own = network.Interfaces.Where(i => !network.IsInternal(i)).SelectMany(i => i.Addresses).Select(a => a.Address.Network).ToList();
+        bool IsElsewhere(Ipv4Address address) => Ipv4Space.Private.Any(p => p.Contains(address)) && !own.Any(n => n.Contains(address));
+
+        claims.AddRange(network.Interfaces.Where(i => !network.IsInternal(i)).SelectMany(i => i.DnsServers).Distinct().Where(IsElsewhere).Select(s => new AddressClaim
+        {
+            Network = $"dns:{s}",
+            Range = Ipv4Prefix.Containing(s, 32),
+            Owner = "a DNS server of this host",
+            Use = AddressUse.Remote,
+            PageTag = PageTag,
+        }));
+
+        return new AddressContribution
+        {
+            Claims = claims,
+            Avoid = network.Peers.Select(p => p.Address).Where(IsElsewhere).Select(a => Ipv4Prefix.Containing(a, 32)).Distinct().ToList(),
+        };
+    }
+}

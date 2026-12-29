@@ -194,6 +194,36 @@ public class NetworkScriptTests
 
     // ---- adapters of the host ----
 
+    private const string SwitchStandIns = """
+        $global:Lab1 = [guid]'0A1B5A75-A539-485E-8897-2C419875132C'
+        $global:HostAdapters = New-Object System.Collections.ArrayList
+        function global:HaveAdapter($Name, $SwitchId) { $null = $global:HostAdapters.Add([pscustomobject]@{ Name = $Name; SwitchId = $SwitchId; Key = "$Name on $($SwitchId.ToString().Substring(0, 4))" }) }
+        function global:Get-VMSwitch([guid]$Id, $Name) { [pscustomobject]@{ Name = 'lab1'; Id = $global:Lab1 } }
+        function global:Get-VMNetworkAdapter([switch]$ManagementOS) { $global:HostAdapters.ToArray() }
+        function global:Add-VMNetworkAdapter([switch]$ManagementOS, $SwitchName, $Name) { Say "Add $Name to $SwitchName"; HaveAdapter $Name $global:Lab1 }
+        function global:Remove-VMNetworkAdapter($VMNetworkAdapter) { Say "Remove $($VMNetworkAdapter.Key)" }
+        function global:Set-VMNetworkAdapterVlan($VMNetworkAdapter, [switch]$Access, $VlanId, [switch]$Untagged) { Say "Vlan $($VMNetworkAdapter.Key) $(if ($Untagged) { 'none' } else { $VlanId })" }
+        HaveAdapter 'backup' ([guid]'7B0C6E32-0000-4000-8000-0000000000E1')
+
+        """;
+
+    [Fact]
+    public async Task SetHostAdapter_NeverTouchesAnAdapterWithTheSameNameOnAnotherSwitch()
+    {
+        object Change(bool create = false, bool remove = false, int? vlan = null) =>
+            new { SwitchId = "0A1B5A75-A539-485E-8897-2C419875132C", Name = "backup", Create = create, Remove = remove, VlanId = vlan };
+
+        var (created, _) = await RunAsync(SwitchStandIns, NetworkScripts.SetHostAdapter, Change(create: true, vlan: 20));
+        Assert.Equal(["Add backup to lab1", "Vlan backup on 0a1b 20"], created);
+
+        var (removed, result) = await RunAsync(SwitchStandIns, NetworkScripts.SetHostAdapter, Change(remove: true));
+        Assert.Empty(removed);
+        Assert.Contains("0 adapters named 'backup'", result.Error);
+
+        var (untagged, _) = await RunAsync(SwitchStandIns + "HaveAdapter 'backup' $global:Lab1\n", NetworkScripts.SetHostAdapter, Change());
+        Assert.Equal(["Vlan backup on 0a1b none"], untagged);
+    }
+
     /// <summary>An adapter with index 5 that has an address and a default route from DHCP.</summary>
     private const string AddressStandIns = """
         $global:Addresses = New-Object System.Collections.ArrayList
@@ -275,6 +305,39 @@ public class NetworkScriptTests
         Assert.Equal("Dhcp Enabled", calls[^1]);
         Assert.Equal(calls.Count(c => c.StartsWith("Add 192.168.1.99")) * 2, calls.Count(c => c.StartsWith("Remove 192.168.1.99")));
         Assert.Equal($"{message} The earlier address was put back.", result.Error);
+    }
+
+    [Fact]
+    public async Task SetDnsClient_SetsOnlyWhatItIsGiven()
+    {
+        const string standIns = """
+            function global:Get-DnsClientServerAddress([uint32]$InterfaceIndex, $AddressFamily) { "$AddressFamily servers of $InterfaceIndex" }
+            function global:Set-DnsClientServerAddress($InputObject, [string[]]$ServerAddresses, [switch]$ResetServerAddresses) { Say "$InputObject $(if ($ResetServerAddresses) { 'reset' } else { $ServerAddresses -join ',' })" }
+            function global:Set-DnsClient([uint32]$InterfaceIndex, $ConnectionSpecificSuffix, $RegisterThisConnectionsAddress) { Say "client $($PSBoundParameters.Keys -join ',')" }
+            function global:Clear-DnsClientCache { }
+
+            """;
+
+        var (servers, _) = await RunAsync(standIns, NetworkScripts.SetDnsClient,
+            new { InterfaceIndex = 5, SetServers = true, Servers = new[] { "192.168.100.10", "192.168.1.1" }, Suffix = (string?)null, Registers = (bool?)null });
+        Assert.Equal(["IPv4 servers of 5 192.168.100.10,192.168.1.1"], servers);
+
+        var (reset, _) = await RunAsync(standIns, NetworkScripts.SetDnsClient,
+            new { InterfaceIndex = 5, SetServers = true, Servers = (string[]?)null, Suffix = "", Registers = (bool?)false });
+        Assert.Equal(["IPv4 servers of 5 reset", "client InterfaceIndex,ConnectionSpecificSuffix", "client InterfaceIndex,RegisterThisConnectionsAddress"], reset);
+    }
+
+    [Fact]
+    public async Task EnableAdapter_TurnsOnExactlyTheAdapterItIsGiven()
+    {
+        const string standIns = """
+            function global:Get-NetAdapter([switch]$IncludeHidden) { foreach ($i in 5, 20, 21) { [pscustomobject]@{ InterfaceIndex = [uint32]$i } } }
+            function global:Enable-NetAdapter($InputObject, [switch]$Confirm) { RequireObject $InputObject 'Enable-NetAdapter'; Say "Enable $($InputObject.InterfaceIndex)" }
+
+            """;
+
+        Assert.Equal(["Enable 20"], (await RunAsync(standIns, NetworkScripts.EnableAdapter, new { InterfaceIndex = 20 })).Calls);
+        Assert.Contains("gone", (await RunAsync(standIns, NetworkScripts.EnableAdapter, new { InterfaceIndex = 99 })).Result.Error);
     }
 
     /// <summary>Every script of the class, so a new one is covered without a change here.</summary>

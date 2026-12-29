@@ -1,5 +1,6 @@
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
+using LabManager.Core.Models;
 using LabManager.Core.Networking;
 using LabManager.Core.Plans;
 
@@ -10,6 +11,9 @@ public sealed record NetworkStepServices
 {
     public required IHostNetworkReader Reader { get; init; }
     public required IHyperVProcessRunner Runner { get; init; }
+
+    /// <summary>Changes switches and the adapters of machines.</summary>
+    public HyperVOperations HyperV { get => field ?? new HyperVOperations(Runner); init; }
 
     public IHostNetworkLock Lock { get; init; } = new MachineWideLock();
     public IHostConnection Connection { get; init; } = new HostConnection();
@@ -98,7 +102,15 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
     /// The same for computers from where this host is used through Remote Desktop. Few of them answer a test, but
     /// their connection ends when nothing of this host gets there any more.
     /// </param>
-    private sealed record Contacts(ConnectionTest Network, IReadOnlyList<HostPeer> Servers, IReadOnlyList<HostPeer> RemoteUsers);
+    /// <param name="HasRemoteUser">Whether the person who uses the app is connected. Null when that is not remote.</param>
+    private sealed record Contacts(ConnectionTest Network, IReadOnlyList<HostPeer> Servers, IReadOnlyList<HostPeer> RemoteUsers, bool? HasRemoteUser)
+    {
+        /// <summary>
+        /// A session looks connected for a while after its connection was cut, until Windows gives up sending. So
+        /// only a look at the end tells.
+        /// </summary>
+        public bool ShowsLate => HasRemoteUser == true || RemoteUsers.Count > 0;
+    }
 
     /// <exception cref="InvalidOperationException">
     /// The review said that the change is undone when a connection is lost, and a loss would not be noticed.
@@ -109,12 +121,14 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
         var network = services.Connection.TestAsync(now, cancellationToken);
         var answers = await Task.WhenAll(diverted.Select(p => services.Connection.AnswersAsync(p, cancellationToken)));
 
-        var contacts = new Contacts(await network, diverted.Where((_, i) => answers[i]).ToList(), diverted.Where(p => p.IsRemoteDesktop).ToList());
+        var contacts = new Contacts(await network,
+            diverted.Where((_, i) => answers[i]).ToList(), diverted.Where(p => p.IsRemoteDesktop).ToList(), services.Connection.HasRemoteUser());
         if (change.Notice != CutOffNotice.WillBeUndone) return contacts;
 
         // All of them are reached in the same new way, so one that answers is enough.
         var silent = diverted.Where(p => p.IsServer).Select(p => p.Address).Distinct().ToList();
-        var problem = !contacts.Network.Works ? "Neither the router nor a DNS server of this host answers a test."
+        var problem = contacts.HasRemoteUser == false ? "Nobody is connected to the session in which Lab Manager runs."
+            : !contacts.Network.Works && contacts.HasRemoteUser is null ? "Neither the router nor a DNS server of this host answers a test."
             : silent.Count > 0 && contacts.Servers.Count == 0 ? $"This change affects the connection with {string.Join(", ", silent.Take(3))}, which does not answer a test."
             : null;
 
@@ -136,7 +150,10 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
             failure = ExceptionDispatchInfo.Capture(ex);
         }
 
-        context.ReportProgress("Checking that this host still has its connections.");
+        context.ReportProgress(before.ShowsLate
+            ? $"Watching for {services.ConnectionTime.TotalSeconds:0} seconds whether the remote session stays connected."
+            : "Checking that this host still has its connections.");
+
         if (await WaitForContactsAsync(before) is not { } loss)
         {
             failure?.Throw();
@@ -152,7 +169,8 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
         context.ReportProgress($"{loss} did not come back. Undoing the change.");
         try
         {
-            await RunAsync(undo, await services.Reader.ReadAsync(undo.GetParts()));
+            if (!await RunAsync(undo, await services.Reader.ReadAsync(undo.GetParts())))
+                throw new InvalidOperationException("Windows does not show the earlier settings.");
         }
         catch (Exception ex)
         {
@@ -169,10 +187,8 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
 
         while (true)
         {
-            // Windows lists a dead Remote Desktop connection until it gives up sending, which can take a minute. So
-            // when one is at stake, only the last look tells.
             var isLast = DateTime.UtcNow >= end;
-            if (isLast || before.RemoteUsers.Count == 0)
+            if (isLast || !before.ShowsLate)
             {
                 var loss = await FindLossAsync(before);
                 if (loss is null || isLast) return loss;
@@ -189,14 +205,15 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
         var answers = await Task.WhenAll(before.Servers.Select(p => services.Connection.AnswersAsync(p)));
 
         if (!(await network).IsAsGoodAs(before.Network)) return "The network connection of this host";
+        if (before.HasRemoteUser == true && services.Connection.HasRemoteUser() == false) return "Your remote session";
 
         if (before.RemoteUsers.FirstOrDefault(u => !now.Peers.Any(p => p.IsRemoteDesktop && p.Address == u.Address)) is { } user)
             return $"The Remote Desktop session from {user.Address}";
 
         return before.Servers.Where((_, i) => !answers[i]).FirstOrDefault() is { } server ? $"The connection with {server.Address}" : null;
     }
-    /// <summary>Makes the change and waits until Windows shows it.</summary>
-    private async Task RunAsync(NetworkChange change, HostNetwork now)
+    /// <summary>Makes the change and waits until Windows shows it. Returns whether it does.</summary>
+    private async Task<bool> RunAsync(NetworkChange change, HostNetwork now)
     {
         await (change switch
         {
@@ -204,13 +221,25 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
             PortMappingChange port => SetPortMappingAsync(port, now),
             RouteChange route => SetRouteAsync(route, now),
             NameRuleChange rule => SetNameRuleAsync(rule, now),
+            SwitchChange hostSwitch => SetSwitchAsync(hostSwitch, now),
+            HostAdapterChange adapter => SetHostAdapterAsync(adapter, now),
             Ipv4Change address => SetIpv4Async(address, now),
+            DnsClientChange dns => SetDnsClientAsync(dns, now),
+            EnableAdapterChange enable => RunScriptAsync("EnableAdapter", NetworkScripts.EnableAdapter, new { InterfaceIndex = enable.Interface.Find(now)!.Index }),
+            StartServiceChange service => RunScriptAsync("StartService", NetworkScripts.StartService, new { service.Name }),
+            MachineVlanChange vlan => RunHyperVAsync(services.HyperV.SetNicVlanAsync(vlan.MachineId, vlan.AdapterId, vlan.After)),
             _ => throw new NotSupportedException($"This version of Lab Manager cannot apply '{change.GetType().Name}'."),
         });
 
         var end = DateTime.UtcNow + services.SettleTime;
-        while (change.Check(await services.Reader.ReadAsync(change.GetParts())).State != StepCheckState.Applied && DateTime.UtcNow < end)
+
+        while (change.Check(await services.Reader.ReadAsync(change.GetParts())).State != StepCheckState.Applied)
+        {
+            if (DateTime.UtcNow >= end) return false;
             await Task.Delay(services.PollInterval);
+        }
+
+        return true;
     }
 
     // Each method works out what is left to do from the live state, so it also finishes a change that was interrupted.
@@ -293,6 +322,36 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
         });
     }
 
+    private Task SetSwitchAsync(SwitchChange change, HostNetwork now)
+    {
+        var live = change.Find(now);
+
+        if (change.After is not { } after) return RunHyperVAsync(services.HyperV.RemoveSwitchAsync(live!.Id));
+
+        if (live is null)
+            return RunHyperVAsync(services.HyperV.CreateSwitchAsync(after.Name, after.Type.ToString(), after.Device, after.HostHasAccess));
+
+        // Only what differs: setting the adapter of an external switch again would interrupt its network for nothing.
+        var settings = SwitchSettings.From(live, now);
+        var external = after.Type == SwitchType.External;
+
+        return RunHyperVAsync(services.HyperV.ModifySwitchAsync(live.Id,
+            newName: settings.Name != after.Name ? after.Name : null,
+            allowManagementOs: external && settings.HostHasAccess != after.HostHasAccess ? after.HostHasAccess : null,
+            adapterDescription: external && !string.Equals(settings.Device, after.Device, StringComparison.OrdinalIgnoreCase) ? after.Device : null,
+            switchType: !external && settings.Type != after.Type ? after.Type.ToString() : null));
+    }
+
+    private Task SetHostAdapterAsync(HostAdapterChange change, HostNetwork now) =>
+        RunScriptAsync("SetHostAdapter", NetworkScripts.SetHostAdapter, new
+        {
+            SwitchId = change.FindSwitch(now)!.Id,
+            (change.After ?? change.Before)!.Name,
+            Create = change.After is not null && change.Find(now) is null,
+            Remove = change.After is null,
+            change.After?.VlanId,
+        });
+
     private Task SetIpv4Async(Ipv4Change change, HostNetwork now)
     {
         static object ToParameter(Ipv4Settings settings) => new
@@ -311,6 +370,28 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
             // From the plan and not from the live state, which an interrupted change can have left half done.
             Before = change.Before is null ? null : ToParameter(change.Before),
         });
+    }
+
+    private Task SetDnsClientAsync(DnsClientChange change, HostNetwork now)
+    {
+        var adapter = change.Interface.Find(now)!;
+        var live = DnsClientSettings.From(adapter);
+        var after = change.After;
+
+        return RunScriptAsync("SetDnsClient", NetworkScripts.SetDnsClient, new
+        {
+            InterfaceIndex = adapter.Index,
+            SetServers = !live.HasSameServers(after),
+            Servers = after.Servers?.Select(s => s.ToString()),
+            Suffix = live.HasSameSuffix(after) ? null : after.Suffix,
+            Registers = live.Registers == after.Registers ? (bool?)null : after.Registers,
+        });
+    }
+
+    private static async Task RunHyperVAsync(Task<HyperVOperationResult> operation)
+    {
+        var result = await operation;
+        if (!result.Success) throw new InvalidOperationException(result.Error?.Trim() ?? $"{result.Operation} failed.");
     }
 
     private async Task RunScriptAsync(string operation, string body, object parameters)

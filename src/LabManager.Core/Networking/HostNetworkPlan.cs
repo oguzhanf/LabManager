@@ -21,7 +21,7 @@ public static class HostNetworkPlan
     {
         Id = Guid.NewGuid(),
         Kind = Kind,
-        Areas = [CapabilityArea.Network],
+        Areas = part.Changes.Values.Any(c => c is MachineVlanChange) ? [CapabilityArea.Network, CapabilityArea.Machines] : [CapabilityArea.Network],
         Scope = Scope,
         Title = title,
         Summary = summary,

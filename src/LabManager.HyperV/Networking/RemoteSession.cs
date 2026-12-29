@@ -8,7 +8,14 @@ internal static class RemoteSession
 {
     private const int RemoteSessionMetric = 0x1000;
     private const int CurrentSession = -1;
+
+    // WTS_INFO_CLASS
     private const int WinStationName = 6;
+    private const int ConnectState = 8;
+
+    // WTS_CONNECTSTATE_CLASS
+    private const int Active = 0;
+    private const int Connected = 1;
 
     /// <summary>The app runs in a remote session.</summary>
     public static bool IsActive => GetSystemMetrics(RemoteSessionMetric) != 0;
@@ -30,17 +37,34 @@ internal static class RemoteSession
     public static bool UsesTheRemoteDesktopPort() =>
         ReadName().StartsWith("RDP-Tcp", StringComparison.OrdinalIgnoreCase);
 
-    private static string ReadName()
+    /// <summary>
+    /// Whether the user of this session is still connected, or null for a session at the computer itself. A session
+    /// that has lost its user has no name any more, so its state is looked at first.
+    /// </summary>
+    public static bool? HasUser() => Read<int?>(ConnectState, p => Marshal.ReadInt32(p)) switch
     {
-        if (!WTSQuerySessionInformationW(IntPtr.Zero, CurrentSession, WinStationName, out var name, out _)) return "";
+        Active or Connected => ReadName().Equals("Console", StringComparison.OrdinalIgnoreCase) ? null : true,
+
+        // Windows does not answer when Remote Desktop Services is stopped. Then nobody came in through it.
+        null when !IsActive => null,
+
+        _ => false,
+    };
+
+    private static string ReadName() => Read(WinStationName, Marshal.PtrToStringUni) ?? "";
+
+    /// <summary>The default of the type when Windows does not answer.</summary>
+    private static T? Read<T>(int information, Func<IntPtr, T?> convert)
+    {
+        if (!WTSQuerySessionInformationW(IntPtr.Zero, CurrentSession, information, out var buffer, out _)) return default;
 
         try
         {
-            return Marshal.PtrToStringUni(name) ?? "";
+            return convert(buffer);
         }
         finally
         {
-            WTSFreeMemory(name);
+            WTSFreeMemory(buffer);
         }
     }
 

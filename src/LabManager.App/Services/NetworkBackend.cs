@@ -16,5 +16,5 @@ internal static class NetworkBackend
     /// <c>new NetworkStepExecutor(payload.Network, NetworkBackend.StepServices)</c>.
     /// </summary>
     public static NetworkStepServices StepServices { get; } =
-        new() { Reader = Reader, Runner = Backend.HyperVRunner };
+        new() { Reader = Reader, Runner = Backend.HyperVRunner, HyperV = HyperVHost.Operations };
 }
