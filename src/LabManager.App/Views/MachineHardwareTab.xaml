@@ -67,7 +67,7 @@
                 <ContentControl x:Name="SecureBootForm" IsTabStop="False" HorizontalContentAlignment="Stretch">
                     <StackPanel Spacing="12">
                         <ToggleSwitch x:Name="SecureBoot" />
-                        <ComboBox x:Name="Template" Header="Template" MinWidth="320" />
+                        <ComboBox x:Name="TemplateBox" Header="Template" MinWidth="320" />
                         <Button Content="Save Secure Boot" Click="OnSaveSecureBootClick" />
                     </StackPanel>
                 </ContentControl>

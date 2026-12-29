@@ -1,6 +1,6 @@
+using LabManager.App.Design;
 using LabManager.App.Services;
 using LabManager.App.ViewModels;
-using LabManager.Core.Cleanup;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
@@ -8,16 +8,20 @@ using Microsoft.UI.Xaml.Navigation;
 namespace LabManager.App.Views;
 
 /// <summary>
-/// Scan, review, confirm, run. Scanning is read-only; the review step lists every
-/// file, VM and switch an action would touch; irreversible actions stay locked
-/// until their name is typed.
+/// Finds leftovers, shows exactly what removing them would touch, and removes what was confirmed. Looking only
+/// reads. The review lists every file, machine and switch, and what cannot be undone stays locked until its name
+/// is typed.
 /// </summary>
 public sealed partial class CleanupPage : Page
 {
+    private enum Step { Find, Review, Result }
+
     private static readonly CleanupService Service = CleanupService.Shared;
 
-    private List<CleanupFindingItem> _items = [];
+    private Step _step;
+    private List<CleanupFindingItem> _findings = [];
     private List<CleanupReviewItem> _review = [];
+    private bool _isBusy;
 
     public CleanupPage() => InitializeComponent();
 
@@ -27,125 +31,137 @@ public sealed partial class CleanupPage : Page
         await ScanAsync();
     }
 
-    private async void OnRescan(object sender, RoutedEventArgs e) => await ScanAsync();
+    // ---- Steps ----
 
-    private async Task ScanAsync()
+    private void Go(Step step)
     {
-        ShowPanel(FindingsPanel);
-        Busy.Visibility = Visibility.Visible;
-        StatusBar.IsOpen = false;
-        RescanButton.IsEnabled = false;
+        _step = step;
+        FindingsPanel.Visibility = Show.If(step == Step.Find);
+        ReviewPanel.Visibility = Show.If(step == Step.Review);
+        ResultPanel.Visibility = Show.If(step == Step.Result);
+        RenderButtons();
+    }
+
+    private void RenderButtons()
+    {
+        var selected = _findings.Where(f => f.IsSelected).Sum(f => f.Source.Actions.Count);
+
+        ScanButton.Visibility = Show.If(_step != Step.Review);
+        SelectButton.Visibility = Show.If(_step == Step.Find && _findings.Any(f => f.IsSafe));
+        BackButton.Visibility = Show.If(_step == Step.Review);
+        NextButton.Visibility = Show.If(_step != Step.Result);
+        NextButton.Content = _step == Step.Review ? "Run cleanup" : selected == 0 ? "Review" : $"Review ({selected})";
+        NextButton.IsEnabled = !_isBusy && (_step == Step.Review
+            ? _review.Any(r => !r.IsBlocked) && _review.All(r => r.IsBlocked || r.IsConfirmed)
+            : selected > 0);
+        ScanButton.IsEnabled = BackButton.IsEnabled = !_isBusy;
+    }
+
+    /// <summary>Runs one step. A failure is shown on the page, and the buttons work again.</summary>
+    private async Task WorkAsync(string failed, Func<Task> work)
+    {
+        _isBusy = Header.IsBusy = true;
+        NoteBar.IsOpen = false;
+        RenderButtons();
 
         try
         {
-            var (findings, hostAvailable) = await Service.ScanAsync();
-
-            _items = findings.Select(f => new CleanupFindingItem(f)).ToList();
-            GroupList.ItemsSource = _items.GroupBy(i => i.Source.Kind)
-                .Select(g => new CleanupGroup(CleanupGroup.TitleFor(g.Key), CleanupGroup.BlurbFor(g.Key), g.ToList()))
-                .ToList();
-
-            var actionable = _items.Count(i => i.CanAct);
-            SummaryText.Text = findings.Count == 0
-                ? "Nothing to clean up."
-                : $"{findings.Count} findings, {actionable} with proposed actions. Nothing changes until you review and confirm.";
-
-            if (!hostAvailable)
-            {
-                StatusBar.Severity = InfoBarSeverity.Warning;
-                StatusBar.Title = "Hyper-V could not be read";
-                StatusBar.Message = "VM, disk, switch and adapter checks were skipped so nothing is judged from missing data.";
-                StatusBar.IsOpen = true;
-            }
+            await work();
         }
         catch (Exception ex)
         {
-            App.Log($"Cleanup scan failed: {ex}");
-            StatusBar.Severity = InfoBarSeverity.Error;
-            StatusBar.Title = "Scan failed";
-            StatusBar.Message = ex.Message;
-            StatusBar.IsOpen = true;
+            App.Log($"{failed}: {ex}");
+            NoteBar.Message(InfoBarSeverity.Error, failed, ex.Message);
         }
         finally
         {
-            Busy.Visibility = Visibility.Collapsed;
-            RescanButton.IsEnabled = true;
-            OnSelectionChanged(this, new RoutedEventArgs());
+            _isBusy = Header.IsBusy = false;
+            RenderButtons();
         }
     }
 
-    private void OnSelectionChanged(object sender, RoutedEventArgs e)
+    private async void OnScanClick(object sender, RoutedEventArgs e) => await ScanAsync();
+
+    private void OnBackClick(object sender, RoutedEventArgs e)
     {
-        var count = _items.Where(i => i.IsSelected).Sum(i => i.Source.Actions.Count);
-        SelectionText.Text = count == 0 ? "" : $"{count} actions selected";
-        ReviewButton.IsEnabled = count > 0;
+        Header.Summary = FoundSummary;
+        Go(Step.Find);
     }
 
-    private void OnReview(object sender, RoutedEventArgs e)
+    private async void OnNextClick(object sender, RoutedEventArgs e)
     {
-        try
-        {
-            var actions = _items.Where(i => i.IsSelected).SelectMany(i => i.Source.Actions).ToList();
-            _review = Service.DryRun(actions).Select(d => new CleanupReviewItem(d)).ToList();
-            ReviewList.ItemsSource = _review;
-            RootsText.Text = "Cleanup may only change these folders:" + Environment.NewLine + string.Join(Environment.NewLine, Service.RootDescriptions);
-            UpdateRunEnabled();
-            ShowPanel(ReviewPanel);
-        }
-        catch (Exception ex)
-        {
-            App.Log($"Cleanup review failed: {ex}");
-            StatusBar.Severity = InfoBarSeverity.Error;
-            StatusBar.Title = "Could not prepare the review";
-            StatusBar.Message = ex.Message;
-            StatusBar.IsOpen = true;
-        }
+        if (_step == Step.Find) await ReviewAsync();
+        else await RunAsync();
     }
 
-    private void OnBack(object sender, RoutedEventArgs e) => ShowPanel(FindingsPanel);
+    // ---- 1. Find ----
 
-    private void OnTypedChanged(object sender, TextChangedEventArgs e) => UpdateRunEnabled();
+    private string FoundSummary => _findings.Count == 0 ? ""
+        : $"{Format.Count(_findings.Count, "finding")}, {_findings.Count(f => f.CanAct)} of them can be cleaned up. Nothing changes before you have reviewed it.";
 
-    private void UpdateRunEnabled() =>
-        RunButton.IsEnabled = _review.Any(r => !r.IsBlocked) && _review.All(r => r.IsBlocked || r.IsConfirmed);
-
-    private async void OnRun(object sender, RoutedEventArgs e)
+    private Task ScanAsync()
     {
-        RunButton.IsEnabled = false;
-        Busy.Visibility = Visibility.Visible;
+        Go(Step.Find);
+        Header.Summary = "Looking for leftover labs, machines, disks, switches and files. This only reads.";
+        Nothing.Visibility = Show.If(false);
 
-        try
+        return WorkAsync("The search failed", async () =>
         {
-            var runnable = _review.Where(r => !r.IsBlocked).ToList();
-            var typed = runnable.Where(r => r.NeedsTyping).ToDictionary(r => r.Action.Id, r => r.Typed);
+            var (findings, isHostKnown) = await Service.ScanAsync();
 
-            var report = await Service.ExecuteAsync(runnable.Select(r => r.Action), typed);
+            _findings = findings.Select(f => new CleanupFindingItem(f)).ToList();
+            GroupList.ItemsSource = _findings.GroupBy(f => f.Source.Kind).Select(g => new CleanupGroup(g.Key, g.ToList())).ToList();
+            Nothing.Visibility = Show.If(_findings.Count == 0);
+            Header.Summary = FoundSummary;
 
-            var ok = report.Results.Count(r => r.Success);
-            ResultTitle.Text = $"{ok} of {report.Results.Count} actions succeeded";
-            LogText.Text = report.LogPath is null ? "The log could not be written." : $"Log: {report.LogPath}";
-            ResultList.ItemsSource = report.Results.Select(r => new CleanupResultItem(r)).ToList();
-            ShowPanel(ResultPanel);
-        }
-        catch (Exception ex)
-        {
-            App.Log($"Cleanup run failed: {ex}");
-            StatusBar.Severity = InfoBarSeverity.Error;
-            StatusBar.Title = "Cleanup failed";
-            StatusBar.Message = ex.Message;
-            StatusBar.IsOpen = true;
-            UpdateRunEnabled();
-        }
-        finally
-        {
-            Busy.Visibility = Visibility.Collapsed;
-        }
+            if (!isHostKnown)
+                NoteBar.Message(InfoBarSeverity.Warning, "Hyper-V could not be read",
+                    "Machines, disks, switches and adapters were left out, so that nothing is judged from missing data.");
+        });
     }
 
-    private void ShowPanel(UIElement panel)
+    private void OnSelectionChanged(object sender, RoutedEventArgs e) => RenderButtons();
+
+    private void OnSelectSafeClick(object sender, RoutedEventArgs e)
     {
-        FindingsPanel.Visibility = panel == FindingsPanel ? Visibility.Visible : Visibility.Collapsed;
-        ReviewPanel.Visibility = panel == ReviewPanel ? Visibility.Visible : Visibility.Collapsed;
-        ResultPanel.Visibility = panel == ResultPanel ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var finding in _findings.Where(f => f.IsSafe)) finding.IsSelected = true;
+        RenderButtons();
     }
+
+    // ---- 2. Review ----
+
+    private Task ReviewAsync() => WorkAsync("The review could not be prepared", async () =>
+    {
+        var actions = _findings.Where(f => f.IsSelected).SelectMany(f => f.Source.Actions).ToList();
+        _review = (await Task.Run(() => Service.DryRun(actions))).Select(d => new CleanupReviewItem(d)).ToList();
+
+        ReviewList.ItemsSource = _review;
+        RootsText.Text = "Cleanup can only change files in these folders:" + Environment.NewLine +
+            string.Join(Environment.NewLine, Service.RootDescriptions);
+        Header.Summary = "This is everything that will be touched. Nothing has changed yet." +
+            (_review.Any(r => r.NeedsTyping) ? " Type the name below what cannot be undone." : "");
+        Go(Step.Review);
+    });
+
+    private void OnTypedChanged(object sender, TextChangedEventArgs e)
+    {
+        // x:Bind writes the text back when the box loses the focus, which is too late for the button.
+        if (sender is TextBox { DataContext: CleanupReviewItem item } box) item.Typed = box.Text;
+        RenderButtons();
+    }
+
+    // ---- 3. Result ----
+
+    private Task RunAsync() => WorkAsync("The cleanup failed", async () =>
+    {
+        var runnable = _review.Where(r => !r.IsBlocked).ToList();
+        var report = await Service.ExecuteAsync(runnable.Select(r => r.Action),
+            runnable.Where(r => r.NeedsTyping).ToDictionary(r => r.Action.Id, r => r.Typed));
+
+        Header.Summary = $"{report.Results.Count(r => r.Success)} of {report.Results.Count} done. " +
+            (report.LogPath is null ? "The log could not be written." : $"The log is {report.LogPath}.");
+        ResultList.ItemsSource = report.Results.Select(r => new CleanupResultItem(r)).ToList();
+        Go(Step.Result);
+        await App.Host.RefreshAsync();
+    });
 }

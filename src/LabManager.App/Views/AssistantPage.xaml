@@ -3,78 +3,76 @@
     x:Class="LabManager.App.Views.AssistantPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:design="using:LabManager.App.Design"
     NavigationCacheMode="Required">
 
     <Grid Margin="{StaticResource PageContentMargin}" RowSpacing="12">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <Grid ColumnSpacing="8">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-
-            <StackPanel Spacing="2">
-                <TextBlock Text="Assistant" Style="{StaticResource TitleTextBlockStyle}" />
-                <TextBlock x:Name="SubtitleText"
-                           Style="{StaticResource CaptionTextBlockStyle}"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                           Text="Asks before it changes anything. Works with the Strata model on your network." />
+        <design:PageHeader Title="Assistant" Summary="Answers questions about your labs and works on them. It asks before it changes anything.">
+            <design:PageHeader.Status>
+                <design:StatusPill x:Name="ModelPill" Kind="Progress" Text="Looking for the model" />
+            </design:PageHeader.Status>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button x:Name="NewChatButton" Content="New chat" Click="OnNewChatClick" />
+                <DropDownButton x:Name="HistoryButton" Content="History">
+                    <DropDownButton.Flyout>
+                        <MenuFlyout x:Name="HistoryMenu" Opening="OnHistoryOpening" />
+                    </DropDownButton.Flyout>
+                </DropDownButton>
+                <Button Content="Connection" Click="OnConnectionClick" />
             </StackPanel>
+        </design:PageHeader>
 
-            <Border x:Name="StatusChip" Grid.Column="1" VerticalAlignment="Center"
-                    Padding="10,4" CornerRadius="12"
-                    Background="{ThemeResource ControlFillColorSecondaryBrush}">
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                    <Ellipse x:Name="StatusDot" Width="8" Height="8" VerticalAlignment="Center" Fill="Gray" />
-                    <TextBlock x:Name="StatusText" Text="Checking..." FontSize="12" />
-                </StackPanel>
-            </Border>
+        <StackPanel Grid.Row="1" Spacing="8">
+            <design:AccessNotice Area="Assistant" />
+            <InfoBar x:Name="OfflineBar" IsOpen="True" IsClosable="False" Severity="Warning" Title="The model does not answer" Visibility="Collapsed">
+                <InfoBar.ActionButton>
+                    <Button Content="Connection" Click="OnConnectionClick" />
+                </InfoBar.ActionButton>
+            </InfoBar>
+        </StackPanel>
 
-            <Button x:Name="NewChatButton" Grid.Column="2" Click="OnNewChat" Content="New chat" />
-            <DropDownButton x:Name="HistoryButton" Grid.Column="3" Content="History">
-                <DropDownButton.Flyout>
-                    <MenuFlyout x:Name="HistoryFlyout" Opening="OnHistoryOpening" />
-                </DropDownButton.Flyout>
-            </DropDownButton>
-            <Button x:Name="SettingsButton" Grid.Column="4" Click="OnSettings" Content="Connection" />
-        </Grid>
-
-        <Border Grid.Row="1"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                BorderThickness="1"
-                CornerRadius="{StaticResource CardCornerRadius}">
-            <ScrollViewer x:Name="TranscriptScroller" VerticalScrollBarVisibility="Auto" Padding="16">
-                <StackPanel x:Name="Transcript" Spacing="10" />
-            </ScrollViewer>
+        <Border Grid.Row="2" Style="{StaticResource LmPanelStyle}">
+            <Grid>
+                <ScrollViewer x:Name="Scroller">
+                    <StackPanel x:Name="Transcript" Spacing="14" MaxWidth="900" Padding="24,20,24,20" />
+                </ScrollViewer>
+                <design:EmptyState x:Name="Welcome" Glyph="&#xE8BD;" Title="What do you want to know or do?"
+                                   Message="It sees your labs, machines, switches and jobs. What it wants to change is shown to you first.">
+                    <ItemsControl x:Name="Suggestions">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Spacing="6" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="x:String">
+                                <Button Content="{x:Bind}" Click="OnSuggestionClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </design:EmptyState>
+            </Grid>
         </Border>
 
-        <Grid Grid.Row="2" ColumnSpacing="8">
+        <Grid Grid.Row="3" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-
-            <TextBox x:Name="InputBox"
-                     AcceptsReturn="True" TextWrapping="Wrap"
-                     MinHeight="44" MaxHeight="140"
-                     PlaceholderText="Ask about your labs, or tell me what to do. Enter sends, Shift+Enter adds a line."
-                     KeyDown="OnInputKeyDown" />
-
-            <Grid Grid.Column="1">
-                <Button x:Name="SendButton" Content="Send" Click="OnSend"
-                        Style="{StaticResource AccentButtonStyle}" MinWidth="80" Height="44" />
-                <Button x:Name="StopButton" Content="Stop" Click="OnStop"
-                        Visibility="Collapsed" MinWidth="80" Height="44" />
-            </Grid>
+            <TextBox x:Name="InputBox" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="44" MaxHeight="140" Padding="12,11,12,8"
+                     PlaceholderText="Ask something, or say what to do. Enter sends, Shift+Enter starts a new line."
+                     AutomationProperties.Name="Message" PreviewKeyDown="OnInputKeyDown" />
+            <Button x:Name="SendButton" Grid.Column="1" Content="Send" Click="OnSendClick" Style="{StaticResource AccentButtonStyle}"
+                    MinWidth="84" Height="44" VerticalAlignment="Bottom" />
+            <Button x:Name="StopButton" Grid.Column="1" Content="Stop" Click="OnStopClick" Visibility="Collapsed"
+                    MinWidth="84" Height="44" VerticalAlignment="Bottom" />
         </Grid>
     </Grid>
 </Page>

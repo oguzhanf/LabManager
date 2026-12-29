@@ -35,7 +35,7 @@ public sealed partial class MachineHardwareTab : UserControl, IMachineTab
     {
         InitializeComponent();
         BootList.ItemsSource = _order;
-        Template.ItemsSource = Templates;
+        TemplateBox.ItemsSource = Templates;
     }
 
     private static HyperVOperations Ops => HyperVHost.Operations;
@@ -76,7 +76,7 @@ public sealed partial class MachineHardwareTab : UserControl, IMachineTab
         {
             _filledSecureBoot = secureBoot;
             SecureBoot.IsOn = secureBoot.SecureBootEnabled;
-            Template.SelectedItem = Templates.FirstOrDefault(t => t.Value == secureBoot.SecureBootTemplate);
+            TemplateBox.SelectedItem = Templates.FirstOrDefault(t => t.Value == secureBoot.SecureBootTemplate);
         }
     }
 
@@ -112,7 +112,7 @@ public sealed partial class MachineHardwareTab : UserControl, IMachineTab
 
     private async void OnSaveSecureBootClick(object sender, RoutedEventArgs e)
     {
-        var (isOn, template) = (SecureBoot.IsOn, (Template.SelectedItem as Choice)?.Value);
+        var (isOn, template) = (SecureBoot.IsOn, (TemplateBox.SelectedItem as Choice)?.Value);
         await SaveAsync("Secure Boot setting", (isOn, template).Equals(_filledSecureBoot) ? [] : [id => Ops.SetSecureBootAsync(id, isOn, template)]);
     }
 

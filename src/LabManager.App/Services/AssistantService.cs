@@ -100,7 +100,7 @@ public sealed class AssistantService
         try
         {
             var c = await Connection.GetAsync(ct, refresh: true);
-            return !c.Reachable ? ConnectionStatus.Offline(c.Model, "Strata reports the model is unreachable.")
+            return !c.Reachable ? ConnectionStatus.Offline(c.Model, "The model server says that the model cannot be reached.")
                 : !c.Loaded ? ConnectionStatus.Loading(c.Model)
                 : ConnectionStatus.Ready(c.Model);
         }
@@ -285,7 +285,7 @@ public sealed class AppAgentHost : IAgentHost
 
     private static JobSummary Summarize(string jobId)
     {
-        var item = new JobListItem(App.Automation.GetJobSnapshot(jobId));
-        return new JobSummary(jobId, item.Title, item.Status, !item.IsRunning, item.Started);
+        var job = App.Automation.GetJobSnapshot(jobId);
+        return new JobSummary(jobId, job.Title, JobItem.Describe(job), job.IsFinished, job.Started ?? default);
     }
 }

@@ -35,6 +35,9 @@ public sealed partial class SidePane : UserControl
     /// <summary>The width of the pane while both fit.</summary>
     public double DetailWidth { get; set; } = 480;
 
+    /// <summary>True when the pane shows the larger part: the list keeps its width and the pane takes the rest.</summary>
+    public bool IsDetailWide { get; set; }
+
     /// <summary>False when an open pane covers the list.</summary>
     public bool HasRoomForBoth => ActualWidth == 0 || ActualWidth >= NarrowestMain + Gap + DetailWidth;
 
@@ -45,12 +48,14 @@ public sealed partial class SidePane : UserControl
         var bothFit = HasRoomForBoth;
 
         MainHost.Visibility = Show.If(!IsOpen || bothFit);
-        MainColumn.Width = MainHost.Visibility == Visibility.Visible ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        MainColumn.Width = MainHost.Visibility != Visibility.Visible ? new GridLength(0)
+            : IsDetailWide && IsOpen ? new GridLength(NarrowestMain)
+            : new GridLength(1, GridUnitType.Star);
 
         DetailHost.Visibility = Show.If(IsOpen);
         DetailHost.Margin = new Thickness(bothFit ? Gap : 0, 0, 0, 0);
         DetailColumn.Width = !IsOpen ? new GridLength(0)
-            : bothFit ? new GridLength(DetailWidth + Gap)
+            : bothFit && !IsDetailWide ? new GridLength(DetailWidth + Gap)
             : new GridLength(1, GridUnitType.Star);
     }
 }

@@ -43,9 +43,10 @@ public static class Dialogs
         XamlRoot root, string title, string message, string confirmText, string closeText = "Cancel") =>
         AskAsync(root, title, new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap }, confirmText, closeText, ContentDialogButton.Close);
 
-    /// <summary>A small form. Returns true when the user confirmed it.</summary>
-    public static Task<bool> ConfirmAsync(XamlRoot root, string title, UIElement form, string confirmText) =>
-        AskAsync(root, title, form, confirmText, "Cancel", ContentDialogButton.Primary);
+    /// <summary>A small form, or a question with more than text in it. Returns true when the user confirmed it.</summary>
+    /// <param name="isSafe">False when Enter must not confirm it.</param>
+    public static Task<bool> ConfirmAsync(XamlRoot root, string title, UIElement content, string confirmText, bool isSafe = true) =>
+        AskAsync(root, title, content, confirmText, "Cancel", isSafe ? ContentDialogButton.Primary : ContentDialogButton.Close);
 
     /// <summary>Shows something, with a button to close it.</summary>
     public static Task ShowAsync(XamlRoot root, string title, UIElement content) =>

@@ -1,436 +1,370 @@
+using System.Collections.ObjectModel;
 using System.Text;
-using CommunityToolkit.Mvvm.ComponentModel;
+using LabManager.App.Design;
 using LabManager.App.Services;
+using LabManager.App.ViewModels;
 using LabManager.HyperV.Guest;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 
 namespace LabManager.App.Views;
 
-/// <summary>A running VM in the guest access list, with its last access check.</summary>
-public sealed partial class GuestVmItem : ObservableObject
+/// <summary>A machine on the Guest access page, with what its last check found.</summary>
+public sealed class GuestItem(string name, string labName) : ObservableItem
 {
-    public required string Name { get; init; }
-    public string LabName { get; init; } = "";
+    public string Name { get; } = name;
+    public string LabName { get; } = labName;
 
-    [ObservableProperty]
-    public partial string Status { get; set; } = "Not checked";
+    public string Subtitle { get; private set; } = labName.Length > 0 ? labName : "In no lab";
+    public StatusLook Look { get; private set; } = new(StatusKind.Neutral, "Not checked");
+
+    /// <summary>Why a script cannot run in it, or "".</summary>
+    public string Blocked { get; private set; } = "";
+
+    public bool IsChecked { get; private set; }
+
+    public void ShowChecking()
+    {
+        Look = new StatusLook(StatusKind.Progress, "Checking");
+        RaiseAll();
+    }
+
+    public void Show(GuestReadiness readiness)
+    {
+        var isLinux = readiness.OsFamily == GuestOsFamily.Linux;
+
+        IsChecked = true;
+        Blocked = readiness.Blocker is { } blocker && !isLinux ? blocker.Message : "";
+        Look = readiness.Blocker is null ? new(StatusKind.Success, "Ready")
+            : isLinux ? new(StatusKind.Success, "Over SSH")
+            : readiness.Blocker.Code is GuestErrorCode.VmNotRunning or GuestErrorCode.VmNotFound ? new(StatusKind.Neutral, "Not running")
+            : new(StatusKind.Caution, "Not ready");
+        Subtitle = string.Join("  ·  ", new[] { LabName, readiness.OsName, readiness.PrimaryIpv4 ?? "" }.Where(p => p.Length > 0));
+        RaiseAll();
+    }
+
+    public override string ToString() => $"{Name}, {Look.Text}";
 }
 
 /// <summary>
-/// Guest access: credentials, run a script, push a file, enable OpenSSH, open an ssh
-/// terminal or the vmconnect console. Navigated to with an optional VM name parameter.
-/// Every action that changes a guest needs its own click; the script is shown first.
+/// Runs scripts in running machines, copies files into them, and turns on SSH. The parameter is the name of a
+/// machine to select. Everything that changes a guest needs its own click, and what runs is shown first.
 /// </summary>
 public sealed partial class GuestPage : Page
 {
-    private const int MaxOutputChars = 200_000;
+    private const int MostOutput = 200_000;
 
+    private readonly ObservableCollection<GuestItem> _machines = [];
     private readonly StringBuilder _output = new();
-    private string? _pendingSelect;
-    private CancellationTokenSource? _runCts;
+    private string? _wanted;
+    private CancellationTokenSource? _running;
 
-    public GuestPage() => InitializeComponent();
+    public GuestPage()
+    {
+        InitializeComponent();
+        MachineList.ItemsSource = _machines;
+    }
 
     private static GuestAccessService Access => GuestServices.Access;
 
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        _pendingSelect = e.Parameter as string;
-        await LoadAsync();
+
+        _wanted = e.Parameter as string;
+        App.Host.Updated += Render;
+        await RefreshLabsAsync();
+        Render();
     }
 
-    private async Task LoadAsync()
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    {
+        base.OnNavigatedFrom(e);
+        App.Host.Updated -= Render;
+    }
+
+    // ---- The list ----
+
+    /// <summary>The account of a machine can come from its lab, so the labs are read again.</summary>
+    private static async Task RefreshLabsAsync()
     {
         try
         {
             await Task.Run(GuestServices.RefreshLabs);
-            var result = await App.Inventory.LoadAsync();
-
-            var items = result.Overview.DistinctMachines
-                .Where(m => m.Host is { IsRunning: true })
-                .Select(m => new GuestVmItem { Name = m.Name, LabName = m.LabName })
-                .OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
-            if (_pendingSelect is not null
-                && !items.Any(i => string.Equals(i.Name, _pendingSelect, StringComparison.OrdinalIgnoreCase)))
-            {
-                items.Insert(0, new GuestVmItem
-                {
-                    Name = _pendingSelect,
-                    Status = "Not running or not found; check access to see why",
-                });
-            }
-
-            VmList.ItemsSource = items;
-
-            var target = items.FirstOrDefault(i =>
-                string.Equals(i.Name, _pendingSelect, StringComparison.OrdinalIgnoreCase));
-            if (target is not null) VmList.SelectedItem = target;
-
-            if (result.HyperVError is not null) Show(InfoBarSeverity.Warning, "Hyper-V unavailable", result.HyperVError);
         }
         catch (Exception ex)
         {
-            App.Log($"Guest page load failed: {ex}");
-            Show(InfoBarSeverity.Error, "Could not list VMs", ex.Message);
+            // The page works without: accounts of a machine and the default one do not need the lab.
+            App.Log($"Reading the labs for guest access failed: {ex}");
         }
     }
 
-    private List<GuestVmItem> Selected => VmList.SelectedItems.OfType<GuestVmItem>().ToList();
-
-    private GuestVmItem? Current => Selected.FirstOrDefault();
-
-    private void OnRefreshClick(object sender, RoutedEventArgs e) => _ = LoadAsync();
-
-    private void OnVmSelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void Render()
     {
-        BulkEnableButton.IsEnabled = Selected.Count > 0;
-        BulkEnableButton.Content = Selected.Count > 1
-            ? $"Enable OpenSSH on {Selected.Count} selected VMs"
-            : "Enable OpenSSH on selected VM";
+        if (App.Host.Current is not { } host) return;
 
-        var vm = Current;
-        DetailPanel.Visibility = vm is null ? Visibility.Collapsed : Visibility.Visible;
-        if (vm is null) return;
+        var running = host.DistinctMachines.Where(m => m.Host is { IsRunning: true })
+            .OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(m => (m.Name, m.LabName))
+            .ToList();
 
-        DetailHeader.Text = vm.LabName.Length > 0 ? $"{vm.Name}  (lab {vm.LabName})" : vm.Name;
-        ImportButton.IsEnabled = GuestServices.FindLab(vm.LabName) is not null;
-        RefreshCredentialText();
-        RefreshPreview();
+        // The one that was asked for is shown even when it is off, so the page can say why nothing works.
+        if (_wanted is not null && !running.Any(m => m.Name.Equals(_wanted, StringComparison.OrdinalIgnoreCase)))
+            running.Insert(0, (_wanted, host.DistinctMachines.FirstOrDefault(m => m.Name.Equals(_wanted, StringComparison.OrdinalIgnoreCase))?.LabName ?? ""));
+
+        _machines.Sync(running, (item, m) => item.Name.Equals(m.Name, StringComparison.OrdinalIgnoreCase),
+            m => new GuestItem(m.Name, m.LabName), (_, _) => { });
+
+        if (_wanted is not null && MachineList.SelectedItem is null)
+            MachineList.SelectedItem = _machines.First(m => m.Name.Equals(_wanted, StringComparison.OrdinalIgnoreCase));
+
+        Header.IsBusy = false;
+        Nothing.Visibility = Show.If(_machines.Count == 0);
     }
 
-    private void RefreshCredentialText()
+    private List<GuestItem> Selected => MachineList.SelectedItems.OfType<GuestItem>().ToList();
+
+    /// <summary>The machine that the pane works on: the first of the selected ones.</summary>
+    private GuestItem? Current => Selected.FirstOrDefault();
+
+    private async void OnMachineSelected(object sender, SelectionChangedEventArgs e)
     {
-        if (Current is not { } vm) return;
-        var match = Access.ResolveCredential(vm.Name);
-        CredentialInUse.Text = match is null
-            ? "No credential stored for this VM, its lab, or as the default. Save one below."
-            : $"In use: {match.Credential.UserName} from {match.Scope} credential ({match.Target}). The password is never shown.";
+        var count = Selected.Count;
+        BulkButton.Visibility = Show.If(count > 1);
+        BulkButton.Content = $"Turn on SSH in {count} machines…";
+
+        ShowCurrent();
+        if (count == 1 && Current is { IsChecked: false } machine) await CheckAsync(machine);
     }
 
-    private void OnScriptChanged(object sender, TextChangedEventArgs e) => RefreshPreview();
+    private void OnCloseRequested(object? sender, EventArgs e) => MachineList.SelectedItems.Clear();
 
-    private void RefreshPreview()
+    private async void OnRefreshClick(object sender, RoutedEventArgs e)
     {
-        if (Current is not { } vm) return;
-        var match = Access.ResolveCredential(vm.Name);
-        PreviewText.Text = ScriptBox.Text.Length == 0
-            ? "Enter a script. It will be shown here exactly as it will run."
-            : $"Will run on '{vm.Name}' as {match?.Credential.UserName ?? "(no credential)"} " +
-              "(PowerShell Direct for Windows guests, ssh for Linux guests). The script text above is sent unchanged; " +
-              "nothing is added or substituted.";
+        Header.IsBusy = true;
+        await RefreshLabsAsync();
+        await App.Host.RefreshAsync();
+        Header.IsBusy = false;
     }
 
     private async void OnCheckAllClick(object sender, RoutedEventArgs e)
     {
-        if (VmList.ItemsSource is not IEnumerable<GuestVmItem> items) return;
-        foreach (var item in items.ToList())
-        {
-            item.Status = "Checking...";
-            var readiness = await Access.CheckAsync(item.Name);
-            item.Status = readiness.Blocker is null || readiness.OsFamily == GuestOsFamily.Linux
-                ? $"{readiness.Summary}{(readiness.PrimaryIpv4 is { } ip ? $"  {ip}" : "")}"
-                : readiness.Summary;
-        }
+        foreach (var machine in _machines.ToList()) await CheckAsync(machine);
     }
 
-    // Credentials -----------------------------------------------------------------
+    private async Task CheckAsync(GuestItem machine)
+    {
+        machine.ShowChecking();
+        if (machine == Current) ShowCurrent();
+        machine.Show(await Access.CheckAsync(machine.Name));
+        if (machine == Current) ShowCurrent();
+    }
+
+    // ---- The selected machine ----
+
+    private void ShowCurrent()
+    {
+        var machine = Current;
+        Side.IsOpen = machine is not null;
+        if (machine is null) return;
+
+        Pane.Title = machine.Name;
+        Pane.Subtitle = machine.LabName.Length > 0 ? $"Machine in {machine.LabName}" : "Machine in no lab";
+        ReadyPill.Look = machine.Look;
+        BlockedBar.Message = machine.Blocked;
+        BlockedBar.Visibility = Show.IfText(machine.Blocked);
+        ImportButton.IsEnabled = GuestServices.FindLab(machine.LabName) is not null;
+        ShowAccount();
+    }
+
+    private void OnTabChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        ScriptPanel.Visibility = Show.If(sender.SelectedItem == ScriptTab);
+        FilePanel.Visibility = Show.If(sender.SelectedItem == FileTab);
+        AccountPanel.Visibility = Show.If(sender.SelectedItem == AccountTab);
+        ConnectPanel.Visibility = Show.If(sender.SelectedItem == ConnectTab);
+    }
+
+    private void OnScriptChanged(object sender, TextChangedEventArgs e) => ShowAccount();
+
+    /// <summary>Which account is used, and so what a script would run as.</summary>
+    private void ShowAccount()
+    {
+        if (Current is not { } machine) return;
+
+        var match = Access.ResolveCredential(machine.Name);
+        var origin = match?.Scope switch
+        {
+            GuestCredentialScope.Vm => "the account of this machine",
+            GuestCredentialScope.Lab => $"the account of {machine.LabName}",
+            _ => "the account for every machine",
+        };
+
+        AccountText.Text = match is null
+            ? "No account is stored for this machine, for its lab, or for every machine. Save one here."
+            : $"In use: {match.Credential.UserName}, {origin}.";
+        PreviewText.Text = match is null
+            ? "There is no account for this machine yet. Save one under Account."
+            : $"Runs as {match.Credential.UserName}, {origin}. The text above is sent as it is: nothing is added or replaced.";
+        RunButton.IsEnabled = _running is null && ScriptBox.Text.Trim().Length > 0;
+    }
+
+    // ---- Accounts ----
 
     private (GuestCredentialScope Scope, string? Name)? SelectedScope()
     {
-        if (Current is not { } vm) return null;
+        if (Current is not { } machine) return null;
+
         switch (ScopeBox.SelectedIndex)
         {
-            case 0: return (GuestCredentialScope.Vm, vm.Name);
+            case 0:
+                return (GuestCredentialScope.Vm, machine.Name);
+            case 1 when machine.LabName.Length == 0:
+                App.Notify(InfoBarSeverity.Warning, $"{machine.Name} is in no lab", "Store the account for this machine, or for every machine.");
+                return null;
             case 1:
-                if (vm.LabName.Length == 0)
-                {
-                    Show(InfoBarSeverity.Warning, "No lab", "This VM does not belong to a lab. Use This VM or Default.");
-                    return null;
-                }
-                return (GuestCredentialScope.Lab, vm.LabName);
-            default: return (GuestCredentialScope.Default, null);
+                return (GuestCredentialScope.Lab, machine.LabName);
+            default:
+                return (GuestCredentialScope.Default, null);
         }
     }
 
-    private void OnSaveCredentialClick(object sender, RoutedEventArgs e)
+    private void OnSaveAccountClick(object sender, RoutedEventArgs e)
     {
         if (SelectedScope() is not { } scope) return;
-        if (string.IsNullOrWhiteSpace(UserBox.Text) || PasswordBoxControl.Password.Length == 0)
+        if (string.IsNullOrWhiteSpace(UserBox.Text) || PasswordInput.Password.Length == 0)
         {
-            Show(InfoBarSeverity.Warning, "Credential incomplete", "Enter both a user and a password.");
+            App.Notify(InfoBarSeverity.Warning, "Something is missing", "Enter both a user and a password.");
             return;
         }
 
-        try
+        Try("The account was not saved", () =>
         {
-            Access.Credentials.Save(scope.Scope, scope.Name, new GuestCredential(UserBox.Text.Trim(), PasswordBoxControl.Password));
-            PasswordBoxControl.Password = "";
-            Show(InfoBarSeverity.Success, "Credential saved", $"Stored in Windows Credential Manager as {Access.Credentials.TargetFor(scope.Scope, scope.Name)}.");
-        }
-        catch (Exception ex)
-        {
-            Show(InfoBarSeverity.Error, "Could not save the credential", ex.Message);
-        }
-
-        RefreshCredentialText();
-        RefreshPreview();
+            Access.Credentials.Save(scope.Scope, scope.Name, new GuestCredential(UserBox.Text.Trim(), PasswordInput.Password));
+            PasswordInput.Password = "";
+            App.Notify(InfoBarSeverity.Success, "The account was saved",
+                $"In the Windows Credential Manager, as {Access.Credentials.TargetFor(scope.Scope, scope.Name)}.");
+        });
+        ShowAccount();
     }
 
-    private void OnDeleteCredentialClick(object sender, RoutedEventArgs e)
+    private void OnDeleteAccountClick(object sender, RoutedEventArgs e)
     {
         if (SelectedScope() is not { } scope) return;
-        try
+
+        Try("The account was not deleted", () =>
         {
-            var removed = Access.Credentials.Delete(scope.Scope, scope.Name);
-            Show(InfoBarSeverity.Informational, removed ? "Credential deleted" : "Nothing to delete",
+            var existed = Access.Credentials.Delete(scope.Scope, scope.Name);
+            App.Notify(InfoBarSeverity.Informational, existed ? "The account was deleted" : "There was no account to delete",
                 Access.Credentials.TargetFor(scope.Scope, scope.Name));
-        }
-        catch (Exception ex)
-        {
-            Show(InfoBarSeverity.Error, "Could not delete the credential", ex.Message);
-        }
-
-        RefreshCredentialText();
-        RefreshPreview();
+        });
+        ShowAccount();
     }
 
-    private void OnImportCredentialClick(object sender, RoutedEventArgs e)
+    private void OnImportAccountClick(object sender, RoutedEventArgs e)
     {
-        var lab = GuestServices.FindLab(Current?.LabName);
-        if (lab is null) return;
+        if (GuestServices.FindLab(Current?.LabName) is not { } lab) return;
+
+        Try("Nothing was taken over", () =>
+        {
+            var account = Access.Credentials.ImportLabCredential(lab);
+            App.Notify(InfoBarSeverity.Success, $"{account.UserName} is now the account of {lab.Name}", "");
+        });
+        ShowAccount();
+    }
+
+    private static void Try(string failed, Action action)
+    {
         try
         {
-            var credential = Access.Credentials.ImportLabCredential(lab);
-            Show(InfoBarSeverity.Success, "Imported",
-                $"Stored {credential.UserName} as the credential for lab '{lab.Name}'.");
+            action();
         }
         catch (Exception ex)
         {
-            Show(InfoBarSeverity.Warning, "Nothing imported", ex.Message);
+            App.Notify(InfoBarSeverity.Error, failed, ex.Message);
         }
-
-        RefreshCredentialText();
-        RefreshPreview();
     }
 
-    // Run / push ------------------------------------------------------------------
+    // ---- Scripts and files ----
 
     private async void OnRunClick(object sender, RoutedEventArgs e)
     {
-        if (Current is not { } vm || ScriptBox.Text.Trim().Length == 0) return;
+        if (Current is not { } machine || ScriptBox.Text.Trim().Length == 0) return;
 
-        _runCts = new CancellationTokenSource();
-        RunButton.IsEnabled = false;
-        CancelButton.IsEnabled = true;
-        ClearOutput();
-        AppendOutput($"> {vm.Name}");
-
-        try
-        {
-            var result = await Access.RunAsync(vm.Name, ScriptBox.Text,
-                line => AppendOutput(line.Kind == GuestOutputKind.Error ? "! " + line.Text : line.Text),
-                null, _runCts.Token);
-            ReportResult(result, "Script finished");
-        }
-        catch (Exception ex)
-        {
-            App.Log($"Guest run failed: {ex}");
-            Show(InfoBarSeverity.Error, "Run failed", ex.Message);
-        }
-        finally
-        {
-            RunButton.IsEnabled = true;
-            CancelButton.IsEnabled = false;
-            _runCts.Dispose();
-            _runCts = null;
-        }
+        await WorkAsync($"> {machine.Name}", $"{machine.Name}: the script failed", async cancel =>
+            Report(await Access.RunAsync(machine.Name, ScriptBox.Text,
+                line => Append(line.Kind == GuestOutputKind.Error ? "! " + line.Text : line.Text), null, cancel),
+                $"{machine.Name}: the script finished", $"{machine.Name}: the script failed"));
     }
 
-    private void OnCancelClick(object sender, RoutedEventArgs e) => _runCts?.Cancel();
+    private void OnCancelClick(object sender, RoutedEventArgs e) => _running?.Cancel();
 
     private async void OnPushClick(object sender, RoutedEventArgs e)
     {
-        if (Current is not { } vm) return;
+        if (Current is not { } machine) return;
         if (string.IsNullOrWhiteSpace(SourceBox.Text) || string.IsNullOrWhiteSpace(DestinationBox.Text))
         {
-            Show(InfoBarSeverity.Warning, "Paths needed", "Enter a host file and a guest destination path.");
+            App.Notify(InfoBarSeverity.Warning, "Something is missing", "Enter the file on this host and the path in the guest.");
             return;
         }
 
-        ClearOutput();
-        AppendOutput($"> push to {vm.Name}");
-        try
-        {
-            var result = await Access.PushFileAsync(vm.Name, SourceBox.Text.Trim(), DestinationBox.Text.Trim(),
-                GuestCopyMethod.PsSession, line => AppendOutput(line.Text));
-            ReportResult(result, "File copied");
-        }
-        catch (Exception ex)
-        {
-            Show(InfoBarSeverity.Error, "Push failed", ex.Message);
-        }
+        await WorkAsync($"> copy to {machine.Name}", $"{machine.Name}: the file was not copied", async _ =>
+            Report(await Access.PushFileAsync(machine.Name, SourceBox.Text.Trim(), DestinationBox.Text.Trim(),
+                GuestCopyMethod.PsSession, line => Append(line.Text)),
+                $"{machine.Name}: the file was copied", $"{machine.Name}: the file was not copied"));
     }
 
-    // OpenSSH / console -----------------------------------------------------------
-
-    private async void OnEnableSshClick(object sender, RoutedEventArgs e)
+    private static void Report(GuestRunResult result, string done, string failed)
     {
-        var names = Selected.Select(i => i.Name).ToList();
-        if (names.Count == 0) return;
+        if (result.Success) App.Notify(InfoBarSeverity.Success, done, "");
+        else App.Notify(InfoBarSeverity.Error, failed, result.Error!.Message);
+    }
 
-        var dialog = new ContentDialog
-        {
-            XamlRoot = XamlRoot,
-            Title = names.Count == 1 ? $"Enable OpenSSH on {names[0]}?" : $"Enable OpenSSH on {names.Count} VMs?",
-            Content = new ScrollViewer
-            {
-                MaxHeight = 420,
-                Content = new StackPanel
-                {
-                    Spacing = 8,
-                    Children =
-                    {
-                        new TextBlock
-                        {
-                            TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
-                            Text = "Runs this script inside each VM, one VM at a time, using each VM's stored credential. " +
-                                   "It installs OpenSSH Server if missing, sets sshd to start automatically, opens TCP 22 and " +
-                                   "installs the LabManager public key (an ed25519 key is created under %ProgramData%\\LabManager\\ssh " +
-                                   "if none exists). Steps already done are skipped.\n\nVMs: " + string.Join(", ", names),
-                        },
-                        new TextBox
-                        {
-                            Text = OpenSshEnabler.GuestScript,
-                            IsReadOnly = true,
-                            AcceptsReturn = true,
-                            FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
-                        },
-                    },
-                },
-            },
-            PrimaryButtonText = "Enable OpenSSH",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Close,
-        };
+    /// <summary>Runs one thing at a time, with its output on the page and a way to cancel it.</summary>
+    private async Task WorkAsync(string heading, string failed, Func<CancellationToken, Task> work)
+    {
+        if (_running is not null) return;
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        _running = new CancellationTokenSource();
+        lock (_output) _output.Clear();
+        Append(heading);
+        OutputPanel.Visibility = CancelButton.Visibility = Show.If(true);
+        RunButton.IsEnabled = PushButton.IsEnabled = false;
+        ReadyPill.Look = new StatusLook(StatusKind.Progress, "Working");
 
-        ClearOutput();
-        _runCts = new CancellationTokenSource();
-        CancelButton.IsEnabled = true;
         try
         {
-            var results = await Access.EnableSshAsync(names, true, null,
-                (vm, line) => AppendOutput($"[{vm}] {line.Text}"), _runCts.Token);
-
-            foreach (var r in results) AppendOutput(r.Summary);
-
-            var failed = results.Count(r => !r.Success);
-            Show(failed == 0 ? InfoBarSeverity.Success : InfoBarSeverity.Warning,
-                failed == 0 ? "OpenSSH enabled" : $"{failed} of {results.Count} failed",
-                string.Join("\n", results.Select(r => r.Summary)));
+            await work(_running.Token);
         }
         catch (OperationCanceledException)
         {
-            Show(InfoBarSeverity.Informational, "Cancelled", "Remaining VMs were not changed.");
+            App.Notify(InfoBarSeverity.Informational, "Cancelled", "What was done before stays in place.");
         }
         catch (Exception ex)
         {
-            App.Log($"Enable OpenSSH failed: {ex}");
-            Show(InfoBarSeverity.Error, "Enable OpenSSH failed", ex.Message);
+            App.Log($"{failed}: {ex}");
+            App.Notify(InfoBarSeverity.Error, failed, ex.Message);
         }
         finally
         {
-            CancelButton.IsEnabled = false;
-            _runCts.Dispose();
-            _runCts = null;
+            _running.Dispose();
+            _running = null;
+            CancelButton.Visibility = Show.If(false);
+            PushButton.IsEnabled = true;
+            ShowCurrent();
         }
     }
 
-    private async void OnOpenSshClick(object sender, RoutedEventArgs e)
-    {
-        if (Current is not { } vm) return;
-        try
-        {
-            string? error;
-            try { error = await Access.OpenSshTerminalAsync(vm.Name); }
-            catch (SshLauncher.HostKeyNotPinnedException unpinned)
-            {
-                var confirm = new ContentDialog
-                {
-                    XamlRoot = XamlRoot,
-                    Title = "Trust this host key?",
-                    Content = $"LabManager has no pinned ssh host key for {unpinned.Address}. Connecting now will trust " +
-                              "whatever key that address presents, so it could be an impostor. Enabling OpenSSH from " +
-                              "LabManager pins the real key instead. Connect anyway?",
-                    PrimaryButtonText = "Trust and connect",
-                    CloseButtonText = "Cancel",
-                    DefaultButton = ContentDialogButton.Close,
-                };
-                if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
-                error = await Access.OpenSshTerminalAsync(vm.Name, acceptNewHostKey: true);
-            }
-            if (error is not null) Show(InfoBarSeverity.Warning, "Cannot open ssh", error);
-        }
-        catch (Exception ex)
-        {
-            Show(InfoBarSeverity.Error, "Cannot open ssh", ex.Message);
-        }
-    }
-
-    private async void OnForgetPinClick(object sender, RoutedEventArgs e)
-    {
-        if (Current is not { } vm) return;
-        try
-        {
-            Show(InfoBarSeverity.Informational, "ssh host key pin", await Access.ForgetPinAsync(vm.Name));
-        }
-        catch (Exception ex)
-        {
-            Show(InfoBarSeverity.Error, "Cannot forget the pin", ex.Message);
-        }
-    }
-
-    private void OnOpenConsoleClick(object sender, RoutedEventArgs e)
-    {
-        if (Current is not { } vm) return;
-        try
-        {
-            HyperVHost.OpenConsole(vm.Name);
-        }
-        catch (Exception ex)
-        {
-            Show(InfoBarSeverity.Error, "Cannot open the console", ex.Message);
-        }
-    }
-
-    // Output and status -------------------------------------------------------------
-
-    private void ReportResult(GuestRunResult result, string successTitle)
-    {
-        if (result.Success) Show(InfoBarSeverity.Success, successTitle, "");
-        else Show(InfoBarSeverity.Error, result.Error!.Code.ToString(), result.Error.Message);
-    }
-
-    private void ClearOutput()
-    {
-        lock (_output) _output.Clear();
-        OutputBox.Text = "";
-    }
-
-    // Called from background threads while a script streams.
-    private void AppendOutput(string line)
+    /// <summary>Called from other threads while a script writes.</summary>
+    private void Append(string line)
     {
         string text;
         lock (_output)
         {
             _output.AppendLine(line);
-            if (_output.Length > MaxOutputChars) _output.Remove(0, _output.Length - MaxOutputChars);
+            if (_output.Length > MostOutput) _output.Remove(0, _output.Length - MostOutput);
             text = _output.ToString();
         }
 
@@ -441,11 +375,92 @@ public sealed partial class GuestPage : Page
         });
     }
 
-    private void Show(InfoBarSeverity severity, string title, string message)
+    // ---- SSH and console ----
+
+    private async void OnEnableSshClick(object sender, RoutedEventArgs e)
     {
-        StatusBar.Severity = severity;
-        StatusBar.Title = title;
-        StatusBar.Message = message;
-        StatusBar.IsOpen = true;
+        var names = Selected.Select(m => m.Name).ToList();
+        if (names.Count == 0) return;
+
+        var what = names.Count == 1 ? names[0] : $"{names.Count} machines";
+        var content = new StackPanel
+        {
+            Spacing = 10,
+            Children =
+            {
+                new TextBlock
+                {
+                    TextWrapping = TextWrapping.Wrap,
+                    Text = "Runs this script in each machine, one after the other, with the account stored for it. It installs the " +
+                           "OpenSSH server if it is missing, starts it with the guest, opens TCP port 22 and installs the public key of " +
+                           "Lab Manager. The key is made on this host if there is none yet. What is done already is skipped.",
+                },
+                new TextBlock { TextWrapping = TextWrapping.Wrap, Text = "Machines: " + string.Join(", ", names) },
+                new TextBox
+                {
+                    Header = "The script", Text = OpenSshEnabler.GuestScript, IsReadOnly = true, AcceptsReturn = true,
+                    FontFamily = new FontFamily("Consolas"), FontSize = 12, MaxHeight = 260,
+                },
+            },
+        };
+        if (!await Dialogs.ConfirmAsync(XamlRoot, $"Turn on SSH in {what}?", content, "Turn on SSH", isSafe: false)) return;
+
+        await WorkAsync("> turn on SSH", "SSH was not turned on", async cancel =>
+        {
+            var results = await Access.EnableSshAsync(names, true, null, (machine, line) => Append($"[{machine}] {line.Text}"), cancel);
+            foreach (var result in results) Append(result.Summary);
+
+            var failed = results.Where(r => !r.Success).ToList();
+            if (failed.Count == 0) App.Notify(InfoBarSeverity.Success, $"SSH is on in {what}", "");
+            else App.Notify(InfoBarSeverity.Warning, $"SSH was not turned on in {failed.Count} of {results.Count}", string.Join(Environment.NewLine, failed.Select(r => r.Summary)));
+        });
+    }
+
+    private async void OnOpenSshClick(object sender, RoutedEventArgs e)
+    {
+        if (Current is not { } machine) return;
+
+        try
+        {
+            string? error;
+            try
+            {
+                error = await Access.OpenSshTerminalAsync(machine.Name);
+            }
+            catch (SshLauncher.HostKeyNotPinnedException unpinned)
+            {
+                if (!await Dialogs.ConfirmAsync(XamlRoot, "Trust this host key?",
+                        $"Lab Manager does not know the SSH host key of {unpinned.Address}. Connecting now trusts whatever key that " +
+                        "address presents, so it could be an impostor. Turning on SSH from Lab Manager stores the real key instead.",
+                        "Trust and connect"))
+                    return;
+                error = await Access.OpenSshTerminalAsync(machine.Name, acceptNewHostKey: true);
+            }
+
+            if (error is not null) App.Notify(InfoBarSeverity.Warning, $"{machine.Name}: no SSH terminal", error);
+        }
+        catch (Exception ex)
+        {
+            App.Notify(InfoBarSeverity.Error, $"{machine.Name}: no SSH terminal", ex.Message);
+        }
+    }
+
+    private async void OnForgetKeyClick(object sender, RoutedEventArgs e)
+    {
+        if (Current is not { } machine) return;
+
+        try
+        {
+            App.Notify(InfoBarSeverity.Informational, $"{machine.Name}: SSH host key", await Access.ForgetPinAsync(machine.Name));
+        }
+        catch (Exception ex)
+        {
+            App.Notify(InfoBarSeverity.Error, $"{machine.Name}: the host key was not forgotten", ex.Message);
+        }
+    }
+
+    private void OnOpenConsoleClick(object sender, RoutedEventArgs e)
+    {
+        if (Current is { } machine) Try("The console did not open", () => HyperVHost.OpenConsole(machine.Name));
     }
 }
