@@ -30,6 +30,9 @@ public sealed record LinkEntry
     /// <summary>The connection as Azure shows it. Null when there is none, or when it is not known.</summary>
     public ConnectionFacts? Connection { get; init; }
 
+    /// <summary>The gateway in Azure. Null when there is none, or when it is not known.</summary>
+    public GatewayFacts? Gateway { get; init; }
+
     /// <summary>Why Azure's side is not known, or null.</summary>
     public string? Problem { get; init; }
 
@@ -41,6 +44,19 @@ public sealed record LinkEntry
     /// is not this app's to change.
     /// </summary>
     public bool IsOurs => Record is not null || Origin == LinkOrigin.AutomatedLab || Link.Labs.Count > 0;
+
+    /// <summary>Whether the tunnel is up as far as Azure knows. Null when that is not known.</summary>
+    public bool? IsUp => Problem is not null ? null : Connection?.IsConnected == true;
+
+    /// <summary>For one line: "Connected", "Not connected", "Not finished".</summary>
+    public string StatusText => this switch
+    {
+        { Problem: not null } => "Not known",
+        { IsUnfinished: true } => Gateway is { State: "Updating" } ? "Azure is creating the gateway" : "Not finished",
+        { IsUp: true } => "Connected",
+        { Connection.Status: "Connecting" } => "Connecting",
+        _ => "Not connected",
+    };
 }
 
 public sealed record LinkList

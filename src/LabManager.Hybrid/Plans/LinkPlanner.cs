@@ -66,6 +66,11 @@ public sealed record LinkPlanRequest
     public required string Title { get; init; }
     public string Summary { get; init; } = "";
 
+    /// <summary>What the caller found out and the user has to know. A blocker stops the plan.</summary>
+    public IReadOnlyList<string> Notes { get; init; } = [];
+
+    public IReadOnlyList<string> Blockers { get; init; } = [];
+
     public LinkPrices Prices { get; init; } = ListPrices.WestEurope;
 
 
@@ -117,6 +122,10 @@ public sealed partial class LinkPlanner
 
     private ChangePlan Plan()
     {
+        foreach (var note in _request.Notes) _draft.Warn(note);
+        foreach (var blocker in _request.Blockers) _draft.Block(blocker);
+        if (_request.Aspects == LinkAspects.None) return Build();
+
         if (_facts.Network.Value is not { } network)
         {
             _draft.Block(_facts.Network.Problem ?? "The virtual network does not exist.");

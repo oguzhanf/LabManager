@@ -217,6 +217,9 @@ public sealed class LinkReader(LinkSources sources)
 
     // --- This host ----------------------------------------------------------------------
 
+    /// <summary>This host and its way to the internet, without a link.</summary>
+    internal async Task<HostFacts> ReadHostAsync(CancellationToken ct) => await ReadHostAsync(await ReadHostNetworkAsync(ct), null, ct);
+
     private async Task<HostNetwork> ReadHostNetworkAsync(CancellationToken ct)
     {
         var network = await sources.HostNetwork.ReadAsync(HostParts, ct);

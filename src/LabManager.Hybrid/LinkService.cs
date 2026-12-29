@@ -31,6 +31,24 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
     /// <summary>Raised when <see cref="Latest"/> changed, on any thread.</summary>
     public event EventHandler? Updated;
 
+    private int _isRefreshing;
+
+    /// <summary>
+    /// Reads the list again when it is older than this, without making the caller wait. A failure is not reported here:
+    /// the next one who asks for the list hears of it.
+    /// </summary>
+    public void RefreshInBackground(TimeSpan olderThan)
+    {
+        if (DateTimeOffset.Now - Latest.ReadAt < olderThan || Interlocked.Exchange(ref _isRefreshing, 1) == 1) return;
+
+        _ = Task.Run(async () =>
+        {
+            try { await ListAsync(CancellationToken.None); }
+            catch (Exception) { /* Nobody waits for this. */ }
+            finally { Interlocked.Exchange(ref _isRefreshing, 0); }
+        });
+    }
+
     // --- Listing -----------------------------------------------------------------------------
 
     /// <summary>Every link that Lab Manager knows, and every site-to-site connection in Azure that it can see.</summary>
@@ -63,19 +81,30 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
             }
         }
 
-        var entries = stored.Records.Select(record => new LinkEntry
+        // Links of one gateway share it, so each is read once.
+        var gateways = new Dictionary<string, Task<Reading<GatewayFacts>>>(StringComparer.OrdinalIgnoreCase);
+        if (reader is not null)
+            foreach (var id in connections.Select(c => c.GatewayId).Concat(stored.Records.Select(r => r.Link.Azure.GatewayId)))
+                gateways.TryAdd(id, Reading.TryAsync(() => reader.GetGatewayAsync(id, ct)));
+
+        var entries = new List<LinkEntry>();
+        foreach (var record in stored.Records)
         {
-            Link = record.Link, Record = record, Origin = LinkOrigin.LabManager,
-            Connection = connections.FirstOrDefault(c => ResourceIds.Same(c.Id, record.Link.Azure.ConnectionId)),
-            Problem = azureProblem ?? unread.GetValueOrDefault(ResourceIds.SubscriptionOf(record.Link.Azure.ConnectionId)),
-        }).ToList();
+            var connection = connections.FirstOrDefault(c => ResourceIds.Same(c.Id, record.Link.Azure.ConnectionId));
+            entries.Add(new LinkEntry
+            {
+                Link = record.Link, Record = record, Origin = LinkOrigin.LabManager, Connection = connection,
+                Gateway = gateways.TryGetValue(connection?.GatewayId ?? record.Link.Azure.GatewayId, out var gateway) ? (await gateway).Value : null,
+                Problem = azureProblem ?? unread.GetValueOrDefault(ResourceIds.SubscriptionOf(record.Link.Azure.ConnectionId)),
+            });
+        }
 
         var strangers = connections.Where(c => !stored.Records.Any(r => ResourceIds.Same(r.Link.Azure.ConnectionId, c.Id))).ToList();
         if (strangers.Count > 0)
         {
             var labs = LabDefinitions.Read(sources.Labs);
             var machines = await Task.Run(() => ReadMachines(problems), ct);
-            entries.AddRange(await Task.WhenAll(strangers.Select(c => DescribeAsync(reader!, c, labs, machines, ct))));
+            entries.AddRange(await Task.WhenAll(strangers.Select(async c => await DescribeAsync(reader!, c, await gateways[c.GatewayId], labs, machines, ct))));
         }
 
         Latest = new LinkList { ReadAt = DateTimeOffset.Now, Links = [.. entries.OrderBy(e => !e.IsOurs).ThenBy(e => e.Link.Name, StringComparer.CurrentCultureIgnoreCase)], Problems = problems };
@@ -86,15 +115,14 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
     private sealed record Found(IReadOnlyList<ConnectionFacts> Connections);
 
     private static async Task<LinkEntry> DescribeAsync(
-        AzureReader reader, ConnectionFacts connection, IReadOnlyList<Lab> labs, IReadOnlyList<HostVirtualMachine> machines, CancellationToken ct)
+        AzureReader reader, ConnectionFacts connection, Reading<GatewayFacts> gateway, IReadOnlyList<Lab> labs, IReadOnlyList<HostVirtualMachine> machines, CancellationToken ct)
     {
-        var gateway = await Reading.TryAsync(() => reader.GetGatewayAsync(connection.GatewayId, ct));
         var localGateway = await Reading.TryAsync(() => reader.GetLocalGatewayAsync(connection.LocalGatewayId, ct));
 
         return new LinkEntry
         {
             Link = ForeignLinks.Define(connection, gateway.Value, localGateway.Value, labs, machines),
-            Origin = ForeignLinks.OriginOf(connection), Connection = connection, Problem = gateway.Problem ?? localGateway.Problem,
+            Origin = ForeignLinks.OriginOf(connection), Connection = connection, Gateway = gateway.Value, Problem = gateway.Problem ?? localGateway.Problem,
         };
     }
 
@@ -287,11 +315,20 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
             repair |= LinkAspects.Gateway;
 
         var solved = now.Diagnosis.Checks.Where(c => c.Result is CheckResult.Problem or CheckResult.Warning && (c.Repair & repair) != 0).Select(c => c.Text);
+
+        // What only the user can do has to be said, or an empty plan would look as if all was well.
+        var left = now.Diagnosis.Problems.Where(c => c.Repair == LinkAspects.None).Select(c => $"{c.Text} {c.Advice}".Trim()).ToList();
+
         return LinkPlanner.Plan(await RequestAsync(now.Diagnosis.Wanted, now.Facts, entry.Record, store.Load().Records, ct) with
         {
-            Aspects = repair, Key = key, Title = $"Repair the link '{entry.Link.Name}'", Summary = string.Join(" ", solved.Distinct().Take(3)),
+            Aspects = repair, Key = key, Title = $"Repair the link '{entry.Link.Name}'",
+            Summary = repair == LinkAspects.None && left.Count == 0 ? now.Diagnosis.Summary : string.Join(" ", solved.Distinct().Take(3)),
+            Blockers = aspects is null && repair == LinkAspects.None ? left : [], Notes = aspects is null && repair != LinkAspects.None ? left : [],
         });
     }
+
+    /// <summary>Plans what is missing from a link whose plan did not finish.</summary>
+    public Task<ChangePlan> PlanFinishAsync(LinkEntry entry, Action<string>? report, CancellationToken ct) => PlanChangeAsync(entry, entry.Link, report, ct);
 
     public async Task<ChangePlan> PlanRemovalAsync(LinkEntry entry, Action<string>? report, CancellationToken ct)
     {
