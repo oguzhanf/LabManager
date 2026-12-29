@@ -126,7 +126,7 @@ public sealed partial class OverviewPage : Page
                 if (!_firstRenderDone)
                 {
                     _overview = result.Overview;
-                    await RenderAsync(result.Overview);
+                    await RenderAsync(result.Overview, token);
                     _firstRenderDone = true;
                 }
 
@@ -134,7 +134,7 @@ public sealed partial class OverviewPage : Page
                 if (token.IsCancellationRequested) return;
 
                 _overview = withAddresses;
-                await RenderAsync(withAddresses);
+                await RenderAsync(withAddresses, token);
             }
             while (_refreshAgain && !token.IsCancellationRequested);
         }
@@ -181,11 +181,13 @@ public sealed partial class OverviewPage : Page
         _errorShown = true;
     }
 
-    private async Task RenderAsync(HostOverview overview)
+    private async Task RenderAsync(HostOverview overview, CancellationToken token)
     {
         SummaryText.Text = BuildSummary(overview);
 
-        _graph = LabGraphBuilder.Build(overview);
+        var map = await AppServices.Map.ComposeAsync(overview, token);
+        foreach (var problem in map.Problems) App.Log($"Overview map: {problem}");
+        _graph = map.Graph;
 
         if (MorphoView.IsAvailable)
             await MorphoView.RenderAsync(_graph);
@@ -261,6 +263,9 @@ public sealed partial class OverviewPage : Page
 
         switch (node.Kind)
         {
+            case var _ when node.Details.Count > 0 || node.PageTag is not null:
+                AddFeatureDetail(node);
+                break;
             case GraphNodeKind.Machine when node.Machine is not null:
                 AddMachineDetail(node.Machine);
                 break;
@@ -271,6 +276,18 @@ public sealed partial class OverviewPage : Page
                 AddSwitchDetail(node.Label);
                 break;
         }
+    }
+
+    /// <summary>A node a feature added says itself what to show and which page to open.</summary>
+    private void AddFeatureDetail(GraphNode node)
+    {
+        foreach (var detail in node.Details) AddRow(detail.Label, detail.Value);
+
+        if (node.PageTag is not { } tag) return;
+
+        var open = new Button { Content = "Open" };
+        open.Click += (_, _) => App.NavigateTo(tag, node.PageParameter);
+        DetailPanel.Children.Add(open);
     }
 
     private void AddMachineDetail(MachineOverview machine)

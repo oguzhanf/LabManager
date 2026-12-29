@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using LabManager.Agent.Chat;
 using LabManager.Agent.Tools;
+using LabManager.Core.Capabilities;
 using LabManager.Core.Inventory;
 using LabManager.Core.Models;
 
@@ -40,6 +41,51 @@ internal sealed class ScriptedApprovals(Func<ApprovalRequest, ApprovalDecision> 
     {
         Requests.Add(request);
         return Task.FromResult(decide(request));
+    }
+}
+
+/// <summary>Access levels for a test: Manage everywhere, except where it says otherwise.</summary>
+internal sealed class TestAccess(params (CapabilityArea Area, AccessLevel Level)[] levels) : IAccessPolicy
+{
+    private readonly Dictionary<CapabilityArea, AccessLevel> _levels = levels.ToDictionary(l => l.Area, l => l.Level);
+
+    public static TestAccess All { get; } = new();
+
+    public event EventHandler<AccessLevelChangedEventArgs>? Changed { add { } remove { } }
+
+    public AccessLevel GetLevel(CapabilityArea area) => _levels.GetValueOrDefault(area, AccessLevel.Manage);
+
+    public void Set(CapabilityArea area, AccessLevel level) => _levels[area] = level;
+}
+
+/// <summary>The services a test supplies. Tools of the ones it leaves out are not registered.</summary>
+internal sealed record TestServices
+{
+    public IVmActionService? VmActions { get; init; }
+    public ILabDraftSink? LabDrafts { get; init; }
+    public ICleanupService? Cleanup { get; init; }
+    public IGuestRunner? GuestRunner { get; init; }
+    public IGuestSshEnabler? GuestSsh { get; init; }
+}
+
+internal static class TestTools
+{
+    /// <summary>All built-in tools, the way the app's features add them.</summary>
+    public static ToolRegistry CreateRegistry(IAgentHost host, TestServices? services = null)
+    {
+        var registry = new ToolRegistry();
+        BuiltInTools.AddHostTools(registry, host);
+        BuiltInTools.AddLabTools(registry, host);
+        BuiltInTools.AddMachineTools(registry, host, services?.VmActions);
+        BuiltInTools.AddNetworkTools(registry, host);
+        BuiltInTools.AddHostScriptTools(registry, host);
+
+        if (services?.LabDrafts is { } drafts) BuiltInTools.AddProposeLab(registry, drafts);
+        if (services?.Cleanup is { } cleanup) BuiltInTools.AddCleanup(registry, cleanup);
+        if (services?.GuestRunner is { } guest) BuiltInTools.AddGuestRun(registry, guest);
+        if (services?.GuestSsh is { } ssh) BuiltInTools.AddGuestEnableSsh(registry, ssh);
+
+        return registry;
     }
 }
 

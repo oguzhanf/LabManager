@@ -3,6 +3,7 @@ using System.Text.Json;
 using LabManager.Agent.Chat;
 using LabManager.Agent.Storage;
 using LabManager.Agent.Tools;
+using LabManager.Core.Capabilities;
 
 namespace LabManager.Agent.Loop;
 
@@ -29,6 +30,9 @@ public enum ToolOutcome
 
     /// <summary>Unknown tool, bad arguments, or a failed pre-check. Never reached the user.</summary>
     Invalid,
+
+    /// <summary>The access level of the assistant or of the tool's area is too low.</summary>
+    NotAllowed,
 }
 
 public abstract record AgentEvent
@@ -56,12 +60,14 @@ public sealed record AgentOptions
 
 /// <summary>
 /// One assistant: system prompt + history + tool calls, repeated until the model
-/// answers in text or the round limit is reached. Approval is enforced here, not in
-/// the UI: a tool that is not read-only never runs without an explicit decision.
+/// answers in text or the round limit is reached. Access levels and approval are enforced
+/// here, not in the UI: a tool of an area that is too low never runs, and a tool that is not
+/// read-only never runs without an explicit decision.
 /// </summary>
 public sealed class AgentLoop(
     IChatClient chat,
     ToolRegistry tools,
+    IAccessPolicy access,
     IApprovalHandler? approvals,
     Func<CancellationToken, Task<string>> systemPrompt,
     AgentOptions? options = null)
@@ -122,7 +128,7 @@ public sealed class AgentLoop(
         var request = new ChatRequest
         {
             Messages = messages,
-            Tools = tools.ToSpecs(),
+            Tools = tools.ToSpecs(access),
             EnableThinking = _options.EnableThinking,
         };
 
@@ -161,6 +167,10 @@ public sealed class AgentLoop(
         if (tool is null)
             return (ToolResult.Error($"Unknown tool '{call.Name}'. Use only the tools offered."), ToolOutcome.Invalid);
 
+        // The model can call a tool it saw earlier in the conversation, before a level was lowered.
+        if (ToolAccess.FindDenial(tool, access) is { } denial)
+            return (ToolResult.Error(denial), ToolOutcome.NotAllowed);
+
         ToolArgs args;
         try
         {
@@ -195,6 +205,10 @@ public sealed class AgentLoop(
                 if (target is not null && !string.Equals(decision.TypedConfirmation?.Trim(), target, StringComparison.Ordinal))
                     return (ToolResult.Error("The user did not confirm the target name, so nothing was done."),
                         ToolOutcome.NotConfirmed);
+
+                // An approval card can stay open for a long time.
+                if (ToolAccess.FindDenial(tool, access) is { } lowered)
+                    return (ToolResult.Error(lowered), ToolOutcome.NotAllowed);
             }
 
             var context = new ToolContext(line => onEvent(new AgentEvent.ToolProgress(call.Id, line)));
@@ -293,7 +307,8 @@ public static class SystemPrompt
         Be brief. Reply in plain text only: no Markdown, no tables. Say what you did and what happened. Call one tool at a time unless two calls are independent.
         Actions that change things (start, stop, install, scripts) need the user's approval, which the app asks for. Removal needs the user to type the lab name. If the user rejects an action, do not retry it.
         Long actions run as background jobs and return a jobId. Their progress is shown to the user. Use get_job if you need the outcome.
-        Tool hints (a tool may be missing; use only the ones you were given):
+        The user can limit each area of the app to viewing or turn it off, and then its tools are missing. If you need a missing tool, tell the user to change the area's level on the Capabilities page. Never use another tool, such as run_powershell, to get around that limit.
+        Tool hints (use only the tools you were given):
         - vm_action(name, action): start, stop (graceful), turn_off (power cut), restart (hard reset), pause, resume, save. get_vm_details(name) reads the VM's settings.
         - propose_lab(draft): opens the lab builder pre-filled; it never deploys. The user types the password and clicks Deploy. Read the validation messages in the result and fix the draft with another call. Draft JSON: {DraftShape} Never put a password in a draft.
         - guest_run(vmName, script) runs a script inside a running VM. guest_enable_ssh(vmNames) turns on OpenSSH in guests. Both change the guest and need approval.

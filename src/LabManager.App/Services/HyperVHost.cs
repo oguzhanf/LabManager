@@ -8,8 +8,8 @@ namespace LabManager.App.Services;
 /// </summary>
 public static class HyperVHost
 {
-    public static HyperVOperations Operations { get; } = new();
+    public static HyperVOperations Operations { get; } = new(Backend.HyperVRunner);
 
-    /// <summary>A separate reader for guest addresses, so the slow query never shares state with the inventory service.</summary>
-    public static HyperVInventory Inventory { get; } = new();
+    /// <summary>For the slow guest address query and for finding a VM by name. It keeps no state between calls.</summary>
+    public static IHyperVInventory Inventory => Backend.HyperVInventory;
 }

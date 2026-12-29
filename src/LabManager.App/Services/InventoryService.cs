@@ -30,15 +30,13 @@ public sealed record InventoryResult
 /// Failures degrade rather than block: if Hyper-V is unreachable the lab
 /// structure still renders, with live state simply unknown.
 /// </summary>
-public sealed class InventoryService(
-    LabStoreReader? labStore = null,
-    HyperVInventory? hyperV = null) : IDisposable
+public sealed class InventoryService(ILabStore labStore, IHyperVInventory hyperV) : IDisposable
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan Debounce = TimeSpan.FromMilliseconds(800);
 
-    private readonly LabStoreReader _labStore = labStore ?? new LabStoreReader();
-    private readonly HyperVInventory _hyperV = hyperV ?? new HyperVInventory();
+    private readonly ILabStore _labStore = labStore;
+    private readonly IHyperVInventory _hyperV = hyperV;
 
     private readonly object _watchLock = new();
     private EventHandler? _changed;

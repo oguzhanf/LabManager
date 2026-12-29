@@ -16,7 +16,11 @@ public static class ProcessIdentity
     public static readonly TimeSpan StartTolerance = TimeSpan.FromSeconds(2);
 
     /// <summary>True when a live process has this pid, name and start time.</summary>
-    public static bool IsSame(int pid, DateTimeOffset? recordedStart, string? expectedName = null)
+    public static bool IsSame(int pid, DateTimeOffset? recordedStart, string? expectedName = null) =>
+        IsSame(pid, recordedStart, expectedName is null ? [] : [expectedName]);
+
+    /// <summary>True when a live process has this pid and start time, and one of these names. No names means any name.</summary>
+    public static bool IsSame(int pid, DateTimeOffset? recordedStart, IReadOnlyCollection<string> expectedNames)
     {
         if (pid <= 0 || recordedStart is null) return false;
 
@@ -25,8 +29,7 @@ public static class ProcessIdentity
             using var process = Process.GetProcessById(pid);
             if (process.HasExited) return false;
 
-            if (expectedName is not null &&
-                !process.ProcessName.Equals(expectedName, StringComparison.OrdinalIgnoreCase))
+            if (expectedNames.Count > 0 && !expectedNames.Contains(process.ProcessName, StringComparer.OrdinalIgnoreCase))
                 return false;
 
             return StartMatches(process.StartTime.ToUniversalTime(), recordedStart.Value);

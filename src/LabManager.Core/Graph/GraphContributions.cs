@@ -1,0 +1,107 @@
+using LabManager.Core.Capabilities;
+using LabManager.Core.Inventory;
+
+namespace LabManager.Core.Graph;
+
+/// <summary>Nodes and edges a feature adds to the overview map.</summary>
+public sealed record GraphContribution
+{
+    public static GraphContribution Empty { get; } = new();
+
+    public IReadOnlyList<GraphNode> Nodes { get; init; } = [];
+
+    /// <summary>May connect the feature's own nodes to each other or to nodes already on the map.</summary>
+    public IReadOnlyList<GraphEdge> Edges { get; init; } = [];
+}
+
+/// <summary>
+/// Adds to the overview map. It is asked on every refresh, which happens every few seconds, so it returns
+/// what the feature already knows and never waits for a network call.
+/// </summary>
+public interface IGraphContributor
+{
+    /// <summary>The contributor is not asked while this area is off.</summary>
+    CapabilityArea Area { get; }
+
+    /// <param name="overview">The host view the map is built from.</param>
+    Task<GraphContribution> ContributeAsync(HostOverview overview, CancellationToken cancellationToken);
+}
+
+/// <summary>The map with every contribution in it.</summary>
+/// <param name="Problems">What was left out and why. The map is still usable.</param>
+public sealed record ComposedGraph(LabGraph Graph, IReadOnlyList<string> Problems);
+
+/// <summary>
+/// Builds the overview map from the host view and the features' contributions. A contributor that fails, is
+/// slow or returns something that does not fit costs only its own nodes, never the map.
+/// </summary>
+public sealed class GraphComposer(
+    IReadOnlyList<IGraphContributor> contributors, IAccessPolicy access, TimeSpan? contributorTimeout = null)
+{
+    private readonly TimeSpan _timeout = contributorTimeout ?? TimeSpan.FromSeconds(3);
+
+    public async Task<ComposedGraph> ComposeAsync(HostOverview overview, CancellationToken cancellationToken = default)
+    {
+        var graph = LabGraphBuilder.Build(overview);
+        var problems = new List<string>();
+
+        var asked = contributors.Where(c => access.CanView(c.Area)).ToList();
+        var answers = await Task.WhenAll(asked.Select(c => AskAsync(c, overview, cancellationToken)));
+
+        for (var i = 0; i < asked.Count; i++)
+        {
+            var title = AreaCatalog.Get(asked[i].Area).Title;
+            var (contribution, error) = answers[i];
+
+            if (error is not null) problems.Add($"{title} is missing from the map: {error}");
+            else graph = Merge(graph, contribution!, title, problems);
+        }
+
+        return new ComposedGraph(graph, problems);
+    }
+
+    private async Task<(GraphContribution? Contribution, string? Error)> AskAsync(
+        IGraphContributor contributor, HostOverview overview, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var contribution = await Task.Run(() => contributor.ContributeAsync(overview, cancellationToken), cancellationToken)
+                .WaitAsync(_timeout, cancellationToken);
+            return (contribution, null);
+        }
+        catch (TimeoutException)
+        {
+            return (null, "it took too long to answer.");
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            return (null, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Adds a contribution. A node whose id is taken is left out, and so is an edge with an end that is not on
+    /// the map: the renderers index nodes by id and would read past their data.
+    /// </summary>
+    private static LabGraph Merge(LabGraph graph, GraphContribution contribution, string title, List<string> problems)
+    {
+        var ids = graph.Nodes.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
+        var nodes = graph.Nodes.ToList();
+
+        foreach (var node in contribution.Nodes)
+        {
+            if (ids.Add(node.Id)) nodes.Add(node);
+            else problems.Add($"{title} added '{node.Label}' with an id that is already on the map ({node.Id}).");
+        }
+
+        var edges = graph.Edges.ToList();
+
+        foreach (var edge in contribution.Edges)
+        {
+            if (ids.Contains(edge.FromId) && ids.Contains(edge.ToId)) edges.Add(edge);
+            else problems.Add($"{title} added a connection to something that is not on the map ({edge.FromId} to {edge.ToId}).");
+        }
+
+        return new LabGraph { Nodes = nodes, Edges = edges };
+    }
+}

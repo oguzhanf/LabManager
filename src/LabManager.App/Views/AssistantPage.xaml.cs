@@ -430,6 +430,7 @@ public sealed partial class AssistantPage : Page, IApprovalHandler
             ToolOutcome.Rejected => "rejected",
             ToolOutcome.NotConfirmed => "not confirmed",
             ToolOutcome.Invalid => "invalid",
+            ToolOutcome.NotAllowed => "not allowed",
             _ => f.Result.IsError ? "failed" : "done",
         };
 

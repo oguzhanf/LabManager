@@ -64,6 +64,9 @@ public sealed record WorkerRecord
     /// <summary>The command that started the job. Set on jobStarted records.</summary>
     public string Command { get; init; } = "";
 
+    /// <summary>What the job does, in the user's words. Set on jobStarted records of plan jobs.</summary>
+    public string Title { get; init; } = "";
+
     /// <summary>Process id of the job process. Set on jobStarted records.</summary>
     public int Pid { get; init; }
 
@@ -124,6 +127,7 @@ public static class WorkerRecordParser
                 Details = GetString(root, "details"),
                 Stage = GetString(root, "stage"),
                 Command = GetString(root, "command"),
+                Title = GetString(root, "title"),
                 Pid = GetInt(root, "pid"),
                 ProcessStart = root.TryGetProperty("processStart", out var ps)
                                && ps.ValueKind == JsonValueKind.String

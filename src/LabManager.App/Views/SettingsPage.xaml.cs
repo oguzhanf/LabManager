@@ -1,7 +1,6 @@
 using LabManager.App.Services;
 using LabManager.App.ViewModels;
 using LabManager.Automation;
-using LabManager.Core.LabStore;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
@@ -23,7 +22,20 @@ public sealed partial class SettingsPage : Page
 
     private string? _installed;
 
-    public SettingsPage() => InitializeComponent();
+    public SettingsPage()
+    {
+        InitializeComponent();
+
+        foreach (var section in AppServices.Catalog.GetSettings(AppServices.Access))
+        {
+            Blocks.Children.Add(new TextBlock
+            {
+                Text = section.Title,
+                Style = (Style)Application.Current.Resources["SubtitleTextBlockStyle"],
+            });
+            Blocks.Children.Add((UIElement)Activator.CreateInstance(section.ViewType)!);
+        }
+    }
 
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
@@ -137,7 +149,7 @@ public sealed partial class SettingsPage : Page
         PathList.ItemsSource = new List<NameValueItem>
         {
             new("LabSources", labSourcesPath ?? "checking…"),
-            new("Lab store", LabStoreReader.DefaultStorePath),
+            new("Lab store", App.Inventory.LabStorePath),
             new("Worker state", App.Automation.Host.StateDirectory),
             new("Job logs", App.Automation.Host.JobDirectory),
             new("ISO catalogue cache", new IsoCatalog().CachePath),

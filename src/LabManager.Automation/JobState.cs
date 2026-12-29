@@ -1,3 +1,4 @@
+using System.Text.Json;
 using LabManager.Automation.Protocol;
 
 namespace LabManager.Automation;
@@ -18,6 +19,16 @@ public sealed record JobSnapshot
 {
     public required string JobId { get; init; }
     public string Command { get; init; } = "Job";
+
+    /// <summary>What to call the job: the plan's title for a plan job, the command for any other.</summary>
+    public string Title { get; init; } = "Job";
+
+    /// <summary>For a plan job: what the plan changes as a whole. Empty for any other.</summary>
+    public string Scope { get; init; } = "";
+
+    /// <summary>True for a job that applies a change plan.</summary>
+    public bool IsPlan => Command == PlanJobRunner.CommandName;
+
     public JobStatus Status { get; init; }
     public DateTimeOffset? Started { get; init; }
     public DateTimeOffset? Ended { get; init; }
@@ -51,11 +62,17 @@ public static class JobStateEvaluator
         var started = records.FirstOrDefault(r => r.Type == WorkerRecordType.JobStarted);
         var terminal = records.FirstOrDefault(r => r.IsTerminal);
         var progress = records.LastOrDefault(r => r.Type == WorkerRecordType.Progress);
+        var command = started?.Command is { Length: > 0 } name ? name : "Job";
 
         var snapshot = new JobSnapshot
         {
             JobId = jobId,
-            Command = started?.Command is { Length: > 0 } name ? name : "Job",
+            Command = command,
+            Title = started?.Title is { Length: > 0 } title ? title : command,
+            Scope = started?.Parameters is { ValueKind: JsonValueKind.Object } parameters
+                    && parameters.TryGetProperty("scope", out var scope) && scope.ValueKind == JsonValueKind.String
+                ? scope.GetString()!
+                : "",
             Started = started is not null && started.Timestamp != default
                 ? started.Timestamp
                 : records.Count > 0 && records[0].Timestamp != default ? records[0].Timestamp : null,

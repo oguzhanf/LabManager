@@ -70,10 +70,16 @@ public sealed record MorphoRelation
     [JsonPropertyName("from")] public required int From { get; init; }
     [JsonPropertyName("to")] public required int To { get; init; }
 
-    /// <summary>"domain" for a controller to a member, "parent" for a parent domain to a child domain.</summary>
+    /// <summary>
+    /// "domain" for a controller to a member, "parent" for a parent domain to a child domain, "tunnel" for a
+    /// connection between networks.
+    /// </summary>
     [JsonPropertyName("kind")] public required string Kind { get; init; }
 
     [JsonPropertyName("label")] public string Label { get; init; } = "";
+
+    /// <summary>Tunnels only: "Up", "Down" or "Unknown".</summary>
+    [JsonPropertyName("state")] public string? State { get; init; }
 }
 
 /// <summary>What the renderer needs to draw a cell. Index matches the cell arrays.</summary>
@@ -82,8 +88,11 @@ public sealed record MorphoNodeInfo
     [JsonPropertyName("id")] public required string Id { get; init; }
     [JsonPropertyName("label")] public required string Label { get; init; }
 
-    /// <summary>"lab", "machine" or "switch".</summary>
+    /// <summary>"lab", "machine", "switch" or "gateway".</summary>
     [JsonPropertyName("kind")] public required string Kind { get; init; }
+
+    /// <summary>"hyperv" or "azure".</summary>
+    [JsonPropertyName("platform")] public string Platform { get; init; } = "hyperv";
 
     [JsonPropertyName("cluster")] public string Cluster { get; init; } = "";
     [JsonPropertyName("ip")] public string? Ip { get; init; }
@@ -148,6 +157,11 @@ public static class MorphoGraphAdapter
         var parent = new int[count];
         var active = new int[count];
 
+        // A feature's groups (an Azure resource group) carry their own ids, so groups are found by cluster.
+        var groupCell = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var i = 0; i < count; i++)
+            if (graph.Nodes[i] is { Kind: GraphNodeKind.Lab, Cluster.Length: > 0 } group) groupCell.TryAdd(group.Cluster, i);
+
         for (var i = 0; i < count; i++)
         {
             var node = graph.Nodes[i];
@@ -158,7 +172,7 @@ public static class MorphoGraphAdapter
             // that define the machine are carried in Labs and drawn as tethers.
             parent[i] = node.Kind == GraphNodeKind.Machine
                         && node.Cluster.Length > 0
-                        && cellIndex.TryGetValue(LabGraphBuilder.LabIdPrefix + node.Cluster, out var labCell)
+                        && groupCell.TryGetValue(node.Cluster, out var labCell)
                 ? labCell
                 : -1;
         }
@@ -179,7 +193,13 @@ public static class MorphoGraphAdapter
                 relations.Add(new MorphoRelation
                 {
                     From = from, To = to, Label = edge.Label,
-                    Kind = edge.Kind == GraphEdgeKind.DomainParent ? "parent" : "domain",
+                    Kind = edge.Kind switch
+                    {
+                        GraphEdgeKind.DomainParent => "parent",
+                        GraphEdgeKind.Tunnel => "tunnel",
+                        _ => "domain",
+                    },
+                    State = edge.Kind == GraphEdgeKind.Tunnel ? edge.State.ToString() : null,
                 });
                 continue;
             }
@@ -213,8 +233,10 @@ public static class MorphoGraphAdapter
         {
             GraphNodeKind.Lab => "lab",
             GraphNodeKind.Switch => "switch",
+            GraphNodeKind.Gateway => "gateway",
             _ => "machine",
         },
+        Platform = node.Platform == GraphPlatform.Azure ? "azure" : "hyperv",
         Cluster = node.Cluster,
         Ip = node.IpAddress,
         Roles = node.Roles,

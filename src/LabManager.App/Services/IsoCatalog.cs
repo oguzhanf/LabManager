@@ -77,9 +77,7 @@ public sealed class IsoCatalog
     private readonly string _cachePath;
 
     public IsoCatalog(string? cachePath = null) =>
-        _cachePath = cachePath ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "LabManager", "iso-catalog.json");
+        _cachePath = cachePath ?? Path.Combine(Backend.UserDirectory, "iso-catalog.json");
 
     public string CachePath => _cachePath;
 

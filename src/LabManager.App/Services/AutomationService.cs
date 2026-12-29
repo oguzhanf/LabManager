@@ -1,5 +1,7 @@
+using System.Text.Json;
 using LabManager.Automation;
 using LabManager.Automation.Protocol;
+using LabManager.Core.Plans;
 
 namespace LabManager.App.Services;
 
@@ -14,18 +16,22 @@ namespace LabManager.App.Services;
 /// powershell.exe and are followed through their durable log, so they never block
 /// the worker and survive both an app restart and a worker restart.</item>
 /// </list>
+/// Change plans (<see cref="StartPlanJobAsync"/>) run the same way, in a second process of
+/// this executable without a window.
 /// The warm worker is started eagerly at launch (<see cref="StartWarmWorkerInBackground"/>)
 /// without blocking the window.
 /// </summary>
 public sealed class AutomationService : IAsyncDisposable
 {
-    private readonly WorkerHost _host = new();
+    private readonly WorkerHost _host = new(Backend.StateDirectory);
+    private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
+
     private readonly JobHost _jobs;
     private readonly WorkerConnection _connection;
 
     public AutomationService()
     {
-        _jobs = new JobHost(_host);
+        _jobs = new JobHost(_host, planRunner: Environment.ProcessPath is { } self ? new PlanRunnerProcess(self) : null);
         _connection = new WorkerConnection(async cancellationToken =>
         {
             var workerLock = await Task.Run(() => _host.EnsureWorker(), cancellationToken);
@@ -55,7 +61,7 @@ public sealed class AutomationService : IAsyncDisposable
     private void GuardStateRoot()
     {
         if (App.StateRootError is not null) throw new InvalidOperationException(App.StateRootError);
-        SecureStateRoot.RequireVetted(_host.StateDirectory);
+        Backend.RequireReady();
     }
 
     /// <summary>
@@ -79,6 +85,9 @@ public sealed class AutomationService : IAsyncDisposable
         IReadOnlyDictionary<string, object?>? parameters = null,
         CancellationToken cancellationToken = default)
     {
+        if (Backend.WorkerAnswers is { } answer)
+            return Task.FromResult(JsonSerializer.SerializeToElement(answer(command), WebJson).Deserialize<T>(WebJson));
+
         GuardStateRoot();
         return _connection.SendAsync<T>(command, parameters, cancellationToken);
     }
@@ -118,6 +127,27 @@ public sealed class AutomationService : IAsyncDisposable
     }
 
     /// <summary>
+    /// Applies a plan the user has reviewed, as a job that outlives the app, and returns the job id. Refused
+    /// unless every area the plan changes is at Manage and the approval fits the plan.
+    /// </summary>
+    /// <param name="secrets">Values for the plan's secrets. They go only into the protected request file.</param>
+    public Task<string> StartPlanJobAsync(
+        ChangePlan plan,
+        PlanApproval approval,
+        IReadOnlyDictionary<string, string>? secrets = null,
+        CancellationToken cancellationToken = default)
+    {
+        GuardStateRoot();
+        return _jobs.StartPlanJobAsync(plan, approval, AppServices.Access, secrets, cancellationToken);
+    }
+
+    /// <summary>
+    /// The plan and the state of each step of a plan job, read from its log. Null for any other job.
+    /// </summary>
+    public PlanJobView? GetPlanJob(string jobId) =>
+        PlanJobView.FromRecords(GetJobLog(jobId).ReadAll(), GetJobSnapshot(jobId).IsRunning);
+
+    /// <summary>
     /// Replays a job's log from the start, then follows it live until a terminal
     /// record (result, error or cancelled) arrives or the job process is gone.
     /// </summary>
@@ -127,7 +157,11 @@ public sealed class AutomationService : IAsyncDisposable
         _jobs.FollowAsync(jobId, cancellationToken);
 
     /// <summary>Stops a running job process and records it as cancelled.</summary>
-    public Task CancelJobAsync(string jobId) => _jobs.CancelAsync(jobId);
+    public Task CancelJobAsync(string jobId)
+    {
+        GuardStateRoot();
+        return _jobs.CancelAsync(jobId);
+    }
 
     /// <summary>Job ids with a durable log, newest first.</summary>
     public IReadOnlyList<string> GetKnownJobIds() => _host.GetKnownJobIds();

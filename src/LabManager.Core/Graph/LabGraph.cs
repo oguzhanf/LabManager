@@ -3,23 +3,53 @@ using LabManager.Core.Models;
 
 namespace LabManager.Core.Graph;
 
-/// <summary>What a graph node represents.</summary>
+/// <summary>What a graph node represents. Azure resources use the kind that plays the same part.</summary>
 public enum GraphNodeKind
 {
+    /// <summary>A group drawn as a boundary around its machines: a lab, or an Azure resource group.</summary>
     Lab,
+
     Machine,
+
+    /// <summary>A network machines attach to: a virtual switch, or an Azure virtual network.</summary>
     Switch,
+
+    /// <summary>Joins networks: a VPN gateway or a NAT gateway.</summary>
+    Gateway,
 }
+
+/// <summary>Where a graph node lives.</summary>
+public enum GraphPlatform
+{
+    HyperV,
+    Azure,
+}
+
+/// <summary>A labelled value for the detail pane.</summary>
+public sealed record GraphDetail(string Label, string Value);
 
 /// <summary>A node in the overview graph.</summary>
 public sealed record GraphNode
 {
+    /// <summary>Unique on the map. A feature starts its ids with its own prefix, such as "azure:".</summary>
     public required string Id { get; init; }
     public required GraphNodeKind Kind { get; init; }
     public required string Label { get; init; }
 
-    /// <summary>Groups nodes so a lab's machines stay together. Empty for switches.</summary>
+    /// <summary>
+    /// Groups nodes so a lab's machines stay together: the group's node and its machines have the same value.
+    /// Empty for switches.
+    /// </summary>
     public string Cluster { get; init; } = "";
+
+    public GraphPlatform Platform { get; init; } = GraphPlatform.HyperV;
+
+    /// <summary>For a node a feature added: what the detail pane shows.</summary>
+    public IReadOnlyList<GraphDetail> Details { get; init; } = [];
+
+    /// <summary>For a node a feature added: the page its detail pane opens, and what to pass to it.</summary>
+    public string? PageTag { get; init; }
+    public object? PageParameter { get; init; }
 
     public string? IpAddress { get; init; }
     public IReadOnlyList<string> Roles { get; init; } = [];
@@ -71,6 +101,17 @@ public enum GraphEdgeKind
 
     /// <summary>A parent domain's root controller to a child domain's first controller.</summary>
     DomainParent,
+
+    /// <summary>A connection between networks: a VPN tunnel or a peering.</summary>
+    Tunnel,
+}
+
+/// <summary>Whether a connection between networks carries traffic.</summary>
+public enum GraphLinkState
+{
+    Unknown,
+    Up,
+    Down,
 }
 
 /// <summary>A link between two nodes.</summary>
@@ -80,8 +121,11 @@ public sealed record GraphEdge
     public required string ToId { get; init; }
     public GraphEdgeKind Kind { get; init; } = GraphEdgeKind.Link;
 
-    /// <summary>For domain edges: the domain, so the renderer can colour and label by it.</summary>
+    /// <summary>For domain edges: the domain, so the renderer can colour and label by it. For a tunnel: its name.</summary>
     public string Label { get; init; } = "";
+
+    /// <summary>For a tunnel: whether it is connected.</summary>
+    public GraphLinkState State { get; init; } = GraphLinkState.Unknown;
 }
 
 /// <summary>The overview graph: labs, their machines, and the switches they use.</summary>

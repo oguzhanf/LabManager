@@ -32,7 +32,7 @@
                 <ListView.ItemTemplate>
                     <DataTemplate x:DataType="vm:JobListItem">
                         <StackPanel Spacing="2" Padding="0,6,0,6">
-                            <TextBlock Text="{x:Bind Command, Mode=OneWay}" FontWeight="SemiBold" />
+                            <TextBlock Text="{x:Bind Title, Mode=OneWay}" FontWeight="SemiBold" />
                             <TextBlock Text="{x:Bind Summary, Mode=OneWay}"
                                        Style="{StaticResource CaptionTextBlockStyle}"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"

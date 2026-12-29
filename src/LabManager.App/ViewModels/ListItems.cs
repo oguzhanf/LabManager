@@ -215,6 +215,9 @@ public sealed class JobListItem : System.ComponentModel.INotifyPropertyChanged
     public Automation.JobSnapshot Snapshot { get; private set; }
     public string JobId { get; }
     public string Command { get; private set; } = "";
+
+    /// <summary>What to call the job: a plan's title, or the command.</summary>
+    public string Title { get; private set; } = "";
     public string Status { get; private set; } = "";
     public string Elapsed { get; private set; } = "";
     public bool IsRunning { get; private set; }
@@ -228,13 +231,14 @@ public sealed class JobListItem : System.ComponentModel.INotifyPropertyChanged
         Snapshot = snapshot;
         Apply(snapshot);
 
-        foreach (var name in new[] { nameof(Command), nameof(Status), nameof(Elapsed), nameof(IsRunning), nameof(Summary) })
+        foreach (var name in new[] { nameof(Command), nameof(Title), nameof(Status), nameof(Elapsed), nameof(IsRunning), nameof(Summary) })
             PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(name));
     }
 
     private void Apply(Automation.JobSnapshot snapshot)
     {
         Command = snapshot.Command;
+        Title = snapshot.Title;
         IsRunning = snapshot.IsRunning;
         Started = snapshot.Started ?? default;
 

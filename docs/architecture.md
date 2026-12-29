@@ -6,11 +6,13 @@ Lab Manager is a WinUI 3 / .NET 10 app that sits on top of AutomatedLab and Hype
 
 | Project | Purpose |
 |---|---|
-| `LabManager.App` | WinUI 3 shell: pages, view models, WebView2 graph host |
-| `LabManager.Core` | Lab model, lab-store reader, builder (draft, validator, script generator), graph, cleanup planner |
+| `LabManager.App` | WinUI 3 shell: pages, view models, WebView2 graph host, one module per feature |
+| `LabManager.Core` | Lab model, lab-store reader, builder (draft, validator, script generator), graph, cleanup planner, capabilities and access levels, change plans |
 | `LabManager.HyperV` | Hyper-V inventory and operations through WMI, guest access, lab trust checks |
-| `LabManager.Automation` | Worker client, job host, protocol, `worker.ps1` |
+| `LabManager.Automation` | Worker client, job host, plan jobs, protocol, `worker.ps1` |
 | `LabManager.Agent` | AI assistant: chat client, tool loop, tools, endpoint policy |
+| `LabManager.Azure` | The Azure session: account, tenant, subscription and client |
+| `LabManager.Hybrid` | Links between Hyper-V networks and Azure |
 
 ## Process model
 
@@ -25,6 +27,55 @@ whose process is gone without a final record is shown as interrupted.
 
 The app is unpackaged, self-contained and requests administrator rights, because Hyper-V and AutomatedLab
 need them.
+
+Change plans run as jobs too, in a second process of the app's own executable without a window
+(`LabManager.exe --apply-plan <job id> --request <file> --state <folder>`). They use the same log format,
+so the Jobs page treats both kinds alike. See [Change plans](#change-plans).
+
+## Features
+
+A feature is one file in `src/LabManager.App/Features` and one line in `FeatureModules.All`. Its class derives
+from `FeatureModule` and overrides what it adds:
+
+| Member | Adds |
+|---|---|
+| `Pages` | Pages, with their section, order, title and glyph in the menu |
+| `CreateCapabilityProviders` | Live readiness checks |
+| `AddAssistantTools` | Assistant tools |
+| `SettingsSections` | Blocks on the Settings page |
+| `CreateGraphContributors` | Nodes and edges on the overview map |
+| `PlanExecutors` | The code that applies the feature's change plans |
+
+`AppServices` assembles these. Module constructors must do nothing, because the process of a plan job creates
+every module and has no window.
+
+## Capabilities and access levels
+
+A capability reports its state on this machine with the evidence for it, names what it depends on, and offers
+fixes. A check only reads. A check that fails or takes too long is Unknown, never Ready. A fix only builds a
+change plan.
+
+Every area (`CapabilityArea`) has a level. Off hides its pages and assistant tools, View allows reading, Manage
+allows changes. Areas that cost money (Azure, hybrid links) start at View and all others at Manage. Services
+check the level themselves with `IAccessPolicy.RequireManage`, so a page cannot skip it. The levels are kept in
+the state folder. When they cannot be read or trusted, no area is above View.
+
+Cancelling a job is always allowed: lowering a level must not trap a running job.
+
+## Change plans
+
+A change to Azure, host networking or a VPN link is first a `ChangePlan`: ordered steps with the values before
+and after, what cannot be undone, warnings, blockers and an optional cost estimate. The user reviews it, and
+`AutomationService.StartPlanJobAsync` applies it.
+
+- `PlanGuard` checks every plan before it runs and again in the job's process: each area it changes is at
+  Manage, nothing blocks it, the approval is for this plan, and a destructive plan has its name typed.
+- `PlanRunner` keeps no journal. It asks the feature's `IPlanExecutor` for the live state before and after each
+  step, so running a plan again after an interruption does what is missing and nothing twice.
+- One plan per `Scope` runs at a time.
+- Secrets are named in the plan and supplied separately. They reach the job only through the request file, and
+  the log writer hides them if an error message repeats one.
+- A cancelled plan job is asked to stop, so it can record what it finished. It is killed if it does not.
 
 ## Data sources
 
@@ -69,3 +120,10 @@ confirmation).
 
 AutomatedLab is installed or updated by the app, with a status-bar notice. The app can also check GitHub
 Releases for new versions of itself; this is a setting.
+
+## Sample data
+
+`dotnet build src/LabManager.App -p:SampleData=true` builds the app with made-up labs. It needs no administrator
+rights, Hyper-V, AutomatedLab or Azure, and it cannot change the machine. Everything that reads or changes the
+machine is created in `Services/Backend.cs`; this build compiles `SampleData/Backend.cs` in its place. Release,
+CI and publish builds refuse the switch. `tools/sample-screenshots.ps1` saves a picture of each page.

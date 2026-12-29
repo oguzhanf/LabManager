@@ -1,14 +1,15 @@
 using System.Diagnostics;
-using System.Security.AccessControl;
-using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using LabManager.Automation.Protocol;
+using LabManager.Core.Capabilities;
+using LabManager.Core.Plans;
 
 namespace LabManager.Automation;
 
 /// <summary>
-/// Runs long commands, each in its own detached powershell.exe.
+/// Runs long commands, each in its own detached process: AutomatedLab commands in a powershell.exe that runs
+/// worker.ps1, and change plans in the app's own executable without a window (see <see cref="PlanJobRunner"/>).
 ///
 /// A job process outlives both the app and the warm worker, writes its own durable
 /// log, and is found again after a restart by reading that log. The processes are
@@ -27,17 +28,40 @@ public sealed class JobHost
 
     public const string UpdateCommand = "UpdateAutomatedLab";
 
+    private const string WorkerProcessName = "powershell";
+
     private readonly WorkerHost _host;
     private readonly Func<int, DateTimeOffset?, bool> _isAlive;
+    private readonly PlanRunnerProcess? _planRunner;
+    private readonly IStateFiles _files;
+
+    /// <summary>The processes a job can run in. A pid that now belongs to any other program is not a job.</summary>
+    private readonly string[] _processNames;
+
+    private readonly SemaphoreSlim _startingPlan = new(1, 1);
 
     // Finished jobs never change, so their snapshots are cached by path and size.
     private readonly Dictionary<string, (long Length, JobSnapshot Snapshot)> _finished = [];
 
-    public JobHost(WorkerHost host, Func<int, DateTimeOffset?, bool>? isProcessAlive = null)
+    /// <param name="planRunner">Starts plan jobs. Without it, plans cannot be started from here.</param>
+    public JobHost(
+        WorkerHost host,
+        Func<int, DateTimeOffset?, bool>? isProcessAlive = null,
+        PlanRunnerProcess? planRunner = null)
+        : this(host, isProcessAlive, planRunner, new SecureStateFiles()) { }
+
+    internal JobHost(
+        WorkerHost host, Func<int, DateTimeOffset?, bool>? isProcessAlive, PlanRunnerProcess? planRunner, IStateFiles files)
     {
         _host = host;
-        _isAlive = isProcessAlive ?? ((pid, start) => ProcessIdentity.IsSame(pid, start, "powershell"));
+        _planRunner = planRunner;
+        _files = files;
+        _processNames = planRunner is null ? [WorkerProcessName] : [WorkerProcessName, planRunner.ProcessName];
+        _isAlive = isProcessAlive ?? ((pid, start) => ProcessIdentity.IsSame(pid, start, _processNames));
     }
+
+    /// <summary>How long a cancelled plan job has to stop by itself and record what it did, before it is killed.</summary>
+    internal TimeSpan PlanCancelGrace { get; init; } = TimeSpan.FromSeconds(20);
 
     /// <summary>
     /// Holds the request files, which carry secrets. Administrators and SYSTEM only,
@@ -59,7 +83,7 @@ public sealed class JobHost
         if (!LongCommands.Contains(command))
             throw new ArgumentException($"'{command}' is not a job command.", nameof(command));
 
-        SecureStateRoot.RequireVetted(_host.StateDirectory);
+        _files.RequireVetted(_host.StateDirectory);
 
         if (command == UpdateCommand && ListSnapshots().Any(s => s.IsRunning))
             throw new InvalidOperationException(
@@ -70,36 +94,98 @@ public sealed class JobHost
                 "AutomatedLab is being updated. Try again when the update has finished.");
 
         var jobId = Guid.NewGuid().ToString("D");
-        var requestPath = WriteRequestFile(jobId, command, parameters);
+        var requestPath = WriteRequestFile(jobId, JsonSerializer.Serialize(new { command, parameters }));
+
+        var startInfo = new ProcessStartInfo { FileName = WorkerHost.WindowsPowerShellPath };
+
+        // A PSModulePath inherited from PowerShell 7 (or Visual Studio) breaks module
+        // loading in Windows PowerShell 5.1; let it rebuild its own default.
+        startInfo.Environment.Remove("PSModulePath");
+
+        foreach (var argument in new[]
+        {
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", _host.WorkerScriptPath,
+            "-RunJob", jobId,
+            "-RequestFile", requestPath,
+            "-StateDirectory", _host.StateDirectory,
+        })
+            startInfo.ArgumentList.Add(argument);
+
+        await LaunchAsync(jobId, command, requestPath, startInfo, startTimeout, cancellationToken);
+        return jobId;
+    }
+
+    /// <summary>
+    /// Applies a reviewed plan in its own process and returns the job id once that process has registered
+    /// itself. The job outlives the app: a VPN gateway can take 45 minutes.
+    ///
+    /// The plan passes <see cref="PlanGuard"/> here and again in the job. Only one plan per
+    /// <see cref="ChangePlan.Scope"/> runs at a time, because two runs that both find something missing would
+    /// both create it.
+    /// </summary>
+    /// <param name="secrets">Values for <see cref="ChangePlan.Secrets"/>. They go only into the protected request file.</param>
+    public async Task<string> StartPlanJobAsync(
+        ChangePlan plan,
+        PlanApproval approval,
+        IAccessPolicy access,
+        IReadOnlyDictionary<string, string>? secrets = null,
+        CancellationToken cancellationToken = default,
+        TimeSpan? startTimeout = null)
+    {
+        PlanGuard.EnsureCanApply(plan, approval, access, secrets);
+
+        if (_planRunner is null) throw new InvalidOperationException("Plans cannot be started from here.");
+        _files.RequireVetted(_host.StateDirectory);
+
+        await _startingPlan.WaitAsync(cancellationToken);
+        try
+        {
+            var running = ListSnapshots().FirstOrDefault(s =>
+                s.IsRunning && s.IsPlan && string.Equals(s.Scope, plan.Scope, StringComparison.OrdinalIgnoreCase));
+
+            if (running is not null)
+                throw new InvalidOperationException(
+                    $"'{running.Title}' is still running and changes the same thing. Wait for it to finish or cancel it.");
+
+            var jobId = Guid.NewGuid().ToString("D");
+            var request = new PlanJobRequest
+            {
+                Plan = plan,
+                Approval = approval,
+                Secrets = secrets ?? new Dictionary<string, string>(),
+            };
+            var requestPath = WriteRequestFile(jobId, JsonSerializer.Serialize(request, PlanJson.Options));
+
+            var startInfo = new ProcessStartInfo { FileName = _planRunner.FileName };
+            foreach (var argument in _planRunner.LeadingArguments ?? []) startInfo.ArgumentList.Add(argument);
+            foreach (var argument in new PlanJobArguments(jobId, requestPath, _host.StateDirectory).ToArguments())
+                startInfo.ArgumentList.Add(argument);
+
+            await LaunchAsync(jobId, plan.Title, requestPath, startInfo, startTimeout, cancellationToken);
+            return jobId;
+        }
+        finally
+        {
+            _startingPlan.Release();
+        }
+    }
+
+    /// <summary>Starts the job's process and waits until the job's log says that it started.</summary>
+    private async Task LaunchAsync(
+        string jobId, string name, string requestPath, ProcessStartInfo startInfo,
+        TimeSpan? startTimeout, CancellationToken cancellationToken)
+    {
+        startInfo.UseShellExecute = false;
+        startInfo.CreateNoWindow = true;
 
         Process? process = null;
         try
         {
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = WorkerHost.WindowsPowerShellPath,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-
-            // A PSModulePath inherited from PowerShell 7 (or Visual Studio) breaks module
-            // loading in Windows PowerShell 5.1; let it rebuild its own default.
-            startInfo.Environment.Remove("PSModulePath");
-
-            foreach (var argument in new[]
-            {
-                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                "-File", _host.WorkerScriptPath,
-                "-RunJob", jobId,
-                "-RequestFile", requestPath,
-                "-StateDirectory", _host.StateDirectory,
-            })
-                startInfo.ArgumentList.Add(argument);
-
             process = Process.Start(startInfo)
                 ?? throw new InvalidOperationException("Failed to start the job process.");
 
-            // The job writes jobStarted before importing AutomatedLab, so this is quick.
+            // The job writes jobStarted before anything slow (importing AutomatedLab, signing in), so this is quick.
             var deadline = DateTime.UtcNow + (startTimeout ?? TimeSpan.FromSeconds(60));
             var logPath = _host.GetJobLogPath(jobId);
 
@@ -108,22 +194,22 @@ public sealed class JobHost
                 cancellationToken.ThrowIfCancellationRequested();
 
                 if (new JobLogReader(logPath).ReadAll().Any(r => r.Type == WorkerRecordType.JobStarted))
-                    return jobId;
+                    return;
 
                 if (process.HasExited)
                 {
                     // It may have written the record just before exiting.
                     if (new JobLogReader(logPath).ReadAll().Any(r => r.Type == WorkerRecordType.JobStarted))
-                        return jobId;
+                        return;
 
                     throw new InvalidOperationException(
-                        $"The job process for '{command}' exited during start-up with code {process.ExitCode}.");
+                        $"The job process for '{name}' exited during start-up with code {process.ExitCode}.");
                 }
 
                 if (DateTime.UtcNow > deadline)
                 {
                     TryKill(process);
-                    throw new TimeoutException($"The job process for '{command}' did not start in time.");
+                    throw new TimeoutException($"The job process for '{name}' did not start in time.");
                 }
 
                 await Task.Delay(100, cancellationToken);
@@ -141,47 +227,18 @@ public sealed class JobHost
         }
     }
 
-    private string WriteRequestFile(string jobId, string command, IReadOnlyDictionary<string, object?> parameters)
+    private string WriteRequestFile(string jobId, string json)
     {
-        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Lab Manager jobs need Windows.");
-        EnsureSecureRequestDirectory();
+        _files.PrepareDirectory(_host.StateDirectory, RequestDirectory);
 
         var path = Path.Combine(RequestDirectory, $"{jobId}.json");
-        var json = JsonSerializer.Serialize(new { command, parameters });
 
-        // CreateNew: never follow or overwrite something already there.
-        using (var stream = SecureStateRoot.CreateNewFile(path))
+        // Always a new file: never follow or overwrite something already there.
+        using (var stream = _files.CreateNewFile(path, FileShare.None))
         using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
             writer.Write(json);
 
         return path;
-    }
-
-    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private void EnsureSecureRequestDirectory()
-    {
-        // The whole state root first: every folder below inherits from it.
-        SecureStateRoot.Ensure(_host.StateDirectory, vetChildren: false); // the full walk ran at start-up (RequireVetted)
-
-        var info = SecureStateRoot.CreateDirectory(RequestDirectory);
-
-        // Before SetAccessControl: never adopt a link or a folder someone else owns.
-        SecureStateRoot.AssertTrusted(RequestDirectory);
-
-        var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-
-        var security = new DirectorySecurity();
-        security.SetOwner(administrators);
-        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-
-        foreach (var sid in new[] { administrators, system })
-            security.AddAccessRule(new FileSystemAccessRule(
-                sid, FileSystemRights.FullControl,
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                PropagationFlags.None, AccessControlType.Allow));
-
-        info.SetAccessControl(security);
     }
 
     // ---- state ----
@@ -224,8 +281,9 @@ public sealed class JobHost
     // ---- cancel ----
 
     /// <summary>
-    /// Stops a running job's process tree and records the job as cancelled. Does
-    /// nothing if the job already reached a terminal record.
+    /// Stops a running job and records it as cancelled. Does nothing if the job already reached a terminal
+    /// record. A plan job is first asked to stop, so it can finish its current call and record which steps are
+    /// done; when it does not, and for every other job, the process tree is killed.
     /// </summary>
     public async Task CancelAsync(string jobId)
     {
@@ -234,8 +292,17 @@ public sealed class JobHost
         var snapshot = GetSnapshot(jobId);
         if (!snapshot.IsRunning) return;
 
+        var path = _host.GetJobLogPath(jobId);
+        var cancelFile = PlanJobRunner.CancelFilePath(_host.StateDirectory, jobId);
+
+        if (snapshot.IsPlan)
+        {
+            await AskToStopAsync(jobId, cancelFile);
+            if (new JobLogReader(path).IsComplete()) return;
+        }
+
         // Re-checked by identity so a recycled pid can never get another process killed.
-        if (ProcessIdentity.IsSame(snapshot.Pid, snapshot.ProcessStart, "powershell"))
+        if (ProcessIdentity.IsSame(snapshot.Pid, snapshot.ProcessStart, _processNames))
         {
             try
             {
@@ -251,11 +318,28 @@ public sealed class JobHost
             }
         }
 
+        if (snapshot.IsPlan) TryDelete(cancelFile);
+
         // The job may have finished just before it was killed: its own record wins.
-        var path = _host.GetJobLogPath(jobId);
-        if (new JobLogReader(path).ReadAll().Any(r => r.IsTerminal)) return;
+        if (new JobLogReader(path).IsComplete()) return;
 
         AppendCancelled(path, jobId);
+    }
+
+    /// <summary>Requests the stop, then waits until the job is no longer running or the grace period is over.</summary>
+    private async Task AskToStopAsync(string jobId, string cancelFile)
+    {
+        try
+        {
+            _files.CreateNewFile(cancelFile, FileShare.ReadWrite).Dispose();
+        }
+        catch (IOException)
+        {
+            // Already requested: a second click only waits with the first.
+        }
+
+        var deadline = DateTime.UtcNow + PlanCancelGrace;
+        while (DateTime.UtcNow < deadline && GetSnapshot(jobId).IsRunning) await Task.Delay(200);
     }
 
     internal static void AppendCancelled(string path, string jobId)

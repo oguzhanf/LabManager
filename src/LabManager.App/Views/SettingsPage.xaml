@@ -6,7 +6,7 @@
     xmlns:vm="using:LabManager.App.ViewModels">
 
     <ScrollViewer>
-        <StackPanel Margin="{StaticResource PageContentMargin}" Spacing="14" MaxWidth="1000"
+        <StackPanel x:Name="Blocks" Margin="{StaticResource PageContentMargin}" Spacing="14" MaxWidth="1000"
                     HorizontalAlignment="Left">
 
             <TextBlock Text="Settings" Style="{StaticResource TitleTextBlockStyle}" />

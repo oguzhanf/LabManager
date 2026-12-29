@@ -12,7 +12,7 @@ namespace LabManager.Core.LabStore;
 /// faster than invoking AutomatedLab, and gives us structure, roles, planned
 /// addresses and switch bindings without starting a PowerShell process.
 /// </summary>
-public sealed class LabStoreReader
+public sealed class LabStoreReader : ILabStore
 {
     /// <summary>AutomatedLab's default lab store location.</summary>
     public static string DefaultStorePath { get; } = Path.Combine(

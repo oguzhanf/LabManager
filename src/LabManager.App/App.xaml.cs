@@ -1,5 +1,4 @@
 using LabManager.App.Services;
-using LabManager.Automation;
 using Microsoft.UI.Xaml;
 
 namespace LabManager.App;
@@ -13,7 +12,7 @@ public partial class App : Application
         ((App)Current)._window?.NavigateTo(pageTag, parameter);
 
     /// <summary>Shared across pages; the app is single-window and single-operator.</summary>
-    public static InventoryService Inventory { get; } = new();
+    public static InventoryService Inventory { get; } = new(Backend.LabStore, Backend.HyperVInventory);
 
     public static AutomationService Automation { get; } = new();
 
@@ -40,7 +39,7 @@ public partial class App : Application
 
     /// <summary>Startup failures are written here, since an unpackaged WinUI crash reports nothing useful.</summary>
     public static string DiagnosticsLogPath { get; } =
-        Path.Combine(AppContext.BaseDirectory, "labmanager-diagnostics.log");
+        Path.Combine(Backend.LogDirectory, "labmanager-diagnostics.log");
 
     public App()
     {
@@ -62,6 +61,8 @@ public partial class App : Application
             e.SetObserved();
         };
 
+        if (Backend.Theme is { } theme) RequestedTheme = theme;
+
         InitializeComponent();
     }
 
@@ -71,7 +72,7 @@ public partial class App : Application
         // be owned by Administrators/SYSTEM, or a user could swap what we run.
         try
         {
-            var state = SecureStateRoot.Ensure();
+            var state = Backend.PrepareState();
             if (state.QuarantinedPath is not null)
             {
                 StateRootNotice =
@@ -96,7 +97,7 @@ public partial class App : Application
         _window = new MainWindow();
         _window.Activate();
 
-        if (StateRootError is not null) return;
+        if (StateRootError is not null || Backend.IsSample) return;
 
         // Neither blocks the window: the worker import takes 7-8 seconds, and the
         // first update check waits 30 seconds so it never competes with start-up.

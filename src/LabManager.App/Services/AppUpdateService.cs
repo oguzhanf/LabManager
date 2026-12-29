@@ -34,8 +34,7 @@ public sealed class AppUpdateService(AutomationService automation)
 
     private readonly SemaphoreSlim _cycle = new(1, 1);
     private readonly CancellationTokenSource _stop = new();
-    private readonly string _settingsPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LabManager", "app-update-settings.json");
+    private readonly string _settingsPath = Path.Combine(Backend.UserDirectory, "app-update-settings.json");
 
     private bool? _autoInstall;
     private PendingRelease? _pending;

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using LabManager.Agent.Chat;
+using LabManager.Core.Capabilities;
 
 namespace LabManager.Agent.Tools;
 
@@ -193,6 +194,12 @@ public sealed class AgentTool
     public IReadOnlyList<ToolParam> Parameters { get; }
     public ToolHandler Handler { get; }
 
+    /// <summary>
+    /// The area the tool works on. Reading needs View there and changing needs Manage. Null only for a tool
+    /// that reads something every area shares, such as the job list.
+    /// </summary>
+    public CapabilityArea? Area { get; init; }
+
     /// <summary>What the approval card shows: exactly what will run. Required for non-read-only tools.</summary>
     public Func<ToolArgs, ApprovalContent>? Describe { get; init; }
 
@@ -276,6 +283,8 @@ public sealed class ToolRegistry
             throw new ArgumentException($"{tool.Name}: non-read-only tools must describe what they will run.");
         if (tool.Risk == ToolRisk.Destructive && tool.ConfirmTarget is null)
             throw new ArgumentException($"{tool.Name}: destructive tools must name a confirmation target.");
+        if (tool.Risk != ToolRisk.ReadOnly && tool.Area is null)
+            throw new ArgumentException($"{tool.Name}: tools that change something must name their area.");
 
         if (!_tools.TryAdd(tool.Name, tool))
             throw new ArgumentException($"Tool '{tool.Name}' is already registered.");
@@ -283,6 +292,31 @@ public sealed class ToolRegistry
 
     public AgentTool? Find(string name) => _tools.GetValueOrDefault(name);
 
-    public IReadOnlyList<ToolSpec> ToSpecs() =>
-        _tools.Values.Select(t => new ToolSpec(t.Name, t.Description, t.BuildSchema())).ToList();
+    /// <summary>The tools the access levels allow right now, as the model sees them.</summary>
+    public IReadOnlyList<ToolSpec> ToSpecs(IAccessPolicy access) =>
+        _tools.Values
+            .Where(t => ToolAccess.FindDenial(t, access) is null)
+            .Select(t => new ToolSpec(t.Name, t.Description, t.BuildSchema()))
+            .ToList();
+}
+
+/// <summary>Decides whether the access levels allow a tool.</summary>
+public static class ToolAccess
+{
+    /// <summary>
+    /// Why the tool may not run, or null when it may. Both the assistant's own level and the level of the area
+    /// the tool works on must be high enough.
+    /// </summary>
+    public static string? FindDenial(AgentTool tool, IAccessPolicy access)
+    {
+        var required = tool.Risk == ToolRisk.ReadOnly ? AccessLevel.View : AccessLevel.Manage;
+
+        foreach (var area in new[] { CapabilityArea.Assistant, tool.Area ?? CapabilityArea.Assistant })
+        {
+            var actual = access.GetLevel(area);
+            if (actual < required) return new AccessDeniedException(area, required, actual, $"The tool {tool.Name}").Message;
+        }
+
+        return null;
+    }
 }

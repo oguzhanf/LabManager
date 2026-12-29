@@ -7,6 +7,7 @@ using LabManager.Agent.Loop;
 using LabManager.Agent.Storage;
 using LabManager.Agent.Strata;
 using LabManager.Agent.Tools;
+using LabManager.App.Features;
 using LabManager.App.ViewModels;
 using LabManager.Automation.Protocol;
 
@@ -35,8 +36,7 @@ public sealed class AssistantService
 
     public AssistantService(string? directory = null)
     {
-        var root = directory ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LabManager");
+        var root = directory ?? Backend.UserDirectory;
         _settingsPath = Path.Combine(root, "assistant-settings.json");
         _keyPath = Path.Combine(root, "assistant-key.dpapi");
         _pinPath = Path.Combine(root, "assistant-endpoint-pin.json");
@@ -54,21 +54,17 @@ public sealed class AssistantService
     public ConversationStore Store { get; }
     public AppAgentHost Host { get; }
 
-    /// <summary>
-    /// Optional tools provided by other workstreams (VM actions, lab drafts, cleanup,
-    /// guest run). Integration sets this once, before the first chat turn.
-    /// </summary>
-    public AgentExtensions Extensions { get; set; } = AssistantBindings.Create();
-
     public bool HasOverrideKey => File.Exists(_keyPath);
 
     public AgentLoop CreateLoop(IApprovalHandler approvals)
     {
-        var registry = BuiltInTools.CreateRegistry(Host, Extensions);
+        var registry = new ToolRegistry();
+        foreach (var feature in FeatureModules.All) feature.AddAssistantTools(registry, Host);
+
         var window = Connection.LastSetup?.ContextWindow ?? 0;
         var budget = window > 0 ? Math.Min(24_000, window / 2) : 24_000;
 
-        return new AgentLoop(Chat, registry, approvals,
+        return new AgentLoop(Chat, registry, AppServices.Access, approvals,
             async ct => SystemPrompt.Build(SystemPrompt.Summarize(
                 await Host.GetInventoryAsync(ct), Host.AutomatedLabVersion)),
             new AgentOptions { EnableThinking = _settings.EnableThinking, ContextBudgetTokens = budget });
@@ -291,6 +287,6 @@ public sealed class AppAgentHost : IAgentHost
     private static JobSummary Summarize(string jobId)
     {
         var item = new JobListItem(App.Automation.GetJobSnapshot(jobId));
-        return new JobSummary(jobId, item.Command, item.Status, !item.IsRunning, item.Started);
+        return new JobSummary(jobId, item.Title, item.Status, !item.IsRunning, item.Started);
     }
 }

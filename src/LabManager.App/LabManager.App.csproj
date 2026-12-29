@@ -44,7 +44,37 @@
     -->
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <SelfContained>true</SelfContained>
+
+    <!--
+      Program.cs is the entry point instead of the generated one, because this executable also runs plan
+      jobs in a separate process without a window (see PlanJobRunner).
+    -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
   </PropertyGroup>
+
+  <!--
+    dotnet build src/LabManager.App -p:SampleData=true
+
+    A build for looking at the UI: made-up labs, no Hyper-V, no AutomatedLab, no Azure and no administrator
+    rights. Everything that reads or changes the machine is created in Services\Backend.cs, and this build
+    compiles SampleData\ in its place. It goes to a folder of its own and is refused for Release, CI and
+    publish, so it cannot end up in an installer.
+  -->
+  <PropertyGroup Condition="'$(SampleData)' == 'true'">
+    <ApplicationManifest>app.sample.manifest</ApplicationManifest>
+    <OutputPath>bin\Sample\</OutputPath>
+    <IntermediateOutputPath>obj\Sample\</IntermediateOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="SampleData\**" Condition="'$(SampleData)' != 'true'" />
+    <Compile Remove="Services\Backend.cs" Condition="'$(SampleData)' == 'true'" />
+  </ItemGroup>
+
+  <Target Name="RefuseSampleDataInARelease" BeforeTargets="PrepareForBuild;PrepareForPublish"
+          Condition="'$(SampleData)' == 'true' and ('$(Configuration)' != 'Debug' or '$(ContinuousIntegrationBuild)' == 'true' or '$(_IsPublishing)' == 'true')">
+    <Error Text="SampleData=true is for looking at the UI during development. It must not be released or published." />
+  </Target>
 
   <ItemGroup>
     <Content Include="Assets\SplashScreen.scale-200.png" />
@@ -109,6 +139,8 @@
     <ProjectReference Include="..\LabManager.HyperV\LabManager.HyperV.csproj" />
     <ProjectReference Include="..\LabManager.Automation\LabManager.Automation.csproj" />
     <ProjectReference Include="..\LabManager.Agent\LabManager.Agent.csproj" />
+    <ProjectReference Include="..\LabManager.Azure\LabManager.Azure.csproj" />
+    <ProjectReference Include="..\LabManager.Hybrid\LabManager.Hybrid.csproj" />
   </ItemGroup>
 
   <!--

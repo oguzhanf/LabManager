@@ -85,7 +85,7 @@ public sealed partial class JobsPage : Page
             if (JobList.SelectedItem is JobListItem selected)
             {
                 CancelButton.Visibility = selected.IsRunning ? Visibility.Visible : Visibility.Collapsed;
-                DetailHeader.Text = $"{selected.Command} — {selected.Status}";
+                DetailHeader.Text = $"{selected.Title} — {selected.Status}";
             }
 
             FlushLog(force: false);
@@ -117,7 +117,7 @@ public sealed partial class JobsPage : Page
             return;
         }
 
-        DetailHeader.Text = $"{job.Command} — {job.Status}";
+        DetailHeader.Text = $"{job.Title} — {job.Status}";
         DetailProgress.Text = "";
         CancelButton.Visibility = job.IsRunning ? Visibility.Visible : Visibility.Collapsed;
 
@@ -214,7 +214,7 @@ public sealed partial class JobsPage : Page
         var confirm = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = $"Cancel '{job.Command}'?",
+            Title = $"Cancel '{job.Title}'?",
             Content = "The job's process is stopped immediately. Stopping a deployment partway can leave " +
                       "the lab half built; stopping an update partway can leave AutomatedLab damaged.",
             PrimaryButtonText = "Cancel job",

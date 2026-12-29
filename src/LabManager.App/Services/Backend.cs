@@ -1,0 +1,50 @@
+using LabManager.Automation;
+using LabManager.Core.Capabilities;
+using LabManager.Core.LabStore;
+using LabManager.HyperV;
+
+namespace LabManager.App.Services;
+
+/// <summary>
+/// Everything the app uses to read or change this machine is created here.
+///
+/// A build with -p:SampleData=true compiles SampleData/Backend.cs instead of this file, so it has no way to
+/// reach the machine, and a normal build contains no sample data. Keep the members of the two in step.
+/// </summary>
+internal static class Backend
+{
+    public static bool IsSample => false;
+
+    /// <summary>The administrators-only folder with jobs, requests and access levels.</summary>
+    public static string StateDirectory => WorkerHost.DefaultStateDirectory;
+
+    /// <summary>Settings and caches of the current user.</summary>
+    public static string UserDirectory { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LabManager");
+
+    /// <summary>Where the diagnostics log goes.</summary>
+    public static string LogDirectory => AppContext.BaseDirectory;
+
+    public static IAccessLevelStore AccessLevels { get; } = new SecureAccessLevelStore();
+
+    public static ILabStore LabStore { get; } = new LabStoreReader();
+
+    public static IHyperVInventory HyperVInventory { get; } = new HyperVInventory();
+
+    public static IHyperVProcessRunner HyperVRunner { get; } = new PowerShellProcessRunner();
+
+    /// <summary>Answers a quick worker command without a worker. Null: ask the worker.</summary>
+    public static Func<string, object?>? WorkerAnswers => null;
+
+    /// <summary>The page to open first, when it is not the first one in the menu.</summary>
+    public static (string Tag, object? Parameter)? StartPage => null;
+
+    /// <summary>A theme to use instead of the one Windows is set to.</summary>
+    public static Microsoft.UI.Xaml.ApplicationTheme? Theme => null;
+
+    /// <summary>Makes the state folder safe to use. Runs before anything else touches it.</summary>
+    public static SecureStateRoot.EnsureResult PrepareState() => SecureStateRoot.Ensure();
+
+    /// <summary>Throws unless jobs and the worker may run: the state folder must have passed the full check.</summary>
+    public static void RequireReady() => SecureStateRoot.RequireVetted(StateDirectory);
+}

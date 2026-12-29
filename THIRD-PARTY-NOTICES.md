@@ -16,6 +16,8 @@ you ship; the table reflects the upstream license at the time of writing.
 | CommunityToolkit.Mvvm | MIT |
 | System.Management | MIT |
 | System.Security.Cryptography.ProtectedData | MIT |
+| Azure.ResourceManager, Azure.Core, System.ClientModel (Azure SDK for .NET) | MIT |
+| Microsoft.Bcl.AsyncInterfaces, Microsoft.Extensions.*, System.Memory.Data (used by the Azure SDK) | MIT |
 | Microsoft.WindowsAppSDK (includes WebView2 SDK and loader) | Microsoft Software License Terms; redistribution of the app with the Windows App SDK runtime is permitted by those terms |
 | Microsoft.Windows.SDK.BuildTools, Microsoft.Windows.SDK.BuildTools.WinApp | Microsoft Software License Terms; build-time only, not redistributed |
 | xunit, xunit.runner.visualstudio, Microsoft.NET.Test.Sdk, coverlet.collector (tests only) | Apache-2.0 / MIT; not redistributed |

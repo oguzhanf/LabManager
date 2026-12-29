@@ -3,6 +3,7 @@ using LabManager.Agent.Chat;
 using LabManager.Agent.Loop;
 using LabManager.Agent.Storage;
 using LabManager.Agent.Tools;
+using LabManager.Core.Capabilities;
 using static LabManager.Agent.Tests.FakeChatClient;
 
 namespace LabManager.Agent.Tests;
@@ -61,7 +62,9 @@ public class ToolRegistryTests
 
         Assert.Throws<ArgumentException>(() => registry.Register(new AgentTool("m", "d", ToolRisk.Mutating, [], H)));
         Assert.Throws<ArgumentException>(() => registry.Register(
-            new AgentTool("x", "d", ToolRisk.Destructive, [], H) { Describe = _ => new ApprovalContent() }));
+            new AgentTool("x", "d", ToolRisk.Destructive, [], H) { Area = CapabilityArea.Labs, Describe = _ => new ApprovalContent() }));
+        Assert.Contains("area", Assert.Throws<ArgumentException>(() => registry.Register(
+            new AgentTool("n", "d", ToolRisk.Mutating, [], H) { Describe = _ => new ApprovalContent() })).Message);
 
         registry.Register(new AgentTool("ok", "d", ToolRisk.ReadOnly, [], H));
         Assert.Throws<ArgumentException>(() => registry.Register(new AgentTool("ok", "d", ToolRisk.ReadOnly, [], H)));
@@ -70,7 +73,7 @@ public class ToolRegistryTests
     [Fact]
     public void Built_in_registry_has_expected_tools_and_risks()
     {
-        var registry = BuiltInTools.CreateRegistry(new FakeHost());
+        var registry = TestTools.CreateRegistry(new FakeHost());
         var risks = registry.Tools.ToDictionary(t => t.Name, t => t.Risk);
 
         foreach (var name in new[]
@@ -95,14 +98,14 @@ public class ToolRegistryTests
     [Fact]
     public void Every_schema_is_small_and_flat()
     {
-        var registry = BuiltInTools.CreateRegistry(new FakeHost(), new AgentExtensions
+        var registry = TestTools.CreateRegistry(new FakeHost(), new TestServices
         {
             VmActions = new StubVm(), LabDrafts = new StubDraft(), Cleanup = new StubCleanup(), GuestRunner = new StubGuest(),
         });
 
         Assert.Contains(registry.Tools, t => t.Name == "cleanup_apply" && t.Risk == ToolRisk.Destructive);
         Assert.Contains(registry.Tools, t => t.Name == "guest_run" && t.Risk == ToolRisk.Mutating);
-        Assert.All(registry.ToSpecs(), s =>
+        Assert.All(registry.ToSpecs(TestAccess.All), s =>
         {
             Assert.True(s.Description.Length < 160, s.Name);
             Assert.True(s.ParametersSchema["properties"]!.AsObject().Count <= 5, s.Name);
@@ -138,7 +141,7 @@ public class ToolRegistryTests
     [Fact]
     public async Task Bound_slots_register_with_the_right_risk()
     {
-        var registry = BuiltInTools.CreateRegistry(new FakeHost(), new AgentExtensions
+        var registry = TestTools.CreateRegistry(new FakeHost(), new TestServices
         {
             VmActions = new StubVm(), Cleanup = new StubCleanup(), GuestRunner = new StubGuest(), GuestSsh = new StubSsh(),
         });
@@ -169,7 +172,7 @@ public class BuiltInToolTests
 {
     private static async Task<ToolResult> Run(FakeHost host, string tool, string args)
     {
-        var t = BuiltInTools.CreateRegistry(host).Find(tool)!;
+        var t = TestTools.CreateRegistry(host).Find(tool)!;
         return await t.Handler(ToolArgs.Parse(args), new ToolContext(), CancellationToken.None);
     }
 
@@ -224,7 +227,7 @@ public class BuiltInToolTests
     [Fact]
     public async Task lab_action_precheck_requires_checkpoint_name_and_known_lab()
     {
-        var tool = BuiltInTools.CreateRegistry(new FakeHost()).Find("lab_action")!;
+        var tool = TestTools.CreateRegistry(new FakeHost()).Find("lab_action")!;
         Assert.Contains("checkpointName",
             (await tool.PreCheck!(ToolArgs.Parse("""{"labName":"DemoLab","action":"checkpoint"}"""), default))!);
         Assert.Contains("No lab named",
@@ -247,7 +250,7 @@ public class BuiltInToolTests
     [Fact]
     public void run_powershell_approval_shows_the_full_script()
     {
-        var tool = BuiltInTools.CreateRegistry(new FakeHost()).Find("run_powershell")!;
+        var tool = TestTools.CreateRegistry(new FakeHost()).Find("run_powershell")!;
         var content = tool.Describe!(ToolArgs.Parse("""{"script":"Remove-Item C:\\x -Recurse","description":"cleanup","importAutomatedLab":false}"""));
         Assert.Equal("Remove-Item C:\\x -Recurse", content.Code);
         Assert.Equal("powershell", content.CodeLanguage);
@@ -257,7 +260,7 @@ public class BuiltInToolTests
     [Fact]
     public void run_powershell_request_sanitises_the_description_and_keeps_the_whole_script()
     {
-        var tool = BuiltInTools.CreateRegistry(new FakeHost()).Find("run_powershell")!;
+        var tool = TestTools.CreateRegistry(new FakeHost()).Find("run_powershell")!;
         var script = string.Join("\n", Enumerable.Range(0, 300).Select(i => $"Write-Output {i}")) + "\nRemove-Item C:\\ -Recurse\u202E";
         var args = ToolArgs.Parse(System.Text.Json.JsonSerializer.Serialize(new
         {
@@ -282,7 +285,7 @@ public class BuiltInToolTests
     [Fact]
     public void Approval_fields_show_the_full_value_with_hidden_characters_visible()
     {
-        var tool = BuiltInTools.CreateRegistry(new FakeHost()).Find("lab_action")!;
+        var tool = TestTools.CreateRegistry(new FakeHost()).Find("lab_action")!;
         var args = ToolArgs.Parse("""{"labName":"Demo\u202ELab","action":"checkpoint","checkpointName":"a"}""");
         var request = ApprovalRequest.Build("c1", tool, tool.Describe!(args), null);
         Assert.Contains(request.Fields, f => f.Value == "Demo<U+202E>Lab");
@@ -299,14 +302,14 @@ public class BuiltInToolTests
     [InlineData("""{"labName":"a\tb","action":"start"}""")]
     public void Tool_arguments_with_control_or_bidi_characters_are_rejected(string json)
     {
-        var tool = BuiltInTools.CreateRegistry(new FakeHost()).Find("lab_action")!;
+        var tool = TestTools.CreateRegistry(new FakeHost()).Find("lab_action")!;
         Assert.NotNull(tool.Validate(ToolArgs.Parse(json)));
     }
 
     [Fact]
     public void Overlong_names_are_rejected_but_script_and_description_are_free_text()
     {
-        var registry = BuiltInTools.CreateRegistry(new FakeHost());
+        var registry = TestTools.CreateRegistry(new FakeHost());
         Assert.NotNull(registry.Find("lab_action")!.Validate(
             ToolArgs.Parse($$"""{"labName":"{{new string('x', 257)}}","action":"start"}""")));
 
@@ -319,10 +322,10 @@ public class BuiltInToolTests
 public class AgentLoopTests
 {
     private static (AgentLoop Loop, FakeHost Host, Conversation Conv, List<AgentEvent> Events) Make(
-        FakeChatClient chat, IApprovalHandler? approvals, AgentOptions? options = null)
+        FakeChatClient chat, IApprovalHandler? approvals, AgentOptions? options = null, IAccessPolicy? access = null)
     {
         var host = new FakeHost();
-        var loop = new AgentLoop(chat, BuiltInTools.CreateRegistry(host), approvals,
+        var loop = new AgentLoop(chat, TestTools.CreateRegistry(host), access ?? TestAccess.All, approvals,
             _ => Task.FromResult("SYSTEM"), options);
         return (loop, host, new Conversation(), []);
     }
@@ -464,13 +467,70 @@ public class AgentLoopTests
     }
 
     [Fact]
+    public void Only_tools_the_levels_allow_are_offered()
+    {
+        var registry = TestTools.CreateRegistry(new FakeHost());
+
+        IEnumerable<string> Offered(params (CapabilityArea, AccessLevel)[] levels) =>
+            registry.ToSpecs(new TestAccess(levels)).Select(s => s.Name);
+
+        var labsViewOnly = Offered((CapabilityArea.Labs, AccessLevel.View)).ToList();
+        Assert.Contains("list_labs", labsViewOnly);
+        Assert.DoesNotContain("lab_action", labsViewOnly);
+        Assert.Contains("run_powershell", labsViewOnly);
+
+        Assert.DoesNotContain("list_labs", Offered((CapabilityArea.Labs, AccessLevel.Off)));
+
+        var readingAssistant = Offered((CapabilityArea.Assistant, AccessLevel.View)).ToList();
+        Assert.All(readingAssistant, name => Assert.Equal(ToolRisk.ReadOnly, registry.Find(name)!.Risk));
+        Assert.Contains("list_machines", readingAssistant);
+
+        Assert.Empty(Offered((CapabilityArea.Assistant, AccessLevel.Off)));
+    }
+
+    [Fact]
+    public async Task A_tool_called_after_its_area_was_limited_never_reaches_the_user()
+    {
+        var approvals = new ScriptedApprovals(_ => new ApprovalDecision(true, "DemoLab"));
+        var chat = new FakeChatClient(Call("remove_lab", """{"labName":"DemoLab"}"""), Say("ok"));
+        var (loop, host, conv, events) = Make(chat, approvals, access: new TestAccess((CapabilityArea.Labs, AccessLevel.View)));
+
+        await Run(loop, conv, events);
+
+        Assert.Empty(approvals.Requests);
+        Assert.Empty(host.Started);
+        var finished = events.OfType<AgentEvent.ToolCallFinished>().Single();
+        Assert.Equal(ToolOutcome.NotAllowed, finished.Outcome);
+        Assert.Contains("Capabilities page", finished.Result.Content);
+    }
+
+    [Fact]
+    public async Task Lowering_the_level_while_the_approval_is_open_stops_the_tool()
+    {
+        var access = new TestAccess();
+        var approvals = new ScriptedApprovals(_ =>
+        {
+            access.Set(CapabilityArea.Labs, AccessLevel.View);
+            return new ApprovalDecision(true);
+        });
+        var chat = new FakeChatClient(Call("lab_action", """{"labName":"DemoLab","action":"stop"}"""), Say("ok"));
+        var (loop, host, conv, events) = Make(chat, approvals, access: access);
+
+        await Run(loop, conv, events);
+
+        Assert.Single(approvals.Requests);
+        Assert.Empty(host.Started);
+        Assert.Equal(ToolOutcome.NotAllowed, events.OfType<AgentEvent.ToolCallFinished>().Single().Outcome);
+    }
+
+    [Fact]
     public async Task Tool_exceptions_become_error_results()
     {
         var registry = new ToolRegistry();
         registry.Register(new AgentTool("boom", "d", ToolRisk.ReadOnly, [],
             (_, _, _) => throw new InvalidOperationException("kaput")));
         var chat = new FakeChatClient(Call("boom", "{}"), Say("sorry"));
-        var loop = new AgentLoop(chat, registry, null, _ => Task.FromResult("S"));
+        var loop = new AgentLoop(chat, registry, TestAccess.All, null, _ => Task.FromResult("S"));
         var events = new List<AgentEvent>();
 
         await loop.RunTurnAsync(new Conversation(), "x", events.Add, default);
@@ -488,7 +548,7 @@ public class AgentLoopTests
         registry.Register(new AgentTool("big", "d", ToolRisk.ReadOnly, [],
             (_, _, _) => Task.FromResult(new ToolResult(new string('x', 10_000)))));
         var chat = new FakeChatClient(Call("big", "{}"), Say("ok"));
-        var loop = new AgentLoop(chat, registry, null, _ => Task.FromResult("S"), new AgentOptions { MaxToolOutputChars = 500 });
+        var loop = new AgentLoop(chat, registry, TestAccess.All, null, _ => Task.FromResult("S"), new AgentOptions { MaxToolOutputChars = 500 });
 
         await loop.RunTurnAsync(new Conversation(), "x", _ => { }, default);
 
@@ -504,7 +564,7 @@ public class AgentLoopTests
         registry.Register(new AgentTool("slow", "d", ToolRisk.ReadOnly, [],
             async (_, _, ct) => { await cts.CancelAsync(); ct.ThrowIfCancellationRequested(); return ToolResult.Ok(1); }));
         var chat = new FakeChatClient(_ => new ChatCompletion("", [new ToolCall("c1", "slow", "{}"), new ToolCall("c2", "slow", "{}")], "tool_calls", null));
-        var loop = new AgentLoop(chat, registry, null, _ => Task.FromResult("S"));
+        var loop = new AgentLoop(chat, registry, TestAccess.All, null, _ => Task.FromResult("S"));
         var conv = new Conversation();
         var events = new List<AgentEvent>();
 

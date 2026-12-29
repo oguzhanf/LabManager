@@ -3,13 +3,17 @@
     <Project Path="src/LabManager.Agent/LabManager.Agent.csproj" />
     <Project Path="src/LabManager.App/LabManager.App.csproj" />
     <Project Path="src/LabManager.Automation/LabManager.Automation.csproj" />
+    <Project Path="src/LabManager.Azure/LabManager.Azure.csproj" />
     <Project Path="src/LabManager.Core/LabManager.Core.csproj" />
+    <Project Path="src/LabManager.Hybrid/LabManager.Hybrid.csproj" />
     <Project Path="src/LabManager.HyperV/LabManager.HyperV.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/LabManager.Agent.Tests/LabManager.Agent.Tests.csproj" />
     <Project Path="tests/LabManager.Automation.Tests/LabManager.Automation.Tests.csproj" />
+    <Project Path="tests/LabManager.Azure.Tests/LabManager.Azure.Tests.csproj" />
     <Project Path="tests/LabManager.Core.Tests/LabManager.Core.Tests.csproj" />
+    <Project Path="tests/LabManager.Hybrid.Tests/LabManager.Hybrid.Tests.csproj" />
     <Project Path="tests/LabManager.HyperV.Tests/LabManager.HyperV.Tests.csproj" />
   </Folder>
 </Solution>

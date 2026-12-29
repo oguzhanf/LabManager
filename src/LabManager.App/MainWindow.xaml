@@ -21,89 +21,15 @@
                   Title="Lab Manager"
                   Subtitle="Hyper-V + AutomatedLab" />
 
+        <!-- MainWindow.xaml.cs fills the menu with the pages the features add. -->
         <muxc:NavigationView x:Name="Nav"
                              Grid.Row="1"
                              IsBackButtonVisible="Collapsed"
-                             IsSettingsVisible="True"
+                             IsSettingsVisible="False"
                              PaneDisplayMode="Left"
                              OpenPaneLength="248"
                              ItemInvoked="OnNavigationItemInvoked"
                              SelectionChanged="OnNavigationSelectionChanged">
-
-            <muxc:NavigationView.MenuItems>
-                <muxc:NavigationViewItem Content="Overview" Tag="Overview" ToolTipService.ToolTip="Graph of every lab and machine">
-                    <muxc:NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE8A9;" />
-                    </muxc:NavigationViewItem.Icon>
-                </muxc:NavigationViewItem>
-
-                <muxc:NavigationViewItem Content="Labs" Tag="Labs">
-                    <muxc:NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE821;" />
-                    </muxc:NavigationViewItem.Icon>
-                </muxc:NavigationViewItem>
-
-                <muxc:NavigationViewItem Content="Machines" Tag="Machines">
-                    <muxc:NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE977;" />
-                    </muxc:NavigationViewItem.Icon>
-                </muxc:NavigationViewItem>
-
-                <muxc:NavigationViewItem Content="Networks" Tag="Networks">
-                    <muxc:NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE968;" />
-                    </muxc:NavigationViewItem.Icon>
-                </muxc:NavigationViewItem>
-
-                <muxc:NavigationViewItemSeparator />
-
-                <muxc:NavigationViewItem Content="New lab" Tag="NewLab">
-                    <muxc:NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE710;" />
-                    </muxc:NavigationViewItem.Icon>
-                </muxc:NavigationViewItem>
-
-                <muxc:NavigationViewItem Content="Lab sources" Tag="LabSources">
-                    <muxc:NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE8B7;" />
-                    </muxc:NavigationViewItem.Icon>
-                </muxc:NavigationViewItem>
-
-                <muxc:NavigationViewItem Content="Jobs" Tag="Jobs">
-                    <muxc:NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE9F5;" />
-                    </muxc:NavigationViewItem.Icon>
-                </muxc:NavigationViewItem>
-
-                <muxc:NavigationViewItem Content="Guest access" Tag="Guest"
-                                         ToolTipService.ToolTip="Run scripts in running VMs, enable OpenSSH">
-                    <muxc:NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE756;" />
-                    </muxc:NavigationViewItem.Icon>
-                </muxc:NavigationViewItem>
-
-                <muxc:NavigationViewItem Content="Assistant" Tag="Assistant"
-                                         ToolTipService.ToolTip="Chat with the Strata model; it drives the app through tools">
-                    <muxc:NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE8BD;" />
-                    </muxc:NavigationViewItem.Icon>
-                </muxc:NavigationViewItem>
-
-                <muxc:NavigationViewItem Content="Cleanup" Tag="Cleanup"
-                                         ToolTipService.ToolTip="Find and remove stale labs, orphans and broken settings">
-                    <muxc:NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE74D;" />
-                    </muxc:NavigationViewItem.Icon>
-                </muxc:NavigationViewItem>
-
-                <muxc:NavigationViewItem Content="Capabilities" Tag="Capabilities"
-                                         ToolTipService.ToolTip="Everything this app can do">
-                    <muxc:NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE9CE;" />
-                    </muxc:NavigationViewItem.Icon>
-                </muxc:NavigationViewItem>
-            </muxc:NavigationView.MenuItems>
-
             <Frame x:Name="ContentFrame" />
         </muxc:NavigationView>
 

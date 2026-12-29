@@ -1,5 +1,6 @@
 using LabManager.App.Services;
-using LabManager.App.Views;
+using LabManager.Core.Capabilities;
+using LabManager.Core.Features;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Animation;
@@ -10,25 +11,6 @@ namespace LabManager.App;
 
 public sealed partial class MainWindow : Window
 {
-    private static readonly Dictionary<string, Type> Pages = new(StringComparer.Ordinal)
-    {
-        ["Overview"] = typeof(OverviewPage),
-        ["Labs"] = typeof(LabsPage),
-        ["Machines"] = typeof(MachinesPage),
-        ["Networks"] = typeof(NetworksPage),
-        ["NewLab"] = typeof(NewLabPage),
-        ["LabSources"] = typeof(LabSourcesPage),
-        ["Jobs"] = typeof(JobsPage),
-        ["Guest"] = typeof(GuestPage),
-        ["Assistant"] = typeof(AssistantPage),
-        ["Cleanup"] = typeof(CleanupPage),
-        ["Capabilities"] = typeof(CapabilitiesPage),
-
-        // Reached from a lab, not from the menu; they have no navigation item of their own.
-        ["LabDetail"] = typeof(LabDetailPage),
-        ["ModifyLab"] = typeof(ModifyLabPage),
-    };
-
     public MainWindow()
     {
         InitializeComponent();
@@ -39,7 +21,12 @@ public sealed partial class MainWindow : Window
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1500, 960));
 
-        Nav.SelectedItem = Nav.MenuItems.OfType<NavigationViewItem>().First();
+        if (Backend.IsSample) AppTitleBar.Subtitle = "Sample data";
+
+        BuildMenu();
+        if (Backend.StartPage is { } start) NavigateTo(start.Tag, start.Parameter);
+        if (_open is null) OpenFirstPage();
+        AppServices.Access.Changed += OnAccessChanged;
 
         if (App.StateRootError is not null)
         {
@@ -69,6 +56,7 @@ public sealed partial class MainWindow : Window
         {
             App.AutoUpdate.Updated -= OnAutomatedLabUpdated;
             App.AppUpdate.UpdateAvailable -= OnAppUpdateAvailable;
+            AppServices.Access.Changed -= OnAccessChanged;
             App.AutoUpdate.Stop();
             App.AppUpdate.Stop();
             if (_toastsRegistered)
@@ -151,41 +139,95 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    /// <summary>The page on screen. It has no menu item of its own when it was opened from another page.</summary>
+    private FeaturePage? _open;
+
+    private IEnumerable<NavigationViewItem> MenuItems =>
+        Nav.MenuItems.Concat(Nav.FooterMenuItems).OfType<NavigationViewItem>();
+
+    /// <summary>Fills the menu with the pages of the areas that are not off. A section with several pages gets a heading.</summary>
+    private void BuildMenu()
+    {
+        Nav.MenuItems.Clear();
+        Nav.FooterMenuItems.Clear();
+
+        foreach (var (section, pages) in AppServices.Catalog.GetMenu(AppServices.Access))
+        {
+            var target = section.Section == NavigationSection.Settings ? Nav.FooterMenuItems : Nav.MenuItems;
+            if (pages.Count > 1) target.Add(new NavigationViewItemHeader { Content = section.Title });
+
+            foreach (var page in pages)
+            {
+                var item = new NavigationViewItem
+                {
+                    Content = page.Title,
+                    Tag = page.Tag,
+                    Icon = new FontIcon { Glyph = page.Glyph.Length > 0 ? page.Glyph : section.Glyph },
+                };
+                if (page.Description.Length > 0) ToolTipService.SetToolTip(item, page.Description);
+                target.Add(item);
+            }
+        }
+    }
+
+    private void OpenFirstPage() =>
+        Open(AppServices.Catalog.GetMenu(AppServices.Access)[0].Pages[0], null);
+
+    private void Open(FeaturePage page, object? parameter)
+    {
+        // First, so the selection handler below sees that the page is already on its way.
+        _open = page;
+        SelectMenuItem();
+        ContentFrame.Navigate(page.PageType, parameter, new EntranceNavigationTransitionInfo());
+    }
+
+    /// <summary>Selects the item of the open page, or of the page it was opened from.</summary>
+    private void SelectMenuItem()
+    {
+        var menuPage = AppServices.Catalog.MenuPageFor(_open!.Tag);
+        Nav.SelectedItem = MenuItems.FirstOrDefault(i => Equals(i.Tag, menuPage?.Tag));
+    }
+
+    /// <summary>An area was turned off or on: the menu changes, and an open page of an area that is now off closes.</summary>
+    private void OnAccessChanged(object? sender, AccessLevelChangedEventArgs e) =>
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (e.OldLevel != AccessLevel.Off && e.NewLevel != AccessLevel.Off) return;
+
+            BuildMenu();
+            if (AppServices.Access.CanView(_open!.Area)) SelectMenuItem();
+            else OpenFirstPage();
+        });
+
     private void OnNavigationSelectionChanged(
         NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
-        if (args.IsSettingsSelected)
-        {
-            ContentFrame.Navigate(typeof(SettingsPage), null, new EntranceNavigationTransitionInfo());
-            return;
-        }
-
         if (args.SelectedItem is not NavigationViewItem { Tag: string tag }) return;
-        if (!Pages.TryGetValue(tag, out var pageType)) return;
+        if (AppServices.Catalog.FindPage(tag) is not { } page) return;
 
-        var parameter = _pendingParameter;
-        _pendingParameter = null;
-        ContentFrame.Navigate(pageType, parameter, new EntranceNavigationTransitionInfo());
+        // Selected to follow a page that is already open, not by the user.
+        if (_open is not null && AppServices.Catalog.MenuPageFor(_open.Tag) == page) return;
+
+        Open(page, null);
     }
 
     /// <summary>
-    /// Clicking the menu item that is already selected raises no selection change. From a lab's detail
-    /// page (which has no menu item, so "Labs" stays highlighted) that click must still go back to the list.
+    /// Clicking the menu item that is already selected raises no selection change. From a page without an item
+    /// of its own, such as a lab's detail page, that click must still go back to the list.
     /// </summary>
     private void OnNavigationItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
     {
         if (args.InvokedItemContainer is NavigationViewItem { Tag: string tag } item
             && ReferenceEquals(sender.SelectedItem, item)
-            && Pages.TryGetValue(tag, out var pageType)
-            && ContentFrame.CurrentSourcePageType != pageType)
-        {
-            ContentFrame.Navigate(pageType, null, new EntranceNavigationTransitionInfo());
-        }
+            && AppServices.Catalog.FindPage(tag) is { } page
+            && _open != page)
+            Open(page, null);
     }
 
-    private object? _pendingParameter;
-
-    /// <summary>Selects the page's navigation item (so the highlight follows) and opens it with a parameter.</summary>
+    /// <summary>
+    /// Opens a page with a parameter, and selects the menu item it belongs to. Does nothing for a page of an
+    /// area that is off.
+    /// </summary>
     public void NavigateTo(string tag, object? parameter)
     {
         if (!DispatcherQueue.HasThreadAccess)
@@ -194,17 +236,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (!Pages.TryGetValue(tag, out var pageType)) return;
-
-        var item = Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(i => i.Tag as string == tag);
-        if (item is not null && !ReferenceEquals(Nav.SelectedItem, item))
-        {
-            _pendingParameter = parameter;
-            Nav.SelectedItem = item; // raises the selection handler, which navigates
-        }
-        else
-        {
-            ContentFrame.Navigate(pageType, parameter, new EntranceNavigationTransitionInfo());
-        }
+        if (AppServices.Catalog.FindPage(tag) is { } page && AppServices.Access.CanView(page.Area))
+            Open(page, parameter);
     }
 }

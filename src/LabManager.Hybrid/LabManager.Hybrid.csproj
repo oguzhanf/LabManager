@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- Windows-only, because LabManager.HyperV is. -->
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LabManager.Azure\LabManager.Azure.csproj" />
+    <ProjectReference Include="..\LabManager.Core\LabManager.Core.csproj" />
+    <ProjectReference Include="..\LabManager.HyperV\LabManager.HyperV.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="LabManager.Hybrid.Tests" />
+  </ItemGroup>
+
+</Project>

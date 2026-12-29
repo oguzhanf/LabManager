@@ -41,10 +41,8 @@ public interface IAgentHost
     IAsyncEnumerable<JobEvent> FollowJobAsync(string jobId, CancellationToken ct);
 }
 
-// ---- Slots for tools other workstreams provide --------------------------------
-// Each interface below is bound by the named workstream during integration. Until
-// then the corresponding tool is simply not registered, so the model never sees a
-// tool that cannot run.
+// ---- What the other built-in tools need from the application ---------------------
+// The App implements each of these over its services; tests fake them.
 
 /// <summary>
 /// vm_action and get_vm_details. Bound over HyperVOperations. Actions are start, stop (graceful
@@ -101,14 +99,4 @@ public interface IGuestRunner
 public interface IGuestSshEnabler
 {
     Task<string> EnableAsync(IReadOnlyList<string> vmNames, CancellationToken ct);
-}
-
-/// <summary>The optional services above. Null members leave their tools unregistered.</summary>
-public sealed record AgentExtensions
-{
-    public IVmActionService? VmActions { get; init; }
-    public ILabDraftSink? LabDrafts { get; init; }
-    public ICleanupService? Cleanup { get; init; }
-    public IGuestRunner? GuestRunner { get; init; }
-    public IGuestSshEnabler? GuestSsh { get; init; }
 }

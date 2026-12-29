@@ -1,4 +1,3 @@
-using LabManager.Core.LabStore;
 using LabManager.Core.Models;
 using LabManager.HyperV.Guest;
 
@@ -18,7 +17,7 @@ public static class GuestServices
     /// <summary>Re-reads lab definitions so VM-to-lab lookups reflect new or removed labs.</summary>
     public static IReadOnlyList<Lab> RefreshLabs()
     {
-        var labs = new LabStoreReader().ReadAllLabs();
+        var labs = Backend.LabStore.ReadAllLabs();
         lock (Gate) _labs = labs;
         return labs;
     }

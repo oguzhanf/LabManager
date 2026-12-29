@@ -9,21 +9,8 @@ using LabManager.HyperV;
 
 namespace LabManager.App.Services;
 
-/// <summary>
-/// Binds the assistant's optional tools to the app's services. Nothing here bypasses the
-/// approval gate: the agent loop decides what needs approval from each tool's risk.
-/// </summary>
-public static class AssistantBindings
-{
-    public static AgentExtensions Create() => new()
-    {
-        VmActions = new AppVmActions(),
-        LabDrafts = new AppLabDrafts(),
-        Cleanup = new AppCleanupAssistant(CleanupService.Shared),
-        GuestRunner = new AppGuestRunner(),
-        GuestSsh = new AppGuestSsh(),
-    };
-}
+// The app's side of the assistant's built-in tools. Nothing here bypasses the agent loop, which checks the
+// access level and collects the approval before it calls any of these.
 
 /// <summary>vm_action and get_vm_details over HyperVOperations. Names are resolved to ids on every call.</summary>
 public sealed class AppVmActions : IVmActionService

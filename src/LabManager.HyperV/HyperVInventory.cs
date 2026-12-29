@@ -3,6 +3,20 @@ using LabManager.Core.Models;
 
 namespace LabManager.HyperV;
 
+/// <summary>What this host runs right now. <see cref="HyperVInventory"/> reads it from WMI.</summary>
+public interface IHyperVInventory
+{
+    IReadOnlyList<HostVirtualMachine> GetVirtualMachines();
+    IReadOnlyList<HostVirtualSwitch> GetVirtualSwitches();
+    HyperVHostInfo GetHostInfo();
+
+    /// <summary>Addresses the guests report, by VM id. Slow: about three seconds on a large host.</summary>
+    IReadOnlyDictionary<string, IReadOnlyList<string>> GetGuestIpAddresses();
+
+    /// <summary>The same, by VM id and then by adapter id.</summary>
+    IReadOnlyDictionary<string, IReadOnlyDictionary<string, IReadOnlyList<string>>> GetGuestIpAddressesByAdapter();
+}
+
 /// <summary>
 /// Reads Hyper-V inventory straight from WMI (root\virtualization\v2).
 ///
@@ -11,7 +25,7 @@ namespace LabManager.HyperV;
 /// than spawning the Hyper-V PowerShell module keeps a full-host refresh fast
 /// enough to drive the graph.
 /// </summary>
-public sealed class HyperVInventory
+public sealed class HyperVInventory : IHyperVInventory
 {
     private const string Namespace = @"root\virtualization\v2";
 
