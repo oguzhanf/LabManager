@@ -174,6 +174,32 @@ public class AddressPlanTests
         Assert.Equal("10.64.0.0/24", Plan(WithRoute(Lab1, "192.168.0.0/16", "192.168.1.254")).FindFree().ToString());
     }
 
+    [Theory]
+    [InlineData("192.168.10.0/24", "192.168.11.0/24")] // where AutomatedLab starts. A range up to 192.168.64.0/24 would cover the network of this host
+    [InlineData("172.20.0.0/24", "172.20.1.0/24")] // nothing outside this block can share the range
+    public void TheNextNetwork_IsOneThatTheNatNetworkOfThisHostCanTakeIn(string lab, string next)
+    {
+        var now = Host.WithDefaultSwitch().WithSwitch("lab1", $"{P(lab).FirstUsable}/24").WithNat("lab1", lab);
+        var free = Plan(now).FindFree();
+
+        Assert.Equal(next, free.ToString());
+        Assert.Empty(HostNetworkPlanner.ShareNat(now, free!.Value).Blockers);
+    }
+
+    [Fact]
+    public void ANatNetworkThatCannotGrow_HasNoSayInWhereTheNextNetworkGoes()
+    {
+        // One step more, and it covers the network of this host.
+        var full = Host.WithSwitch("lab1", "192.168.2.1/23").WithNat("lab1", "192.168.2.0/23");
+        Assert.Equal("192.168.64.0/24", Plan(full).FindFree().ToString());
+
+        var containers = Host.WithNat("nat", "172.20.0.0/20") with
+        {
+            SystemNetworks = [new SystemNetwork { Id = IdOf("containers"), Name = "nat", Type = "NAT", Ranges = [P("172.20.0.0/20")] }],
+        };
+        Assert.Equal("192.168.64.0/24", Plan(containers).FindFree().ToString());
+    }
+
     [Fact]
     public void AVpnThatTakesAllTraffic_LeavesPrivateAddressesFree()
     {

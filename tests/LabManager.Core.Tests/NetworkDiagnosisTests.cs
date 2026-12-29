@@ -100,7 +100,7 @@ public class NetworkDiagnosisTests
         var finding = Assert.Single(Run(Healthy, labs));
 
         Assert.Equal(FindingSeverity.Warning, finding.Severity); // lab2 is not deployed yet
-        Assert.Contains("192.168.64.0/24 is free", finding.ManualAction);
+        Assert.Contains("192.168.101.0/24 is free", finding.ManualAction);
         Assert.Empty(finding.Repairs);
     }
 

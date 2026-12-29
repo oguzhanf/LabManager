@@ -131,6 +131,6 @@ public class NetworkIntegrationTests
 
         var findings = NetworkDiagnosis.Run(view, new AddressPlan([HostAddresses.From(view)]));
         Assert.Equal("1. Delete the port mapping (deletes something)", Json(NetworkReport.Describe(findings, view)).GetProperty("findings")[0].GetProperty("repairs")[0].GetString());
-        Assert.Equal("192.168.64.0/24", Json(NetworkReport.Describe(new AddressPlan([HostAddresses.From(view)]))).GetProperty("nextFree").GetString());
+        Assert.Equal("192.168.101.0/24", Json(NetworkReport.Describe(new AddressPlan([HostAddresses.From(view)]))).GetProperty("nextFree").GetString());
     }
 }

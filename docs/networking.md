@@ -75,8 +75,9 @@ Name rules of other programs, routes from DHCP or a VPN, and rules from Group Po
   zone. Every Azure virtual network is a zone of its own.
 - A **link** joins two zones. Without one, the same addresses twice are only a note: both networks work, and cannot
   be linked until one of them changes.
-- `FindFree` stays away from every range in every zone. New labs start in 192.168.64.0/18, so they stay close
-  together and one NAT network can cover them without covering a home or office network.
+- `FindFree` stays away from every range in every zone. The first lab starts in 192.168.64.0/18, away from the usual
+  ranges of home and office networks. When this host has a NAT network, the next one goes as close to it as possible:
+  all labs share that NAT network, so its range also covers everything between them.
 - What a **route** leads to counts too, also behind a VPN connection. The default route does not, even when a VPN
   has split it into two halves.
 
@@ -132,7 +133,7 @@ for a new review.
 
 | Item | How |
 |---|---|
-| NAT | Windows supports one NAT network. All labs share `LabManager-NAT`, whose range covers them. AutomatedLab makes one for each lab, named after its switch; the plan replaces it and makes its port mappings again. |
+| NAT | Windows supports one NAT network. All labs share `LabManager-NAT`, whose range covers them. AutomatedLab makes one for each lab, named after its switch; the plan replaces it and makes its port mappings again. The review names other switches that get or lose their way out with the new range. |
 | Switches | Through `HyperVOperations`. A switch that is deleted takes its NAT network, port mappings and routes with it when nothing else uses them. |
 | Addresses, routes | Saved, so they are still there after a restart. The scripts look at both copies that Windows keeps: the one in use and the saved one. |
 | Names of a lab | A name resolution rule (NRPT) sends one domain to the domain controllers of its lab. The DNS servers of this host stay as they are. |

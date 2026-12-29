@@ -45,7 +45,7 @@ public static partial class HostNetworkPlanner
         var range = Ipv4Prefix.Covering(ranges.Append(network));
 
         return range == network || Ipv4Space.Private.Any(p => p.Contains(range))
-            ? SetNatRange(now, range)
+            ? SetNatRange(now, range, network)
             : NetworkPlanPart.Blocked(
                 $"Windows supports one NAT network, and no private range holds both {string.Join(", ", ranges)} and {network}. " +
                 "Use a network that is close to the existing one.");
@@ -55,7 +55,10 @@ public static partial class HostNetworkPlanner
     /// Makes the one NAT network of the host cover exactly this range. Port mappings to machines that are no longer
     /// in it are dropped, because Windows refuses them.
     /// </summary>
-    public static NetworkPlanPart SetNatRange(HostNetwork now, Ipv4Prefix range)
+    public static NetworkPlanPart SetNatRange(HostNetwork now, Ipv4Prefix range) => SetNatRange(now, range, null);
+
+    /// <param name="wanted">The network that asked for NAT, or null.</param>
+    private static NetworkPlanPart SetNatRange(HostNetwork now, Ipv4Prefix range, Ipv4Prefix? wanted)
     {
         if (now.FindProblem(Everything) is { } problem) return NetworkPlanPart.Blocked($"NAT for {range} cannot be planned. {problem}");
         if (now.NatNetworks.Select(now.FindLock).FirstOrDefault(l => l is not null) is { } locked) return NetworkPlanPart.Blocked(locked);
@@ -73,6 +76,7 @@ public static partial class HostNetworkPlanner
         if (mappings[false].Any())
             warnings.Add($"These port mappings go to machines outside {range} and are lost: {string.Join(", ", mappings[false].Select(PortMappingChange.Describe))}.");
 
+        warnings.AddRange(FindSwitchesThatGainOrLoseNat(now, range, wanted));
         warnings.AddRange(FindUnreachableThroughNat(now, range));
 
         return NetworkPlanPart.For(new NatChange
@@ -95,7 +99,7 @@ public static partial class HostNetworkPlanner
 
         var behind = now.Interfaces
             .Where(i => now.IsInternal(i) && i.Addresses.Any(a => nat.Range?.Contains(a.Address.Address) == true))
-            .Select(i => $"'{i.PortName}'").ToList();
+            .Select(i => $"'{now.FindSwitch(i.SwitchId)!.Name}'").Distinct().ToList();
 
         return NetworkPlanPart.For(new NatChange { Before = [NatSettings.From(nat, now)] },
             behind.Count == 0 ? [] : [$"Machines on {string.Join(", ", behind)} lose their connection to other networks."]);
@@ -114,6 +118,25 @@ public static partial class HostNetworkPlanner
         foreach (var system in now.SystemNetworks)
             foreach (var used in system.Ranges.Where(range.Overlaps))
                 yield return $"The NAT range {range} overlaps {used}, which belongs to {system.Title}.";
+    }
+
+    /// <summary>
+    /// The range covers whatever is between the labs that need it. A switch without NAT is often meant to be on its
+    /// own, so nobody should find out later that it has a way out.
+    /// </summary>
+    private static IEnumerable<string> FindSwitchesThatGainOrLoseNat(HostNetwork now, Ipv4Prefix range, Ipv4Prefix? wanted)
+    {
+        var networks = now.Interfaces.Where(i => now.IsInternal(i) && now.FindOwner(i) is null)
+            .SelectMany(i => i.Addresses, (i, a) => (Switch: now.FindSwitch(i.SwitchId)!.Name, Range: a.Address.Network)).Distinct()
+            .ToLookup(n => (HasNat: now.NatNetworks.Any(nat => nat.Range?.Contains(n.Range) == true), GetsNat: range.Contains(n.Range)));
+
+        if (Name(networks[(true, false)]) is { Length: > 0 } lose)
+            yield return $"Machines on {lose} lose their connection to other networks, because the NAT range {range} does not cover them.";
+
+        if (Name(networks[(false, true)].Where(n => wanted?.Overlaps(n.Range) != true)) is { Length: > 0 } gain)
+            yield return $"Machines on {gain} can reach other networks too, because the NAT range {range} also covers them.";
+
+        static string Name(IEnumerable<(string Switch, Ipv4Prefix Range)> networks) => string.Join(", ", networks.Select(n => $"'{n.Switch}' ({n.Range})"));
     }
 
     private static IEnumerable<string> FindUnreachableThroughNat(HostNetwork now, Ipv4Prefix range) =>

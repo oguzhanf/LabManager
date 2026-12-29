@@ -140,6 +140,20 @@ public class HostNetworkPlannerTests
     }
 
     [Fact]
+    public void AnotherNatRange_NamesTheSwitchesThatGetAWayOut_AndThoseThatLoseIt()
+    {
+        var now = Lab1.WithSwitch("isolated", "192.168.101.1/24").WithSwitch("lab2", "192.168.102.1/24").WithNat("lab1", "192.168.100.0/24");
+
+        // Lab2 asked for it. The switch between the two labs did not.
+        var wider = HostNetworkPlanner.ShareNat(now, P("192.168.102.0/24")).Warnings;
+        Assert.Contains(wider, w => w.StartsWith("Machines on 'isolated' (192.168.101.0/24) can reach other networks too"));
+        Assert.DoesNotContain(wider, w => w.Contains("lose their connection"));
+
+        Assert.Contains(HostNetworkPlanner.SetNatRange(now, P("192.168.102.0/24")).Warnings,
+            w => w.StartsWith("Machines on 'lab1' (192.168.100.0/24) lose their connection to other networks"));
+    }
+
+    [Fact]
     public void DeletingNat_IsDestructive_AndNamesTheSwitchesBehindIt()
     {
         var part = HostNetworkPlanner.DeleteNat(Lab1.WithNat("lab1", "192.168.100.0/24"), "lab1");

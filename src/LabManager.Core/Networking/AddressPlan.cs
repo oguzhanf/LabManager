@@ -44,6 +44,9 @@ public sealed record AddressClaim
     /// <summary>For a <see cref="AddressUse.Container"/>: the <see cref="Network"/> of everything that belongs in it.</summary>
     public IReadOnlyList<string> Holds { get; init; } = [];
 
+    /// <summary>For the NAT network that the labs of this host share: its range grows to take in a new one.</summary>
+    internal bool Grows { get; init; }
+
     /// <summary>False for a network that is only planned, such as that of a lab that is not deployed.</summary>
     public bool Exists { get; init; } = true;
 
@@ -80,9 +83,8 @@ public sealed record AddressOverlap(AddressClaim First, AddressClaim Second, boo
 public sealed class AddressPlan
 {
     /// <summary>
-    /// Where new networks go, the best place first. Routers at home and in offices use the low ranges of
-    /// 192.168.0.0/16 and 10.0.0.0/8, so those come later. Labs that start in one block stay close together, and then
-    /// one NAT network can cover them without covering anything else. The Default Switch and WSL pick new ranges in
+    /// Where new networks go when no NAT network says so, the best place first. Routers at home and in offices use the
+    /// low ranges of 192.168.0.0/16 and 10.0.0.0/8, so those come later. The Default Switch and WSL pick new ranges in
     /// 172.16.0.0/12 after a restart, so that comes last.
     /// </summary>
     private static readonly Ipv4Prefix[] Preferred =
@@ -126,11 +128,28 @@ public sealed class AddressPlan
 
     /// <summary>
     /// The next free network, or null when there is no room. It overlaps nothing in any zone, so it can also be
-    /// linked to Azure later.
+    /// linked to Azure later. When this host has a NAT network, it is one that this can take in.
     /// </summary>
     /// <param name="also">More ranges to stay away from, such as other networks of the same draft.</param>
     public Ipv4Prefix? FindFree(int length = 24, IEnumerable<Ipv4Prefix>? also = null) =>
-        Ipv4Space.FindFree(length, Preferred, Claims.Where(c => c.Use != AddressUse.Container).Select(c => c.Range).Concat(_avoid).Concat(also ?? []));
+        Ipv4Space.FindFree(length, AroundNat().Concat(Preferred),
+            Claims.Where(c => c.Use != AddressUse.Container).Select(c => c.Range).Concat(_avoid).Concat(also ?? []));
+
+    /// <summary>
+    /// The range of the NAT network, and what it becomes as it grows. All labs share it, so it covers everything
+    /// between them, and the best place for a new one is where it grows the least. It cannot grow over something that
+    /// does not belong in it, such as the network of this host.
+    /// </summary>
+    private IEnumerable<Ipv4Prefix> AroundNat()
+    {
+        var shared = Claims.Where(c => c.Grows).ToList();
+        if (shared.Count == 0) yield break;
+
+        for (var nat = shared[0] with { Range = Ipv4Prefix.Covering(shared.Select(c => c.Range)) };
+             Ipv4Space.Private.Any(p => p.Contains(nat.Range)) && !Check(nat).Any(o => o.IsConflict);
+             nat = nat with { Range = Ipv4Prefix.Containing(nat.Range.Network, nat.Range.Length - 1) })
+            yield return nat.Range;
+    }
 
     private AddressOverlap? Compare(AddressClaim a, AddressClaim b)
     {
