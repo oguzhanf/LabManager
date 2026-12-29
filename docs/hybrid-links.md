@@ -6,6 +6,15 @@ Machines on both sides then reach each other by their own addresses.
 Lab Manager creates links, shows them, finds out why one does not work, repairs, changes and removes them. It also
 shows links that something else made, such as AutomatedLab's `Connect-Lab`, and can take those over.
 
+| Page | What it is for |
+|---|---|
+| Hybrid links | Every link with its state from both ends and its traffic, and the other connections in the subscription |
+| The page of a link | Both ends with the tunnel, the checks with what they saw, settings and cost, and what belongs to the link |
+| New link, Change link | The virtual network, the labs, the machine that ends the tunnel, the public address and the names. The button opens the plan |
+
+Links that are down, not finished or on a retired gateway are also in the list on Home. The Capabilities page checks what
+links need, the map shows the tunnels, and the assistant can look at links and plan changes.
+
 ## The parts of a link
 
 | End | Parts |
@@ -61,11 +70,12 @@ Every change is a plan that you review first. What can fail early comes before w
 
 The plan stops before the first change when a machine cannot be reached, the public address is another one than in the
 review, or an entered key cannot be used. You can cancel at any time. Cancelling does not stop Azure from creating a
-gateway. The link is then in the list as not finished, and a new plan makes only what is missing. It waits for a gateway
-that Azure is still creating.
+gateway. The link is then in the list as not finished, and "Finish" plans only what is missing. It uses the public
+address of today and waits for a gateway that Azure is still creating.
 
-Step 7 can be left for later: when this host has opened a connection in the meantime that the route would cut off,
-the route is not set. The link works, and its diagnosis offers the route again.
+Step 7 can be left for later, because the link works without it: when this host has opened a connection in the meantime
+that the route would cut off, when nobody is connected any more to see whether the route does harm, or when it did and
+was undone. The diagnosis of the link offers it again.
 
 ### What blocks a plan
 
@@ -75,6 +85,8 @@ the route is not set. The link works, and its diagnosis offers the route again.
 - The machine is not Windows Server 2016 or later, or has no way out and none can be set up.
 - The virtual network has a policy-based or ExpressRoute gateway.
 - The account may not create what the link needs.
+- The other links of the gateway cannot be read, so nobody knows whether their addresses fit.
+- Something else has made a resource or a VPN interface with a name that the link needs.
 
 ### Gateway size and cost
 
@@ -124,10 +136,24 @@ What could not be looked at is listed with the reason. The diagnosis never says 
 A repair starts from what is really there. If someone resized the gateway or added a range in Azure, a repair of
 something else does not undo that.
 
+## Whose link it is
+
+Labs on other hosts often have the same names and ranges, so those prove nothing. Lab Manager changes a link only when
+
+- it made the link or took it over, so it is written down, or
+- a machine of a lab here, with the role `Routing`, has a VPN interface to the gateway of the link. The machine is asked
+  again before every plan. While its VPN service is stopped, its phone book tells.
+
+Every other connection is only shown, and its page says why.
+
+In Azure, the tag `lab-manager-link` with the name of the link says what belongs to it. A resource without that tag, or
+with the name of another link, is neither changed nor deleted, unless the link was taken over with it. The plan names it
+and what it costs.
+
 ## Links made with Connect-Lab
 
-`Connect-Lab` (checked in AutomatedLab 5.60.0) asks for a gateway size that Azure no longer creates. Links it made earlier
-are shown with their lab and the machine with the role `Routing`. Two things about them should change:
+`Connect-Lab` (checked in AutomatedLab 5.60.0) asks for a gateway size that Azure no longer creates. Two things about links
+that it made earlier should change:
 
 - **The shared key.** All of them have the same one, and it is in AutomatedLab's source. The diagnosis offers a new one.
 - **The gateway.** It has a retired size and a Basic public IP. The plan for a new key includes the migration.
@@ -144,9 +170,9 @@ link to confirm.
 - Routes, forwarders and DNS settings that someone changed after the link was made stay as they are.
 - Routing and Remote Access stays installed, and so does the NAT of this host, because other machines can use them.
 - A machine that is off or cannot be reached keeps its part. The plan names it.
+- A removal that stopped halfway is in the list as partly removed. "Finish removal" goes on with what is left.
 
-Every Azure resource of a link has the tag `lab-manager-link` with the name of the link. A resource group with such a
-resource should not be deleted before the link is removed.
+A resource group in which something has the tag `lab-manager-link` should not be deleted before the link is removed.
 
 ## Security
 
@@ -158,8 +184,7 @@ resource should not be deleted before the link is removed.
   machine by its id, because a name can be given to another machine.
 - What Lab Manager knows about links is in the administrators-only state folder. A record that someone else could have
   written is not used, because it decides what a removal deletes.
-- A resource in Azure that has the wanted name but not the tag of the link is never taken over or deleted. The plan
-  stops instead.
+- A link that this host only seems to have is never changed. See "Whose link it is".
 
 ## For developers
 
@@ -172,8 +197,14 @@ resource should not be deleted before the link is removed.
 | `Machines` | The scripts for machines, and the public address |
 | `Diagnosis` | `LinkDiagnoser` turns facts into checks. It reads nothing itself |
 | `Plans` | `LinkPlanner` compares a link as it should be with the facts. Creating, changing and repairing are the same comparison. `RemovalPlanner` plans the removal, and `LinkPlanExecutor` applies plans of the kind `hybrid.link` |
+| `Storage` | One file for each link. It is written before a plan changes anything and again when all is done, so what an interrupted plan left behind is known |
 | `LinkService` | The one entry for pages, capability checks and assistant tools |
-| `LinkCapabilities`, `LinkMap`, `LinkTools` | What the feature adds to the rest of the app |
+| `LinkForm` | What goes with what in the form for a link, without its controls |
+| `LinkCapabilities`, `LinkMap`, `LinkAddresses`, `LinkAttention`, `LinkTools` | What the feature adds to the Capabilities page, the map, the address plan, Home and the assistant |
+
+The pages are `Views/Link*` in `src/LabManager.App`. `LinkActions` has what can be done to a link, once for all pages.
+`SampleData/HybridBackend.cs` answers for Azure and the machines in a sample build, so its pages show what the real reader,
+diagnosis and planner make of it.
 
 Tests run plans in `SimulatedWorld`: Azure behind a real `ArmClient`, this host and its machines in memory. Its tunnel
 comes up only when both ends really fit, so a test that ends with a connected tunnel has checked the key, the addresses,
@@ -183,4 +214,5 @@ Connected from elsewhere in the app:
 
 - `HybridFeature.Prices` takes a price lookup (`ILinkPrices`).
 - `LinkMap` takes a function that returns the map node of a virtual network, for when another feature draws it.
+- The address plan calls a virtual network `azure:` and its id in lower case. `LinkAddresses` joins it to this host.
 - `LinkTags.Name` is the tag that marks the resources of a link.

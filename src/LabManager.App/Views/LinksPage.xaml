@@ -57,8 +57,7 @@
                 </Border>
 
                 <StackPanel x:Name="OthersPanel" Spacing="8">
-                    <design:SectionHeader Title="Other connections in this subscription"
-                                          Description="They end somewhere else, for example in an office. Lab Manager only shows them." />
+                    <design:SectionHeader x:Name="OthersHeader" Title="Other connections in this subscription" />
                     <Border Style="{StaticResource LmPanelStyle}">
                         <ListView x:Name="OtherList" SelectionMode="None" IsItemClickEnabled="True" ItemClick="OnLinkClick"
                                   ItemTemplate="{StaticResource LinkTemplate}" ItemContainerStyle="{StaticResource LmRowContainerStyle}"

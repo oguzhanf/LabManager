@@ -1,5 +1,4 @@
 using LabManager.Core.Inventory;
-using LabManager.Hybrid.Diagnosis;
 using LabManager.Hybrid.Model;
 using LabManager.Hybrid.Storage;
 
@@ -29,7 +28,7 @@ public static class LinkAttention
                     hasGateway && entry.IsUp != true ? "Its plan stopped before the end, and its gateway in Azure already costs money." : "Its plan stopped before the end.");
             else if (entry.IsUp == false)
                 Add(AttentionLevel.Problem, $"The link '{link.Name}' is down",
-                    entry.Tunnel?.Value is { LastError: > 0 and var error } ? VpnErrors.Explain(error) : $"{string.Join(", ", link.Labs)} and {ResourceIds.NameOf(link.Azure.VirtualNetworkId)} cannot reach each other.");
+                    entry.LastError ?? $"{string.Join(", ", link.Labs)} and {ResourceIds.NameOf(link.Azure.VirtualNetworkId)} cannot reach each other.");
 
             if (entry.Gateway is { IsRetired: true } gateway && !entry.IsLeaving)
                 Add(AttentionLevel.Warning, $"The gateway of '{link.Name}' has a retired size", $"Azure refuses changes to {gateway.Name} until it has moved from {gateway.Size} to {GatewaySizes.Find(gateway.Size)!.ReplacedBy}.");

@@ -29,6 +29,9 @@ public sealed class LinkMap : IGraphContributor
         service.Updated += (_, _) => Changed?.Invoke();
     }
 
+    /// <summary>The node of the gateway that a link uses, to select it on the map.</summary>
+    public static string NodeOf(LinkDefinition link) => $"{Prefix}gateway:{link.Azure.GatewayId.ToLowerInvariant()}";
+
     public CapabilityArea Area => CapabilityArea.Hybrid;
 
     public event Action? Changed;
@@ -51,7 +54,7 @@ public sealed class LinkMap : IGraphContributor
             if (azure.VirtualNetworkId.Length == 0) continue;
 
             // Drawn before Azure has created it as well, so a plan that runs can be followed on the map.
-            var gatewayId = $"{Prefix}gateway:{azure.GatewayId.ToLowerInvariant()}";
+            var gatewayId = NodeOf(entry.Link);
             nodes.TryAdd(gatewayId, new GraphNode
             {
                 Id = gatewayId, Kind = GraphNodeKind.Gateway, Platform = GraphPlatform.Azure, Label = ResourceIds.NameOf(azure.GatewayId),

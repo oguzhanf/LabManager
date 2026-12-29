@@ -93,26 +93,26 @@ internal static class LinkActions
 
     // ---- Actions ----
 
-    /// <param name="isOpen">True on the page of the link, which needs no action that opens it.</param>
-    public static ResourceActions For(LinkEntry entry, Func<XamlRoot?> root, bool isOpen = false)
+    public static ResourceActions For(LinkEntry entry, Func<XamlRoot?> root)
     {
         var link = entry.Link;
-        var open = ResourceAction.Open("Open", "\uE8A7", () => App.NavigateTo(LinkMap.PageTag, link.Id.ToString()));
-        if (!entry.IsOurs) return new ResourceActions(isOpen ? null : open, []);
+
+        // Neither is shown on its own page.
+        var open = ResourceAction.OpenPage("Open", "\uE8A7", LinkMap.PageTag, link.Id.ToString());
+        if (!entry.IsOurs) return new ResourceActions(open, []);
+        var showOnMap = ResourceAction.OpenPage("Show on map", "\uE707", "Map", LinkMap.NodeOf(link));
 
         var idle = RunningOn(link.Id) is null;
         ResourceAction Change(string text, string glyph, Func<Task> run, string hint) => new(text, glyph, run, CapabilityArea.Hybrid) { IsEnabled = idle, Hint = hint };
 
         // Removing takes the same plan each time, so what an interrupted one left behind goes with the next.
         Task Remove() => ReviewAsync(root, $"Remove '{link.Name}'", ct => HybridFeature.Links.PlanRemovalAsync(entry, null, ct));
-        if (entry.IsLeaving) return new ResourceActions(Change("Finish removal…", "\uE74D", Remove, "Plans the removal of what is left"), isOpen ? [] : [open]);
+        if (entry.IsLeaving) return new ResourceActions(Change("Finish removal…", "\uE74D", Remove, "Plans the removal of what is left"), [open, showOnMap]);
 
         var finish = Change("Finish…", "\uE768", () => ReviewAsync(root, $"Finish '{link.Name}'", ct => HybridFeature.Links.PlanFinishAsync(entry, null, ct)), "Plans what is still missing");
         var repair = Change("Repair…", "\uE90F", () => RepairAsync(entry, root), "Looks at both ends and plans what puts the link right");
 
-        var more = new List<ResourceAction>();
-        if (!isOpen) more.Add(open);
-        more.Add(entry.IsUnfinished ? finish : repair);
+        List<ResourceAction> more = [open, showOnMap, (entry.IsUnfinished ? finish : repair) with { StartsGroup = true }];
         more.Add(Change("Change…", "\uE70F", () =>
         {
             App.NavigateTo(ChangePage, link.Id.ToString());
@@ -128,7 +128,7 @@ internal static class LinkActions
 
         more.Add(Change("Remove link…", "\uE74D", Remove, "Deletes what belongs to the link and nothing else") with { StartsGroup = true });
 
-        var main = !idle ? (isOpen ? null : open) : entry.IsUnfinished ? finish : entry.IsUp == false ? repair : isOpen ? null : open;
+        var main = !idle ? open : entry.IsUnfinished ? finish : entry.IsUp == false ? repair : open;
         return new ResourceActions(main, [.. more.Where(a => a.Text != main?.Text)]);
     }
 

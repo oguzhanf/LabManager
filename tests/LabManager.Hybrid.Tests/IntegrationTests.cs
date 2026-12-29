@@ -46,10 +46,12 @@ public class LinkCapabilityTests : IDisposable
 
         var links = (await CheckAsync()).Single(c => c.Definition.Id == "hybrid.links");
 
-        Assert.Equal((ReadinessState.Limited, "1 of 1 link is not connected."), (links.State, links.Report.Summary));
+        Assert.Equal((ReadinessState.Limited, "The link is not connected."), (links.State, links.Report.Summary));
         var fix = Assert.Single(links.Report.Fixes);
         Assert.Equal("Repair 'lab1 to hub'", fix.Title);
-        Assert.Contains("azure:local-gateway", (await fix.BuildPlanAsync(default)).Changing());
+        var plan = await fix.BuildPlanAsync(default);
+        Assert.Contains("azure:local-gateway", plan.Changing());
+        Assert.Equal("The public address of the Hyper-V end is 198.51.100.20 now, and Azure still expects 198.51.100.7.", plan.Summary);
     }
 
     [Fact]

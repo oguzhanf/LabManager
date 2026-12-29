@@ -380,7 +380,7 @@ public sealed partial class LinkPlanner
         }
 
         if (linked.Where(m => m.NotRead is not null).ToList() is { Count: > 0 } skipped)
-            _draft.Warn("These machines were not looked at. If they need a route to Azure, they do not get one from this plan: " +
+            _draft.Warn("These machines could not be looked at, so this plan gives them no route to Azure. Repair the link when they can be reached. " +
                         string.Join(" ", skipped.Select(m => $"'{m.Machine.Name}': {m.NotRead}")));
     }
 }

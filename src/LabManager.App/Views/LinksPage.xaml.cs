@@ -67,6 +67,9 @@ public sealed partial class LinksPage : Page
 
         OursPanel.Visibility = Show.If(ours.Count > 0);
         OthersPanel.Visibility = Show.If(others.Count > 0);
+        OthersHeader.Description = others.Any(l => l.Doubt is not null)
+            ? "Lab Manager only shows them, because they end somewhere else or it is not certain that they end here."
+            : "They end somewhere else, for example in an office. Lab Manager only shows them.";
         Lists.Visibility = Show.If(list.Links.Count > 0);
         NoLinks.Visibility = Show.If(list.Links.Count == 0 && list.Problems.Count == 0 && _watch.Error is null);
         Header.Summary = Describe(ours);

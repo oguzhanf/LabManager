@@ -29,7 +29,7 @@ public static class LinkCapabilities
 
         new CapabilityProvider(new CapabilityDefinition
         {
-            Id = "hybrid.wayout", Title = "Way from the labs to the internet", Area = CapabilityArea.Hybrid, Order = 2,
+            Id = "hybrid.wayout", Title = "Way to the internet", Area = CapabilityArea.Hybrid, Order = 2,
             Description = "How a gateway machine gets to Azure: this host's NAT, the Default Switch or an external switch.",
         }, async ct => CheckWayOut(await new LinkReader(sources).ReadHostAsync(ct), LabDefinitions.NetworksOf(LabDefinitions.Read(sources.Labs).Where(l => !LabDefinitions.IsInAzure(l))))),
 
@@ -69,7 +69,7 @@ public static class LinkCapabilities
 
         var usable = evidence.Count(e => e.Outcome == EvidenceOutcome.Pass);
         return usable > 0
-            ? CapabilityReport.Ready($"{usable} of {labs.Count} {(labs.Count == 1 ? "lab has" : "labs have")} a machine that can end a tunnel.", evidence)
+            ? CapabilityReport.Ready($"{(labs.Count == 1 ? "The lab has" : usable == 1 ? $"1 of {labs.Count} labs has" : $"{usable} of {labs.Count} labs have")} a machine that can end a tunnel.", evidence)
             : CapabilityReport.NeedsSetup("No lab has a running Windows Server machine that can end a tunnel.", evidence) with
             {
                 ManualAction = "Start one, or add a machine with Windows Server and the role Routing to the lab. One network adapter on the lab's switch is enough.",
@@ -156,8 +156,8 @@ public static class LinkCapabilities
         var open = links.FirstOrDefault(l => l.IsLeaving || (l.IsUnfinished && l.IsUp == true));
         var down = links.Count(l => l is { IsUp: false, IsLeaving: false });
         var unknown = links.Count(l => l is { IsUp: null, IsLeaving: false });
-        var report = down > 0 ? CapabilityReport.Limited($"{down} of {links.Count} {(links.Count == 1 ? "link is" : "links are")} not connected.", [.. evidence])
-            : unknown > 0 ? CapabilityReport.Unknown($"The state of {unknown} of {links.Count} {(links.Count == 1 ? "link is" : "links is")} not known. {list.Problems.FirstOrDefault()}".Trim(), [.. evidence])
+        var report = down > 0 ? CapabilityReport.Limited($"{(links.Count == 1 ? "The link is" : down == 1 ? $"1 of {links.Count} links is" : $"{down} of {links.Count} links are")} not connected.", [.. evidence])
+            : unknown > 0 ? CapabilityReport.Unknown($"The state of {(links.Count == 1 ? "the link" : $"{unknown} of {links.Count} links")} is not known. {list.Problems.FirstOrDefault()}".Trim(), [.. evidence])
             : open is not null ? CapabilityReport.Limited($"A plan for '{open.Link.Name}' stopped before its end.", [.. evidence])
             : fixes.Count > 0 ? CapabilityReport.Limited("Every link is connected, but a gateway has a size that Azure has retired.", [.. evidence])
             : CapabilityReport.Ready(links.Count == 1 ? "The link is connected." : $"All {links.Count} links are connected.", [.. evidence]);

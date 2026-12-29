@@ -7,10 +7,10 @@
     IsTabStop="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
 
     <design:ResourceRow Glyph="&#xE71B;" Title="{x:Bind Item.Name, Mode=OneWay}" Subtitle="{x:Bind Item.Subtitle, Mode=OneWay}">
-        <Grid ColumnSpacing="16">
+        <Grid ColumnSpacing="16" SizeChanged="OnDetailsSizeChanged">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="3*" />
-                <ColumnDefinition Width="2*" />
+                <ColumnDefinition x:Name="EndsColumn" Width="*" />
+                <ColumnDefinition x:Name="TrafficColumn" Width="*" />
             </Grid.ColumnDefinitions>
 
             <!-- What each end says about the tunnel. -->
@@ -26,7 +26,7 @@
                 </StackPanel>
             </StackPanel>
 
-            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+            <StackPanel x:Name="Traffic" Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                 <TextBlock Text="{x:Bind Item.FromAzure, Mode=OneWay}" Style="{StaticResource LmCaptionStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                 <TextBlock Text="{x:Bind Item.ToAzure, Mode=OneWay}" Style="{StaticResource LmCaptionStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
             </StackPanel>

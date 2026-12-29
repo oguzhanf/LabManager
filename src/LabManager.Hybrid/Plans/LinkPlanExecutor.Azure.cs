@@ -106,7 +106,7 @@ public sealed partial class LinkPlanExecutor
 
         if (servers.Count > 0 && !IsSame(servers, set.Servers) && !(set.Replaces is { } ours && IsSame(servers, ours)))
             throw new InvalidOperationException(
-                $"'{ResourceIds.NameOf(set.MachineId)}' in Azure already forwards names in {set.Zone} to {string.Join(", ", servers)}. Remove that forwarder there, or turn this off in the settings of the link.");
+                $"'{ResourceIds.NameOf(set.MachineId)}' in Azure already forwards names in {set.Zone} to {string.Join(", ", servers)}. Remove that forwarder there, or change the link so that it does not set one.");
 
         return Judge(IsSame(servers, set.Servers));
     }

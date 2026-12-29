@@ -24,7 +24,7 @@
         </Grid.RowDefinitions>
 
         <design:PageHeader x:Name="Header" Title="New link" BackText="Hybrid links" BackPage="Links" IsBusy="True"
-                           Summary="Connects labs on this host with a virtual network in Azure over a VPN tunnel. You see the whole plan with its costs before anything is made.">
+                           Summary="You see the whole plan with its costs before anything is made.">
             <StackPanel Orientation="Horizontal" Spacing="12">
                 <TextBlock x:Name="MissingText" Style="{StaticResource LmSecondaryStyle}" MaxWidth="380" TextAlignment="Right" VerticalAlignment="Center"
                            AutomationProperties.LiveSetting="Polite" />
@@ -102,7 +102,7 @@
                                 <ItemsControl x:Name="LabList">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate x:DataType="vm:LinkLabOption">
-                                            <CheckBox IsChecked="{x:Bind IsChosen}" IsEnabled="{x:Bind CanChoose}" Tag="{x:Bind}" Click="OnLabClick" MinHeight="40">
+                                            <CheckBox IsChecked="{x:Bind IsChosen}" IsEnabled="{x:Bind CanChoose}" Tag="{x:Bind}" Click="OnLabClick">
                                                 <StackPanel>
                                                     <StackPanel Orientation="Horizontal" Spacing="12">
                                                         <TextBlock Text="{x:Bind Name}" />

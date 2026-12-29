@@ -125,7 +125,8 @@ public sealed class LinkLabOption
 
     internal LabChoice Lab { get; }
     public string Name => Lab.Name;
-    public string Networks => string.Join(", ", Lab.Networks.Select(n => $"{n.Name} {n.Range}"));
+    /// <summary>With their names only where those say more than the name of the lab.</summary>
+    public string Networks => string.Join(", ", Lab.Networks.Select(n => n.Name.Equals(Lab.Name, StringComparison.OrdinalIgnoreCase) ? $"{n.Range}" : $"{n.Name} {n.Range}"));
     public bool IsChosen { get; }
 
     /// <summary>Why it cannot be linked with the chosen network, or "".</summary>
@@ -161,7 +162,7 @@ internal static class LinkFactLists
                 _ => "Entered",
             }));
         if (entry.Tunnel is { Problem: { } problem }) facts.Add(new("State", problem));
-        else if (entry.Tunnel?.Value is { IsConnected: false, LastError: > 0 and var error }) facts.Add(new("Last error", $"{error}"));
+        else if (entry.LastError is { } error) facts.Add(new("Last attempt", error));
         return facts;
     }
 

@@ -384,7 +384,10 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
         if (now.Facts.Gateway.Value is { IsRetired: true } && (repair & (LinkAspects.LocalGateway | LinkAspects.Connection | LinkAspects.Key)) != 0)
             repair |= LinkAspects.Gateway;
 
-        var solved = now.Diagnosis.Checks.Where(c => c.Result is CheckResult.Problem or CheckResult.Warning && (c.Repair & repair) != 0).Select(c => c.Text);
+        // That the tunnel is down only counts when nothing explains it.
+        var solved = now.Diagnosis.Checks
+            .Where(c => c.Result is CheckResult.Problem or CheckResult.Warning && (c.Repair & repair) != 0 && (c.Id != LinkDiagnosis.TunnelId || c == now.Diagnosis.Cause))
+            .Select(c => c.Text);
 
         // What only the user can do has to be said, or an empty plan would look as if all was well.
         var left = now.Diagnosis.Problems.Where(c => c.Repair == LinkAspects.None).Select(c => $"{c.Text} {c.Advice}".Trim()).ToList();

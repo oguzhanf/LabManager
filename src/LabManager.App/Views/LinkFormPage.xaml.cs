@@ -208,7 +208,7 @@ public sealed partial class LinkFormPage : Page
 
     private static string DescribeGateway(GatewayFacts? gateway) => gateway switch
     {
-        null => "It has no gateway yet. The plan creates one, which takes Azure 30 to 45 minutes.",
+        null => "It has no gateway yet. The plan creates one, which often takes Azure 45 minutes or more.",
         { IsVpn: false } => $"Its gateway '{gateway.Name}' is not for VPN.",
         { IsRouteBased: false } => $"Its gateway '{gateway.Name}' is policy-based, and Windows cannot connect to it.",
         { IsRetired: true } => $"The link uses its gateway '{gateway.Name}'. Azure has retired its size {gateway.Size}, so the plan moves it to {GatewaySizes.Find(gateway.Size)!.ReplacedBy} first.",

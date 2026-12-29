@@ -146,7 +146,7 @@ public sealed class LinkDiagnoser
 
         var onHost = _facts.Host.Value?.Network.Machines.FirstOrDefault(m => Guid.TryParse(m.Id, out var known) && known == _link.HyperV.Gateway!.Id);
         if (_facts.Host.Value?.Network.Knows(HostNetworkParts.Machines) == true && onHost is null)
-            Problem(id, title, $"The gateway machine '{MachineName}' no longer exists on this host.", advice: "Choose another machine in the settings of the link.");
+            Problem(id, title, $"The gateway machine '{MachineName}' no longer exists on this host.", advice: "Change the link and choose another machine.");
         else if (onHost is { IsRunning: false })
             Problem(id, title, $"The gateway machine '{MachineName}' is not running ({onHost.State}).", advice: "Start it. The tunnel then comes up by itself.");
         else
@@ -237,7 +237,7 @@ public sealed class LinkDiagnoser
         const LinkAspects repair = LinkAspects.VpnService | LinkAspects.Interface;
 
         if (_machine is not { } machine) NotChecked(id, title, "The gateway machine was not looked at.");
-        else if (!machine.IsWindowsServer) Problem(id, title, $"'{MachineName}' runs {machine.OperatingSystem}. Routing and Remote Access needs Windows Server.", advice: "Choose another machine in the settings of the link.");
+        else if (!machine.IsWindowsServer) Problem(id, title, $"'{MachineName}' runs {machine.OperatingSystem}. Routing and Remote Access needs Windows Server.", advice: "Change the link and choose another machine.");
         else if (machine.Service.MissingFeatures.Count > 0) Problem(id, title, $"Routing and Remote Access is not installed in '{MachineName}'.", repair, evidence: [$"Missing Windows features: {string.Join(", ", machine.Service.MissingFeatures)}."]);
         else if (machine.Service.NeedsRestart) Problem(id, title, $"'{MachineName}' has to restart to finish installing Routing and Remote Access.", repair);
         else if (!machine.Service.IsSiteToSiteOn) Problem(id, title, $"Site-to-site VPN is turned off in '{MachineName}'.", repair);
@@ -541,7 +541,7 @@ public sealed class LinkDiagnoser
         var names = _link.Names;
         if (names.Lab.Count == 0 && names.Azure.Count == 0 && names.AzureAdapters.Count == 0)
         {
-            NotUsed(id, title, "It is not set up, so machines on the two sides reach each other by address only. You can add it in the settings of the link.");
+            NotUsed(id, title, "It is not set up, so machines on the two sides reach each other by address only. Change the link to add it.");
             return;
         }
 
@@ -580,7 +580,7 @@ public sealed class LinkDiagnoser
         }
 
         if (problems.Count > 0) Problem(id, title, problems[0], LinkAspects.Names, evidence: [.. problems.Skip(1), .. needsUser, .. unread]);
-        else if (needsUser.Count > 0) Problem(id, title, needsUser[0], advice: "Start or repair that server, or choose another one in the settings of the link.", evidence: [.. needsUser.Skip(1), .. unread]);
+        else if (needsUser.Count > 0) Problem(id, title, needsUser[0], advice: "Start or repair that server, or change the link so that it asks another one.", evidence: [.. needsUser.Skip(1), .. unread]);
         else if (unread.Count > 0) NotChecked(id, title, unread[0], unread.Skip(1).ToList());
         else Fine(id, title, "Names are passed on as set up.");
 

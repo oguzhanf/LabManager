@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using LabManager.Core.Models;
 using LabManager.Core.Networking;
+using LabManager.Hybrid.Diagnosis;
 using LabManager.Hybrid.Model;
 using LabManager.Hybrid.Storage;
 
@@ -76,6 +77,9 @@ public sealed record LinkEntry
     /// counts more. Null when neither end can be asked.
     /// </summary>
     public bool? IsUp => HasNoConnection ? false : Tunnel?.Value is { } tunnel ? tunnel.IsConnected : Problem is not null ? null : Connection?.IsConnected == true;
+
+    /// <summary>What Windows says about the last attempt to connect, as a sentence. Null when the tunnel is up or nothing failed.</summary>
+    public string? LastError => Tunnel?.Value is { IsConnected: false, LastError: > 0 and var error } ? VpnErrors.Explain(error) : null;
 
     /// <summary>For one line: "Connected", "Not connected", "Not finished".</summary>
     public string StatusText => this switch

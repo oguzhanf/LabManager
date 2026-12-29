@@ -127,7 +127,7 @@ public sealed partial class LinkDetailPage : Page
         Header.Summary = Describe(entry);
         StatePill.Look = LinkActions.LookOf(entry);
         StatePill.Visibility = Show.If(true);
-        LinkButtons.Actions = LinkActions.For(entry, () => XamlRoot, isOpen: true);
+        LinkButtons.Actions = LinkActions.For(entry, () => XamlRoot);
 
         RenderEnds(entry);
         RenderChecks(entry);
@@ -185,7 +185,9 @@ public sealed partial class LinkDetailPage : Page
         WaitingRing.Visibility = Show.If(_checking is not null);
         WaitingPanel.Visibility = Show.If(WaitingText.Text.Length > 0);
 
-        ChecksHeader.Description = report is null ? "" : $"{report.Diagnosis.Summary} Checked {Format.When(report.Diagnosis.At)}.";
+        // The likeliest cause is the first line below, so it is not said twice.
+        ChecksHeader.Description = report is null ? ""
+            : $"{(report.Diagnosis.Cause is null ? report.Diagnosis.Summary : "What is most likely wrong comes first.")} Checked {Format.When(report.Diagnosis.At)}.";
         if (ReferenceEquals(report, _shown)) return;
 
         _shown = report;
@@ -196,11 +198,14 @@ public sealed partial class LinkDetailPage : Page
     private List<LinkCheckItem> ItemsOf(LinkReport report)
     {
         var diagnosis = report.Diagnosis;
-        var repairable = diagnosis.Problems.Count(c => c.Repair != LinkAspects.None);
 
-        // The button at the top repairs every problem. For the only one, a second button would do the same.
+        // The button at the top repairs every problem. For the only one, a second button would do the same. And when
+        // something explains why the tunnel is down, it comes up with the repair of that.
+        bool CanRepair(LinkCheck check) => check.Repair != LinkAspects.None && (check.Id != LinkDiagnosis.TunnelId || check == diagnosis.Cause);
+        var hasSeveral = diagnosis.Problems.Count(CanRepair) > 1;
+
         Func<Task>? RepairOf(LinkCheck check) =>
-            check.Repair != LinkAspects.None && (check.Result == CheckResult.Warning || (check.Result == CheckResult.Problem && repairable > 1))
+            CanRepair(check) && (check.Result == CheckResult.Warning || (check.Result == CheckResult.Problem && hasSeveral))
                 ? () => LinkActions.RepairAsync(report.Entry, () => XamlRoot, check.Repair) : null;
 
         return [.. diagnosis.Checks.Where(c => c.Result != CheckResult.NotUsed)
