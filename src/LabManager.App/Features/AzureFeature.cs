@@ -2,16 +2,25 @@ using LabManager.App.Services;
 using LabManager.Azure;
 using LabManager.Azure.Arm;
 using LabManager.Azure.Inventory;
+using LabManager.Azure.Labs;
 using LabManager.Azure.Limits;
 using LabManager.Azure.Machines;
 using LabManager.Azure.Prices;
+using LabManager.Core.LabStore;
 using LabManager.Core.Plans;
 
 namespace LabManager.App.Features;
 
-/// <summary>Azure labs, networks and machines. See docs/azure.md.</summary>
+/// <summary>
+/// Azure labs, networks and machines. See docs/azure.md.
+///
+/// What all pages share is created here, and creating it only stores references: the first use can be before the
+/// state folder is secured.
+/// </summary>
 public sealed class AzureFeature : FeatureModule
 {
+    private static readonly Lazy<AzureMachineOperations> LazyMachines = new(() => new AzureMachineOperations(Session, AppServices.Access));
+
     /// <summary>The app's one Azure session, with what the Azure page needs to sign in and choose.</summary>
     public static IAzureSignIn SignIn { get; } = AzureBackend.CreateSession();
 
@@ -29,7 +38,18 @@ public sealed class AzureFeature : FeatureModule
 
     public static AzureMachinePlans MachinePlans { get; } = new(Session, Limits, Prices);
 
-    public static AzureMachineOperations Machines { get; } = new(Session, AppServices.Access);
+    /// <summary>Starts, stops and restarts machines at once.</summary>
+    public static AzureMachineOperations Machines => LazyMachines.Value;
 
-    public override IReadOnlyList<PlanExecutorRegistration> PlanExecutors => [new(ArmPlanExecutor.Kind, () => new ArmPlanExecutor(Session))];
+    /// <summary>What AutomatedLab will do to a lab in Azure. <see cref="AzureLabJobs"/> starts the reviewed job.</summary>
+    public static AzureLabReviews LabReviews { get; } = new(Session, Limits, Prices, AzureBackend.GetInstallationIdAsync);
+
+    /// <summary>Plans that delete or resize machines of a lab.</summary>
+    public static AzureLabPlans LabPlans { get; } = new(Session, Limits, Prices, MachinePlans);
+
+    public override IReadOnlyList<PlanExecutorRegistration> PlanExecutors =>
+    [
+        new(ArmPlanExecutor.Kind, () => new ArmPlanExecutor(Session)),
+        new(AzureLabPlanExecutor.Kind, () => new AzureLabPlanExecutor(Session, new LabDefinitionEditor(Backend.LabStore.StorePath))),
+    ];
 }

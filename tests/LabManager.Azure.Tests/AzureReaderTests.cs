@@ -172,4 +172,59 @@ public class AzureReaderTests
         Assert.Contains(first!.Groups, g => g.Name == "rg-new");
         Assert.Same(first, await second!);
     }
+
+    private sealed class TestClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = new(2026, 12, 29, 12, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
+    public async Task AFailedRead_DoesNotStartTheNext_AlthoughEveryoneIsToldAboutIt()
+    {
+        var clock = new TestClock();
+        using var service = new AzureInventoryService(_session, clock);
+        var minute = TimeSpan.FromMinutes(1);
+        var updates = 0;
+        var updated = new TaskCompletionSource();
+        _azure.Intercept = (_, _) => InMemoryArm.Refuse(HttpStatusCode.ServiceUnavailable, "ServerBusy", "Try later.");
+
+        // An open map answers every update by asking again.
+        service.Updated += () =>
+        {
+            Interlocked.Increment(ref updates);
+            service.RefreshIfOlderThan(minute);
+            updated.TrySetResult();
+        };
+
+        service.RefreshIfOlderThan(minute);
+        await updated.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal("Try later.", (await Assert.ThrowsAsync<InvalidOperationException>(() => service.GetAsync(minute))).Message);
+        Assert.Equal(1, updates);
+
+        // A minute later it is worth another attempt.
+        _azure.Intercept = null;
+        clock.Now += minute;
+        Assert.NotEmpty((await service.GetAsync(minute)).Networks);
+        Assert.Equal(2, updates);
+    }
+
+    [Fact]
+    public async Task ASharedRead_IsNotRepeated_UntilItIsOldOrSomebodySignsInAgain()
+    {
+        var clock = new TestClock();
+        using var service = new AzureInventoryService(_session, clock);
+        var hour = TimeSpan.FromHours(1);
+
+        var first = await service.GetAsync(hour);
+        Assert.Same(first, await service.GetAsync(hour));
+
+        _session.Set(_session.Current with { State = AzureSessionState.Expired });
+        await Assert.ThrowsAsync<AzureNotSignedInException>(() => service.GetAsync(hour));
+        service.RefreshIfOlderThan(TimeSpan.Zero);
+        Assert.Same(first, service.Current);
+
+        _session.Set(FakeAzureSession.SignedInInfo);
+        Assert.NotSame(first, await service.GetAsync(hour));
+    }
 }

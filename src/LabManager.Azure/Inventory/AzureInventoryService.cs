@@ -9,13 +9,16 @@ namespace LabManager.Azure.Inventory;
 public sealed class AzureInventoryService : IDisposable
 {
     private readonly IAzureSession _session;
+    private readonly TimeProvider _clock;
     private readonly object _gate = new();
     private Task<AzureInventory?>? _reading;
     private bool _readAgain;
+    private DateTimeOffset? _lastAttempt;
 
-    public AzureInventoryService(IAzureSession session)
+    public AzureInventoryService(IAzureSession session, TimeProvider? clock = null)
     {
         _session = session;
+        _clock = clock ?? TimeProvider.System;
         session.Changed += OnSessionChanged;
     }
 
@@ -49,6 +52,35 @@ public sealed class AzureInventoryService : IDisposable
         }
     }
 
+    /// <summary>
+    /// For whoever asks often, such as an open map: starts a read when the last attempt is older than this, and does
+    /// not wait for it. A failed attempt counts too, because it raises <see cref="Updated"/> like any other: whoever
+    /// answers that by asking again would otherwise keep Azure busy without end.
+    /// </summary>
+    public void RefreshIfOlderThan(TimeSpan age)
+    {
+        lock (_gate)
+            if (!_session.Current.IsSignedIn || _reading is not null || IsRecent(age)) return;
+
+        _ = RefreshAsync();
+    }
+
+    /// <summary>What is in the subscription, read again first when the last attempt is older than <paramref name="maxAge"/>.</summary>
+    /// <exception cref="InvalidOperationException">Nobody is signed in, or Azure did not answer. The message says why.</exception>
+    public async Task<AzureInventory> GetAsync(TimeSpan maxAge, CancellationToken cancellationToken = default)
+    {
+        Task<AzureInventory?>? reading;
+        lock (_gate) reading = _reading ?? (_session.Current.IsSignedIn && !IsRecent(maxAge) ? RefreshAsync() : null);
+        if (reading is not null) await reading.WaitAsync(cancellationToken);
+
+        lock (_gate)
+            return !_session.Current.IsSignedIn ? throw new AzureNotSignedInException(_session.Current)
+                : Error is null && Current is { } current ? current
+                : throw new InvalidOperationException(Error ?? "Azure has not been read yet.");
+    }
+
+    private bool IsRecent(TimeSpan age) => _clock.GetUtcNow() - _lastAttempt < age;
+
     private async Task<AzureInventory?> ReadAsync()
     {
         while (true)
@@ -63,9 +95,10 @@ public sealed class AzureInventoryService : IDisposable
                 {
                     read = await AzureReader.ReadAsync(new ArmApi(_session.GetArmClient()), session);
                 }
-                catch (Exception ex) when (ex is ArmException or AzureNotSignedInException)
+                catch (Exception ex)
                 {
-                    error = ex.Message;
+                    // Nothing may escape: this task is what the next one who asks would wait for.
+                    error = ex is ArmException or AzureNotSignedInException ? ex.Message : $"Azure answered something the app cannot read. {ex.Message}";
                 }
             }
 
@@ -80,6 +113,7 @@ public sealed class AzureInventoryService : IDisposable
 
                 if (read is not null || !session.IsSignedIn) Current = read;
                 Error = error;
+                _lastAttempt = _clock.GetUtcNow();
                 _reading = null;
             }
 
@@ -93,6 +127,9 @@ public sealed class AzureInventoryService : IDisposable
         var session = _session.Current;
         lock (_gate)
         {
+            // Where the last attempt failed, the new sign-in can succeed.
+            _lastAttempt = null;
+
             // An expired sign-in does not make wrong what was read. Another subscription does.
             if (Current is null || (session.Subscription?.SubscriptionId == Current.SubscriptionId && session.Tenant?.TenantId == Current.TenantId)) return;
             Current = null;

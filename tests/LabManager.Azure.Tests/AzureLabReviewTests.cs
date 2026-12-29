@@ -35,7 +35,7 @@ public sealed partial class AzureLabReviewTests : IDisposable
     {
         _session = new FakeAzureSession(_azure);
         _limits = new AzureLimits(_session);
-        _reviews = new AzureLabReviews(_session, _limits, _prices, SampleAzure.HostId, _clock);
+        _reviews = new AzureLabReviews(_session, _limits, _prices, () => Task.FromResult(SampleAzure.HostId), _clock);
         _plans = new AzureLabPlans(_session, _limits, _prices, new AzureMachinePlans(_session, _limits, _prices));
 
         var folder = Directory.CreateDirectory(Path.Combine(_store, "azlab1")).FullName;

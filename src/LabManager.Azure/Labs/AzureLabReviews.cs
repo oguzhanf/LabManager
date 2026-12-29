@@ -15,8 +15,8 @@ namespace LabManager.Azure.Labs;
 ///
 /// The names are the ones AutomatedLab gives. A lab has one virtual network, so its counters stay at 0.
 /// </summary>
-/// <param name="hostId">This installation of Lab Manager. It becomes a tag of the lab's resource group.</param>
-public sealed class AzureLabReviews(IAzureSession session, AzureLimits limits, AzurePrices prices, string hostId, TimeProvider? clock = null)
+/// <param name="hostId">Names this installation of Lab Manager. It becomes a tag of the lab's resource group.</param>
+public sealed class AzureLabReviews(IAzureSession session, AzureLimits limits, AzurePrices prices, Func<Task<string>> hostId, TimeProvider? clock = null)
 {
     private const string SecurityGroup = "nsg", PublicAddress = "lbip0", LoadBalancer = "lb0";
 
@@ -150,7 +150,7 @@ public sealed class AzureLabReviews(IAzureSession session, AzureLimits limits, A
             note: "A copy is kept in the state folder of Lab Manager.", isLoss: true);
         review.Warnings.Add("The storage account for LabSources stays. It serves every lab in the subscription, and Azure bills it.");
 
-        var parameters = Common(review, lab.LabManagerId);
+        var parameters = await CommonAsync(review, lab.LabManagerId);
         parameters["groups"] = groups;
         parameters["resources"] = resources;
         return new AzureLabJob("RemoveAzureLab", parameters,
@@ -437,7 +437,7 @@ public sealed class AzureLabReviews(IAzureSession session, AzureLimits limits, A
         var azure = lab.Azure!;
         var cost = review.Costs.Count == 0 ? null : prices.Estimate(await Task.WhenAll(review.Costs).WaitAsync(cancellationToken), "Storage and traffic for LabSources");
 
-        foreach (var (name, value) in Common(review, azure.LabId == Guid.Empty ? "" : azure.LabId.ToString())) own[name] = value;
+        foreach (var (name, value) in await CommonAsync(review, azure.LabId == Guid.Empty ? "" : azure.LabId.ToString())) own[name] = value;
         own["machines"] = review.Machines;
         own["expected"] = review.Expected;
         own["media"] = review.Media;
@@ -448,11 +448,11 @@ public sealed class AzureLabReviews(IAzureSession session, AzureLimits limits, A
         return new AzureLabJob(command, own, review.ToPlan(title, summary, cost, _clock.GetUtcNow()));
     }
 
-    private Dictionary<string, object?> Common(LabReview review, string labId) => new()
+    private async Task<Dictionary<string, object?>> CommonAsync(LabReview review, string labId) => new()
     {
         ["labName"] = review.Lab,
         ["labId"] = labId,
-        ["hostId"] = hostId,
+        ["hostId"] = await hostId(),
         ["tenantId"] = session.Current.Tenant!.TenantId,
         ["subscriptionId"] = review.SubscriptionId,
         ["subscriptionName"] = session.Current.Subscription!.DisplayName,

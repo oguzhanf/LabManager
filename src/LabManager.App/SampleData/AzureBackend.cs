@@ -14,6 +14,8 @@ internal static class AzureBackend
 
     public static AzurePrices CreatePrices() => new(new SamplePrices());
 
+    public static Task<string> GetInstallationIdAsync() => Task.FromResult(SampleAzure.HostId);
+
     /// <summary>
     /// Signed in from the start. <c>--azure out</c>, <c>--azure expired</c> and <c>--azure none</c> show what the pages look like
     /// before a sign-in, after it has expired, and in a build without an app registration.
