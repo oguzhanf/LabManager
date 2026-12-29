@@ -201,7 +201,7 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
             // Something else has set it since the review, so the change was never made.
             return true;
         }
-        catch (InvalidOperationException)
+        catch (Exception)
         {
             return false;
         }
