@@ -19,11 +19,8 @@ internal static class AzureBackend
 
     public static ILabStore TrustedLabs => Backend.LabStore;
 
-    public static AzureHostFacts ReadHost() => new()
-    {
-        Modules = [.. AzureLabModules.Needed.Select(m => new AzureModule(m.Name, Version.Parse(m.Version), Version.Parse(m.Version)))],
-        Remoting = new RemotingFacts { TrustsEveryHost = true, UsesCredSsp = true, MaySendCredentials = true },
-    };
+    public static IReadOnlyList<AzureModule> FindModules() =>
+        [.. AzureLabModules.Needed.Select(m => new AzureModule(m.Name, Version.Parse(m.Version), Version.Parse(m.Version)))];
 
     public static Task<string> GetInstallationIdAsync() => Task.FromResult(SampleAzure.HostId);
 

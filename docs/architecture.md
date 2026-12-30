@@ -77,7 +77,8 @@ dependency does not work is Blocked and names it. A fix only builds a change pla
 | `labs.definitions` | every lab definition can be read | |
 | `labs.sources` | the lab sources folder exists | download the folder |
 | `labs.images` | there are ISOs, and they have been scanned | |
-| `labs.deploy` | jobs can run, and Hyper-V, AutomatedLab, lab sources and images work | |
+| `labs.remoting` | this computer may connect to lab machines the way AutomatedLab does. No job loads a lab before that | let AutomatedLab change the settings |
+| `labs.deploy` | jobs can run, and Hyper-V, AutomatedLab, lab sources, images and remoting work | |
 | `guests.direct` | an account for guests is stored | |
 | `guests.ssh` (optional) | the OpenSSH client is installed | add the client |
 | `hostscripts.run` | jobs can run | |

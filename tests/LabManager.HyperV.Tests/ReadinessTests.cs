@@ -78,6 +78,49 @@ public class ReadinessTests
     public void AutomatedLab_ComparesVersionsAsNumbers(string? installed, string? newest, ReadinessState expected) =>
         Assert.Equal(expected, ComputerCapabilities.AutomatedLab(Healthy with { AutomatedLabVersion = installed }, newest, Setup).State);
 
+    [Theory]
+    [InlineData(null, null, ReadinessState.Ready)]
+    [InlineData("trusted_hosts", "server1", ReadinessState.NeedsSetup)]
+    [InlineData("trusted_hosts", "server1, *", ReadinessState.NeedsSetup)] // Import-Lab takes the asterisk only alone
+    [InlineData("auth_credssp", 0, ReadinessState.NeedsSetup)]
+    [InlineData("AllowEncryptionOracle", null, ReadinessState.NeedsSetup)]
+    [InlineData("AllowSavedCredentials", "*", ReadinessState.Ready)]
+    [InlineData("AllowSavedCredentials", "TERMSRV/server1", ReadinessState.NeedsSetup)]
+    [InlineData("AllowCredSSP", 1, ReadinessState.Ready)]
+    public void LabRemoting_IsReady_WhenAutomatedLabWouldLoadALab(string? changed, object? to, ReadinessState expected)
+    {
+        var report = LabRemoting(changed is null ? [] : new() { [changed] = to });
+
+        Assert.Equal(expected, report.State);
+        Assert.Equal(expected == ReadinessState.Ready ? null : "setup.lab-remoting", report.Fixes.SingleOrDefault()?.Id);
+    }
+
+    [Fact]
+    public void LabRemoting_OffersNoFix_AgainstAPolicy()
+    {
+        foreach (var policy in new Dictionary<string, object?>[] { new() { ["AllowCredSSP"] = 0 }, new() { ["TrustedHosts"] = 1, ["TrustedHostsList"] = "server1" } })
+        {
+            var report = LabRemoting(policy);
+
+            Assert.Equal((ReadinessState.NeedsSetup, 0, true), (report.State, report.Fixes.Count, report.ManualAction is not null));
+        }
+    }
+
+    /// <summary>The check on a computer where everything is set, apart from these values.</summary>
+    private static CapabilityReport LabRemoting(Dictionary<string, object?> changes)
+    {
+        var values = new Dictionary<string, object?>
+        {
+            ["trusted_hosts"] = "*", ["auth_credssp"] = 1, ["AllowEncryptionOracle"] = 2, ["AllowFreshCredentials"] = "WSMAN/*",
+            ["AllowFreshCredentialsWhenNTLMOnly"] = "WSMAN/*", ["AllowSavedCredentials"] = "TERMSRV/*", ["AllowSavedCredentialsWhenNTLMOnly"] = "TERMSRV/*",
+        };
+        foreach (var (name, value) in changes) values[name] = value;
+
+        // The list of a policy for credentials is a key with the name of the policy, and its first value is named "1".
+        var facts = ComputerProbe.FindRemoting((key, name) => values.GetValueOrDefault(name == "1" ? key[(key.LastIndexOf('\\') + 1)..] : name));
+        return ComputerCapabilities.LabRemoting(Healthy with { Remoting = facts }, Setup);
+    }
+
     // ---- Setup plans ----
 
     /// <summary>A computer that has the items in the list. Applying one adds it.</summary>

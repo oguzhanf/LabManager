@@ -39,7 +39,32 @@ public sealed record ComputerFacts
     public string? AutomatedLabVersion { get; init; }
 
     public string? AutomatedLabFolder { get; init; }
+    public RemotingFacts Remoting { get; init; } = new();
     public bool IsElevated { get; init; }
+}
+
+/// <summary>
+/// What AutomatedLab needs before it loads a lab: Windows PowerShell on this computer may then send credentials to every
+/// other one.
+/// </summary>
+public sealed record RemotingFacts
+{
+    /// <summary>WinRM connects to computers it cannot identify.</summary>
+    public bool TrustsEveryHost { get; init; }
+
+    /// <summary>CredSSP is on, which passes credentials on to the other computer.</summary>
+    public bool UsesCredSsp { get; init; }
+
+    /// <summary>Policies let CredSSP send new and saved credentials to every computer.</summary>
+    public bool MaySendCredentials { get; init; }
+
+    /// <summary>CredSSP also talks to computers that never got the fix for CVE-2018-0886.</summary>
+    public bool AcceptsUnpatched { get; init; }
+
+    /// <summary>Group Policy sets the first or the second to something else, so it cannot be changed here.</summary>
+    public bool IsRefusedByPolicy { get; init; }
+
+    public bool IsReady => TrustsEveryHost && UsesCredSsp && MaySendCredentials && AcceptsUnpatched;
 }
 
 /// <summary>Reads the facts that the capability checks judge. Replaceable, for tests and sample data.</summary>
@@ -81,7 +106,42 @@ public sealed class ComputerProbe : IComputerProbe
             PowerShellVersion = Value(@"SOFTWARE\Microsoft\PowerShell\3\PowerShellEngine", "PowerShellVersion"),
             AutomatedLabVersion = labVersion,
             AutomatedLabFolder = labFolder,
+            Remoting = FindRemoting((key, name) =>
+            {
+                using var opened = Registry.LocalMachine.OpenSubKey(key);
+                return opened?.GetValue(name);
+            }),
             IsElevated = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator),
+        };
+    }
+
+    /// <summary>
+    /// The values that Test-LabHostRemoting and Import-Lab of AutomatedLab 5.60 look at. Those start the WinRM service,
+    /// which a check must not do.
+    /// </summary>
+    /// <param name="value">Reads a value below HKEY_LOCAL_MACHINE, from its key and name.</param>
+    internal static RemotingFacts FindRemoting(Func<string, string, object?> value)
+    {
+        const string winRm = @"SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN\Client";
+        const string winRmPolicy = @"SOFTWARE\Policies\Microsoft\Windows\WinRM\Client";
+        const string delegation = @"SOFTWARE\Policies\Microsoft\Windows\CredentialsDelegation";
+        const string credSsp = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\CredSSP\Parameters";
+
+        // A policy comes before what is set on the computer.
+        var hosts = value(winRmPolicy, "TrustedHosts") is 1 ? value(winRmPolicy, "TrustedHostsList") as string ?? "" : null;
+        var passesOn = value(winRmPolicy, "AllowCredSSP") as int?;
+
+        // The first computer in the list of a policy, which is all that AutomatedLab reads.
+        bool MaySend(string policy, string all) => value($@"{delegation}\{policy}", "1") is string first && (first == "*" || first.Equals(all, StringComparison.OrdinalIgnoreCase));
+
+        return new RemotingFacts
+        {
+            TrustsEveryHost = (hosts ?? value(winRm, "trusted_hosts") as string) == "*",
+            UsesCredSsp = (passesOn ?? value(winRm, "auth_credssp")) is 1,
+            MaySendCredentials = MaySend("AllowFreshCredentials", "WSMAN/*") && MaySend("AllowFreshCredentialsWhenNTLMOnly", "WSMAN/*")
+                && MaySend("AllowSavedCredentials", "TERMSRV/*") && MaySend("AllowSavedCredentialsWhenNTLMOnly", "TERMSRV/*"),
+            AcceptsUnpatched = value(credSsp, "AllowEncryptionOracle") is 2,
+            IsRefusedByPolicy = hosts is not (null or "*") || passesOn is not (null or 1),
         };
     }
 

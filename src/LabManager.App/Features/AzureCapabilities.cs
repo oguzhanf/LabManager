@@ -17,7 +17,6 @@ internal static class AzureCapabilities
     public const string Providers = "azure.providers";
     public const string Networks = "azure.networks";
     public const string Modules = "azure.modules";
-    public const string Remoting = "azure.remoting";
 
     /// <summary>A size that every region has, to see whether the price list answers.</summary>
     private const string CommonSize = "Standard_D2s_v5";
@@ -45,13 +44,10 @@ internal static class AzureCapabilities
             AzureReadiness.Prices(await AzureFeature.Prices.MachineAsync("Sample", "westeurope", CommonSize, windows: true, cancellationToken))),
 
         Provider(Modules, "Azure modules of AutomatedLab", 70, "AutomatedLab works with Azure through modules of Windows PowerShell.", [LabCapabilities.AutomatedLab], _ =>
-            Task.FromResult(AzureReadiness.Modules(AzureBackend.ReadHost().Modules, HostReadiness.Setup.FixFor(HostSetup.InstallAzureModules)))),
+            Task.FromResult(AzureReadiness.Modules(AzureBackend.FindModules(), HostReadiness.Setup.FixFor(HostSetup.InstallAzureModules)))),
 
-        Provider(Remoting, "Connecting to lab machines", 80, "AutomatedLab installs roles over PowerShell remoting, and passes credentials on.", [LabCapabilities.AutomatedLab], _ =>
-            Task.FromResult(AzureReadiness.Remoting(AzureBackend.ReadHost().Remoting, HostReadiness.Setup.FixFor(HostSetup.AllowLabRemoting)))),
-
-        Provider("azure.deploy", "Deploy labs in Azure", 90, "Create a lab in Azure in the builder, change it and remove it.",
-            [SignIn, Permissions, Providers, LabCapabilities.AutomatedLab, Modules, Remoting], _ =>
+        Provider("azure.deploy", "Deploy labs in Azure", 80, "Create a lab in Azure in the builder, change it and remove it.",
+            [SignIn, Permissions, Providers, LabCapabilities.AutomatedLab, LabCapabilities.Remoting, Modules], _ =>
             {
                 var state = HostReadiness.StateFolder();
                 return Task.FromResult(state.Outcome == EvidenceOutcome.Fail
