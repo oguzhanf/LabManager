@@ -1,5 +1,6 @@
 using LabManager.Core.Builder;
 using LabManager.Core.Networking;
+using static LabManager.Core.Tests.SampleNetwork;
 
 namespace LabManager.Core.Tests;
 
@@ -133,7 +134,7 @@ public class LabDraftValidatorTests
             [
                 new AddressClaim { Network = "switch:other", Range = Ipv4Prefix.Parse("192.168.90.0/25"), Owner = "lab 'other'", Exists = exists },
                 // What a NAT network has left is there for new networks.
-                new AddressClaim { Network = "nat:shared", Range = Ipv4Prefix.Parse("192.168.88.0/21"), Owner = "NAT network 'shared'", Use = AddressUse.Container, Holds = ["switch:other"] },
+                new AddressClaim { Network = "nat:shared", Range = Ipv4Prefix.Parse("192.168.88.0/21"), Owner = "NAT network 'shared'", Use = AddressUse.Container, Holds = ["switch:other"], IsShared = true },
             ],
         }]);
 
@@ -141,6 +142,31 @@ public class LabDraftValidatorTests
 
         Assert.Equal((errors, warnings), (result.Errors.Count(), result.Warnings.Count()));
         Assert.All(result.Issues, i => Assert.Equal(("demo-net", true), (i.Subject, i.Message.StartsWith("Network 'demo-net' (192.168.90.0/24) and lab 'other'"))));
+    }
+
+    [Theory]
+    [InlineData("192.168.90.0/24", null)]
+    [InlineData("192.168.100.0/24", "lab 'lab1'")]
+    [InlineData("172.29.16.0/24", "WSL")]
+    [InlineData("10.88.7.0/24", "NAT network 'containers'")]
+    public void A_wide_nat_network_leaves_its_addresses_to_labs_but_others_keep_theirs(string range, string? owner)
+    {
+        var host = Host.WithSwitch("lab1", "192.168.100.1/24").WithNat("shared", "192.168.0.0/16").WithNat("containers", "10.88.0.0/16") with
+        {
+            SystemNetworks =
+            [
+                new SystemNetwork { Id = IdOf("wsl"), Name = "WSL (Hyper-V firewall)", Ranges = [P("172.29.16.0/20")] },
+                new SystemNetwork { Id = IdOf("containers"), Name = "containers", Type = "NAT", Ranges = [P("10.88.0.0/24")] },
+            ],
+        };
+        var draft = GoodDraft();
+        draft.Networks[0].AddressSpace = range;
+        draft.Addresses = new AddressPlan([HostAddresses.From(new NetworkOverview(host, Deployed(Lab("lab1", "192.168.100.0/24"))))]);
+
+        var errors = ErrorsOf(draft).ToList();
+
+        if (owner is null) Assert.Empty(errors);
+        else Assert.Contains(owner, Assert.Single(errors));
     }
 
     [Fact]

@@ -72,12 +72,13 @@ internal sealed class LabReview(string lab, string subscriptionId, string group,
     }
 
     /// <param name="note">How the change can be undone, or what is lost.</param>
-    public void Add(ChangeAction action, PlanResource resource, string title, IReadOnlyList<PropertyChange>? shown = null, string? note = null, bool isLoss = false) =>
+    /// <param name="isReversible">For a loss: whether the same can be made again.</param>
+    public void Add(ChangeAction action, PlanResource resource, string title, IReadOnlyList<PropertyChange>? shown = null, string? note = null, bool isLoss = false, bool isReversible = false) =>
         Steps.Add(new ChangeStep
         {
             Id = $"{action}:{resource.Kind}:{resource.Id ?? resource.Name}".ToLowerInvariant(),
             Action = action, Resource = resource, Title = title, Changes = shown ?? [],
-            IsDestructive = isLoss, IsReversible = !isLoss, ReversalNote = note,
+            IsDestructive = isLoss, IsReversible = !isLoss || isReversible, ReversalNote = note,
         });
 
     public ChangePlan ToPlan(string title, string summary, CostEstimate? cost, DateTimeOffset now) => new()

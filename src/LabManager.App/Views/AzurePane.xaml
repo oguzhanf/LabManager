@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="LabManager.App.Views.AzurePane"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:design="using:LabManager.App.Design"
+    IsTabStop="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+
+    <design:DetailPane x:Name="Pane" CloseRequested="OnCloseRequested">
+        <design:DetailPane.Status>
+            <design:StatusPill x:Name="StatePill" />
+        </design:DetailPane.Status>
+        <design:DetailPane.Toolbar>
+            <design:ActionButtons x:Name="Actions" IsMainAccent="True" />
+        </design:DetailPane.Toolbar>
+
+        <StackPanel Spacing="16">
+            <InfoBar x:Name="HintBar" IsClosable="False" IsOpen="False" Severity="Informational" />
+            <StackPanel x:Name="FindingList" Spacing="8" />
+            <design:FactList x:Name="Facts" />
+            <StackPanel x:Name="SectionList" Spacing="20" />
+        </StackPanel>
+    </design:DetailPane>
+</UserControl>

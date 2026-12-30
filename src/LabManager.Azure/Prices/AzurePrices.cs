@@ -147,7 +147,7 @@ public sealed partial class AzurePrices : IDisposable
     {
         Currency = Currency,
         Lines = [.. lines],
-        Basis = $"Azure's public price list, read on {_clock.GetLocalNow():d}, for a month of running all the time. Discounts of an agreement are not known.",
+        Basis = $"Azure's public price list, read on {_clock.GetLocalNow():d}. Discounts of an agreement are not known.",
         NotIncluded = [.. notIncluded, "Data transfer out of Azure", "Taxes"],
     };
 

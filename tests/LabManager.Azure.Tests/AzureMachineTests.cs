@@ -167,6 +167,7 @@ public class AzureMachineTests
         Assert.Equal("azlab1-WEB1", plan.ConfirmationName);
         Assert.Equal(["Virtual machine", "Network adapter", "Port rule", "Disk", "Shutdown schedule"], plan.Steps.Select(s => s.Resource.Kind).Distinct());
         Assert.All(plan.Steps, s => Assert.True(s.IsDestructive));
+        Assert.Equal(["Virtual machine", "Disk"], plan.Steps.Where(s => !s.IsReversible).Select(s => s.Resource.Kind)); // The rest can be made again.
 
         var result = await ApplyAsync(plan);
         Assert.True(result.Succeeded, result.Error);

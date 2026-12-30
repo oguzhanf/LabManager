@@ -150,6 +150,13 @@ public static partial class NetworkRules
         return problems;
     }
 
+    /// <summary>
+    /// What is wrong when a rule by itself lets everyone reach a port that gives control over machines. The plan looks at
+    /// the whole group.
+    /// </summary>
+    public static string? CheckExposure(RuleDraft rule) => SecurityRules.OpenToEveryone(rule.ToRule()) is { Count: > 0 } open
+        ? $"Port {string.Join(", ", open.Select(p => $"{p} ({SecurityRules.ManagementPorts[p]})"))} must not be open to everyone. Name the addresses that need it, or connect through Bastion." : null;
+
     private static bool IsPort(string text)
     {
         if (text == "*") return true;

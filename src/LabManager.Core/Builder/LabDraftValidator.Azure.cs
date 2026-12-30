@@ -37,12 +37,22 @@ public static partial class LabDraftValidator
     [GeneratedRegex("^[A-Za-z0-9_-]{3,60}$")]
     private static partial Regex AzureSizePattern();
 
+    /// <summary>What the user chooses from what Azure has: the subscription, the region, and sizes that the region offers.</summary>
+    private static void CheckAzureChoices(LabDraft draft, AzureDraft azure, HostCapacity host, bool modify, Action<string, string?> error)
+    {
+        var missing = new List<(string Message, string Subject)>();
+        if (!modify && azure.SubscriptionId.Length == 0) missing.Add(("Choose the subscription the lab goes to.", "lab"));
+        if (!modify && azure.Region.Length == 0) missing.Add(("Choose a region.", "lab"));
+        else missing.AddRange(draft.Machines.Where(m => !m.IsExisting && m.AzureSize.Length == 0).Select(m => ($"{SubjectOf(m)} has no size. Choose one.", SubjectOf(m))));
+
+        // Without an answer from Azure there is nothing to choose from, so that is the one problem to name.
+        if (missing.Count > 0 && host.AzureGap is { } gap) error($"{gap}, so there is no {(modify ? "size" : "region or size")} to choose yet.", "lab");
+        else foreach (var (message, subject) in missing) error(message, subject);
+    }
+
     private static void CheckAzureLab(
         LabDraft draft, AzureDraft azure, HostCapacity host, string password, Action<string, string?> error, Action<string, string?> warn)
     {
-        if (azure.SubscriptionId.Length == 0) error("Choose the subscription the lab goes to.", "lab");
-        if (azure.Region.Length == 0) error("Choose a region.", "lab");
-
         // The lab's name is also the name of its resource group and of its virtual network.
         if (draft.Name.Length == 1 || draft.Name.EndsWith('-')) error("In Azure a lab name has at least 2 characters and does not end with '-'.", "lab");
         if (host.ResourceGroups.Contains(draft.Name, StringComparer.OrdinalIgnoreCase))
@@ -141,6 +151,12 @@ public static partial class LabDraftValidator
         }
     }
 
+    /// <summary>Why no machine in Azure can have a role. Null when one can.</summary>
+    public static string? WhyNotInAzure(string role) =>
+        role == "Routing" ? "a router has nothing to do in Azure, which routes between the subnets itself."
+        : role.StartsWith("VisualStudio", StringComparison.OrdinalIgnoreCase) ? $"Azure no longer has the images that AutomatedLab needs for {role}."
+        : null;
+
     private static void CheckAzureMachine(MachineDraft m, string subject, Action<string, string?> error, Action<string, string?> warn)
     {
         if (m.Os.Length > 0 && AzureImages.For(m) is null)
@@ -148,7 +164,7 @@ public static partial class LabDraftValidator
                 ? $"{subject}: Azure has no image with {sql} for '{m.Os}'. Choose Windows Server {AzureImages.WindowsFor(sql)} with the desktop, or give the role a setting, and it is installed from your own media."
                 : $"{subject}: there is no Azure image for '{m.Os}'.", subject);
 
-        if (!AzureSizePattern().IsMatch(m.AzureSize)) error($"{subject} has no size. Choose one.", subject);
+        if (m.AzureSize.Length > 0 && !AzureSizePattern().IsMatch(m.AzureSize)) error($"{subject}: '{m.AzureSize}' is not the name of a size.", subject);
         if (m.DiskGb is < 0 or > 32767) error($"{subject}: a data disk in Azure has at most 32767 GB.", subject);
         if (m.Nics.Count > 1) error($"{subject}: a machine in Azure has one network adapter here. Azure already routes between the subnets.", subject);
 
@@ -160,8 +176,7 @@ public static partial class LabDraftValidator
 
         foreach (var role in m.Roles.Select(r => r.Name))
         {
-            if (role == "Routing") error($"{subject}: a router has nothing to do in Azure, which routes between the subnets itself. Remove the role.", subject);
-            else if (role.StartsWith("VisualStudio", StringComparison.OrdinalIgnoreCase)) error($"{subject}: Azure no longer has the images that AutomatedLab needs for {role}.", subject);
+            if (WhyNotInAzure(role) is { } reason) error($"{subject}: {reason} Remove the role.", subject);
             else if (role == "DHCP") warn($"{subject}: Azure hands out the addresses itself, so no machine will ever ask this DHCP server.", subject);
             else if (role is "FailoverNode" or "FailoverStorage")
                 warn($"{subject}: other machines cannot reach a failover cluster by its name in Azure, because AutomatedLab creates no load balancer for it.", subject);

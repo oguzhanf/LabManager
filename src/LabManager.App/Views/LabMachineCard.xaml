@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="LabManager.App.Views.LabMachineCard"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:design="using:LabManager.App.Design"
+    IsTabStop="True" UseSystemFocusVisuals="True" Width="204" Margin="0,0,8,8" KeyDown="OnKeyDown">
+
+    <UserControl.Resources>
+        <Style x:Key="FrameStyle" TargetType="Border" BasedOn="{StaticResource LmCardStyle}">
+            <Setter Property="Padding" Value="12,9,10,11" />
+        </Style>
+        <Style x:Key="SelectedFrameStyle" TargetType="Border" BasedOn="{StaticResource LmCardStyle}">
+            <Setter Property="BorderBrush" Value="{ThemeResource AccentFillColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="2" />
+            <Setter Property="Padding" Value="11,8,9,10" />
+        </Style>
+    </UserControl.Resources>
+
+    <Border x:Name="Frame" Style="{StaticResource FrameStyle}">
+        <StackPanel Spacing="3">
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <FontIcon x:Name="KindIcon" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <TextBlock x:Name="NameText" Grid.Column="1" Style="{StaticResource LmStrongStyle}" />
+                <design:StatusPill x:Name="IssuePill" Grid.Column="2" IsQuiet="True" />
+            </Grid>
+            <TextBlock x:Name="SystemText" Style="{StaticResource LmCaptionStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+            <StackPanel x:Name="Details" Spacing="5">
+                <TextBlock x:Name="SizeText" Style="{StaticResource LmCaptionStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                <StackPanel x:Name="Tags" Orientation="Horizontal" Spacing="4" Height="22" />
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</UserControl>
