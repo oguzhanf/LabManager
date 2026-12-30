@@ -31,14 +31,15 @@ settings the router needs. The shared key is not in that file. You copy it on th
 ## Before you start
 
 - **Sign in to Azure** with an account that may create VPN gateways, public IP addresses and connections in the
-  resource group of the virtual network.
+  resource group of the virtual network. The Capabilities page shows what the account may do.
 - **Set the levels.** Creating, repairing and removing links needs Manage for Hybrid links, Azure and Guest access.
   Changing NAT or routes of this host also needs Network, and giving the gateway machine an adapter needs Machines. The
   review of a plan names the levels it needs.
 - **Store a credential** for the gateway machine and the lab on the Guest access page. Scripts run through PowerShell
   Direct, so the machines need no network for that.
 - **Have a Windows Server machine** (2016 or later) in the lab. One network adapter on the lab's switch is enough. A
-  machine with AutomatedLab's role `Routing` is offered first.
+  machine with AutomatedLab's role `Routing` is offered first. If the lab has none, the form for a link opens Modify lab
+  with such a machine filled in.
 
 ## The way out
 
@@ -79,6 +80,14 @@ Step 7 can be left for later, because the link works without it: when this host 
 that the route would cut off, when nobody is connected any more to see whether the route does harm, or when it did and
 was undone. The diagnosis of the link offers it again.
 
+### Networks that share the gateway
+
+A virtual network can share its gateway with networks that are peered with it, such as the one of a lab in Azure. The link
+then reaches them as well: the VPN interface and the machines of the lab get routes to their ranges. The page of the link
+names them. When a network starts to share the gateway later, the diagnosis finds the missing routes and repairs them.
+
+Route tables and security groups in the peered networks are not looked at, and names in them are not set up.
+
 ### What blocks a plan
 
 - Address ranges overlap: the lab, the virtual network, networks that are peered with it, and the other links of the
@@ -98,7 +107,9 @@ was undone. The diagnosis of the link offers it again.
 | VpnGw1AZ | 30 | 650 Mbps | Set by Lab Manager: AES-256, SHA-256, group 14, GCM-AES-256 |
 
 A gateway costs money from its creation until it is removed, used or not. The plan shows the estimated price of a
-month. Until a price lookup is connected, these are list prices of one region and day, and the plan says which.
+month, from Azure's public price list for the region of the virtual network. When the list does not answer within 10
+seconds, the plan uses list prices of one region and day, and says which. The price of a gateway covers 10 links. The
+plan of a further one shows what that costs.
 
 Azure has retired the sizes `VpnGw1` to `VpnGw5` without `AZ`. They keep running, but Azure refuses every change to them
 and to their links. A plan that has to change something moves the gateway first. With a Standard public IP that is a
@@ -125,7 +136,7 @@ The diagnosis looks at both ends, runs one check for each cause, and shows what 
 | Encryption settings | The two ends have no settings in common | Yes |
 | Shared key | The keys differ, or the link uses AutomatedLab's built-in key | Yes |
 | Overlapping ranges | Two ranges that share addresses | Only when no lab uses one of them any more |
-| Address ranges | A range missing from the local network gateway or the VPN interface, or a lab that was built again with another network | Yes |
+| Address ranges | A range missing from the local network gateway or the VPN interface, a network that shares the gateway since, or a lab that was built again with another network | Yes |
 | Routes of the lab machines | Machines that send traffic for Azure elsewhere | Yes |
 | Routes and rules in Azure | A route table or security group that keeps the two sides apart | Yes. It can be there on purpose, so look at the plan |
 | Name resolution | A forwarder that is missing or wrong, a DNS server that is off or blocked | The first two |
@@ -195,7 +206,7 @@ A resource group in which something has the tag `lab-manager-link` should not be
 | Folder or class | Content |
 |---|---|
 | `Model` | Links as data, and `LinkFacts`: everything read from both ends at one moment. A part that could not be read has the reason instead of a value |
-| `Cloud` | Azure. `AzureReader` uses the SDK's types. `AzureWriter` changes JSON as it was read, because the SDK drops properties it does not know, and Azure deletes a subnet that an update of its network leaves out |
+| `Cloud` | Azure. `AzureReader` uses the SDK's types, and brings a saved sign-in back with the first use. `AzureWriter` changes JSON as it was read, because the SDK drops properties it does not know, and Azure deletes a subnet that an update of its network leaves out |
 | `Machines` | The scripts for machines, and the public address |
 | `Diagnosis` | `LinkDiagnoser` turns facts into checks. It reads nothing itself |
 | `Plans` | `LinkPlanner` compares a link as it should be with the facts. Creating, changing and repairing are the same comparison. `RemovalPlanner` plans the removal, and `LinkPlanExecutor` applies plans of the kind `hybrid.link` |
@@ -205,16 +216,16 @@ A resource group in which something has the tag `lab-manager-link` should not be
 | `LinkCapabilities`, `LinkMap`, `LinkAddresses`, `LinkAttention`, `LinkTools` | What the feature adds to the Capabilities page, the map, the address plan, Home and the assistant |
 
 The pages are `Views/Link*` in `src/LabManager.App`. `LinkActions` has what can be done to a link, once for all pages.
-`SampleData/HybridBackend.cs` answers for Azure and the machines in a sample build, so its pages show what the real reader,
-diagnosis and planner make of it.
+In a sample build, `SampleData/HybridBackend.cs` answers for the machines and adds the links to the made-up subscription of
+the Azure pages. So the pages show what the real reader, diagnosis and planner make of it.
 
 Tests run plans in `SimulatedWorld`: Azure behind a real `ArmClient`, this host and its machines in memory. Its tunnel
 comes up only when both ends really fit, so a test that ends with a connected tunnel has checked the key, the addresses,
 the encryption and the way out. `LinkRepairTests` breaks a working link in every way that a plan can repair.
 
-Connected from elsewhere in the app:
+Where it meets the rest of the app:
 
-- `HybridFeature.Prices` takes a price lookup (`ILinkPrices`).
-- `LinkMap` takes a function that returns the map node of a virtual network, for when another feature draws it.
+- `HybridFeature` connects it with `AzureFeature`: the sign-in, the price list (`AzureLinkPrices`), and the nodes and groups
+  of Azure on the map. The capabilities depend on the sign-in, so they are checked again when it changes.
 - The address plan calls a virtual network `azure:` and its id in lower case. `LinkAddresses` joins it to this host.
-- `LinkTags.Name` is the tag that marks the resources of a link.
+- `AzureTags.Link` is the tag that marks the resources of a link.
