@@ -1,3 +1,4 @@
+using LabManager.Core.LabStore;
 using LabManager.Core.Models;
 
 namespace LabManager.Core.Inventory;
@@ -184,16 +185,14 @@ public sealed record HostOverview
     {
         get
         {
-            // The copy kept for a shared machine decides its primary lab. Prefer a
-            // lab that is not itself a backup copy, then keep lab order (OrderBy is
-            // stable), so the choice is deterministic rather than "whichever came first".
-            var copies = Labs
-                .Where(l => l.IsDuplicateOfAnotherLab)
-                .Select(l => l.Name)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            return Labs.SelectMany(l => l.Machines)
-                .OrderBy(m => copies.Contains(m.LabName) ? 1 : 0)
+            // The copy kept for a shared machine decides its primary lab. Prefer a lab
+            // that nobody else can change, then one that is not itself a backup copy, then
+            // keep lab order (OrderBy is stable), so the choice is deterministic rather
+            // than "whichever came first".
+            return Labs
+                .OrderBy(l => l.Definition.TrustProblem is null ? 0 : 1)
+                .ThenBy(l => l.IsDuplicateOfAnotherLab ? 1 : 0)
+                .SelectMany(l => l.Machines)
                 .Concat(UnmanagedMachines)
                 .GroupBy(m => m.IdentityKey, StringComparer.OrdinalIgnoreCase)
                 .Select(g => g.First())
@@ -349,6 +348,8 @@ public static class LabInventoryBuilder
     /// are called duplicates and the user cannot tell which to keep. A strict superset
     /// always wins; between identical sets the lab that does not look like a backup,
     /// then the shorter name, then the name in ordinal order wins.
+    ///
+    /// A lab that other people can change is never the original of one that they cannot.
     /// </summary>
     private static Dictionary<string, IReadOnlyList<string>> FindDuplicates(IReadOnlyList<Lab> labs)
     {
@@ -359,6 +360,7 @@ public static class LabInventoryBuilder
                 l => l.Machines.Select(m => MachineKey(l, m)).ToHashSet(StringComparer.OrdinalIgnoreCase),
                 StringComparer.OrdinalIgnoreCase);
 
+        var trusted = labs.Where(l => l.TrustProblem is null).Select(l => l.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var result = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var (name, mine) in sets)
@@ -366,7 +368,9 @@ public static class LabInventoryBuilder
             var originals = sets
                 .Where(other => !string.Equals(other.Key, name, StringComparison.OrdinalIgnoreCase)
                                 && mine.IsSubsetOf(other.Value)
-                                && (other.Value.Count > mine.Count || PreferredOriginal(other.Key, name)))
+                                && (trusted.Contains(other.Key) != trusted.Contains(name)
+                                    ? trusted.Contains(other.Key)
+                                    : other.Value.Count > mine.Count || PreferredOriginal(other.Key, name)))
                 .Select(other => other.Key)
                 .OrderBy(n => n, Comparer<string>.Create(CompareOriginals))
                 .ToList();
@@ -408,6 +412,9 @@ public static class LabInventoryBuilder
         Lab lab, IReadOnlyList<MachineOverview> machines, AzureMachineView? azure,
         IReadOnlyList<string> duplicateOf)
     {
+        // Whatever else such a definition says about the lab, nobody has to believe it.
+        if (TrustedDefinition.WhyNot(lab) is { } distrust) return (LabHealth.NotTrusted, distrust);
+
         if (lab.ParseError is not null)
             return (LabHealth.Unreadable, $"The lab definition could not be read: {lab.ParseError}");
 

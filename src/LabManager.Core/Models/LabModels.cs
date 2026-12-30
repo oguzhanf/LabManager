@@ -29,6 +29,9 @@ public enum LabHealth
     /// Azure has not been read.
     /// </summary>
     Unknown,
+
+    /// <summary>Other people can change the definition. The lab is shown as its files describe it, and nothing uses them.</summary>
+    NotTrusted,
 }
 
 /// <summary>Where a lab, a machine or a network lives.</summary>
@@ -132,7 +135,8 @@ public sealed class Lab
 
     /// <summary>
     /// Set when a file the reader consumed failed the file-trust check (or changed while
-    /// being read). The file is named. Such a lab must not drive destructive cleanup.
+    /// being read). The file is named. Nothing may act on such a lab: ask
+    /// <see cref="LabStore.TrustedDefinition"/> before a value of a lab is used.
     /// </summary>
     public string? TrustProblem { get; init; }
 

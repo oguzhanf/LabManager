@@ -432,7 +432,7 @@ public sealed partial class AzureLabReviewTests : IDisposable
 
     private async Task<PlanResult> ApplyAsync(ChangePlan plan)
     {
-        var executor = new AzureLabPlanExecutor(new ArmPlanExecutor(_session, client => new ArmApi(client, (_, _) => Task.CompletedTask)), new LabDefinitionEditor(_store.Root));
+        var executor = new AzureLabPlanExecutor(new ArmPlanExecutor(_session, client => new ArmApi(client, (_, _) => Task.CompletedTask)), new LabDefinitionEditor(_store.Root, path => File.Exists(path) ? new TrustedOpen(File.OpenRead(path)) : TrustedOpen.Missing));
         return await new PlanRunner(new FixedAccess()).RunAsync(plan, new PlanApproval(plan.Id, plan.ConfirmationName), executor);
     }
 

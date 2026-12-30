@@ -146,23 +146,14 @@ public class AddressPlanTests
         static HostVirtualMachine Machine(string name, params string[] reports) => new() { Id = IdOf(name), Name = name, GuestIpAddresses = reports };
 
         var lab1 = Lab("lab1", "192.168.100.0/24", ("DC1", "192.168.100.10"), ("SRV1", "192.168.100.11"));
-        var guest = Untrusted(new Lab
-        {
-            Name = "guest", DirectoryPath = "",
-            Machines = [.. Lab("guest", "192.168.100.0/24", ("OFF", "192.168.100.66"), ("ON", "192.168.100.66")).Machines, new LabMachine { Name = "ROUTER", FriendlyName = "OTHER" }],
-        });
-        var overview = new NetworkOverview(Lab1, LabInventoryBuilder.Build([lab1, guest],
-            [Machine("DC1"), Machine("SRV1", "192.168.100.21"), Machine("OFF"), Machine("ON", "192.168.100.31"), Machine("OTHER", "192.168.100.66"), Machine("ROUTER", "192.168.100.41")]));
+        var guest = Untrusted(Lab("guest", "192.168.100.0/24", ("OFF", "192.168.100.66"), ("ON", "192.168.100.66")));
+        var overview = new NetworkOverview(Lab1, LabInventoryBuilder.Build([lab1, guest], [Machine("DC1"), Machine("SRV1", "192.168.100.21"), Machine("OFF"), Machine("ON", "192.168.100.31")]));
 
         Assert.Equal("192.168.100.10", overview.FindAddressOf("dc1").ToString());
         Assert.Equal("192.168.100.21", overview.FindAddressOf("SRV1").ToString());
         Assert.Equal("192.168.100.31", overview.FindAddressOf("ON").ToString());
         Assert.Contains("lab 'guest' is not used", Assert.Throws<InvalidOperationException>(() => overview.FindAddressOf("OFF")).Message);
         Assert.Null(overview.FindAddressOf("NONE"));
-
-        // The lab gives the name of one machine to another one.
-        Assert.Equal("192.168.100.41", overview.FindAddressOf("ROUTER").ToString());
-        Assert.Equal("192.168.100.66", overview.FindAddressOf("OTHER").ToString());
     }
 
     // ---- conflicts ----

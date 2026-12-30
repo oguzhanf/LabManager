@@ -43,10 +43,11 @@ public sealed class MachineItem : ObservableItem
 
     public string Size => MachineFacts.SizeOf(Source);
 
-    /// <summary>What does not match the lab, or null.</summary>
+    /// <summary>What does not match the lab, or that the lab is not used. Null when there is nothing to say.</summary>
     public StatusLook? Warning =>
         Source.HasAddressDrift ? new StatusLook(StatusKind.Caution, "Not the planned address")
         : Source.HostNameCollision ? new StatusLook(StatusKind.Caution, "Name used twice")
+        : !_isInsideLab && App.Host.FindLab(Source.LabName)?.Health == LabHealth.NotTrusted ? new StatusLook(StatusKind.Caution, "Lab not trusted")
         : null;
 
     public bool HasWarning => Warning is not null;

@@ -15,11 +15,11 @@ public static class Places
 
     /// <summary>
     /// Why Lab Manager does not start, change or remove a lab as a whole. Null for a lab that is completely on this host
-    /// or completely in Azure, and for one whose definition cannot be read: its health says that.
+    /// or completely in Azure, and for one whose definition cannot be read or trusted: its health says that.
     /// </summary>
     public static string? WhyNotManaged(Lab lab)
     {
-        if (lab.IsHyperVOnly || lab.IsAzureOnly || lab.ParseError is not null) return null;
+        if (lab.IsHyperVOnly || lab.IsAzureOnly || (lab.ParseError ?? lab.TrustProblem) is not null) return null;
 
         var platforms = lab.Machines.Select(m => m.Platform).Concat(lab.Networks.Select(n => n.Platform)).Append(lab.Platform).ToHashSet();
         if (lab.Azure is not null) platforms.Add(LabPlatform.Azure);

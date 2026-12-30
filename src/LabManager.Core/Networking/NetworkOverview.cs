@@ -1,4 +1,5 @@
 using LabManager.Core.Inventory;
+using LabManager.Core.LabStore;
 using LabManager.Core.Models;
 
 namespace LabManager.Core.Networking;
@@ -70,22 +71,13 @@ public sealed class NetworkOverview
     /// A lab can have machines and networks in Azure. Neither their names nor their addresses mean anything here: a
     /// virtual network with the name of a switch is another network. The Azure feature adds them to the address plan.
     ///
-    /// Of two labs that name the same machine, the first one counts. One that other people can change comes last, and no
-    /// other lab is a copy of it. Otherwise, anyone could hide what belongs to a lab.
+    /// Of two labs with a network on the same switch, the first one counts. One that other people can change comes last.
     /// </summary>
-    private static HostOverview OnThisHost(HostOverview host)
+    private static HostOverview OnThisHost(HostOverview host) => host with
     {
-        var trusted = host.Labs.Where(IsTrusted).Select(l => l.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        return host with
-        {
-            Labs = host.Labs.OrderBy(l => IsTrusted(l) ? 0 : 1).Select(l => l with
-            {
-                Machines = l.Machines.Where(m => m.Platform == LabPlatform.HyperV).ToList(),
-                DuplicateOf = IsTrusted(l) ? l.DuplicateOf.Where(trusted.Contains).ToList() : l.DuplicateOf,
-            }).ToList(),
-        };
-    }
+        Labs = host.Labs.OrderBy(l => IsTrusted(l) ? 0 : 1)
+            .Select(l => l with { Machines = l.Machines.Where(m => m.Platform == LabPlatform.HyperV).ToList() }).ToList(),
+    };
 
     /// <summary>A machine that only another lab names is then one of no lab.</summary>
     private static HostOverview WithTrustedLabs(HostOverview host) => LabInventoryBuilder.Build(
@@ -102,10 +94,7 @@ public sealed class NetworkOverview
 
     /// <summary>Why the values of a lab are not used in a plan, ready to show, or null when they are.</summary>
     public string? FindDistrust(string labName) =>
-        Host.Labs.FirstOrDefault(l => string.Equals(l.Name, labName, StringComparison.OrdinalIgnoreCase)) is { } lab ? DescribeDistrust(lab.Definition) : null;
-
-    internal static string? DescribeDistrust(Lab lab) =>
-        lab.TrustProblem is { } problem ? $"The definition of lab '{lab.Name}' is not used, because other people can change it. {problem}" : null;
+        Host.Labs.FirstOrDefault(l => string.Equals(l.Name, labName, StringComparison.OrdinalIgnoreCase)) is { } lab ? TrustedDefinition.WhyNot(lab.Definition) : null;
 
     public HostNetwork Network { get; }
 
@@ -172,10 +161,8 @@ public sealed class NetworkOverview
     {
         MachineOverview? Find(NetworkOverview view) => view.Host.DistinctMachines.FirstOrDefault(m => string.Equals(m.Name, machineName, StringComparison.OrdinalIgnoreCase));
 
-        // A lab that is not used can also give a machine its name, or give the name of one machine to another one.
-        var known = Find(Trusted);
-        if ((Find(this) ?? known) is not { } machine) return null;
-        if (Ipv4Address.TryParse(known is null ? machine.Host?.PrimaryIpv4Address : known.DisplayIpAddress, out var address)) return address;
+        if (Find(this) is not { } machine) return null;
+        if (Ipv4Address.TryParse(Find(Trusted)?.DisplayIpAddress, out var address)) return address;
 
         throw new InvalidOperationException($"The address of '{machine.Name}' is not known. Give the address instead of the name. {FindDistrust(machine.LabName)}".TrimEnd());
     }

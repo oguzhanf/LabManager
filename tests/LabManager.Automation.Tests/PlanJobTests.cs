@@ -45,7 +45,7 @@ public class PlanJobTests : IDisposable
 
     /// <summary>A new one stands for the app after a restart: it knows only what is on disk.</summary>
     private JobHost NewJobHost(TimeSpan? cancelGrace = null) =>
-        new(_host, null, Runner(), new PlainStateFiles()) { PlanCancelGrace = cancelGrace ?? TimeSpan.FromSeconds(30) };
+        new(_host, new FakeLabs(), null, Runner(), new PlainStateFiles()) { PlanCancelGrace = cancelGrace ?? TimeSpan.FromSeconds(30) };
 
     private static readonly IAccessPolicy Allowed = new FixedAccess(AccessLevel.Manage);
 
@@ -289,7 +289,7 @@ public class PlanJobTests : IDisposable
         var state = Path.Combine(_base, "secured");
         SecureStateRoot.Ensure(state);
         var host = new WorkerHost(state);
-        var jobs = new JobHost(host, planRunner: Runner(Program.SecureSwitch));
+        var jobs = new JobHost(host, new FakeLabs(), planRunner: Runner(Program.SecureSwitch));
 
         var jobId = await StartAsync(Plan(), jobs: jobs);
         await FollowAsync(jobs, jobId);

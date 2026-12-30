@@ -70,16 +70,14 @@ Name rules of other programs, routes from DHCP or a VPN, and rules from Group Po
 
 ## Labs that other people can change
 
-Every user of this computer may add a folder to the lab store of AutomatedLab, so a definition can come from anyone.
-`CheckedLabStore` checks every file of a lab before it is read. A lab that fails keeps its networks in the lists, on the
-map and in the address plan, and has the reason in `Lab.TrustProblem`.
+A lab whose definition other people can change is shown, and nothing acts on it: see
+[State and trust](architecture.md#state-and-trust). It keeps its networks in the lists, on the map and in the address plan.
 
 - **The values in a plan** come from `NetworkOverview.Trusted`, the same host with only the labs that pass: addresses,
   VLANs, domains, DNS servers, and which port mappings go with a switch. What needs another lab is refused, with the
   reason.
 - **What a plan warns of or leaves alone** comes from all labs. A new network stays out of every range that a lab names.
-- Of two labs that name the same machine, one that passes counts. Otherwise, a file could hide the networks of
-  another lab, or give the name of a machine to another one.
+- Of two labs that name the same machine, network or domain, one that passes counts.
 - A repair looks its values up again when the user picks it. The lab can be gone or be another one by then.
 
 ## The address plan

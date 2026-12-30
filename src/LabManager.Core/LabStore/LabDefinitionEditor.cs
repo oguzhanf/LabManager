@@ -6,16 +6,16 @@ namespace LabManager.Core.LabStore;
 /// Changes single machines of a lab definition after they were changed in Azure, so that AutomatedLab knows the lab as
 /// it is. AutomatedLab keeps each machine and disk twice: in a file of their own and again in Lab.xml.
 ///
-/// It only changes a definition that has its files where AutomatedLab puts them, strictly inside the lab store.
+/// It only changes a definition that has its files where AutomatedLab puts them, strictly inside the lab store, and that
+/// nobody else can change: what it writes belongs to Administrators.
 /// </summary>
-public sealed class LabDefinitionEditor(string? storePath = null)
+/// <param name="opener">Checks each file and opens it in one step, so what is written back is what was checked.</param>
+public sealed class LabDefinitionEditor(string storePath, LabFileOpener opener)
 {
     private const string AzureProperties = "AzureProperties";
     private const string RoleSize = "RoleSize";
 
     private static readonly string[] Files = ["Machines.xml", "Disks.xml", "Lab.xml"];
-
-    private readonly string _store = storePath ?? LabStoreReader.DefaultStorePath;
 
     /// <returns>True when the lab defines the machine. False also when the lab itself is gone.</returns>
     /// <exception cref="InvalidOperationException">The definition cannot be trusted or read.</exception>
@@ -70,8 +70,8 @@ public sealed class LabDefinitionEditor(string? storePath = null)
 
     private string FolderOf(string labName)
     {
-        var folder = Path.Combine(_store, labName);
-        if (!LabDefinitionDeleter.IsInsideStore(folder, _store) || !string.Equals(Path.GetFileName(folder), labName, StringComparison.Ordinal))
+        var folder = Path.Combine(storePath, labName);
+        if (!LabDefinitionDeleter.IsInsideStore(folder, storePath) || !string.Equals(Path.GetFileName(folder), labName, StringComparison.Ordinal))
             throw new InvalidOperationException($"'{labName}' is not the name of a lab.");
         return folder;
     }
@@ -83,10 +83,14 @@ public sealed class LabDefinitionEditor(string? storePath = null)
         if (new DirectoryInfo(folder).Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new InvalidOperationException($"'{folder}' is a link rather than a folder.");
 
         var result = new List<(string, XDocument)>();
-        foreach (var path in Files.Select(f => Path.Combine(folder, f)).Where(File.Exists))
+        foreach (var path in Files.Select(f => Path.Combine(folder, f)))
         {
-            if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) throw new InvalidOperationException($"'{path}' is a link rather than a file.");
-            try { result.Add((path, XDocument.Load(path, LoadOptions.PreserveWhitespace))); }
+            var opened = opener(path);
+            using var stream = opened.Stream;
+            if (opened.Problem is { } problem) throw new InvalidOperationException(TrustedDefinition.Refusal(labName, $"{Path.GetFileName(path)}: {problem}"));
+            if (stream is null) continue;
+
+            try { result.Add((path, XDocument.Load(stream, LoadOptions.PreserveWhitespace))); }
             catch (System.Xml.XmlException ex) { throw new InvalidOperationException($"{Path.GetFileName(path)} of '{labName}' is damaged. {ex.Message}", ex); }
         }
 

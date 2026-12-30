@@ -261,4 +261,40 @@ public class LabInventoryBuilderTests
         Assert.Empty(overview.Labs);
         Assert.Equal(2, overview.UnmanagedMachines.Count);
     }
+
+    // ---- labs that other people can change ----
+
+    private static Lab Lab(string name, params LabMachine[] machines) => new() { Name = name, DirectoryPath = name, Machines = machines };
+
+    private static Lab Distrusted(string name, params LabMachine[] machines) =>
+        new() { Name = name, DirectoryPath = name, Machines = machines, TrustProblem = "Lab.xml: it is owned by S-1-5-21-1-2-3-1001" };
+
+    [Theory]
+    [InlineData(LabPlatform.HyperV)]
+    [InlineData(LabPlatform.Azure)] // one machine here and one in Azure, which has a reason of its own
+    public void ALabThatOthersCanChange_SaysWhyNothingUsesIt(LabPlatform second)
+    {
+        var overview = LabInventoryBuilder.Build([Distrusted("guest", new() { Name = "DC1" }, new() { Name = "SRV1", Platform = second })], [Vm("DC1"), Vm("SRV1")]);
+        var lab = Assert.Single(overview.Labs);
+
+        Assert.Equal(LabHealth.NotTrusted, lab.Health);
+        Assert.Equal("The definition of lab 'guest' is not used, because other people can change it. Lab.xml: it is owned by S-1-5-21-1-2-3-1001. "
+            + "If it is your lab, take it over on the Capabilities page.", lab.HealthDetail);
+        Assert.Null(Places.WhyNotManaged(lab.Definition));
+        Assert.True(lab.Machines[0].IsDeployed);
+    }
+
+    [Theory]
+    [InlineData(false)] // the same machine in a lab with a shorter name
+    [InlineData(true)] // and one more machine
+    public void ALabThatOthersCanChange_TakesNoMachineFromAnotherLab(bool hasMore)
+    {
+        LabMachine[] machines = [new() { Name = "DC1" }, .. hasMore ? [new LabMachine { Name = "SRV1" }] : Array.Empty<LabMachine>()];
+
+        var overview = LabInventoryBuilder.Build([Distrusted("a", machines), Lab("lab1", new LabMachine { Name = "DC1" })], [Vm("DC1"), Vm("SRV1")]);
+
+        Assert.False(overview.Labs.Single(l => l.Name == "lab1").IsDuplicateOfAnotherLab);
+        Assert.Equal(!hasMore, overview.Labs.Single(l => l.Name == "a").IsDuplicateOfAnotherLab);
+        Assert.Equal("lab1", overview.DistinctMachines.Single(m => m.Name == "DC1").LabName);
+    }
 }

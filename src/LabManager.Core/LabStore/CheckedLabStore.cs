@@ -3,11 +3,11 @@ using LabManager.Core.Models;
 namespace LabManager.Core.LabStore;
 
 /// <summary>
-/// Every lab of this computer, and which of them other people can change. By default, every user may add a folder to
-/// the lab store, so a definition can come from anyone.
+/// Every lab of this computer, and which of them other people can change.
 ///
-/// A lab that passes the check is read from the same open files that were checked. Any other lab is read as it is, so it
-/// stays visible, and has a <see cref="Lab.TrustProblem"/>. Look at that before a value of a lab goes into a change.
+/// A lab that passes the check is read from the same open files that were checked. Any other lab stays visible, with a
+/// <see cref="Lab.TrustProblem"/> and without a <see cref="LabMachine.FriendlyName"/> for its machines.
+/// <see cref="TrustedDefinition"/> keeps it from being used.
 /// </summary>
 public sealed class CheckedLabStore(string storePath, LabFileOpener opener) : ILabStore
 {

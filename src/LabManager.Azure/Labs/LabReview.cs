@@ -1,8 +1,6 @@
 using LabManager.Azure.Arm;
 using LabManager.Azure.Limits;
 using LabManager.Core.Capabilities;
-using LabManager.Core.LabStore;
-using LabManager.Core.Models;
 using LabManager.Core.Plans;
 
 namespace LabManager.Azure.Labs;
@@ -15,25 +13,6 @@ namespace LabManager.Azure.Labs;
 /// </param>
 /// <param name="Review">AutomatedLab does the work, so no executor applies this plan.</param>
 public sealed record AzureLabJob(string Command, IReadOnlyDictionary<string, object?> Parameters, ChangePlan Review);
-
-internal static class TrustedDefinition
-{
-    /// <summary>
-    /// Reads a definition again, because it decides what is deleted. Pages show definitions as they are, but a file
-    /// that other people can change must not lead to somebody else's resources.
-    /// </summary>
-    /// <param name="store">Marks what it does not trust. See <see cref="Lab.TrustProblem"/>.</param>
-    /// <exception cref="InvalidOperationException">The definition is gone or cannot be trusted.</exception>
-    public static async Task<Lab> ReadAsync(ILabStore store, string name, CancellationToken cancellationToken)
-    {
-        var lab = (await Task.Run(store.ReadAllLabs, cancellationToken)).FirstOrDefault(l => l.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
-            ?? throw new InvalidOperationException($"There is no definition of '{name}' any more.");
-
-        return lab.TrustProblem is { } distrust ? throw new InvalidOperationException($"The definition of '{name}' is not used, because other people can change it. {distrust}")
-            : lab.ParseError is { } damage ? throw new InvalidOperationException($"The definition of '{name}' cannot be read. {damage}")
-            : lab;
-    }
-}
 
 /// <summary>Collects what a job will do. Each resource gets the step the user sees and the entry the job checks, so the two cannot drift apart.</summary>
 internal sealed class LabReview(string lab, string subscriptionId, string group, string region)

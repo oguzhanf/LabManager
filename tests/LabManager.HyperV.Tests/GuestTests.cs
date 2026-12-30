@@ -769,6 +769,24 @@ public class GuestCredentialStoreTests
     }
 
     [Fact]
+    public void A_lab_that_others_can_change_neither_gives_nor_gets_a_credential()
+    {
+        static Lab Define(string name, string? trustProblem = null) => new()
+        {
+            Name = name, DirectoryPath = name, TrustProblem = trustProblem,
+            Machines = [new LabMachine { Name = "vm1", InstallationUserName = "Administrator", InstallationPassword = "Somepass1" }],
+        };
+        var foreign = Define("a", "Lab.xml: it is owned by S-1-5-21-1-2-3-1001");
+
+        Assert.Null(GuestCredentialStore.LabOf([foreign], "vm1"));
+        Assert.Equal("lab1", GuestCredentialStore.LabOf([foreign, Define("lab1")], "VM1"));
+
+        var s = NewStore();
+        Assert.Contains("because other people can change it", Assert.Throws<InvalidOperationException>(() => s.ImportLabCredential(foreign)).Message);
+        Assert.Null(s.Read(GuestCredentialScope.Lab, "a"));
+    }
+
+    [Fact]
     public void Importing_a_lab_credential_stores_it_under_the_lab()
     {
         var s = NewStore();
