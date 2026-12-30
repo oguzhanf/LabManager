@@ -8,7 +8,7 @@ namespace LabManager.Azure.Networking;
 public sealed record AzurePlace(string Group, string Region);
 
 /// <summary>How a virtual network should be.</summary>
-public sealed record NetworkDraft
+public sealed record AzureNetworkDraft
 {
     /// <summary>The network to change. Null for a new one.</summary>
     public string? Id { get; init; }
@@ -29,7 +29,7 @@ public sealed record NetworkDraft
     /// <summary>For a new network: a NAT gateway for its subnets. Without one, their machines cannot reach the internet.</summary>
     public bool HasNatGateway { get; init; }
 
-    public static NetworkDraft From(AzureNetwork network) => new()
+    public static AzureNetworkDraft From(AzureNetwork network) => new()
     {
         Id = network.Id, Name = network.Name, Place = new(network.Group, network.Location), AddressSpace = network.AddressSpace, DnsServers = network.DnsServers,
     };

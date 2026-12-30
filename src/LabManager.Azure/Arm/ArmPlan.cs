@@ -217,14 +217,14 @@ public sealed class ArmPlanBuilder(AzureSessionInfo session, string title, strin
         }, new ArmChange { StepId = "", ResourceId = peeringId, Operation = ArmOperation.Sync });
 
     /// <summary>
-    /// Deletes a resource and creates it again, for what Azure cannot repair in place. Once the new one is there, the
-    /// deletion is not needed any more.
+    /// Deletes a resource that a later step of this plan creates again, for what Azure cannot repair in place. Once the
+    /// new one is there, the deletion is not needed any more.
     /// </summary>
-    public ArmPlanBuilder Replace(string resourceId, JsonObject live, JsonObject body, string lost, IReadOnlyList<PropertyChange> shown, params string[] identity)
+    public ArmPlanBuilder DeleteToRecreate(string resourceId, JsonObject live, string lost, params string[] identity)
     {
         Delete(resourceId, live, lost, null, identity);
         _changes[^1] = _changes[^1] with { Prepares = StepId("create", resourceId) };
-        return Create(resourceId, body, [.. shown]);
+        return this;
     }
 
     private ArmPlanBuilder Add(ChangeStep step, ArmChange change)

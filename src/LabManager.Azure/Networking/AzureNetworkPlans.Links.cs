@@ -143,19 +143,17 @@ public sealed partial class AzureNetworkPlans
             CheckGateway(work, local, remote, shared);
             if (work.IsBlocked) return await FinishAsync(work, cancellationToken);
 
-            // Azure never connects a side again whose counterpart was deleted. It has to be made anew.
-            async Task RenewAsync(AzureNetwork from, AzureNetwork to, AzurePeering? side, SharedGateway sharing)
-            {
-                if (side is null)
-                    work.Plan.Create(ArmId.Child(from.Id, "virtualNetworkPeerings", $"to-{to.Name}"), PeeringBody(to.Id, peering.AllowsForwardedTraffic, sharing), [.. PeeringText(to.Name, peering.AllowsForwardedTraffic, sharing)]);
-                else if (side.PeeringState.Equals("Disconnected", StringComparison.OrdinalIgnoreCase))
-                    work.Plan.Replace(side.Id, await work.ReadAsync(side.Id, cancellationToken), PeeringBody(to.Id, side.AllowsForwardedTraffic, sharing), "It carries nothing at the moment.",
-                        [.. PeeringText(to.Name, side.AllowsForwardedTraffic, sharing)], "properties.peeringState");
-            }
+            var here = (From: local, To: remote, Side: (AzurePeering?)peering, Sharing: shared);
+            var there = (From: remote, To: local, Side: back, Sharing: Opposite(shared));
+            static bool IsDead(AzurePeering? side) => side?.PeeringState.Equals("Disconnected", StringComparison.OrdinalIgnoreCase) == true;
 
-            if (shared == SharedGateway.Remote) await RenewAsync(remote, local, back, SharedGateway.Local);
-            await RenewAsync(local, remote, peering, shared);
-            if (shared != SharedGateway.Remote) await RenewAsync(remote, local, back, Opposite(shared));
+            // Azure never connects a side again whose counterpart was deleted. Such sides all go before the first new
+            // one comes, because deleting one disconnects whatever is on the other end by then.
+            foreach (var side in new[] { peering, back }.Where(IsDead))
+                work.Plan.DeleteToRecreate(side!.Id, await work.ReadAsync(side.Id, cancellationToken), "It carries nothing at the moment.", "properties.peeringState");
+            foreach (var (from, to, side, sharing) in (shared == SharedGateway.Remote ? new[] { there, here } : [here, there]).Where(s => s.Side is null || IsDead(s.Side)))
+                work.Plan.Create(side?.Id ?? ArmId.Child(from.Id, "virtualNetworkPeerings", $"to-{to.Name}"), PeeringBody(to.Id, (side ?? peering).AllowsForwardedTraffic, sharing),
+                    [.. PeeringText(to.Name, (side ?? peering).AllowsForwardedTraffic, sharing)]);
         }
         else
         {

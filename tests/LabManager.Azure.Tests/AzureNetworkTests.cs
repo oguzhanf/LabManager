@@ -59,7 +59,7 @@ public sealed class AzureNetworkTests
 
     private static string Subnet(string network, string name) => $"{network}/subnets/{name}";
 
-    private static NetworkDraft NewNetwork(string space = "10.40.0.0/16", params SubnetDraft[] subnets) =>
+    private static AzureNetworkDraft NewNetwork(string space = "10.40.0.0/16", params SubnetDraft[] subnets) =>
         new() { Name = "vnet-new", Place = NewPlace, AddressSpace = [space], Subnets = subnets };
 
     private static RuleDraft Rdp(params string[] sources) => new() { Name = "allow-rdp", Priority = 300, Sources = sources, Ports = ["3389"] };
@@ -95,7 +95,7 @@ public sealed class AzureNetworkTests
     [Fact]
     public async Task ChangingANetwork_KeepsWhatTheAppDoesNotKnow()
     {
-        var plan = await _plans.SaveNetworkAsync(NetworkDraft.From(await NetworkAsync(Hub)) with { DnsServers = ["10.10.1.4"] });
+        var plan = await _plans.SaveNetworkAsync(AzureNetworkDraft.From(await NetworkAsync(Hub)) with { DnsServers = ["10.10.1.4"] });
         Assert.Contains(plan.Warnings, w => w.Contains("168.63.129.16") && w.Contains("VPN gateway"));
 
         // Hybrid links adds a subnet between the review and the change.
@@ -111,7 +111,7 @@ public sealed class AzureNetworkTests
     [Fact]
     public async Task APeeredNetwork_LearnsTheNewRanges()
     {
-        var draft = NetworkDraft.From(await NetworkAsync(Hub)) with { AddressSpace = ["10.10.0.0/16", "10.11.0.0/16"] };
+        var draft = AzureNetworkDraft.From(await NetworkAsync(Hub)) with { AddressSpace = ["10.10.0.0/16", "10.11.0.0/16"] };
         var plan = await _plans.SaveNetworkAsync(draft);
 
         Assert.Equal(["update", "sync"], plan.Steps.Select(s => s.Id.Split(':')[0]));
@@ -128,7 +128,7 @@ public sealed class AzureNetworkTests
     [InlineData("169.254.0.0/16", null, "addresses that Azure does not allow")]
     public async Task ARangeThatDoesNotWork_IsRefusedBeforeTheReview(string first, string? second, string expected)
     {
-        var plan = await _plans.SaveNetworkAsync(NetworkDraft.From(await NetworkAsync(Hub)) with { AddressSpace = second is null ? [first] : ["10.10.0.0/16", first, second] });
+        var plan = await _plans.SaveNetworkAsync(AzureNetworkDraft.From(await NetworkAsync(Hub)) with { AddressSpace = second is null ? [first] : ["10.10.0.0/16", first, second] });
 
         Assert.Contains(plan.Blockers, b => b.Contains(expected));
     }
@@ -488,7 +488,7 @@ public sealed class AzureNetworkTests
         ChangePlan[] plans =
         [
             await _plans.SaveNetworkAsync(NewNetwork("10.50.0.0/16", new SubnetDraft { Name = "a", Prefix = "10.50.1.0/24", SecurityGroupId = HubGroup, RouteTableId = HubRoutes }) with { Name = "vnet-b", DnsServers = ["10.50.1.4"], HasNatGateway = true }),
-            await _plans.SaveNetworkAsync(NetworkDraft.From(lab) with { AddressSpace = ["10.20.0.0/16", "10.21.0.0/16"], DnsServers = [] }),
+            await _plans.SaveNetworkAsync(AzureNetworkDraft.From(lab) with { AddressSpace = ["10.20.0.0/16", "10.21.0.0/16"], DnsServers = [] }),
             await _plans.SaveSubnetAsync(Hub, SubnetDraft.From((await NetworkAsync(Hub)).Subnets.Single(s => s.Name == "shared")) with { HasDefaultOutbound = true, SecurityGroupId = null, Prefix = "10.10.2.0/24" }),
             await _plans.CreateSecurityGroupAsync(new SecurityGroupDraft("nsg-b", NewPlace) { Rules = [Rdp("203.0.113.10"), Rdp("203.0.113.10", "203.0.113.11") with { Name = "b", Priority = 301, Ports = ["22", "80-81"], Destinations = ["10.40.1.4", "10.40.1.5"], Description = "x", Allows = false, IsInbound = false, Protocol = "*" }] }),
             await _plans.LimitAccessAsync(LabGroup, ["203.0.113.10", "203.0.113.11"]),

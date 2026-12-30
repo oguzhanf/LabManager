@@ -2,6 +2,7 @@ using System.Security.Principal;
 using System.Text;
 using LabManager.Automation;
 using LabManager.Azure;
+using LabManager.Azure.Labs;
 using LabManager.Azure.Prices;
 using LabManager.Core.LabStore;
 using LabManager.HyperV;
@@ -24,6 +25,9 @@ internal static class AzureBackend
     /// </summary>
     public static ILabStore TrustedLabs { get; } =
         new LabStoreReader(Backend.LabStore.StorePath, LabTrustChecker.CreateOpener(Backend.LabStore.StorePath));
+
+    /// <summary>What this computer has for labs in Azure. Changes nothing.</summary>
+    public static AzureHostFacts ReadHost() => AzureHostFacts.Read();
 
     /// <summary>
     /// Tells the labs of this computer from those that others have in the same subscription: it becomes a tag of each

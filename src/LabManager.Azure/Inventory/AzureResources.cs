@@ -235,6 +235,9 @@ public sealed record AzureInventory
     /// <summary>False when a missing machine cannot be told from one that was not read.</summary>
     public bool MachinesKnown { get; init; } = true;
 
+    /// <summary>False when the virtual networks could not be read. Their addresses are in use all the same.</summary>
+    public bool NetworksKnown { get; init; } = true;
+
     /// <summary>For joining it with the labs of this host. Null when the machines are not known.</summary>
     public AzureMachineView? ToMachineView() => MachinesKnown
         ? new AzureMachineView { SubscriptionId = SubscriptionId, Machines = Machines, ResourceGroups = [.. Groups.Select(g => g.Name)] }

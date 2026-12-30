@@ -35,8 +35,8 @@ public static class AzureReader
             }
         }
 
-        const string machinesText = "Virtual machines";
-        var networks = List(ArmTypes.VirtualNetworks, "Virtual networks");
+        const string machinesText = "Virtual machines", networksText = "Virtual networks";
+        var networks = List(ArmTypes.VirtualNetworks, networksText);
         var securityGroups = List(ArmTypes.SecurityGroups, "Network security groups");
         var routeTables = List(ArmTypes.RouteTables, "Route tables");
         var natGateways = List(ArmTypes.NatGateways, "NAT gateways");
@@ -90,6 +90,7 @@ public static class AzureReader
             }))),
             Problems = problems,
             MachinesKnown = !problems.Any(p => p.StartsWith(machinesText, StringComparison.Ordinal)),
+            NetworksKnown = !problems.Any(p => p.StartsWith(networksText, StringComparison.Ordinal)),
         };
     }
 

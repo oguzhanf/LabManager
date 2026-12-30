@@ -3,7 +3,9 @@ using Azure.Core.Pipeline;
 using Azure.ResourceManager;
 using LabManager.App.SampleData;
 using LabManager.Azure;
+using LabManager.Azure.Labs;
 using LabManager.Azure.Prices;
+using LabManager.Core.Builder;
 using LabManager.Core.LabStore;
 
 namespace LabManager.App.Services;
@@ -16,6 +18,12 @@ internal static class AzureBackend
     public static AzurePrices CreatePrices() => new(new SamplePrices());
 
     public static ILabStore TrustedLabs => Backend.LabStore;
+
+    public static AzureHostFacts ReadHost() => new()
+    {
+        Modules = [.. AzureLabModules.Needed.Select(m => new AzureModule(m.Name, Version.Parse(m.Version), Version.Parse(m.Version)))],
+        Remoting = new RemotingFacts { TrustsEveryHost = true, UsesCredSsp = true, MaySendCredentials = true },
+    };
 
     public static Task<string> GetInstallationIdAsync() => Task.FromResult(SampleAzure.HostId);
 

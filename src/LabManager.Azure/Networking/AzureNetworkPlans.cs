@@ -159,10 +159,10 @@ public sealed partial class AzureNetworkPlans(IAzureSession session, AzureLimits
 
     /// <param name="addresses">What is in use elsewhere, to warn about ranges that collide. Null to leave that out.</param>
     /// <exception cref="InvalidOperationException">Not signed in. An <see cref="ArmException"/> when Azure did not answer.</exception>
-    public Task<ChangePlan> SaveNetworkAsync(NetworkDraft draft, AddressPlan? addresses = null, CancellationToken cancellationToken = default) =>
+    public Task<ChangePlan> SaveNetworkAsync(AzureNetworkDraft draft, AddressPlan? addresses = null, CancellationToken cancellationToken = default) =>
         draft.Id is null ? CreateNetworkAsync(draft, addresses, cancellationToken) : ChangeNetworkAsync(draft, draft.Id, addresses, cancellationToken);
 
-    private async Task<ChangePlan> CreateNetworkAsync(NetworkDraft draft, AddressPlan? addresses, CancellationToken cancellationToken)
+    private async Task<ChangePlan> CreateNetworkAsync(AzureNetworkDraft draft, AddressPlan? addresses, CancellationToken cancellationToken)
     {
         var work = await BeginAsync($"Create the virtual network '{draft.Name}'", ArmId.Of(Subscription, draft.Place.Group, ArmTypes.VirtualNetworks, draft.Name), cancellationToken);
         AddPlace(work, draft.Place);
@@ -191,7 +191,7 @@ public sealed partial class AzureNetworkPlans(IAzureSession session, AzureLimits
 
     private static string DnsText(IReadOnlyList<string> servers) => servers.Count == 0 ? "Azure's own" : string.Join(", ", servers);
 
-    private async Task<ChangePlan> ChangeNetworkAsync(NetworkDraft draft, string id, AddressPlan? addresses, CancellationToken cancellationToken)
+    private async Task<ChangePlan> ChangeNetworkAsync(AzureNetworkDraft draft, string id, AddressPlan? addresses, CancellationToken cancellationToken)
     {
         var work = await BeginAsync($"Change the virtual network '{ArmId.NameOf(id)}'", id, cancellationToken);
         var (network, live) = (work.Network(id), await work.ReadAsync(id, cancellationToken));

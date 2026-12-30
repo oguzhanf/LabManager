@@ -359,6 +359,21 @@ internal sealed partial class InMemoryArm : HttpMessageHandler
 
         _resources[id] = resource;
         if (ranges is not null && ranges != properties["addressSpace"]?.ToJsonString()) AgePeerings(id);
+        MarkAddresses(id, properties);
+    }
+
+    /// <summary>A public address says who uses it.</summary>
+    private void MarkAddresses(string id, JsonObject user)
+    {
+        void Mark(JsonNode? address, string property, string value)
+        {
+            if (address?["id"]?.GetValue<string>() is { } key && _resources.TryGetValue(key, out var found)) found["properties"]![property] = new JsonObject { ["id"] = value };
+        }
+
+        foreach (var address in user["publicIpAddresses"] as JsonArray ?? []) Mark(address, "natGateway", id);
+        foreach (var list in new[] { "ipConfigurations", "frontendIPConfigurations" })
+            foreach (var configuration in user[list] as JsonArray ?? [])
+                Mark(configuration?["properties"]?["publicIPAddress"], "ipConfiguration", $"{id}/{list}/{configuration?["name"]}");
     }
 
     /// <summary>The networks peered with this one use its old address ranges until somebody synchronizes them.</summary>
@@ -416,29 +431,34 @@ internal sealed partial class InMemoryArm : HttpMessageHandler
         foreach (var part in parts) _resources.Remove(part);
         _power.Remove(id);
 
-        foreach (var resource in _resources.Values)
+        foreach (var (key, resource) in _resources)
         {
-            foreach (var gone in parts.Append(id)) Forget(resource, gone);
+            foreach (var gone in parts.Append(id)) Forget(resource, gone, TypeOf(key));
             foreach (var peering in (resource["properties"]?["virtualNetworkPeerings"] as JsonArray ?? []).OfType<JsonObject>().Where(p => LeadsTo(p, id)))
                 peering["properties"]!["peeringState"] = "Disconnected";
         }
     }
 
     /// <summary>What Azure writes into a resource about others that use it. It does not keep them, and goes with them.</summary>
-    private static readonly string[] BackReferences = ["virtualMachine", "managedBy", "backendIPConfiguration"];
+    private static bool IsBackReference(string type, string name) => type.ToLowerInvariant() switch
+    {
+        "microsoft.network/publicipaddresses" => name is "ipConfiguration" or "natGateway",
+        "microsoft.network/virtualnetworks" => name is "ipConfigurations",
+        _ => name is "virtualMachine" or "managedBy" or "backendIPConfiguration",
+    };
 
-    private static void Forget(JsonNode? node, string id)
+    private static void Forget(JsonNode? node, string id, string type)
     {
         if (node is JsonArray list)
         {
             // An entry with nothing but an id is a back reference too: the addresses in a subnet.
-            foreach (var item in list.OfType<JsonObject>().Where(i => i.Count == 1 && i.ContainsKey("id") && Refers(i, id)).ToList()) list.Remove(item);
-            foreach (var item in list) Forget(item, id);
+            foreach (var item in list.OfType<JsonObject>().Where(i => i.Count == 1 && i.ContainsKey("id") && Refers(i, id, "")).ToList()) list.Remove(item);
+            foreach (var item in list) Forget(item, id, type);
         }
 
         if (node is not JsonObject fields) return;
-        foreach (var name in BackReferences.Where(n => fields.ContainsKey(n) && Refers(fields[n], id))) fields.Remove(name);
-        foreach (var (_, value) in fields) Forget(value, id);
+        foreach (var name in fields.Select(f => f.Key).Where(n => IsBackReference(type, n) && fields[n] is JsonObject or JsonValue && Refers(fields[n], id, "")).ToList()) fields.Remove(name);
+        foreach (var (_, value) in fields) Forget(value, id, type);
     }
 
     private static void CollectParts(JsonNode? node, List<string> parts)
@@ -467,18 +487,20 @@ internal sealed partial class InMemoryArm : HttpMessageHandler
             if (key.Equals(id, StringComparison.OrdinalIgnoreCase) || key.StartsWith(id + "/", StringComparison.OrdinalIgnoreCase)) continue;
             // Azure allows deleting a network that others are peered or linked with.
             if (TypeOf(key).EndsWith("/virtualNetworkLinks", StringComparison.OrdinalIgnoreCase)) continue;
-            if (Refers(resource, id, isRoot: true)) return key;
+            if (Refers(resource, id, TypeOf(key), isRoot: true)) return key;
         }
         return null;
     }
 
-    private static bool Refers(JsonNode? node, string id, bool isRoot = false) => node switch
+    /// <param name="type">The type of the resource, to leave out what it only says about its users.</param>
+    private static bool Refers(JsonNode? node, string id, string type, bool isRoot = false) => node switch
     {
-        JsonArray list => list.Any(i => Refers(i, id)),
+        JsonArray list => list.Any(i => Refers(i, id, type)),
         JsonObject fields => fields.Any(f =>
             !(isRoot && f.Key == "id") && f.Key != "virtualNetworkPeerings"
             && !(f.Key == "id" && fields.ContainsKey("etag")) // an embedded child's own id
-            && Refers(f.Value, id)),
+            && !(type.Length > 0 && IsBackReference(type, f.Key))
+            && Refers(f.Value, id, type)),
         JsonValue value when value.TryGetValue(out string? text) =>
             text.Equals(id, StringComparison.OrdinalIgnoreCase) || text.StartsWith(id + "/", StringComparison.OrdinalIgnoreCase),
         _ => false,

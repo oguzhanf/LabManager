@@ -33,7 +33,7 @@ public sealed class AzureLabReviews(
     private static readonly TimeSpan LongestWork = TimeSpan.FromHours(4);
 
     /// <summary>What the work needs in the subscription, one action for each kind of resource.</summary>
-    private static readonly (string Action, string Meaning)[] Needed =
+    internal static readonly (string Action, string Meaning)[] NeededPermissions =
     [
         ("Microsoft.Resources/subscriptions/resourceGroups/write", "create resource groups"),
         ("Microsoft.Network/virtualNetworks/write", "create networks"),
@@ -244,7 +244,7 @@ public sealed class AzureLabReviews(
                     [new("Registration", "Not registered", "Registered")], "It costs nothing.");
 
             var may = await limits.GetPermissionsAsync(cancellationToken: cancellationToken);
-            if (Needed.Where(n => !may.Allows(n.Action)).Select(n => n.Meaning).ToList() is { Count: > 0 } missing)
+            if (NeededPermissions.Where(n => !may.Allows(n.Action)).Select(n => n.Meaning).ToList() is { Count: > 0 } missing)
                 review.Blockers.Add($"Your account may not {string.Join(", ", missing)} in this subscription. The role Contributor allows all of it.");
         }
         catch (ArmException ex)

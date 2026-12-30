@@ -1,4 +1,5 @@
 using System.Text.Json;
+using LabManager.Core.Builder;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Plans;
 
@@ -9,7 +10,11 @@ namespace LabManager.HyperV.Readiness;
 /// <c>$global:LmResult = @{ applied = ...; detail = ... }</c> and only reads.
 /// </summary>
 public sealed record SetupItem(
-    string Id, string Kind, string Name, string Title, TimeSpan Expected, string ReversalNote, string CheckScript, string ApplyScript);
+    string Id, string Kind, string Name, string Title, TimeSpan Expected, string ReversalNote, string CheckScript, string ApplyScript)
+{
+    /// <summary>What it changes in detail, for the review.</summary>
+    public IReadOnlyList<PropertyChange> Changes { get; init; } = [];
+}
 
 /// <summary>What a fix achieves: the items it needs, in order.</summary>
 public sealed record SetupGoal(
@@ -103,6 +108,56 @@ public sealed class HostSetup(IHyperVProcessRunner runner)
         """,
         "Add-WindowsCapability -Online -Name 'OpenSSH.Client~~~~0.0.1.0'");
 
+    private static readonly string NeededAzureModules =
+        $"$needed = [ordered]@{{ {string.Join("; ", AzureLabModules.Needed.Select(m => $"'{m.Name}' = '{m.Version}'"))} }}";
+
+    private const string HasModule = "[bool](Get-Module -ListAvailable -Name $name | Where-Object { $_.Version -ge [version]$needed[$name] })";
+
+    private static readonly SetupItem AzureModules = new(
+        "module:az", "PowerShell modules", "Azure modules", "Install the Azure modules that AutomatedLab needs from the PowerShell Gallery",
+        TimeSpan.FromMinutes(10), "Run 'Uninstall-Module' for each of them in Windows PowerShell.",
+        $$"""
+        {{NeededAzureModules}}
+        $missing = @(foreach ($name in $needed.Keys) { if (-not {{HasModule}}) { $name } })
+        $global:LmResult = @{ applied = ($missing.Count -eq 0); detail = $(if ($missing.Count) { "Missing or too old: $($missing -join ', ')." } else { 'All are installed.' }) }
+        """,
+        $$"""
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        {{NeededAzureModules}}
+        foreach ($name in $needed.Keys) {
+            if ({{HasModule}}) { continue }
+            Install-Module -Name $name -MinimumVersion $needed[$name] -Repository PSGallery -Scope AllUsers -Force -AllowClobber
+        }
+        """)
+    {
+        Changes = [.. AzureLabModules.Needed.Select(m => new PropertyChange(m.Name, null, $"{m.Version} or newer"))],
+    };
+
+    private static readonly SetupItem LabRemoting = new(
+        "remoting:labs", "Windows settings", "PowerShell remoting to labs", "Let Windows PowerShell pass credentials on to lab machines",
+        TimeSpan.FromMinutes(1), "Run 'Undo-LabHostRemoting -Force' in Windows PowerShell as administrator.",
+        // Test-LabHostRemoting would start the WinRM service, and a check only reads.
+        """
+        $client = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN\Client' -ErrorAction SilentlyContinue
+        $policy = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CredentialsDelegation' -ErrorAction SilentlyContinue
+        $missing = @(
+            if (@("$($client.trusted_hosts)" -split ',' | ForEach-Object Trim) -notcontains '*') { 'trusted hosts' }
+            if ($client.auth_credssp -ne 1) { 'CredSSP' }
+            foreach ($name in 'AllowFreshCredentials', 'AllowFreshCredentialsWhenNTLMOnly', 'AllowSavedCredentials', 'AllowSavedCredentialsWhenNTLMOnly') { if ($policy.$name -ne 1) { $name } })
+        $global:LmResult = @{ applied = ($missing.Count -eq 0); detail = $(if ($missing.Count) { "Not set: $($missing -join ', ')." } else { 'Set.' }) }
+        """,
+        """
+        Import-Module AutomatedLab
+        Enable-LabHostRemoting -Force
+        """)
+    {
+        Changes =
+        [
+            new("Computers WinRM connects to without knowing them", "As set now", "All"), new("CredSSP, which passes credentials on", "As set now", "On"),
+            new("Policies for sending credentials", "As set now", "To every computer"),
+        ],
+    };
+
     private const string RestartNote =
         "Windows may have to restart before this works. Lab Manager does not restart it. Save your work first, then restart yourself.";
 
@@ -135,8 +190,21 @@ public sealed class HostSetup(IHyperVProcessRunner runner)
         "openssh-client", "Add the OpenSSH client", "Adds ssh.exe, which Lab Manager uses to connect to guests.",
         CapabilityArea.Guests, [SshClient], []);
 
+    public static SetupGoal InstallAzureModules { get; } = new(
+        "azure-modules", "Install the Azure modules", "Installs what AutomatedLab needs for labs in Azure, for all users of this computer.",
+        CapabilityArea.Labs, [NuGetProvider, AzureModules],
+        ["This downloads software from the PowerShell Gallery. The modules are from Microsoft, under the Apache License 2.0."]);
+
+    public static SetupGoal AllowLabRemoting { get; } = new(
+        "lab-remoting", "Let AutomatedLab connect to machines", "AutomatedLab installs roles over PowerShell remoting, and its machines pass the credentials on.",
+        CapabilityArea.Labs, [LabRemoting],
+        [
+            "This makes the computer less secure. Windows PowerShell then connects to computers it cannot identify, and can pass your credentials on to every one of them.",
+            "It applies to the whole computer, not only to labs.",
+        ]);
+
     internal static IReadOnlyList<SetupGoal> Goals { get; } =
-        [TurnOnHyperV, StartHyperV, AddHyperVModule, AddConsole, InstallAutomatedLab, CreateLabSources, AddSshClient];
+        [TurnOnHyperV, StartHyperV, AddHyperVModule, AddConsole, InstallAutomatedLab, CreateLabSources, AddSshClient, InstallAzureModules, AllowLabRemoting];
 
     private static readonly Dictionary<string, SetupItem> Items =
         Goals.SelectMany(g => g.Items).DistinctBy(i => i.Id).ToDictionary(i => i.Id, StringComparer.Ordinal);
@@ -170,7 +238,7 @@ public sealed class HostSetup(IHyperVProcessRunner runner)
                     Action = ChangeAction.Create,
                     Resource = resource,
                     Title = item.Title,
-                    Changes = item == LabSources ? [new PropertyChange("Folder", null, $@"{drive}:\LabSources")] : [],
+                    Changes = item == LabSources ? [new PropertyChange("Folder", null, $@"{drive}:\LabSources")] : item.Changes,
                     IsDestructive = false,
                     IsReversible = true,
                     ReversalNote = item.ReversalNote,

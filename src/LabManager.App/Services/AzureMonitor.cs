@@ -1,5 +1,9 @@
 using LabManager.App.Features;
 using LabManager.Automation;
+using LabManager.Azure;
+using LabManager.Azure.Inventory;
+using LabManager.Azure.Labs;
+using LabManager.Azure.Networking;
 using LabManager.Core.Capabilities;
 
 namespace LabManager.App.Services;
@@ -13,7 +17,19 @@ internal static class AzureMonitor
     /// <summary>Others change the subscription too, and Azure stops machines at night.</summary>
     private static readonly TimeSpan OldEnough = TimeSpan.FromMinutes(2);
 
-    private static int _started;
+    /// <summary>For a check in the background, so that checks that run at the same time share one reading.</summary>
+    private static readonly TimeSpan FreshEnough = TimeSpan.FromSeconds(30);
+
+    private static readonly Lazy<Task> Started = new(() => Task.Run(StartAsync));
+
+    /// <summary>What is wrong with the networks, as of the last reading.</summary>
+    public static IReadOnlyList<AzureFinding> Findings { get; private set; } = [];
+
+    /// <summary>What labs left behind, as of the last reading.</summary>
+    public static IReadOnlyList<AzureLeftover> Leftovers { get; private set; } = [];
+
+    /// <summary>Raised on any thread when a page has something new to show: the sign-in, the inventory, the findings or the leftovers.</summary>
+    public static event Action? Changed;
 
     /// <summary>
     /// Whoever shows something from Azure calls this, as often as they like and on any thread. The first call brings
@@ -23,20 +39,71 @@ internal static class AzureMonitor
     {
         if (!AppServices.Access.CanView(CapabilityArea.Azure)) return;
 
-        if (Interlocked.Exchange(ref _started, 1) == 0)
-        {
-            AzureFeature.Session.Changed += (_, _) => AzureFeature.Inventory.RefreshIfOlderThan(OldEnough);
-            App.Jobs.Finished += OnJobFinished;
-            _ = RestoreAsync();
-        }
-
+        _ = Started.Value;
         AzureFeature.Inventory.RefreshIfOlderThan(OldEnough);
     }
 
-    private static async Task RestoreAsync()
+    /// <summary>The sign-in, after the last one was brought back. For a check in the background.</summary>
+    public static async Task<AzureSessionInfo> GetSessionAsync(CancellationToken cancellationToken)
     {
+        await Started.Value.WaitAsync(cancellationToken);
+        return AzureFeature.Session.Current;
+    }
+
+    /// <summary>What is in Azure now, for a check, the address plan or the assistant.</summary>
+    /// <exception cref="InvalidOperationException">Nobody is signed in, or Azure did not answer.</exception>
+    public static async Task<AzureInventory> GetAsync(CancellationToken cancellationToken)
+    {
+        await Started.Value.WaitAsync(cancellationToken);
+        return await AzureFeature.Inventory.GetAsync(FreshEnough, cancellationToken);
+    }
+
+    private static async Task StartAsync()
+    {
+        AzureFeature.Session.Changed += (_, _) => OnSessionChanged();
+        AzureFeature.Inventory.Updated += () => _ = JudgeAsync();
+        App.Jobs.Finished += OnJobFinished;
+
         try { await AzureFeature.Session.TryRestoreAsync(); }
         catch (Exception ex) { App.Log($"The Azure sign-in could not be restored: {ex.Message}"); }
+    }
+
+    private static void OnSessionChanged()
+    {
+        AzureFeature.Inventory.RefreshIfOlderThan(OldEnough);
+        Changed?.Invoke();
+
+        // Everything about Azure depends on the sign-in, so this checks all of it again.
+        if (AzureFeature.Session.Current.State != AzureSessionState.SigningIn) _ = CheckAsync(AzureCapabilities.SignIn);
+    }
+
+    private static async Task CheckAsync(string capability)
+    {
+        try { await AppServices.Capabilities.CheckAsync(capability); }
+        catch (Exception ex) { App.Log($"Checking '{capability}' failed: {ex.Message}"); }
+    }
+
+    private static async Task JudgeAsync()
+    {
+        try
+        {
+            var azure = AzureFeature.Inventory.Current;
+            var findings = azure is null ? [] : AzureNetworkDiagnosis.Run(azure);
+            var leftovers = azure is null ? [] : await AzureFeature.Leftovers.FindAsync(azure);
+
+            // Something newer was read in the meantime, and has a turn of its own.
+            if (!ReferenceEquals(azure, AzureFeature.Inventory.Current)) return;
+
+            var isNew = !findings.Select(f => f.Id).SequenceEqual(Findings.Select(f => f.Id));
+            (Findings, Leftovers) = (findings, leftovers);
+            if (isNew) _ = CheckAsync(AzureCapabilities.Networks);
+        }
+        catch (Exception ex)
+        {
+            App.Log($"Looking through Azure failed: {ex}");
+        }
+
+        Changed?.Invoke();
     }
 
     private static void OnJobFinished(JobSnapshot job)

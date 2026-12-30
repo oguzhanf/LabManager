@@ -15,9 +15,10 @@ internal static class PlannedTool
     /// Builds the plan. It only reads. An <see cref="ArgumentException"/>, <see cref="FormatException"/> or
     /// <see cref="InvalidOperationException"/> goes back to the model as the reason.
     /// </param>
+    /// <param name="start">Starts the work and returns its job id, for plans that no executor applies. Null for all others.</param>
     public static AgentTool Create(
         string name, string description, ToolRisk risk, CapabilityArea area, IReadOnlyList<ToolParam> parameters,
-        Func<ToolArgs, CancellationToken, Task<ChangePlan>> build)
+        Func<ToolArgs, CancellationToken, Task<ChangePlan>> build, Func<ChangePlan, PlanApproval, CancellationToken, Task<string>>? start = null)
     {
         // The agent loop passes one arguments object through the check, the approval and the run of a call.
         var plans = new ConditionalWeakTable<ToolArgs, ChangePlan>();
@@ -50,7 +51,8 @@ internal static class PlannedTool
         return new AgentTool(name, description, risk, parameters, async (args, _, cancellationToken) =>
         {
             var plan = PlanOf(args);
-            var jobId = await App.Automation.StartPlanJobAsync(plan, new PlanApproval(plan.Id, plan.ConfirmationName), cancellationToken: cancellationToken);
+            var approval = new PlanApproval(plan.Id, plan.ConfirmationName);
+            var jobId = start is null ? await App.Automation.StartPlanJobAsync(plan, approval, cancellationToken: cancellationToken) : await start(plan, approval, cancellationToken);
             return ToolResult.JobStarted(jobId, plan.Title);
         })
         {
