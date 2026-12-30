@@ -183,7 +183,8 @@ link to confirm.
 
 - The gateway is deleted only when this link or `Connect-Lab` created it and nothing else uses it. If another link in
   Lab Manager uses it, it belongs to that link from then on. If it stays, the plan says what it keeps costing.
-- Routes, forwarders and DNS settings that someone changed after the link was made stay as they are.
+- Routes, forwarders and DNS settings that someone changed after the link was made stay as they are. A route of this host
+  into the tunnel that the link did not make stays too, and the plan names it.
 - Routing and Remote Access stays installed, and so does the NAT of this host, because other machines can use them.
 - A machine that is off or cannot be reached keeps its part. The plan names it.
 - A removal that stopped halfway is in the list as partly removed. "Finish removal" goes on with what is left.

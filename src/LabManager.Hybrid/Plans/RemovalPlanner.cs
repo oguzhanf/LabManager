@@ -58,6 +58,10 @@ public sealed class RemovalPlanner
         if (_link.HyperV.Gateway is null)
             _draft.Warn("The tunnel on your own router is not part of this. Remove it there.");
 
+        var made = _owned.Where(o => o.Kind == OwnedKind.Host).Select(o => o.Id).ToHashSet();
+        if (_facts.ReachedFromHost.Where(r => !made.Contains(HostParts.Route(r, default).Id)).ToList() is { Count: > 0 } others)
+            _draft.Warn($"This host keeps its route to {string.Join(", ", others)} through '{_link.HyperV.Gateway?.Name}', because the link did not make it. Delete it on the Networks page if nothing else uses it.");
+
         return _draft.Build(_link, $"Remove the link '{_link.Name}'", Summarize(), prices: null, seenAddress: null, _request.Now);
     }
 

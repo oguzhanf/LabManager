@@ -129,6 +129,23 @@ public class RemovalTests : IDisposable
     // ---- what stays ----
 
     [Fact]
+    public void ARouteOfThisHostThatTheLinkDidNotMake_Stays_AndThePlanSaysSo()
+    {
+        var facts = Healthy.WithHost(HostWithNat with
+        {
+            Routes = [.. HostWithNat.Routes, new HostRoute { Destination = AzureRange, NextHop = GatewayMachine, InterfaceId = IdOf("vEthernet (lab1)"), IsSaved = true }],
+        });
+
+        var plan = Plan(facts);
+        Assert.Contains(plan.Warnings, w => w.StartsWith("This host keeps its route to 10.0.0.0/16 through 'lab1-GW1'"));
+        Assert.DoesNotContain("route:10.0.0.0/16", plan.Changing());
+
+        var made = Plan(facts, KnownLink with { Owned = [.. KnownLink.Owned, HostParts.Route(AzureRange, GatewayMachine)] });
+        Assert.DoesNotContain(made.Warnings, w => w.StartsWith("This host keeps"));
+        Assert.Contains("route:10.0.0.0/16", made.Changing());
+    }
+
+    [Fact]
     public void WhatSomethingElseMadeUnderTheSameName_IsNotDeleted_AndThePlanSaysWhatItCosts()
     {
         var foreign = new Dictionary<string, string>();
