@@ -400,7 +400,7 @@ public sealed class LabDraft
     private string NextAddressSpace()
     {
         var used = Networks.Select(n => Ipv4Prefix.TryParse(n.AddressSpace, out var range) ? range : (Ipv4Prefix?)null).OfType<Ipv4Prefix>();
-        if (Azure is null) return (Addresses ?? new AddressPlan([])).FindFree(24, used)?.ToString() ?? "";
+        if (Azure is null) return (Addresses ?? new AddressPlan([])).FindFreeOnHost(24, withNat: false, also: used)?.ToString() ?? "";
 
         return Ipv4Prefix.TryParse(Azure.AddressSpace, out var space) ? Ipv4Space.FindFree(Math.Clamp(space.Length + 2, 24, 29), space, used)?.ToString() ?? "" : "";
     }

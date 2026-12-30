@@ -202,7 +202,13 @@ public sealed class AzureFeature : FeatureModule, IAddressPlanFeature
     {
         public CapabilityArea Area => CapabilityArea.Azure;
 
-        public async Task<AddressContribution> ContributeAsync(CancellationToken cancellationToken) => AzureMap.Addresses(await AzureMonitor.GetAsync(cancellationToken));
+        public event Action? Changed
+        {
+            add => Inventory.Updated += value;
+            remove => Inventory.Updated -= value;
+        }
+
+        public async Task<AddressContribution> ContributeAsync(CancellationToken cancellationToken) => AzureMap.Addresses(await AzureMonitor.GetKnownAsync(cancellationToken));
     }
 
     public override IReadOnlyList<PlanExecutorRegistration> PlanExecutors =>

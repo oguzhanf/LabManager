@@ -289,6 +289,10 @@ public sealed class AzureLabReviews(
     private async Task AddMachinesAsync(
         LabReview review, LabDraft lab, LabContent content, IReadOnlyList<MachineDraft> machines, Lab? disks, int addresses, CancellationToken cancellationToken)
     {
+        // A definition from elsewhere can leave the size to AutomatedLab. Then nobody knows what will be created.
+        foreach (var machine in machines.Where(m => m.AzureSize.Length == 0))
+            review.Blockers.Add($"The definition does not say which size '{machine.Name}' gets. Choose Modify for the lab and give it one first.");
+        machines = [.. machines.Where(m => m.AzureSize.Length > 0)];
         if (machines.Count == 0) return;
 
         var azure = lab.Azure!;

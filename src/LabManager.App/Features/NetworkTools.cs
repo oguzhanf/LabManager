@@ -26,10 +26,13 @@ internal static class NetworkTools
         Read("get_address_plan", "Which IPv4 ranges are in use on this host, in labs and in linked features, where they conflict, and the next free one.", [],
             (_, state) => NetworkReport.Describe(state.Addresses));
 
-        Read("find_free_network", "The next IPv4 network that nothing uses.",
-            [ToolParam.Int("prefix_length", "8 to 29. 24 when left out.")],
+        Read("find_free_network", "The next IPv4 network that nothing uses, for a new network on this host.",
+            [
+                ToolParam.Int("prefix_length", "8 to 29. 24 when left out."),
+                ToolParam.Bool("nat", "False for a network without NAT. True when left out."),
+            ],
             (args, state) => args.GetInt("prefix_length", 24) is >= 8 and <= 29 and var length
-                ? new { free = state.Addresses.FindFree(length)?.ToString() ?? "none", notKnown = state.Addresses.Problems }
+                ? new { free = state.Addresses.FindFreeOnHost(length, args.GetBool("nat", true))?.ToString() ?? "none", notKnown = state.Addresses.Problems }
                 : new { error = "prefix_length is a number from 8 to 29." });
 
         Read("diagnose_network", "Looks for problems with the networks of this host and its labs. Each finding has an id, evidence and numbered repairs.", [],
@@ -65,14 +68,14 @@ internal static class NetworkTools
 
     private static Task<ChangePlan> CreateNetworkAsync(ToolArgs args, CancellationToken cancellationToken)
     {
-        var name = args.GetString("name").Trim();
+        var (name, useNat) = (args.GetString("name").Trim(), args.GetBool("nat", true));
 
         return Networks.PlanAsync($"Create the network '{name}'", (view, addresses) => HostNetworkPlanner.CreateNetwork(view, new NewNetwork
         {
             Name = name,
             Range = args.Has("range") ? Ipv4Prefix.Parse(args.GetString("range"))
-                : addresses.FindFree() ?? throw new InvalidOperationException("No network is free. Name a range."),
-            UseNat = args.GetBool("nat", true),
+                : addresses.FindFreeOnHost(withNat: useNat) ?? throw new InvalidOperationException("No network is free. Name a range."),
+            UseNat = useNat,
         }, addresses), cancellationToken: cancellationToken);
     }
 

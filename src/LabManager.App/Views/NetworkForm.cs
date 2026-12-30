@@ -6,7 +6,11 @@ using Microsoft.UI.Xaml;
 namespace LabManager.App.Views;
 
 /// <summary>A change that a form asks for: what the review is called, and how it is planned.</summary>
-internal sealed record NetworkRequest(string Title, Func<NetworkOverview, AddressPlan, NetworkPlanPart> Plan);
+internal sealed record NetworkRequest(string Title, Func<NetworkOverview, AddressPlan, NetworkPlanPart> Plan)
+{
+    /// <summary>True when it matters what other features use. The review then waits for their answer.</summary>
+    public bool NeedsAddresses { get; init; }
+}
 
 /// <summary>
 /// A form for a change to the networks of this host. While the user types, the planner tries the change on the host as

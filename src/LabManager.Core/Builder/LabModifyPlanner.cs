@@ -34,7 +34,7 @@ public sealed record PlannedResize(
     public string Describe()
     {
         var parts = new List<string>();
-        if (ToAzureSize.Length > 0) parts.Add($"{FromAzureSize} to {ToAzureSize}");
+        if (ToAzureSize.Length > 0) parts.Add(FromAzureSize.Length > 0 ? $"{FromAzureSize} to {ToAzureSize}" : ToAzureSize);
         else if (FromProcessors != ToProcessors) parts.Add($"{FromProcessors} to {ToProcessors} vCPU");
         if (ToAzureSize.Length == 0 && FromMemoryMb != ToMemoryMb) parts.Add($"{FromMemoryMb} MB to {ToMemoryMb} MB memory");
 

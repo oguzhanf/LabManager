@@ -59,12 +59,18 @@ internal static class AzureMonitor
         return AzureFeature.Session.Current;
     }
 
-    /// <summary>What is in Azure now, for a check, the address plan or the assistant.</summary>
+    /// <summary>What is in Azure now, for a check or the assistant.</summary>
     /// <exception cref="InvalidOperationException">Nobody is signed in, or Azure did not answer.</exception>
-    public static async Task<AzureInventory> GetAsync(CancellationToken cancellationToken)
+    public static Task<AzureInventory> GetAsync(CancellationToken cancellationToken) => GetAsync(FreshEnough, cancellationToken);
+
+    /// <summary>The same as a page would show it. For the address plan, which asks each time this host is read.</summary>
+    /// <exception cref="InvalidOperationException">Nobody is signed in, or Azure did not answer.</exception>
+    public static Task<AzureInventory> GetKnownAsync(CancellationToken cancellationToken) => GetAsync(OldEnough, cancellationToken);
+
+    private static async Task<AzureInventory> GetAsync(TimeSpan maxAge, CancellationToken cancellationToken)
     {
         await Started.Value.WaitAsync(cancellationToken);
-        return await AzureFeature.Inventory.GetAsync(FreshEnough, cancellationToken);
+        return await AzureFeature.Inventory.GetAsync(maxAge, cancellationToken);
     }
 
     private static async Task StartAsync()

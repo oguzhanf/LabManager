@@ -32,14 +32,19 @@ public sealed class NetworkMonitor
     /// <summary>The same for Home and the map, which ask once a minute as long as they are open.</summary>
     private static readonly TimeSpan KnownFor = TimeSpan.FromSeconds(50);
 
+    /// <summary>
+    /// How long a page waits for the networks of other features. How fast Azure answers must not decide when someone
+    /// sees the switches of this host.
+    /// </summary>
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(1);
+
     /// <summary>Without the test of the connection, which waits for answers. Only a plan needs that.</summary>
     private const HostNetworkParts ToShow = HostNetworkParts.Picture & ~HostNetworkParts.Connection;
 
     public static NetworkMonitor Shared { get; } = new();
 
     private readonly SemaphoreSlim _oneAtATime = new(1, 1);
-    private readonly Lazy<AddressPlanner> _addresses = new(() => new AddressPlanner(
-        FeatureModules.All.OfType<IAddressPlanFeature>().SelectMany(f => f.CreateAddressPlanContributors()).ToList(), AppServices.Access));
+    private readonly Lazy<AddressPlanner> _addresses;
 
     /// <summary>When the last reading began, also when it failed.</summary>
     private long _lastTry = long.MinValue / 2;
@@ -49,7 +54,17 @@ public sealed class NetworkMonitor
     private bool _refreshAgain;
     private int _isLooking;
 
-    private NetworkMonitor() => App.Host.Updated += OnHostUpdated;
+    private NetworkMonitor()
+    {
+        App.Host.Updated += OnHostUpdated;
+        _addresses = new Lazy<AddressPlanner>(() =>
+        {
+            var planner = new AddressPlanner(
+                FeatureModules.All.OfType<IAddressPlanFeature>().SelectMany(f => f.CreateAddressPlanContributors()).ToList(), AppServices.Access);
+            planner.Answered += () => _ = AddAnswerAsync(planner);
+            return planner;
+        });
+    }
 
     /// <summary>Null until the first read.</summary>
     public NetworkState? Current { get; private set; }
@@ -91,7 +106,7 @@ public sealed class NetworkMonitor
     {
         try
         {
-            await Task.Run(() => ReadAsync(ToShow, DateTimeOffset.Now - KnownFor, CancellationToken.None));
+            await Task.Run(() => ReadAsync(ToShow, DateTimeOffset.Now - KnownFor, Patience, CancellationToken.None));
         }
         catch (Exception ex)
         {
@@ -131,7 +146,7 @@ public sealed class NetworkMonitor
             {
                 _refreshAgain = false;
                 var asked = DateTimeOffset.Now;
-                await Task.Run(() => ReadAsync(ToShow, notBefore: asked, CancellationToken.None));
+                await Task.Run(() => ReadAsync(ToShow, notBefore: asked, Patience, CancellationToken.None));
             }
             while (_refreshAgain);
         }
@@ -146,26 +161,37 @@ public sealed class NetworkMonitor
     }
 
     /// <summary>The state as it is, for a check in the background. A reading that is a few seconds old will do.</summary>
-    public Task<NetworkState> GetAsync(CancellationToken cancellationToken) => ReadAsync(ToShow, DateTimeOffset.Now - FreshEnough, cancellationToken);
+    public Task<NetworkState> CheckAsync(CancellationToken cancellationToken) => ReadAsync(ToShow, DateTimeOffset.Now - FreshEnough, Patience, cancellationToken);
+
+    /// <summary>The same with everything the other features know, which can take longer. For the assistant and for new networks.</summary>
+    public Task<NetworkState> GetAsync(CancellationToken cancellationToken) => ReadAsync(ToShow, DateTimeOffset.Now - FreshEnough, patience: null, cancellationToken);
 
     /// <summary>Builds a plan for the host as it is now. For <see cref="Design.PlanFlow"/> and for fixes.</summary>
     /// <param name="confirm">What the user types when something is deleted. Null for the name of the first thing that is.</param>
-    public Task<ChangePlan> PlanAsync(
-        string title, Func<NetworkOverview, NetworkPlanPart> request, string? confirm = null, CancellationToken cancellationToken = default) =>
-        PlanAsync(title, (state, _) => request(state), confirm, cancellationToken);
+    public async Task<ChangePlan> PlanAsync(
+        string title, Func<NetworkOverview, NetworkPlanPart> request, string? confirm = null, CancellationToken cancellationToken = default)
+    {
+        var state = await ReadToPlanAsync(Patience, cancellationToken);
+        return HostNetworkPlan.Create(title, request(state.Overview), confirm: confirm);
+    }
 
-    /// <summary>The same for a request that also needs the addresses of the other features.</summary>
+    /// <summary>The same for a request that also needs the addresses of the other features. It waits for all of them.</summary>
     public async Task<ChangePlan> PlanAsync(
         string title, Func<NetworkOverview, AddressPlan, NetworkPlanPart> request, string? confirm = null, CancellationToken cancellationToken = default)
     {
-        AppServices.Access.RequireView(CapabilityArea.Network, "Planning a change to the network");
-
-        var state = await ReadAsync(HostNetworkParts.Picture, notBefore: null, cancellationToken);
+        var state = await ReadToPlanAsync(patience: null, cancellationToken);
         return HostNetworkPlan.Create(title, request(state.Overview, state.Addresses), confirm: confirm);
     }
 
+    private Task<NetworkState> ReadToPlanAsync(TimeSpan? patience, CancellationToken cancellationToken)
+    {
+        AppServices.Access.RequireView(CapabilityArea.Network, "Planning a change to the network");
+        return ReadAsync(HostNetworkParts.Picture, notBefore: null, patience, cancellationToken);
+    }
+
     /// <param name="notBefore">A reading that started at this time or later will do. Null for a new one.</param>
-    private async Task<NetworkState> ReadAsync(HostNetworkParts parts, DateTimeOffset? notBefore, CancellationToken cancellationToken)
+    /// <param name="patience">How long to wait for the other features. Null to have all their answers.</param>
+    private async Task<NetworkState> ReadAsync(HostNetworkParts parts, DateTimeOffset? notBefore, TimeSpan? patience, CancellationToken cancellationToken)
     {
         NetworkState? before;
         NetworkState now;
@@ -174,10 +200,10 @@ public sealed class NetworkMonitor
         try
         {
             before = Current;
-            if (before is not null && before.ReadAt >= notBefore) return before;
+            if (before is not null && before.ReadAt >= notBefore && (patience is not null || !before.Addresses.IsWaiting)) return before;
 
             Volatile.Write(ref _lastTry, Environment.TickCount64);
-            Current = now = await ReadNowAsync(parts, cancellationToken);
+            Current = now = await ReadNowAsync(parts, patience, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -189,27 +215,60 @@ public sealed class NetworkMonitor
             _oneAtATime.Release();
         }
 
+        Announce(before, now);
+        return now;
+    }
+
+    /// <summary>Another feature has said something after the last reading. This host is still as it was then.</summary>
+    private async Task AddAnswerAsync(AddressPlanner planner)
+    {
+        try
+        {
+            NetworkState before, now;
+
+            await _oneAtATime.WaitAsync();
+            try
+            {
+                if (Current is not { } known) return;
+
+                before = known;
+                Current = now = Judge(before.Overview, planner.Build(before.Overview));
+            }
+            finally
+            {
+                _oneAtATime.Release();
+            }
+
+            Announce(before, now);
+        }
+        catch (Exception ex)
+        {
+            App.Log($"The networks of another feature could not be added: {ex}");
+        }
+    }
+
+    private void Announce(NetworkState? before, NetworkState now)
+    {
         Publish(null);
         Changed?.Invoke();
 
         // The Capabilities page follows the checks, not this monitor.
         if (!(before?.Findings ?? []).Select(f => f.Id).SequenceEqual(now.Findings.Select(f => f.Id)))
             _ = AppServices.Capabilities.CheckAsync(NetworkCapabilities.Health);
-
-        return now;
     }
 
-    private async Task<NetworkState> ReadNowAsync(HostNetworkParts parts, CancellationToken cancellationToken)
+    private async Task<NetworkState> ReadNowAsync(HostNetworkParts parts, TimeSpan? patience, CancellationToken cancellationToken)
     {
         var started = DateTimeOffset.Now;
         var network = NetworkBackend.Reader.ReadAsync(parts, cancellationToken);
         var (host, labProblem) = await Task.Run(ReadHost, cancellationToken);
 
         var overview = new NetworkOverview(await network with { ReadAt = started }, WithAddresses(host), labProblem);
-        var addresses = await _addresses.Value.BuildAsync(overview, cancellationToken);
-
-        return new NetworkState(overview, addresses, NetworkDiagnosis.Run(overview, addresses));
+        return Judge(overview, await _addresses.Value.BuildAsync(overview, patience, cancellationToken));
     }
+
+    private static NetworkState Judge(NetworkOverview overview, AddressPlan addresses) =>
+        new(overview, addresses, NetworkDiagnosis.Run(overview, addresses));
 
     private void Publish(string? error)
     {

@@ -319,6 +319,19 @@ public sealed partial class AzureLabReviewTests : IDisposable
         Assert.Equal(["Domains"], (IReadOnlyList<string>)job.Parameters["phases"]!);
     }
 
+    [Fact]
+    public async Task AMissingMachineWithoutASize_HasToGetOneFirst()
+    {
+        _store.Edit("Machines.xml", d => d.Descendants("Machine").First(m => (string?)m.Element("Name") == "azlab1-WEB1")
+            .Element("AzureProperties")!.Elements("item").First(i => i.Element("key")!.Value == "RoleSize").Remove());
+        _azure.Remove(Id(ArmTypes.VirtualMachines, "azlab1-WEB1"));
+        var lab = await LabAsync();
+
+        var blocker = Assert.Single((await _reviews.FinishAsync(lab, null, [])).Review.Blockers);
+
+        Assert.Contains("which size 'azlab1-WEB1' gets. Choose Modify", blocker);
+        Assert.StartsWith("Write the new size", Assert.Single((await _plans.ChangeAsync(lab, [], [("azlab1-WEB1", "Standard_B2ms")])).Steps).Title);
+    }
 
     [Fact]
     public async Task ALabMadeElsewhere_CannotBeFinishedOrExtendedHere()

@@ -127,10 +127,48 @@ internal static class SampleNetwork
         }).ToList(),
     };
 
-    /// <summary>The labs with all their machines running, connected as defined.</summary>
-    public static HostOverview Deployed(params Lab[] labs) => LabInventoryBuilder.Build(labs, labs.SelectMany(l => l.Machines).Select(m => new HostVirtualMachine
+    /// <summary>
+    /// A lab in Azure. Its network can have the name of a switch here, and the same addresses while nothing links the two.
+    /// All its machines are domain controllers.
+    /// </summary>
+    public static Lab AzureLab(string network, string range, params (string Name, string Address)[] machines) => new()
     {
-        Id = IdOf(m.Name), Name = m.Name, State = VmState.Running,
-        NetworkAdapters = m.NetworkAdapters.Select(a => new HostNetworkAdapter { Id = $"{m.Name}-nic", Name = "nic", SwitchId = IdOf("switch " + a.SwitchName), SwitchName = a.SwitchName }).ToList(),
-    }).ToList());
+        Name = "azlab",
+        DirectoryPath = @"C:\Labs\azlab",
+        DefaultVirtualizationEngine = "Azure",
+        Azure = new AzureLabSettings { SubscriptionId = "sub1", ResourceGroup = "azlab" },
+        Networks = [new VirtualNetworkDefinition { Name = network, Platform = LabPlatform.Azure, SwitchType = "Internal", AddressSpace = range, UseNat = true }],
+        Machines = machines.Select(m => new LabMachine
+        {
+            Name = m.Name,
+            Platform = LabPlatform.Azure,
+            DomainName = "azure.contoso.com",
+            Roles = [new MachineRole { Name = "RootDC" }],
+            NetworkAdapters =
+            [
+                new LabNetworkAdapter
+                {
+                    SwitchName = network, SwitchType = "Internal", Ipv4Address = m.Address, Ipv4PrefixLength = P(range).Length, Ipv4Gateway = P(range).FirstUsable.ToString(),
+                },
+            ],
+        }).ToList(),
+    };
+
+    /// <summary>The labs with all their machines running, connected as defined: on this host, or in Azure.</summary>
+    public static HostOverview Deployed(params Lab[] labs)
+    {
+        var here = labs.SelectMany(l => l.Machines).Where(m => m.Platform == LabPlatform.HyperV).Select(m => new HostVirtualMachine
+        {
+            Id = IdOf(m.Name), Name = m.Name, State = VmState.Running,
+            NetworkAdapters = m.NetworkAdapters.Select(a => new HostNetworkAdapter { Id = $"{m.Name}-nic", Name = "nic", SwitchId = IdOf("switch " + a.SwitchName), SwitchName = a.SwitchName }).ToList(),
+        }).ToList();
+
+        var inAzure = labs.SelectMany(l => l.Machines.Where(m => m.Platform == LabPlatform.Azure), (l, m) => new AzureMachine
+        {
+            Id = $"{l.ScopeOf(m)}/providers/Microsoft.Compute/virtualMachines/{m.Name}", Name = m.Name, SubscriptionId = "sub1", ResourceGroup = "azlab",
+            Location = "westeurope", State = VmState.Running, PrivateAddress = m.NetworkAdapters[0].Ipv4Address,
+        }).ToList();
+
+        return LabInventoryBuilder.Build(labs, here, azure: new AzureMachineView { SubscriptionId = "sub1", Machines = inAzure, ResourceGroups = ["azlab"] });
+    }
 }

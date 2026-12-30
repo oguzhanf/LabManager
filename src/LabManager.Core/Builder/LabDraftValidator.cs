@@ -263,11 +263,10 @@ public static partial class LabDraftValidator
         {
             if (!Ipv4Prefix.TryParse(text, out var range)) return;
 
-            // What a NAT network has left is there for new networks.
-            foreach (var overlap in addresses.Check(planned with { Range = range }).Where(o => o.First.Use != AddressUse.Container))
+            foreach (var overlap in addresses.Check(planned with { Range = range }))
             {
                 var other = overlap.First.Network == planned.Network ? overlap.Second : overlap.First;
-                (overlap.IsConflict && other.Exists ? error : warn)($"{char.ToUpper(overlap.Text[0], CultureInfo.CurrentCulture)}{overlap.Text[1..]}", subject);
+                (overlap.IsConflict && other.Exists ? error : warn)(overlap.Text, subject);
             }
         }
 
@@ -284,6 +283,9 @@ public static partial class LabDraftValidator
             {
                 Network = HostAddresses.SwitchKey(network.Name), Range = default, Owner = $"network '{network.Name}'",
                 Zone = network.SwitchType == DraftSwitchType.Private ? HostAddresses.SwitchKey(network.Name) : AddressClaim.HostZone,
+
+                // Labs get no NAT from AutomatedLab. But somebody whose NAT network covers many ranges has to find one for a lab.
+                SharesNat = true,
             }, network.Name);
     }
 
