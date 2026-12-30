@@ -279,14 +279,35 @@ public class LinkServiceTests : IDisposable
     // ---- a new link ----
 
     [Fact]
+    public async Task OfALabInBothPlaces_OnlyThePartOnThisHostIsOffered()
+    {
+        _world.AzureLabs.Add(new Lab
+        {
+            Name = "both", DirectoryPath = "", DefaultVirtualizationEngine = "Azure",
+            Networks =
+            [
+                new VirtualNetworkDefinition { Name = "both", AddressSpace = "192.168.130.0/24" },
+                new VirtualNetworkDefinition { Name = "both-azure", AddressSpace = "10.30.0.0/16", Platform = LabPlatform.Azure },
+            ],
+            // Azure has a machine with the name of one that is on this host too.
+            Machines = [new LabMachine { Name = "lab1-DC1", Platform = LabPlatform.Azure }],
+        });
+
+        var both = (await _world.Service.ReadLabsAsync(default)).Single(l => l.Name == "both");
+
+        Assert.Equal([P("192.168.130.0/24")], both.Networks.Select(n => n.Range));
+        Assert.Empty(both.Machines);
+    }
+
+    [Fact]
     public async Task ChoicesForANewLink_BecomeAPlanWithFreeNames()
     {
         // The lab has a router, a domain controller and a gateway candidate, and Azure an AutomatedLab lab with its own domain.
         _world.Machines.Add(new SimulatedMachine(new MachineRef(Guid.NewGuid(), "lab1-RT1", "lab1"), IdOf("switch lab1"), "192.168.100.3/24") { Role = "Routing" });
         _world.AzureLabs.Add(new Lab
         {
-            Name = "azlab", DirectoryPath = "", DefaultVirtualizationEngine = "Azure", Networks = [new VirtualNetworkDefinition { Name = "vnet-hub", AddressSpace = "10.0.0.0/16" }],
-            Machines = [new LabMachine { Name = "az-DC1", DomainName = "azure.contoso.com", Roles = [new MachineRole { Name = "RootDC" }] }],
+            Name = "azlab", DirectoryPath = "", DefaultVirtualizationEngine = "Azure", Networks = [new VirtualNetworkDefinition { Name = "vnet-hub", AddressSpace = "10.0.0.0/16", Platform = LabPlatform.Azure }],
+            Machines = [new LabMachine { Name = "az-DC1", DomainName = "azure.contoso.com", Roles = [new MachineRole { Name = "RootDC" }], Platform = LabPlatform.Azure }],
         });
         Arm.Add("networkInterfaces", "az-DC1-nic", $$"""
             { "location": "westeurope", "properties": { "virtualMachine": { "id": "/subscriptions/{{FakeAzureSession.SubscriptionId}}/resourceGroups/rg-hub/providers/Microsoft.Compute/virtualMachines/az-DC1" },

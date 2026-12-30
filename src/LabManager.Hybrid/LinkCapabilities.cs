@@ -33,7 +33,7 @@ public static class LinkCapabilities
         {
             Id = "hybrid.wayout", Title = "Way to the internet", Area = CapabilityArea.Hybrid, Order = 2,
             Description = "How a gateway machine gets to Azure: this host's NAT, the Default Switch or an external switch.",
-        }, async ct => CheckWayOut(await new LinkReader(sources).ReadHostAsync(ct), LabDefinitions.NetworksOf(LabDefinitions.Read(sources.Labs).Where(l => !LabDefinitions.IsInAzure(l))))),
+        }, async ct => CheckWayOut(await new LinkReader(sources).ReadHostAsync(ct), LabDefinitions.NetworksOf(LabDefinitions.Read(sources.Labs)))),
 
         new CapabilityProvider(new CapabilityDefinition
         {

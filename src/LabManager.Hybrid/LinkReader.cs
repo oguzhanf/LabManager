@@ -77,8 +77,7 @@ public sealed class LinkReader(LinkSources sources)
             servers: [.. link.Names.Azure.Select(f => f.MachineId).Concat(owned.Where(o => o.Kind == OwnedKind.AzureForwarder).Select(o => o.Id)).Distinct(StringComparer.OrdinalIgnoreCase)],
             publicIps: [.. owned.Where(o => o.Kind == OwnedKind.AzureResource && o.Id.Contains("/publicIPAddresses/", StringComparison.OrdinalIgnoreCase)).Select(o => o.Id)], ct);
         var hostTask = Reading.TryAsync(async () => (HostNetwork?)await ReadHostNetworkAsync(ct));
-        // An Azure lab has its machines and networks in Azure.
-        var labs = LabDefinitions.Read(sources.Labs).Where(l => !LabDefinitions.IsInAzure(l)).ToList();
+        var labs = LabDefinitions.Read(sources.Labs);
 
         var facts = await azureTask;
         var network = await hostTask;
@@ -312,7 +311,7 @@ public sealed class LinkReader(LinkSources sources)
     {
         // The gateway machine is looked at on its own. Its forwarders are only needed when it is also a DNS server of the link.
         var left = link.Names.Lab.Any(f => f.Server.Id == link.HyperV.Gateway?.Id) ? null : link.HyperV.Gateway;
-        var defined = labs.Where(l => names.Contains(l.Name, StringComparer.OrdinalIgnoreCase)).SelectMany(l => l.Machines, (lab, machine) => (Lab: lab, Definition: machine)).ToList();
+        var defined = labs.Where(l => names.Contains(l.Name, StringComparer.OrdinalIgnoreCase)).SelectMany(LabDefinitions.MachinesOf, (lab, machine) => (Lab: lab, Definition: machine)).ToList();
 
         // Without the list of machines, a lab must not look as if it had none.
         if (network.Value is not { } host || !host.Knows(HostNetworkParts.Machines))

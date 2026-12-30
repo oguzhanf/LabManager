@@ -29,10 +29,12 @@ internal static class LabDefinitions
         }
     }
 
-    public static bool IsInAzure(Lab lab) => lab.DefaultVirtualizationEngine.Equals("Azure", StringComparison.OrdinalIgnoreCase);
+    /// <summary>The machines of a lab on this host. Others can be in Azure.</summary>
+    public static IEnumerable<LabMachine> MachinesOf(Lab lab) => lab.Machines.Where(m => m.Platform == LabPlatform.HyperV);
 
+    /// <summary>The networks of labs on this host. Others can be in Azure.</summary>
     public static IReadOnlyList<LabNetworkFacts> NetworksOf(IEnumerable<Lab> labs) =>
-        labs.SelectMany(lab => lab.Networks, (lab, network) => (lab, network))
+        labs.SelectMany(lab => lab.Networks.Where(n => n.Platform == LabPlatform.HyperV), (lab, network) => (lab, network))
             // The definition can have the address of the host instead of that of the network: 192.168.100.1/24.
             .Where(x => Ipv4Prefix.TryParseHost(x.network.AddressSpace, out _, out _))
             .Select(x =>

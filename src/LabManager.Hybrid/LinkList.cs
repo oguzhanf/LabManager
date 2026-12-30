@@ -122,10 +122,10 @@ internal static class ForeignLinks
     {
         // A larger range, such as that of an office, contains many labs without being theirs.
         var networks = localGateway?.Networks ?? [];
-        var linked = labs.Where(l => !LabDefinitions.IsInAzure(l) && LabDefinitions.NetworksOf([l]).Any(n => networks.Contains(n.Range))).ToList();
+        var linked = labs.Where(l => LabDefinitions.NetworksOf([l]).Any(n => networks.Contains(n.Range))).ToList();
         var origin = OriginOf(connection);
 
-        var router = linked.SelectMany(l => l.Machines.Where(LabDefinitions.IsRouter), (lab, m) => (Lab: lab.Name, Host: machines.FirstOrDefault(h => h.Name.Equals(m.Name, StringComparison.OrdinalIgnoreCase))))
+        var router = linked.SelectMany(l => LabDefinitions.MachinesOf(l).Where(LabDefinitions.IsRouter), (lab, m) => (Lab: lab.Name, Host: machines.FirstOrDefault(h => h.Name.Equals(m.Name, StringComparison.OrdinalIgnoreCase))))
             .Where(x => x.Host is not null && Guid.TryParse(x.Host.Id, out _))
             .Select(x => new MachineRef(Guid.Parse(x.Host!.Id), x.Host.Name, x.Lab)).FirstOrDefault();
 

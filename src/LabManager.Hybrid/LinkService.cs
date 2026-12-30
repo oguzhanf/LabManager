@@ -261,9 +261,9 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, ILinkPric
         sources.Access.RequireView(CapabilityArea.Hybrid, "Reading labs for a link");
         var machines = await Task.Run(sources.Machines.GetVirtualMachines, ct);
 
-        return LabDefinitions.Read(sources.Labs).Where(l => !LabDefinitions.IsInAzure(l)).Select(lab =>
+        return LabDefinitions.Read(sources.Labs).Select(lab =>
         {
-            var known = lab.Machines
+            var known = LabDefinitions.MachinesOf(lab)
                 .Select(m => (Definition: m, Host: machines.FirstOrDefault(h => h.Name.Equals(m.Name, StringComparison.OrdinalIgnoreCase))))
                 .Where(x => x.Host is not null && Guid.TryParse(x.Host.Id, out _))
                 .Select(x => (x.Definition, x.Host, Ref: new MachineRef(Guid.Parse(x.Host!.Id), x.Host.Name, lab.Name))).ToList();
@@ -306,9 +306,9 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, ILinkPric
         var adapters = (await access).Adapters.Where(a => a.MachineId is not null).ToList();
 
         // AutomatedLab names the virtual network after the network of the lab, and its machines after those of the lab.
-        var lab = LabDefinitions.Read(sources.Labs).FirstOrDefault(l => LabDefinitions.IsInAzure(l)
-            && l.Networks.Any(n => n.Name.Equals(network.Name, StringComparison.OrdinalIgnoreCase)));
-        var servers = (lab?.Machines ?? []).Where(LabDefinitions.IsDnsServer)
+        var lab = LabDefinitions.Read(sources.Labs).FirstOrDefault(l =>
+            l.Networks.Any(n => n.Platform == LabPlatform.Azure && n.Name.Equals(network.Name, StringComparison.OrdinalIgnoreCase)));
+        var servers = (lab?.Machines ?? []).Where(m => m.Platform == LabPlatform.Azure && LabDefinitions.IsDnsServer(m))
             .SelectMany(m => adapters.Where(a => m.Name.Equals(a.MachineName, StringComparison.OrdinalIgnoreCase) && a.Addresses.Count > 0),
                 (m, a) => new DnsServerChoice(m.Name, m.DomainName, a.Addresses[0], AzureId: a.MachineId));
 
