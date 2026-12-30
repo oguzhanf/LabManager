@@ -237,8 +237,9 @@ it builds machines on base images. So only administrators and Windows may change
   definition of a lab it counts as well.
 - A definition keeps full paths, also of the day it was made. A job that installs something checks what it names outside
   the lab sources in the same way, with the folders above it. Whoever can rename one of these can put something else in
-  its place. A lab whose own files are in another folder is not used. It is a copy, and AutomatedLab would work with the
-  original.
+  its place. Of what is on another computer, nobody can tell who may change it: only scripts that run on this computer
+  stop the job then. A lab whose own files are in another folder is not used. It is a copy, and AutomatedLab would work
+  with the original.
 - A job checks the definition again after it has written it, because by default everybody may add files to the lab store.
 - A lab that somebody else can change is shown and not used. A plan that protects the folder leaves it as it is, because
   it would count as checked otherwise. It has a plan of its own, which says who could change it. Labs that only the user

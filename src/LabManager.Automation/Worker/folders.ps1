@@ -332,15 +332,24 @@ function Assert-NamedSources {
             # A lab in Azure can have them in a storage account of the user.
             if ($path -match '^\\\\[^\\]+\.file\.core\.' -or (Test-IsIn -Path $path -Folder $script:Folders.labSources)) { continue }
 
-            # A definition names every ISO that was there, also those that no machine uses, and one can be gone since.
-            if ($path -like '*.iso' -and -not (Test-Path -LiteralPath $path)) { continue }
+            $what = 'Let only administrators change it. For a LabSources folder, choose it in Settings, under Lab folders, and protect it under Capabilities.'
+            if ($path.StartsWith('\\')) {
+                $problem = "'$path' is on another computer, so Lab Manager cannot tell who can change it."
+                $what = 'Copy it to this computer, and define the lab with that folder.'
 
-            $problem = if ($path.StartsWith('\\')) { "'$path' is on another computer, so Lab Manager cannot tell who can change it." }
-                       else { Find-ProblemAt -Path ([System.IO.Path]::GetFullPath($path)) -Kind $(if ($path -match '\.a?vhdx?$') { 'Machines' } else { 'Sources' }) }
+                # Scripts of a custom role run on this computer. Everything else only goes into the machines.
+                if ($node -isnot [System.Xml.XmlAttribute] -or $node.OwnerElement.LocalName -ne 'DependencyFolder') {
+                    Send-Log -Level 'Warning' -Message "$problem The lab '$LabName' uses it."
+                    continue
+                }
+            }
+            # A definition names every ISO that was there, also those that no machine uses, and one can be gone since.
+            elseif ($path -like '*.iso' -and -not (Test-Path -LiteralPath $path)) { continue }
+            else { $problem = Find-ProblemAt -Path ([System.IO.Path]::GetFullPath($path)) -Kind $(if ($path -match '\.a?vhdx?$') { 'Machines' } else { 'Sources' }) }
+
             if ($problem) {
                 throw ("The lab '$LabName' uses '$path', which is not in the LabSources folder of Lab Manager. $problem " +
-                    'AutomatedLab runs scripts as administrator and installs machines from what a definition names, so nothing was installed. ' +
-                    'Let only administrators change it. For a LabSources folder, choose it in Settings, under Lab folders, and protect it under Capabilities.')
+                    "AutomatedLab runs scripts as administrator and installs machines from what a definition names, so nothing was installed. $what")
             }
         }
     }
@@ -391,10 +400,13 @@ function Assert-MachineFolder {
     }
 
     # The folders of machines that exist are not used for new ones.
-    foreach ($name in $Machines | Where-Object { $_ }) {
-        $own = Join-Path $Path $name
-        if (-not (Test-Path -LiteralPath $own) -or (Get-VM -Name $name -ErrorAction SilentlyContinue)) { continue }
-        $problem = Find-ProblemInFolder -Path $own -Kind 'Machines'
+    $used = @($Machines | Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $Path $_)) })
+    if ($used.Count -gt 0) {
+        $existing = @(Get-VM | ForEach-Object { $_.Name })
+        $used = @($used | Where-Object { $existing -notcontains $_ })
+    }
+    foreach ($name in $used) {
+        $problem = Find-ProblemInFolder -Path (Join-Path $Path $name) -Kind 'Machines'
         if ($problem) { throw "The folder for the new machine '$name' is there already. $problem $what" }
     }
 }

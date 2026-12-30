@@ -191,7 +191,7 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
         var output = await RunAsync(Deploy + """
             function global:Get-VM { }
             Invoke-Job 'DeployLab' $deploy
-            function global:Get-VM { [CmdletBinding()] param($Name) [pscustomobject]@{ Name = $Name } }
+            function global:Get-VM { [pscustomobject]@{ Name = 'lab1-DC1' } }
             Assert-MachineFolder -Path $folders.machines -Machines 'lab1-DC1'; 'the machine exists, so its folder is not used'
             """);
 
@@ -276,6 +276,29 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
             Assert.Contains(because, end);
         });
         Assert.DoesNotContain(output, l => l.StartsWith("CALL Install-Lab", StringComparison.Ordinal) || l.StartsWith("CALL connect", StringComparison.Ordinal));
+    }
+
+    /// <summary>Nobody can tell from here who may change a file on a server. That only matters for what runs on this computer.</summary>
+    [Fact]
+    public async Task WhatIsOnAnotherComputer_OnlyStopsALab_WhenItRunsHere()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        const string iso = @"<OperatingSystem><IsoPath>\\nas\isos\server.iso</IsoPath></OperatingSystem>";
+        const string role = @"<PostInstallation><DependencyFolder Path=""\\nas\roles\Demo"" /></PostInstallation>";
+        const string azure = @"<PostInstallation><DependencyFolder Path=""\\automatedlabsourcesabcde.file.core.windows.net\labsources\CustomRoles\Demo"" /></PostInstallation>";
+
+        async Task<string[]> CheckAsync(string content)
+        {
+            Write(@"AutomatedLab\Labs\lab1\Machines.xml", $"<Machines><Machine>{content}</Machine></Machines>");
+            return await RunAsync("try { Assert-NamedSources -LabName 'lab1'; 'fine' } catch { \"$_\" }");
+        }
+
+        Assert.Equal(["fine"], await CheckAsync(azure)); // a storage account of the user
+        var warned = await CheckAsync(iso);
+        Assert.Contains("is on another computer", warned[0]);
+        Assert.Equal("fine", warned[1]);
+        Assert.StartsWith(@"The lab 'lab1' uses '\\nas\roles\Demo'", Assert.Single(await CheckAsync(role)));
     }
 
     [Fact]
