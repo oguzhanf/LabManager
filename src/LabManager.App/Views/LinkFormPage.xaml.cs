@@ -325,7 +325,12 @@ public sealed partial class LinkFormPage : Page
         Render();
     }
 
-    private void OnAddMachineClick(object sender, RoutedEventArgs e) => App.NavigateTo("ModifyLab", _form?.ChosenLabs.FirstOrDefault()?.Name);
+    /// <summary>A router with an adapter on every network of the lab, so the link reaches all of them.</summary>
+    private void OnAddMachineClick(object sender, RoutedEventArgs e)
+    {
+        if (_form?.ChosenLabs.FirstOrDefault() is { } lab)
+            App.NavigateTo("ModifyLab", new ModifyLabRequest(lab.Name, "Routing", [.. lab.Networks.Select(n => n.Name)]));
+    }
 
     private void OnNeedsClick(object sender, RoutedEventArgs e) => App.NavigateTo("Capabilities", "hybrid.azure");
 
