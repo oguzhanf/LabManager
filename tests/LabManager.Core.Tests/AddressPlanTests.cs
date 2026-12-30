@@ -227,6 +227,20 @@ public class AddressPlanTests
     }
 
     [Fact]
+    public void InAWideNatRange_TheRangesOfHomeRoutersComeLast()
+    {
+        // This host is in 10.5.0.0/24, so all of 192.168.0.0/16 can be behind NAT.
+        var elsewhere = Host with { Interfaces = [Adapter("Ethernet", "10.5.0.10/24")], Routes = [new HostRoute { Destination = P("10.5.0.0/24"), InterfaceId = IdOf("Ethernet") }] };
+        var plan = Plan(elsewhere.WithSwitch("lab1", "192.168.100.1/24").WithNat("shared", "192.168.0.0/16"));
+
+        Assert.Equal("192.168.64.0/24", plan.FindFreeOnHost().ToString());
+        Assert.Equal("192.168.128.0/24", plan.FindFreeOnHost(also: [P("192.168.64.0/18")]).ToString());
+
+        // They are still used before the NAT range has to grow.
+        Assert.Equal("192.168.0.0/24", plan.FindFreeOnHost(also: [P("192.168.64.0/18"), P("192.168.128.0/17")]).ToString());
+    }
+
+    [Fact]
     public void ANatNetworkThatCannotGrow_HasNoSayInWhereTheNextNetworkGoes()
     {
         // One step more, and it covers the network of this host.

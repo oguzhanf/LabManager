@@ -81,9 +81,12 @@ Name rules of other programs, routes from DHCP or a VPN, and rules from Group Po
 - `FindFree` stays away from every range in every zone. It starts in 192.168.64.0/18, away from the usual ranges of
   home and office networks.
 - `FindFreeOnHost` is for a new network on this host. With NAT, it starts as close to the NAT network as possible: all
-  labs share that, so its range also covers everything between them. Without NAT, it stays out of that range.
-- `Check` says what a network would collide with before it exists. Set `SharesNat` in the claim when it gets NAT: it
-  then belongs in the NAT network that the labs share. In any other NAT range it is a conflict.
+  labs share that, so its range also covers everything between them. Without NAT, it stays out of that range. Inside a
+  wide NAT range, the usual ranges of home and office networks come last too.
+- `Check` says what a network would collide with before it exists. Set `SharesNat` in the claim when the network may be
+  in the range of the NAT network that the labs share: when it gets NAT, and for the network of a lab. The lab builder
+  proposes a range outside, because its labs get no NAT, and accepts one inside: otherwise a NAT network for
+  192.168.0.0/16 would take all of these addresses from new labs. In any other NAT range it is a conflict.
 - What a **route** leads to counts too, also behind a VPN connection. The default route does not, even when a VPN
   has split it into two halves.
 
