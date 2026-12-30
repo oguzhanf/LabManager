@@ -14,7 +14,7 @@ namespace LabManager.Core.Cleanup;
 /// accounts for links in any ancestor) must lie strictly below the root. The delete
 /// is then issued on that same handle, so it acts on exactly the object that was
 /// verified. Folders are emptied the same way, entry by entry; a link anywhere
-/// inside aborts the delete and is never followed.
+/// inside aborts the delete and is never followed. The root must be a real folder too.
 /// </summary>
 public static class SafeDelete
 {
@@ -37,10 +37,23 @@ public static class SafeDelete
     /// <returns>False when the folder was already gone.</returns>
     public static bool DeleteTree(string path, string root) => DeleteObject(path, root, mustBeDirectory: true, recursive: true);
 
-    private static bool DeleteObject(string path, string root, bool mustBeDirectory, bool recursive)
+    private static bool DeleteObject(string path, string root, bool mustBeDirectory, bool recursive) =>
+        DeleteCore(path, RequireRealFolder(root), mustBeDirectory, recursive);
+
+    /// <summary>
+    /// The path of a folder with the long names of everything in it. Neither the folder nor one above it may be a link:
+    /// whoever made the link decides where it leads, and nobody has confirmed that place.
+    /// </summary>
+    /// <exception cref="IOException">There is a link in the path, or the folder cannot be opened.</exception>
+    public static string RequireRealFolder(string folder)
     {
-        var canonicalRoot = CanonicalRoot(root);
-        return DeleteCore(path, canonicalRoot, mustBeDirectory, recursive);
+        using var handle = Open(folder, write: false, out var error)
+            ?? throw new IOException($"Cannot open the folder '{folder}'.", new Win32Exception(error));
+        if (IsLink(handle, folder, out _)) throw new IOException($"Refused: '{folder}' is a link.");
+
+        var real = FinalPath(handle, folder);
+        return real.Equals(LongName(folder), StringComparison.OrdinalIgnoreCase) ? real
+            : throw new IOException($"Refused: '{folder}' is really '{real}', because a folder above it is a link.");
     }
 
     private static bool DeleteCore(string path, string canonicalRoot, bool? mustBeDirectory, bool recursive)
@@ -71,31 +84,28 @@ public static class SafeDelete
     /// <summary>Throws unless the handle is a non-link object strictly under the root.</summary>
     private static bool Verify(SafeFileHandle handle, string path, string canonicalRoot, out string finalPath)
     {
-        if (!GetFileInformationByHandleEx(handle, 9 /* FileAttributeTagInfo */, out var info, (uint)Marshal.SizeOf<AttributeTagInfo>()))
-            throw new IOException($"Cannot inspect '{path}'.", new Win32Exception());
-
-        if ((info.FileAttributes & AttrReparsePoint) != 0)
-            throw new IOException($"Refused: '{path}' is a link.");
+        if (IsLink(handle, path, out var isDirectory)) throw new IOException($"Refused: '{path}' is a link.");
 
         finalPath = FinalPath(handle, path);
         if (!(finalPath.Length > canonicalRoot.Length
               && finalPath.StartsWith(canonicalRoot + "\\", StringComparison.OrdinalIgnoreCase)))
             throw new IOException($"Refused: '{path}' resolves to '{finalPath}', outside the allowed folder.");
 
-        return (info.FileAttributes & AttrDirectory) != 0;
+        return isDirectory;
     }
 
-    private static string CanonicalRoot(string root)
+    private static bool IsLink(SafeFileHandle handle, string path, out bool isDirectory)
     {
-        using var handle = Open(root, write: false, out var error, followLinks: true)
-            ?? throw new IOException($"Cannot open the allowed folder '{root}'.", new Win32Exception(error));
-        return FinalPath(handle, root).TrimEnd('\\');
+        if (!GetFileInformationByHandleEx(handle, 9 /* FileAttributeTagInfo */, out var info, (uint)Marshal.SizeOf<AttributeTagInfo>()))
+            throw new IOException($"Cannot inspect '{path}'.", new Win32Exception());
+
+        isDirectory = (info.FileAttributes & AttrDirectory) != 0;
+        return (info.FileAttributes & AttrReparsePoint) != 0;
     }
 
-    private static SafeFileHandle? Open(string path, bool write, out int error, bool followLinks = false)
+    private static SafeFileHandle? Open(string path, bool write, out int error)
     {
-        var flags = BackupSemantics | (followLinks ? 0 : OpenReparsePoint);
-        var handle = CreateFileW(path, FileReadAttributes | (write ? Delete : 0), ShareAll, IntPtr.Zero, OpenExisting, flags, IntPtr.Zero);
+        var handle = CreateFileW(path, FileReadAttributes | (write ? Delete : 0), ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics | OpenReparsePoint, IntPtr.Zero);
         if (handle.IsInvalid)
         {
             error = Marshal.GetLastWin32Error();
@@ -124,6 +134,20 @@ public static class SafeDelete
             throw new IOException($"Refused: '{path}' resolves to a network path.");
         if (result.StartsWith(@"\\?\", StringComparison.Ordinal)) result = result[4..];
         return result.TrimEnd('\\');
+    }
+
+    /// <summary>"C:\PROGRA~1" becomes "C:\Program Files". Links stay as they are.</summary>
+    private static string LongName(string path)
+    {
+        var buffer = new StringBuilder(1024);
+        var length = GetLongPathNameW(path, buffer, (uint)buffer.Capacity);
+        if (length > buffer.Capacity)
+        {
+            buffer = new StringBuilder((int)length);
+            length = GetLongPathNameW(path, buffer, (uint)buffer.Capacity);
+        }
+
+        return length == 0 ? throw new IOException($"Cannot resolve '{path}'.", new Win32Exception()) : buffer.ToString().TrimEnd('\\');
     }
 
     private static void MarkForDeletion(SafeFileHandle handle, string path)
@@ -159,6 +183,9 @@ public static class SafeDelete
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder buffer, uint length, uint flags);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetLongPathNameW(string path, StringBuilder buffer, uint length);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

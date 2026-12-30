@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using LabManager.Core.Inventory;
 using LabManager.Core.LabStore;
@@ -33,7 +35,8 @@ public sealed class SymlinkFactAttribute : FactAttribute
 
 public sealed class LabTrustCheckerTests : IDisposable
 {
-    private readonly string _store = Path.Combine(Path.GetTempPath(), "labtrust-hv-" + Guid.NewGuid().ToString("N"));
+    /// <summary>With its long name, because that is what the checks return.</summary>
+    private readonly string _store = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "labtrust-hv-" + Guid.NewGuid().ToString("N")));
     private readonly string _lab;
 
     public LabTrustCheckerTests()
@@ -95,6 +98,29 @@ public sealed class LabTrustCheckerTests : IDisposable
         var file = Open(Path.Combine(junction, "Lab.xml"));
         Assert.Null(file.Stream);
         Assert.Contains("link", file.Problem);
+    }
+
+    /// <summary>Every protected folder of the computer would look like a lab behind such a link.</summary>
+    [Fact]
+    public void AStoreThatIsALink_IsRefusedWithAllItsLabs()
+    {
+        var link = Path.Combine(_store, "linked");
+        CreateJunction(link, _store);
+
+        Assert.Contains("is a link", LabTrustChecker.CheckFolder(Path.Combine(link, "lab1"), link, checkAcl: false));
+        Assert.Contains("is a link", LabTrustChecker.OpenTrusted(Path.Combine(link, "lab1", "Lab.xml"), link, checkAcl: false).Problem);
+    }
+
+    /// <summary>Whoever can change the store can put another folder in the place of a lab.</summary>
+    [Fact]
+    public void AStoreThatOthersCanChange_IsRefusedWithAllItsLabs()
+    {
+        var store = new DirectoryInfo(_store);
+        var rights = store.GetAccessControl();
+        rights.AddAccessRule(new(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.DeleteSubdirectoriesAndFiles, AccessControlType.Allow));
+        store.SetAccessControl(rights);
+
+        Assert.Contains($"'{store.FullName}' can be changed by every user of this computer", LabTrustChecker.CheckFolder(_lab, _store));
     }
 
     [Fact]

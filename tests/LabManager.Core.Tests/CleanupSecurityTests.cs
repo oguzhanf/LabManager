@@ -280,6 +280,23 @@ public class SafeDeleteTests : IDisposable
         Assert.True(File.Exists(Path.Combine(other, "x.vhdx")));
     }
 
+    /// <summary>Whoever puts a link in the place of the lab store must not decide what is deleted.</summary>
+    [Theory]
+    [InlineData("store", "store")]
+    [InlineData("store", @"store\Labs")]
+    public void RefusesARootThatIsALink_OrIsBehindOne(string link, string root)
+    {
+        Directory.CreateDirectory(Path.Combine(_outside, "Labs", "lab1"));
+        Directory.CreateDirectory(Path.Combine(_outside, "lab1"));
+        if (!Junction(Path.Combine(_temp, link), _outside)) return;
+
+        var store = Path.Combine(_temp, root);
+        Assert.Contains("is a link", Assert.Throws<IOException>(() => SafeDelete.DeleteTree(Path.Combine(store, "lab1"), store)).Message);
+
+        Assert.True(Directory.Exists(Path.Combine(_outside, "Labs", "lab1")));
+        Assert.True(Directory.Exists(Path.Combine(_outside, "lab1")));
+    }
+
     [Fact]
     public void DotDotTraversal_ResolvingOutsideTheRoot_IsRefused()
     {

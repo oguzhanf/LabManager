@@ -12,7 +12,8 @@ namespace LabManager.Core.Cleanup;
 ///  - no action targets a path outside <see cref="CleanupRoots"/>;
 ///  - lab definitions are never deleted on the strength of VMs alone: backups are
 ///    only removed when a single other lab defines every one of their machines;
-///  - the definition of a lab that is not wholly on Hyper-V is never offered for deletion.
+///  - the definition of a lab that is not wholly on Hyper-V is never offered for deletion;
+///  - a folder with files that are not of a lab is never offered for deletion.
 /// </summary>
 public static class CleanupPlanner
 {
@@ -86,7 +87,7 @@ public static class CleanupPlanner
         var deleted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // 1. Nothing defined: network-only or abandoned.
-        foreach (var lab in labs.Where(l => l.Machines.Count == 0))
+        foreach (var lab in labs.Where(l => l.Machines.Count == 0 && !l.IsOtherFolder))
         {
             if (!inv.Roots.IsLabFolder(lab.DirectoryPath)) continue;
             deleted.Add(lab.Name);

@@ -48,8 +48,11 @@ internal static class Backend
         new(new GuestCredentialStore(), labOfVm, access);
 
     /// <summary>Everything Cleanup looks at. Only reads.</summary>
-    public static Task<CleanupInventory> LoadCleanupInventoryAsync(CancellationToken cancellationToken) =>
-        new CleanupInventoryLoader().LoadAsync(cancellationToken);
+    public static async Task<CleanupInventory> LoadCleanupInventoryAsync(CancellationToken cancellationToken)
+    {
+        var folders = await Task.Run(() => FolderBackend.Folders.Current, cancellationToken);
+        return await new CleanupInventoryLoader(folders.Machines).LoadAsync(cancellationToken);
+    }
 
     /// <summary>Carries the assistant's requests. No redirects: one must never take the API key to another host.</summary>
     public static HttpMessageHandler CreateAssistantHandler() => new HttpClientHandler { AllowAutoRedirect = false };
