@@ -69,6 +69,43 @@ public class AddressPlanTests
         Assert.Null(new NetworkOverview(Lab1, overview).FindMachine(A("192.168.100.99")));
     }
 
+    // ---- labs in Azure ----
+
+    [Fact]
+    public void AnAzureNetworkWithTheNameOfASwitch_IsNotUsageOfTheSwitch()
+    {
+        var overview = new NetworkOverview(Lab1, Deployed(
+            Lab("lab1", "192.168.100.0/24", ("A", "192.168.100.1"), ("B", "192.168.100.2"), ("C", "192.168.100.3")),
+            AzureLab("lab1", "192.168.96.0/20", ("AZDC1", "192.168.100.4"))));
+        var lab1 = overview.Network.Switches.Single(s => s.Name == "lab1");
+
+        Assert.Equal("lab1", Assert.Single(overview.LabNetworksOn("lab1")).Lab.Name);
+        Assert.Equal([P("192.168.100.0/24")], overview.RangesOn(lab1));
+        Assert.Equal(["A", "B", "C"], overview.MachinesOn(lab1).Select(m => m.Name));
+        Assert.Empty(overview.Domains);
+
+        // So the address of a machine there is free here.
+        Assert.Null(overview.FindMachine(A("192.168.100.4")));
+        Assert.Equal("192.168.100.4/24", overview.FindHostAddress(overview.LabNetworks[0]).ToString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALabInAzure_IsNotComparedWithItsOwnNetwork(bool isLinked)
+    {
+        var overview = new NetworkOverview(Lab1, Deployed(Lab("lab1", "192.168.100.0/24", ("DC1", "192.168.100.10")), AzureLab("lab1", "10.10.0.0/16", ("AZDC1", "10.10.1.4"))));
+
+        var plan = Plan(overview, new AddressContribution
+        {
+            Claims = [new AddressClaim { Network = "azure:vnet", Zone = "azure:vnet", Range = P("10.10.0.0/16"), Owner = "virtual network 'lab1'" }],
+            Links = isLinked ? [new AddressLink("azure:vnet", AddressClaim.HostZone)] : [],
+        });
+
+        Assert.Empty(plan.Overlaps);
+        Assert.Equal("azure:vnet", Assert.Single(plan.Claims, c => c.Range == P("10.10.0.0/16")).Network);
+    }
+
     // ---- conflicts ----
 
     [Fact]

@@ -304,6 +304,17 @@ public class HostNetworkPlannerSwitchTests
         Assert.Contains(reason, Outcome(HostNetworkPlanner.SetDhcpScope(View(Server()), SwitchId("lab1"), Scope with { First = A(first), Last = A(last) })));
 
     [Fact]
+    public void AMachineInAzure_WithAnAddressOfTheLab_StandsInNobodysWay()
+    {
+        var labs = Deployed(Lab1, AzureLab("lab1", "192.168.100.0/24", ("AZDC1", "192.168.100.150")));
+
+        Assert.Equal("Create dhcp, Create dhcp:192.168.100.0/24", Outcome(HostNetworkPlanner.SetDhcpScope(View(Server(), labs), SwitchId("lab1"), Scope)));
+
+        var moved = HostNetworkPlanner.SetAddresses(View(labs: labs), IdOf("vEthernet (lab1)"), new Ipv4Settings { Addresses = [Ipv4HostAddress.Parse("192.168.100.2/24")] });
+        Assert.Contains("DC1, SRV1 use it as the way to other networks.", moved.Warnings);
+    }
+
+    [Fact]
     public void ADhcpScope_IsOnlyWhereThisHostHasAnAddress_AndInADomainSomeoneHasToAuthorizeIt()
     {
         Assert.Contains("has no address in 192.168.77.0/24", Outcome(HostNetworkPlanner.SetDhcpScope(View(Server()), SwitchId("lab1"),

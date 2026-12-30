@@ -45,7 +45,8 @@ Host Compute Network API directly, because the PowerShell modules for the same d
 - Without administrator rights, Hyper-V answers with an empty list instead of an error. The reader notices that and
   reports the part as failed.
 - `NetworkOverview` joins the network with the labs and machines, and answers what uses a switch, an address or a
-  NAT network.
+  NAT network. It leaves out what labs have in Azure: a virtual network with the name of a switch is another network,
+  and an address there can be free here.
 
 In the app, use `NetworkMonitor.Shared`. It has the overview, the address plan and the findings of the last reading,
 and it follows the host from its first use on.
