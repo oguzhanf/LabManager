@@ -86,6 +86,10 @@ A virtual network can share its gateway with networks that are peered with it, s
 then reaches them as well: the VPN interface and the machines of the lab get routes to their ranges. The page of the link
 names them. When a network starts to share the gateway later, the diagnosis finds the missing routes and repairs them.
 
+Both sides of the peering have to be set for this: the network of the link allows it, and the other network does it. If
+only the first is set, machines in the other network have no way back to the lab, and the diagnosis says which peering to
+change. If the other side cannot be read, the link does not count as reaching that network, and routes that are there stay.
+
 Route tables and security groups in the peered networks are not looked at, and names in them are not set up.
 
 ### What blocks a plan
@@ -140,6 +144,7 @@ The diagnosis looks at both ends, runs one check for each cause, and shows what 
 | Definition of the lab | It is damaged, or other people can change it | No |
 | Overlapping ranges | Two ranges that share addresses | Only when no lab uses one of them any more |
 | Address ranges | A range missing from the local network gateway or the VPN interface, a network that shares the gateway since, or a lab that was built again with another network | Yes |
+| Networks that share the gateway | A peered network that is allowed to use the gateway and does not | No. The other side of the peering has to change |
 | Routes of the lab machines | Machines that send traffic for Azure elsewhere | Yes |
 | Routes and rules in Azure | A route table or security group that keeps the two sides apart | Yes. It can be there on purpose, so look at the plan |
 | Name resolution | A forwarder that is missing or wrong, a DNS server that is off or blocked | The first two |

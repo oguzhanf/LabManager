@@ -652,13 +652,18 @@ public class LinkPlannerTests
     [Fact]
     public void ANetworkThatSharesTheGateway_IsReachedToo()
     {
-        PeeringFacts Peer(string name, string range, bool shares) => new() { Name = name, RemoteNetworkId = $"/x/{name}", RemoteAddressSpace = [P(range)], SharesGateway = shares };
-
-        var operations = Plan(Unlinked.With((NetworkFacts n) => n with { Peerings = [Peer("vnet-lab", "10.9.0.0/16", true), Peer("vnet-other", "10.8.0.0/16", false)] })).Payload().Operations;
+        PeeringFacts Peer(string name, string range, GatewayUse use) => new() { Name = name, RemoteNetworkId = $"/x/{name}", RemoteAddressSpace = [P(range)], GatewayUse = use };
+        var plan = Plan(Unlinked.With((NetworkFacts n) => n with
+        {
+            Peerings = [Peer("vnet-lab", "10.9.0.0/16", GatewayUse.Yes), Peer("vnet-other", "10.8.0.0/16", GatewayUse.No), Peer("vnet-idle", "10.7.0.0/16", GatewayUse.OnlyAllowed), Peer("vnet-hidden", "10.6.0.0/16", GatewayUse.Unknown)],
+        }));
+        var operations = plan.Payload().Operations;
 
         Assert.Equal([AzureRange, P("10.9.0.0/16")], Assert.IsType<SetVpnInterface>(operations["machine:interface"]).Routes);
         Assert.Equal([AzureRange, P("10.9.0.0/16")], Assert.IsType<SetMachineRoutes>(operations[Dc1Routes]).Ranges);
         Assert.Equal([AzureRange], Assert.IsType<SaveLink>(operations["link"]).Record.Link.Azure.Networks);
+        Assert.Contains(plan.Warnings, w => w.StartsWith("The link does not reach 'vnet-idle'."));
+        Assert.Contains(plan.Warnings, w => w.StartsWith("It is not known whether the link reaches 'vnet-hidden'."));
     }
 
     [Fact]
