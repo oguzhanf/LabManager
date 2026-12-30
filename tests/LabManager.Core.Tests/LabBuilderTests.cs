@@ -83,6 +83,24 @@ public class LabBuilderTests
     [InlineData("Windows 10 Pro", "Windows 11 Enterprise Evaluation")]
     public void TheClosestSystem_IsOfTheSameKindAndVersion(string os, string expected) => Assert.Equal(expected, DraftPlatform.FindClosest(os, HostSystems));
 
+    [Theory]
+    [InlineData("Windows Server 2022 Datacenter Evaluation (Desktop Experience)", "Windows Server 2022", "Datacenter Evaluation, with desktop")]
+    [InlineData("Windows Server 2012 R2 Standard", "Windows Server 2012 R2 Core", "Standard, no desktop")]
+    [InlineData("Windows 11 Enterprise", "Windows 11", "Enterprise")]
+    [InlineData("Ubuntu 24.04 LTS", "Ubuntu 24.04 LTS", "")]
+    public void ASystem_HasAShortName(string os, string title, string edition) => Assert.Equal((title, edition), DraftPlatform.Split(os));
+
+    [Fact]
+    public void Machines_AreNamedAfterWhatTheyAre()
+    {
+        var draft = new LabDraft { Name = "demo" };
+        draft.AddMachine(Server, "SQLServer2022");
+        draft.Duplicate(draft.AddMachine("Windows 11 Enterprise"), 1);
+
+        Assert.Equal(["demo-SQL2201", "demo-CL01", "demo-CL02"], draft.Machines.Select(m => m.Name));
+        Assert.Equal(("SQL Server 2022", "Domain controller"), (RoleDefaults.TitleOf("SQLServer2022"), RoleDefaults.ShortTitleOf("RootDC")));
+    }
+
     [Fact]
     public void AServer_NeverBecomesAClient() => Assert.Null(DraftPlatform.FindClosest(Server, ["Windows 11 Enterprise"]));
 

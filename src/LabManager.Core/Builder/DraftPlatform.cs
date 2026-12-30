@@ -18,6 +18,9 @@ public static partial class DraftPlatform
     [GeneratedRegex(@"\b(20\d\d|1[01])\b")]
     private static partial Regex WindowsVersion();
 
+    [GeneratedRegex(@"^(Windows (?:Server )?(?:20\d\d(?: R2)?|1[01]))\b(.*)$", RegexOptions.IgnoreCase)]
+    private static partial Regex WindowsTitle();
+
     /// <param name="azure">Where the lab goes in Azure. Its machines have no size yet afterwards.</param>
     /// <param name="systems">The names of the operating systems Azure has images for.</param>
     public static void MoveToAzure(LabDraft draft, AzureDraft azure, IReadOnlyCollection<string> systems)
@@ -76,6 +79,22 @@ public static partial class DraftPlatform
             .OrderByDescending(s => WindowsVersion().Match(s).Value == WindowsVersion().Match(os).Value)
             .ThenByDescending(s => Agree(s, "Desktop")).ThenByDescending(s => Agree(s, "Datacenter") && Agree(s, "Enterprise"))
             .ThenByDescending(s => WindowsVersion().Match(s).Value, StringComparer.Ordinal).FirstOrDefault();
+    }
+
+    /// <summary>
+    /// A system in two parts, for where there is little room: "Windows Server 2022" and "Datacenter Evaluation, with desktop".
+    /// One without a desktop is a "Windows Server 2022 Core".
+    /// </summary>
+    public static (string Title, string Edition) Split(string os)
+    {
+        if (WindowsTitle().Match(os) is not { Success: true } match) return (os, "");
+
+        const string desktop = "(Desktop Experience)";
+        var (title, edition) = (match.Groups[1].Value, match.Groups[2].Value.Replace(desktop, "", StringComparison.OrdinalIgnoreCase).Trim());
+        if (!os.Contains("Server", StringComparison.OrdinalIgnoreCase)) return (title, edition);
+
+        var hasDesktop = os.Contains(desktop, StringComparison.OrdinalIgnoreCase);
+        return (hasDesktop ? title : $"{title} Core", string.Join(", ", new[] { edition, hasDesktop ? "with desktop" : "no desktop" }.Where(t => t.Length > 0)));
     }
 
     /// <summary>A Windows for people, not for services.</summary>

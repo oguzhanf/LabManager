@@ -1,16 +1,53 @@
+using System.Text.RegularExpressions;
+using LabManager.Core.Roles;
+
 namespace LabManager.Core.Builder;
 
 /// <summary>A machine preset offered in the builder's template palette.</summary>
 public sealed record MachineTemplate(string Key, string DisplayName, string Description, string? Role, bool IsClient);
 
-/// <summary>Per-role sizing and role property hints.</summary>
-public static class RoleDefaults
+/// <summary>Per-role names, sizing and property hints.</summary>
+public static partial class RoleDefaults
 {
+    [GeneratedRegex(@"^(SQLServer|SharePoint|Office|Scvmm|Tfs|VisualStudio)(20\d\d)$")]
+    private static partial Regex ProductAndYear();
+
+    /// <summary>A role as people call it: "SQL Server 2022" for SQLServer2022.</summary>
+    public static string TitleOf(string role)
+    {
+        if (ProductAndYear().Match(role) is not { Success: true } match) return RoleCatalog.Find(role)?.DisplayName ?? role;
+
+        var product = match.Groups[1].Value switch
+        {
+            "SQLServer" => "SQL Server",
+            "Scvmm" => "Virtual Machine Manager",
+            "Tfs" => "Team Foundation Server",
+            "VisualStudio" => "Visual Studio",
+            var name => name,
+        };
+        return $"{product} {match.Groups[2].Value}";
+    }
+
+    /// <summary>The same for a card, where there is little room.</summary>
+    public static string ShortTitleOf(string role) => role switch
+    {
+        "RootDC" or "DC" => "Domain controller",
+        "FirstChildDC" => "Child domain",
+        "CaRoot" => "Root CA",
+        "CaSubordinate" => "Subordinate CA",
+        "WebServer" => "Web server",
+        "Routing" => "Router",
+        "HyperV" => "Hyper-V",
+        "FileServer" => "File server",
+        "ADFSWAP" => "Web app proxy",
+        _ => TitleOf(role),
+    };
+
     public static IReadOnlyList<MachineTemplate> Templates { get; } =
     [
-        new("dc", "Domain controller", "Windows Server with the Root Domain Controller role.", "RootDC", false),
-        new("member", "Member server", "Windows Server with no roles, joined to the lab domain.", null, false),
-        new("client", "Client", "A Windows client machine with no roles.", null, true),
+        new("dc", "Domain controller", "The first of a new domain", "RootDC", false),
+        new("member", "Member server", "Windows Server without a role", null, false),
+        new("client", "Client", "Windows for people", null, true),
     ];
 
     /// <summary>The largest CPU and memory need among the roles, with a floor suited to a Windows server.</summary>

@@ -7,25 +7,23 @@ using Microsoft.UI.Xaml.Input;
 
 namespace LabManager.App.Views;
 
-/// <summary>The fields of a form, and the dialog that shows them. It says what is not right yet while the user types.</summary>
-internal abstract class Form
+/// <summary>Fields one below the other, each with its explanation. For a <see cref="Form"/>, and for the pane of the lab builder.</summary>
+internal class FieldList
 {
-    private const double Width = 480;
-
-    private readonly StackPanel _fields = new() { Spacing = 16 };
-
     /// <summary>Each field with its explanation below it.</summary>
     private readonly Dictionary<FrameworkElement, StackPanel> _groups = [];
 
     private readonly List<(StackPanel Group, Func<bool> Condition)> _conditions = [];
-    private Action? _changed;
 
-    // ---- fields ----
+    public StackPanel Panel { get; } = new() { Spacing = 16 };
+
+    /// <summary>Raised when the user has changed a field.</summary>
+    protected event Action? Changed;
 
     public TextBox Text(string header, string value = "", string hint = "", string help = "", bool hasManyLines = false)
     {
         var box = new TextBox { Header = header, Text = value, PlaceholderText = hint, AcceptsReturn = hasManyLines, MinHeight = hasManyLines ? 84 : 0 };
-        box.TextChanged += (_, _) => _changed?.Invoke();
+        box.TextChanged += (_, _) => Changed?.Invoke();
         return Add(box, help);
     }
 
@@ -38,7 +36,7 @@ internal abstract class Form
         {
             if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput)
                 box.ItemsSource = proposals.Where(p => p.Contains(box.Text.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
-            _changed?.Invoke();
+            Changed?.Invoke();
         };
         box.GotFocus += (_, _) => box.IsSuggestionListOpen = box.Text.Length == 0 && proposals.Count > 0;
         return Add(box, help);
@@ -56,31 +54,45 @@ internal abstract class Form
     public ComboBox Choice(string header, IReadOnlyList<string> options, int selected = 0, string help = "")
     {
         var box = new ComboBox { Header = header, ItemsSource = options, SelectedIndex = selected, PlaceholderText = "Choose one", HorizontalAlignment = HorizontalAlignment.Stretch };
-        box.SelectionChanged += (_, _) => _changed?.Invoke();
+        box.SelectionChanged += (_, _) => Changed?.Invoke();
         return Add(box, help);
     }
 
     public CheckBox Check(string text, bool value, string help = "")
     {
         var box = new CheckBox { Content = text, IsChecked = value };
-        box.Checked += (_, _) => _changed?.Invoke();
-        box.Unchecked += (_, _) => _changed?.Invoke();
+        box.Checked += (_, _) => Changed?.Invoke();
+        box.Unchecked += (_, _) => Changed?.Invoke();
         return Add(box, help);
     }
 
     /// <summary>Shows a field only while something else in the form asks for it.</summary>
     public void ShowWhen(FrameworkElement field, Func<bool> condition) => _conditions.Add((_groups[field], condition));
 
-    private T Add<T>(T field, string help) where T : FrameworkElement
+    public T Add<T>(T field, string help = "") where T : FrameworkElement
     {
         var group = new StackPanel { Spacing = 4, Children = { field } };
         if (help.Length > 0)
             group.Children.Add(new TextBlock { Text = help, Style = (Style)Application.Current.Resources["LmCaptionStyle"] });
 
-        _fields.Children.Add(group);
+        Panel.Children.Add(group);
         _groups[field] = group;
         return field;
     }
+
+    /// <summary>Changes the explanation below a field that has one.</summary>
+    public void Explain(FrameworkElement field, string help) => ((TextBlock)_groups[field].Children[1]).Text = help;
+
+    protected void ApplyConditions()
+    {
+        foreach (var (group, condition) in _conditions) group.Visibility = Show.If(condition());
+    }
+}
+
+/// <summary>Fields in a dialog. It says what is not right yet while the user types.</summary>
+internal abstract class Form : FieldList
+{
+    private const double Width = 480;
 
     // ---- what the fields say ----
 
@@ -123,7 +135,7 @@ internal abstract class Form
                 Children =
                 {
                     // With some room on the left, or the frame around a field with the focus is cut off.
-                    new ScrollViewer { Content = _fields, Margin = new Thickness(-4, 0, 0, 0), Padding = new Thickness(4, 0, 16, 4), HorizontalScrollMode = ScrollMode.Disabled },
+                    new ScrollViewer { Content = Panel, Margin = new Thickness(-4, 0, 0, 0), Padding = new Thickness(4, 0, 16, 4), HorizontalScrollMode = ScrollMode.Disabled },
                     problem,
                 },
             },
@@ -135,7 +147,7 @@ internal abstract class Form
 
         void Update(bool saysWhy)
         {
-            foreach (var (group, condition) in _conditions) group.Visibility = Show.If(condition());
+            ApplyConditions();
 
             var (why, hasChanges) = ("", false);
             try
@@ -155,7 +167,7 @@ internal abstract class Form
 
         void Begin()
         {
-            _changed = () => Update(saysWhy: true);
+            Changed += () => Update(saysWhy: true);
             Update(saysWhy: !isNew);
         }
 
@@ -167,7 +179,7 @@ internal abstract class Form
                 Orientation = Orientation.Horizontal, Spacing = 12,
                 Children = { new ProgressRing { Width = 20, Height = 20, IsActive = true }, new TextBlock { Text = "Reading what there is to choose from", VerticalAlignment = VerticalAlignment.Center } },
             };
-            _fields.Children.Add(waiting);
+            Panel.Children.Add(waiting);
 
             try
             {
@@ -185,7 +197,7 @@ internal abstract class Form
             }
             finally
             {
-                _fields.Children.Remove(waiting);
+                Panel.Children.Remove(waiting);
             }
         };
 

@@ -18,6 +18,7 @@ public sealed partial class AzureNotice : ContentControl
     private readonly InfoBar _reading = new() { IsClosable = false, IsOpen = false };
     private readonly JobProgress _progress = new();
     private readonly Border _job;
+    private bool _isNeeded = true;
 
     public AzureNotice()
     {
@@ -42,6 +43,20 @@ public sealed partial class AzureNotice : ContentControl
 
     /// <summary>False on the page that has the sign-in itself.</summary>
     public bool ShowsSignIn { get; set; } = true;
+
+    /// <summary>False on a page that follows its own job.</summary>
+    public bool ShowsJob { get; set; } = true;
+
+    /// <summary>False while nothing on the page is about Azure.</summary>
+    public bool IsNeeded
+    {
+        get => _isNeeded;
+        set
+        {
+            _isNeeded = value;
+            Render();
+        }
+    }
 
     private void OnChanged() => DispatcherQueue.TryEnqueue(Render);
 
@@ -71,9 +86,9 @@ public sealed partial class AzureNotice : ContentControl
         if (App.Jobs.Running.FirstOrDefault(AzureLabJobs.IsAzure) is { } running) _progress.JobId = running.JobId;
 
         // The window says that a job succeeded, and the page shows what it changed.
-        var showsJob = App.Jobs.Find(_progress.JobId) is { Status: not JobStatus.Succeeded };
+        var showsJob = ShowsJob && App.Jobs.Find(_progress.JobId) is { Status: not JobStatus.Succeeded };
         _job.Visibility = Show.If(showsJob);
-        Visibility = Show.If(_signIn.IsOpen || _reading.IsOpen || showsJob);
+        Visibility = Show.If(IsNeeded && (_signIn.IsOpen || _reading.IsOpen || showsJob));
     }
 
     private static void Set(InfoBar bar, bool isOpen, InfoBarSeverity severity, string title, string message)

@@ -56,6 +56,9 @@ public sealed partial class PlanReview : UserControl
     /// <summary>Raised when the user wants to change the level of an area the plan needs.</summary>
     public event Action<CapabilityArea>? LevelRequested;
 
+    /// <summary>For a plan that no executor applies: what is true about its steps instead.</summary>
+    public string StepsNote { set => StepHeader.Description = value; }
+
     /// <summary>The user's decision, to pass on when the plan is applied.</summary>
     public PlanApproval Approval => new(Plan.Id, Plan.IsDestructive ? ConfirmBox.Text.Trim() : null);
 

@@ -68,6 +68,9 @@ public class AzureLimitsTests
         Assert.Equal(expected, offer.Suggest(machine, "StandardSSD_LRS")?.Name);
         Assert.Equal(76.65m, offer.MonthlyPriceOf("standard_b2ms"));
 
+        Assert.Contains("needs 12 of the quota", Assert.Single(offer.Check("West Europe", Machines("Standard_D4s_v5", 3))));
+        Assert.Empty(offer.Check("West Europe", Machines("Standard_D4s_v5", 3), released: Enumerable.Repeat("Standard_D2s_v5", 3).ToList()));
+
         var sizes = offer.FindFor(machine, "StandardSSD_LRS");
         Assert.DoesNotContain(sizes, s => s.NeedsSpecialImage || s.Restriction is not null);
         Assert.Equal(sizes.OrderBy(s => offer.MonthlyPriceOf(s.Name)), sizes);

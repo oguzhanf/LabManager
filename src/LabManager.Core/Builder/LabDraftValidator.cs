@@ -49,6 +49,9 @@ public sealed record ValidationResult(IReadOnlyList<ValidationIssue> Issues, int
     public IEnumerable<ValidationIssue> Errors => Issues.Where(i => i.Severity == IssueSeverity.Error);
     public IEnumerable<ValidationIssue> Warnings => Issues.Where(i => i.Severity == IssueSeverity.Warning);
     public bool CanDeploy => !Errors.Any();
+
+    /// <summary>Roughly what the machines take on a disk of this host.</summary>
+    public long DiskBytes { get; init; }
 }
 
 /// <summary>What a change to an existing lab adds up to, for <see cref="LabDraftValidator.ValidateModification"/>.</summary>
@@ -144,9 +147,10 @@ public static partial class LabDraftValidator
         var counted = modify is null ? draft.Machines : draft.Machines.Where(m => !m.IsExisting).ToList();
         var processors = counted.Sum(m => m.Processors) + (modify?.AdditionalProcessors ?? 0);
         var memory = counted.Sum(m => (long)m.MemoryMb) * 1024 * 1024 + (modify?.AdditionalMemoryBytes ?? 0);
-        if (draft.Azure is null) CheckCapacity(draft, counted, host, processors, memory, Error, Warn);
+        var disk = EstimateDisk(counted);
+        if (draft.Azure is null) CheckCapacity(draft, host, processors, memory, disk, Error, Warn);
 
-        return new ValidationResult(issues, draft.Machines.Count, processors, memory);
+        return new ValidationResult(issues, draft.Machines.Count, processors, memory) { DiskBytes = disk };
     }
 
     /// <summary>
@@ -475,8 +479,20 @@ public static partial class LabDraftValidator
         }
     }
 
-    private static void CheckCapacity(LabDraft draft, IReadOnlyCollection<MachineDraft> machines, HostCapacity host,
-        int processors, long memory, Action<string, string?> error, Action<string, string?> warn)
+    private static long EstimateDisk(IReadOnlyCollection<MachineDraft> machines)
+    {
+        var distinctOs = machines.Select(m => m.Os).Where(o => o.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        return distinctOs * ReferenceImageBytes + machines.Count * MachineDiskBytes + machines.Sum(m => (long)m.DiskGb) * Gb / 2;
+    }
+
+    /// <summary>The drive the machines go to: "D:". Null when AutomatedLab chooses one.</summary>
+    public static string? VolumeOf(LabDraft draft, HostCapacity host)
+    {
+        var path = draft.VmPath.Length > 0 ? draft.VmPath : host.DefaultVmPath;
+        return path.Length >= 2 && path[1] == ':' ? path[..2].ToUpperInvariant() : null;
+    }
+
+    private static void CheckCapacity(LabDraft draft, HostCapacity host, int processors, long memory, long needed, Action<string, string?> error, Action<string, string?> warn)
     {
         string GbText(long bytes) => (bytes / (double)Gb).ToString("0.#", CultureInfo.InvariantCulture) + " GB";
 
@@ -488,17 +504,9 @@ public static partial class LabDraftValidator
         if (host.LogicalProcessors is { } cpus && processors > cpus)
             warn($"{processors} virtual processors on {cpus} logical processors means machines will contend for CPU.", "lab");
 
-        var distinctOs = machines.Select(m => m.Os).Where(o => o.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Count();
-        var needed = distinctOs * ReferenceImageBytes
-            + machines.Count * MachineDiskBytes
-            + machines.Sum(m => (long)m.DiskGb) * Gb / 2;
-
-        var path = draft.VmPath.Length > 0 ? draft.VmPath : host.DefaultVmPath;
-        var volume = path.Length >= 2 && path[1] == ':' ? path[..2].ToUpperInvariant() : null;
-
         if (host.FreeBytesByVolume.Count == 0) return;
 
-        if (volume is not null)
+        if (VolumeOf(draft, host) is { } volume)
         {
             var free = host.FreeBytesByVolume.FirstOrDefault(v => v.Key.Equals(volume, StringComparison.OrdinalIgnoreCase));
             if (free.Key is not null && needed > free.Value)

@@ -46,6 +46,15 @@ public sealed record RegionOffer(
     /// <summary>The limit for all vCPUs in the region together. Null when it is not known.</summary>
     public AzureQuota? AllCpus => Quotas.FirstOrDefault(q => ArmId.Same(q.Name, "cores"));
 
+    /// <summary>What stands in the way of new machines: the region does not have a size, or the subscription has no room for it.</summary>
+    /// <param name="title">The region for people: "West Europe".</param>
+    /// <param name="released">The sizes of machines that go. They make room.</param>
+    public IReadOnlyList<string> Check(string title, IReadOnlyCollection<(string Machine, string Size)> wanted, IReadOnlyCollection<string>? released = null) =>
+    [
+        .. AzureLimits.FindSizeProblems(title, wanted, Sizes),
+        .. AzureLimits.FindQuotaProblems(title, wanted.Select(w => w.Size), released ?? [], Sizes, Quotas),
+    ];
+
     /// <summary>The sizes that a machine of a lab can have, the cheapest first. Those without a known price come last.</summary>
     public IReadOnlyList<AzureMachineSize> FindFor(MachineDraft machine, string diskType)
     {

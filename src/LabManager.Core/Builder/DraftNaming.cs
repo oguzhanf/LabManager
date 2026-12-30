@@ -58,14 +58,15 @@ public static class DraftNaming
     }
 
     /// <summary>The first free name for a machine with this role, unique in the draft and among reserved names.</summary>
-    public static string NextMachineName(LabDraft draft, string? roleName, IEnumerable<string>? reservedNames = null)
+    /// <param name="isClient">Whether the machine has a Windows for people. Without a role it is then no server.</param>
+    public static string NextMachineName(LabDraft draft, string? roleName, IEnumerable<string>? reservedNames = null, bool isClient = false)
     {
         var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var m in draft.Machines) taken.Add(m.Name);
         if (reservedNames is not null) foreach (var n in reservedNames) taken.Add(n);
 
         var prefix = SanitizeForName(draft.Name);
-        var shortName = ShortNameFor(roleName);
+        var shortName = isClient && string.IsNullOrEmpty(roleName) ? "CL" : ShortNameFor(roleName);
 
         for (var i = 1; i < 1000; i++)
         {

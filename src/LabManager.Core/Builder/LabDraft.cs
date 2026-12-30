@@ -259,7 +259,7 @@ public sealed class LabDraft
         machine.MemoryMb = mem;
         machine.MinMemoryMb = Math.Min(512, mem);
         machine.MaxMemoryMb = mem * 2;
-        machine.Name = DraftNaming.NextMachineName(this, roleName, reservedNames);
+        machine.Name = DraftNaming.NextMachineName(this, roleName, reservedNames, DraftPlatform.IsClient(os));
 
         if (roleName is not null) machine.Roles.Add(new RoleDraft { Name = roleName });
         if (Networks.Count == 1) machine.Nics.Add(new NicDraft { Network = Networks[0].Name });
@@ -376,7 +376,7 @@ public sealed class LabDraft
                 });
             }
 
-            copy.Name = DraftNaming.NextMachineName(this, copy.Roles.FirstOrDefault()?.Name, reserved);
+            copy.Name = DraftNaming.NextMachineName(this, copy.Roles.FirstOrDefault()?.Name, reserved, DraftPlatform.IsClient(copy.Os));
             Machines.Add(copy);
             made.Add(copy);
         }
