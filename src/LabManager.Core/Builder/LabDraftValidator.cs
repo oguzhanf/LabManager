@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using LabManager.Core.Networking;
 
 namespace LabManager.Core.Builder;
 
@@ -41,9 +42,6 @@ public sealed record HostCapacity
 
     /// <summary>For a lab in Azure: names of the resource groups its subscription has. Empty when unknown.</summary>
     public IReadOnlyCollection<string> ResourceGroups { get; init; } = [];
-
-    /// <summary>For a lab in Azure: the ranges of the virtual networks its subscription has, with their names. Empty when unknown.</summary>
-    public IReadOnlyCollection<(string Name, string Range)> VirtualNetworks { get; init; } = [];
 }
 
 public sealed record ValidationResult(IReadOnlyList<ValidationIssue> Issues, int MachineCount, int TotalProcessors, long TotalStartupMemoryBytes)
@@ -110,8 +108,9 @@ public static partial class LabDraftValidator
         void Warn(string message, string? subject = null) => issues.Add(new(IssueSeverity.Warning, message, subject));
 
         CheckLab(draft, host, installationPassword, modify is not null, Error, Warn);
-        if (draft.Azure is { } azure) CheckSubnets(draft, azure, host, modify is not null, Error, Warn);
+        if (draft.Azure is { } azure) CheckSubnets(draft, azure, modify is not null, Error, Warn);
         else CheckNetworks(draft, host, modify is not null, Error);
+        CheckOtherNetworks(draft, modify is not null, Error, Warn);
         if (modify is null) CheckDomains(draft, Error, Warn);
 
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -253,6 +252,39 @@ public static partial class LabDraftValidator
                 spaces.Add((net.Name, range));
             }
         }
+    }
+
+    /// <summary>Compares the new networks of the draft with those of this host, of other labs and in Azure.</summary>
+    private static void CheckOtherNetworks(LabDraft draft, bool modify, Action<string, string?> error, Action<string, string?> warn)
+    {
+        if (draft.Addresses is not { } addresses) return;
+
+        void Check(string text, AddressClaim planned, string subject)
+        {
+            if (!Ipv4Prefix.TryParse(text, out var range)) return;
+
+            // What a NAT network has left is there for new networks.
+            foreach (var overlap in addresses.Check(planned with { Range = range }).Where(o => o.First.Use != AddressUse.Container))
+            {
+                var other = overlap.First.Network == planned.Network ? overlap.Second : overlap.First;
+                (overlap.IsConflict && other.Exists ? error : warn)($"{char.ToUpper(overlap.Text[0], CultureInfo.CurrentCulture)}{overlap.Text[1..]}", subject);
+            }
+        }
+
+        if (draft.Azure is { } azure)
+        {
+            // An existing lab keeps the network it has.
+            if (!modify) Check(azure.AddressSpace, new AddressClaim { Network = "azure:new", Zone = "azure:new", Range = default, Owner = "the virtual network of this lab" }, "lab");
+            return;
+        }
+
+        // An external network has the addresses of the physical one, which this host uses as well.
+        foreach (var network in draft.Networks.Where(n => !n.IsExisting && n.SwitchType != DraftSwitchType.External))
+            Check(network.AddressSpace, new AddressClaim
+            {
+                Network = HostAddresses.SwitchKey(network.Name), Range = default, Owner = $"network '{network.Name}'",
+                Zone = network.SwitchType == DraftSwitchType.Private ? HostAddresses.SwitchKey(network.Name) : AddressClaim.HostZone,
+            }, network.Name);
     }
 
     private static void CheckDomains(LabDraft draft, Action<string, string?> error, Action<string, string?> warn)

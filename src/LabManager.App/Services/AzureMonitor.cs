@@ -61,7 +61,11 @@ internal static class AzureMonitor
     private static async Task StartAsync()
     {
         AzureFeature.Session.Changed += (_, _) => OnSessionChanged();
-        AzureFeature.Inventory.Updated += () => _ = JudgeAsync();
+        AzureFeature.Inventory.Updated += () =>
+        {
+            Changed?.Invoke();
+            _ = JudgeAsync(); // It looks up prices, so what was read is shown before it.
+        };
         App.Jobs.Finished += OnJobFinished;
 
         try { await AzureFeature.Session.TryRestoreAsync(); }
