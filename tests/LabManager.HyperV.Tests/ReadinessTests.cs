@@ -1,4 +1,6 @@
 using System.Text;
+using System.Text.Json;
+using LabManager.Automation.Tests;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Models;
 using LabManager.Core.Plans;
@@ -217,5 +219,31 @@ public class ReadinessTests
             output.Add, TimeSpan.FromSeconds(60), CancellationToken.None);
 
         Assert.Equal(["PARSED"], output);
+    }
+
+    [Fact]
+    public async Task SetupSteps_LoadAutomatedLab_WithoutTheSettingsStoredForIt()
+    {
+        var folder = Directory.CreateTempSubdirectory("lm-setup-").FullName;
+        try
+        {
+            var script = HyperVScripts.ComposeWithoutHyperV($$"""
+                $folder = $P.folder
+                {{FakeModules.Create}}
+                $env:PSModulePath = "$folder;$PSHOME\Modules"
+                {{HostSetup.ImportAutomatedLab}}
+                $global:LmResult = @{ settings = (Get-UsedSettings) }
+                """);
+            var output = await new PowerShellProcessRunner().RunAsync(
+                new HyperVInvocation("settings", script, JsonSerializer.Serialize(new { folder }), TimeSpan.FromMinutes(1)), CancellationToken.None);
+
+            Assert.Equal("none", HyperVOperationResult.FromOutput("settings", output).GetData<Dictionary<string, string>>()!["settings"]);
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+
+        // No step loads it in another way.
+        var loading = HostSetup.Goals.SelectMany(g => g.Items).Where(i => i.ApplyScript.Contains("Import-Module AutomatedLab", StringComparison.Ordinal)).ToList();
+        Assert.NotEmpty(loading);
+        Assert.All(loading, item => Assert.Contains(HostSetup.ImportAutomatedLab, item.ApplyScript));
     }
 }

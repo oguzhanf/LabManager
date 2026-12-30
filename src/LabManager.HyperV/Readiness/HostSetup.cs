@@ -87,6 +87,19 @@ public sealed class HostSetup(IHyperVProcessRunner runner)
         Install-Module -Name AutomatedLab -Repository PSGallery -Scope AllUsers -Force -AllowClobber -SkipPublisherCheck
         """);
 
+    /// <summary>
+    /// Loads AutomatedLab without the settings stored for it. They decide in which folders it works, and others can change
+    /// them. PSFramework reads them once, and this tells it that it has done so. The same as in worker.ps1.
+    /// </summary>
+    internal const string ImportAutomatedLab = """
+        $settings = Get-Module -ListAvailable -Name PSFramework | Sort-Object Version -Descending | Select-Object -First 1
+        if (-not $settings) { throw 'PSFramework is missing, which AutomatedLab needs. Install AutomatedLab again.' }
+        Add-Type -Path (Join-Path $settings.ModuleBase 'bin\PSFramework.dll')
+        [PSFramework.Configuration.ConfigurationHost]::ImportFromRegistryDone = $true
+        Import-Module -Name $settings.Path
+        Import-Module AutomatedLab
+        """;
+
     private static readonly SetupItem LabSources = new(
         "folder:labsources", "Folder", "LabSources", "Download the lab sources folder of AutomatedLab",
         TimeSpan.FromMinutes(5), "Delete the folder.",
@@ -94,8 +107,8 @@ public sealed class HostSetup(IHyperVProcessRunner runner)
         $isos = "$($P.drive):\LabSources\ISOs"
         $global:LmResult = @{ applied = (Test-Path -LiteralPath $isos); detail = $isos }
         """,
-        """
-        Import-Module AutomatedLab
+        $"""
+        {ImportAutomatedLab}
         New-LabSourcesFolder -DriveLetter $P.drive -Force
         """);
 
@@ -151,8 +164,8 @@ public sealed class HostSetup(IHyperVProcessRunner runner)
             if ((Read-Key 'Microsoft\Windows\CurrentVersion\Policies\System\CredSSP\Parameters').AllowEncryptionOracle -ne 2) { 'AllowEncryptionOracle' })
         $global:LmResult = @{ applied = ($missing.Count -eq 0); detail = $(if ($missing.Count) { "Not set: $($missing -join ', ')." } else { 'Set.' }) }
         """,
-        """
-        Import-Module AutomatedLab
+        $$"""
+        {{ImportAutomatedLab}}
         Enable-LabHostRemoting -Force
         # It leaves a list with more than '*' in it as it is, and Import-Lab then refuses that list.
         if ((Get-Item -Path WSMan:\localhost\Client\TrustedHosts).Value -ne '*') { Set-Item -Path WSMan:\localhost\Client\TrustedHosts -Value '*' -Force }

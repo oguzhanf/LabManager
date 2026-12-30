@@ -402,15 +402,49 @@ function Get-InstalledAutomatedLab {
         Select-Object -First 1
 }
 
+function Get-SettingsModule {
+    # PSFramework keeps the settings of AutomatedLab.
+    Get-Module -ListAvailable -Name PSFramework | Sort-Object Version -Descending | Select-Object -First 1
+}
+
+function Disable-StoredSettings {
+    <#
+    .SYNOPSIS
+        Makes PSFramework start without the settings stored on this computer. Returns the script that does so.
+    .DESCRIPTION
+        The settings decide, among other things, in which folders AutomatedLab works. They are stored in places that other
+        people or programs of the user can change. PSFramework reads them once, when it is loaded, and this tells it that
+        it has done so. Settings that are made afterwards count as usual.
+    #>
+    param($Module)
+
+    $library = (Join-Path $Module.ModuleBase 'bin\PSFramework.dll').Replace("'", "''")
+    $text = "Add-Type -Path '$library'; [PSFramework.Configuration.ConfigurationHost]::ImportFromRegistryDone = `$true"
+    try { $null = & ([scriptblock]::Create($text)) }
+    catch { throw "AutomatedLab was not loaded, because PSFramework $($Module.Version) would use settings that others can change: $($_.Exception.Message)" }
+    $text
+}
+
 function Import-AutomatedLab {
     <#
     .SYNOPSIS
-        Loads AutomatedLab, or says what to do when it is missing.
+        Loads AutomatedLab without the settings stored for it, or says what to do when it is missing.
     #>
-    if (-not (Get-InstalledAutomatedLab)) {
+    $settings = Get-SettingsModule
+    if (-not (Get-InstalledAutomatedLab) -or -not $settings) {
         throw 'AutomatedLab is not installed for all users of this computer. Open Capabilities to install it.'
     }
+
+    $prepare = Disable-StoredSettings -Module $settings
+    Import-Module -Name $settings.Path -ErrorAction Stop
     Import-Module AutomatedLab -ErrorAction Stop
+
+    # AutomatedLab starts processes that load it again. A default is needed in each module, because modules do not see
+    # those of the session, and in braces, because PowerShell runs a plain script block and takes its result.
+    $default = [scriptblock]::Create("{ $prepare }")
+    foreach ($module in Get-Module -All -Name 'AutomatedLab*' | Where-Object { $_.ModuleType -eq 'Script' }) {
+        & $module { param($Value) $PSDefaultParameterValues['Start-Job:InitializationScript'] = $Value } $default
+    }
 }
 
 function Get-GalleryProblem {
@@ -1639,6 +1673,27 @@ function Read-JobRequest {
     }
 }
 
+function Import-JobModules {
+    <#
+    .SYNOPSIS
+        Loads AutomatedLab for the commands that need it.
+    #>
+    param([string]$Command, [hashtable]$Parameters)
+
+    # This job must not hold the module it replaces.
+    if ($Command -eq 'UpdateAutomatedLab') { return }
+
+    # A script only gets it when it asks.
+    if ($Command -ne 'RunScript' -or ($Parameters.ContainsKey('importAutomatedLab') -and [bool]$Parameters['importAutomatedLab'])) {
+        Import-AutomatedLab
+        return
+    }
+
+    # It can still call AutomatedLab, and PowerShell then loads it.
+    $settings = Get-SettingsModule
+    if ($settings) { $null = Disable-StoredSettings -Module $settings }
+}
+
 function Invoke-JobMain {
     if ($RunJob -notmatch '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') {
         [Console]::Error.WriteLine("'$RunJob' is not a job id.")
@@ -1678,18 +1733,7 @@ function Invoke-JobMain {
             throw "'$command' is not a job command."
         }
 
-        # UpdateAutomatedLab must not hold the module it replaces; RunScript imports
-        # it only when asked.
-        $needsModule = $true
-        if ($command -eq 'UpdateAutomatedLab') { $needsModule = $false }
-        if ($command -eq 'RunScript') {
-            $needsModule = $parameters.ContainsKey('importAutomatedLab') -and [bool]$parameters['importAutomatedLab']
-        }
-
-        if ($needsModule) {
-            $null = Invoke-Streamed -Body { Import-AutomatedLab }
-        }
-
+        $null = Invoke-Streamed -Body { Import-JobModules -Command $command -Parameters $parameters }
         $data = Invoke-Streamed -Body { Invoke-LongCommand -Command $command -Parameters $parameters }
         Send-Result -Data $data
         $script:ExitCode = 0
