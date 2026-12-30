@@ -648,6 +648,19 @@ public class SshTests : IDisposable
     }
 
     [Fact]
+    public void State_root_that_others_can_change_is_refused_not_repaired()
+    {
+        var open = KeyAcl.NewDirectorySecurity();
+        open.AddAccessRule(new FileSystemAccessRule(Users, FileSystemRights.Modify, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None, AccessControlType.Allow));
+
+        var (verdict, problem) = SecureStateRootCheck.Evaluate(open, false);
+
+        Assert.Equal(StateRootVerdict.Refuse, verdict);
+        Assert.Contains("every user of this computer can change", problem);
+    }
+
+    [Fact]
     public void State_root_with_trusted_owner_but_loose_acl_needs_a_fix()
     {
         var extra = KeyAcl.NewDirectorySecurity();

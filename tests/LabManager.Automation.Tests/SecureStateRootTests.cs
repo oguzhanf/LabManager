@@ -43,6 +43,65 @@ public class SecureStateRootTests : IDisposable
         Assert.Equal(SecureStateRoot.Verdict.ReparsePoint,
             SecureStateRoot.Evaluate(true, true, SecureStateRoot.SystemSid));
 
+    [Fact]
+    public void WhatOthersCanChange_IsNotTrusted_WhoeverOwnsIt()
+    {
+        const string me = "S-1-5-21-1-2-3-1001", everybody = "S-1-5-11";
+        Assert.Equal(SecureStateRoot.Verdict.OpenToOthers, SecureStateRoot.Evaluate(true, false, SecureStateRoot.AdministratorsSid, isOpen: true));
+        Assert.Equal(SecureStateRoot.Verdict.UntrustedOwner, SecureStateRoot.Evaluate(true, false, me, isOpen: true));
+
+        Assert.False(SecureStateRoot.ShouldKeepChild(false, SecureStateRoot.AdministratorsSid, changedBy: [everybody]));
+        Assert.False(SecureStateRoot.ShouldKeepChild(false, SecureStateRoot.AdministratorsSid, changedBy: [me]), "run-time checks accept nobody else");
+        Assert.True(SecureStateRoot.ShouldKeepChild(false, SecureStateRoot.AdministratorsSid, me, changedBy: [me]));
+        Assert.False(SecureStateRoot.ShouldKeepChild(false, SecureStateRoot.AdministratorsSid, me, changedBy: [me, everybody]));
+    }
+
+    /// <summary>Gives an entry to Administrators, and an account the right to change it.</summary>
+    private static void OpenTo(FileSystemInfo entry, SecurityIdentifier who)
+    {
+        var below = entry is DirectoryInfo ? InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit : InheritanceFlags.None;
+        FileSystemSecurity security = entry is DirectoryInfo folder ? folder.GetAccessControl() : ((FileInfo)entry).GetAccessControl();
+        security.SetOwner(new SecurityIdentifier(SecureStateRoot.AdministratorsSid));
+        security.AddAccessRule(new FileSystemAccessRule(who, FileSystemRights.Modify, below, PropagationFlags.None, AccessControlType.Allow));
+
+        if (entry is DirectoryInfo directory) directory.SetAccessControl((DirectorySecurity)security);
+        else ((FileInfo)entry).SetAccessControl((FileSecurity)security);
+    }
+
+    /// <summary>
+    /// Every user can change a folder that an administrator made at the root of a drive, and move it to the place of the
+    /// state folder. A right of the user himself is only taken away: Windows Explorer adds one to look into the folder.
+    /// </summary>
+    [ElevatedFact]
+    public void Ensure_SetsAFolderOfAdministratorsAside_ThatEverybodyCouldChange()
+    {
+        var root = Directory.CreateDirectory(Path.Combine(_base, "LabManager"));
+        OpenTo(root, WindowsIdentity.GetCurrent().User!);
+        File.WriteAllText(Path.Combine(root.FullName, "access-levels.json"), "x");
+
+        Assert.Null(SecureStateRoot.Ensure(root.FullName).QuarantinedPath);
+        Assert.True(File.Exists(Path.Combine(root.FullName, "access-levels.json")));
+
+        OpenTo(root, new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null));
+        var result = SecureStateRoot.Ensure(root.FullName);
+
+        Assert.True(File.Exists(Path.Combine(result.QuarantinedPath!, "access-levels.json")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(root.FullName));
+    }
+
+    [ElevatedFact]
+    public void AFileThatEverybodyCanChange_IsRefused_AndSetAsideAtTheNextStart()
+    {
+        var root = Path.Combine(_base, "LabManager");
+        SecureStateRoot.Ensure(root);
+        var path = Path.Combine(root, "open.json");
+        using (SecureStateRoot.CreateNewFile(path)) { }
+        OpenTo(new FileInfo(path), new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null));
+
+        Assert.Throws<InvalidOperationException>(() => SecureStateRoot.AssertTrusted(path));
+        Assert.Equal([path], SecureStateRoot.Ensure(root).QuarantinedChildren);
+    }
+
     [ElevatedFact]
     public void Ensure_CreatesTheRootOwnedByAdministrators_WithAProtectedAdministratorsAndSystemDacl()
     {

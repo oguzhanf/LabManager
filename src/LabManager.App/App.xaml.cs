@@ -95,7 +95,7 @@ public partial class App : Application
             if (state.QuarantinedPath is not null)
             {
                 StateRootNotice =
-                    $"The folder {state.Path} was owned by someone else, so it was not used. " +
+                    $"The folder {state.Path} was owned by someone else, or others could change it, so it was not used. " +
                     $"It was moved to {state.QuarantinedPath} (inspect it, then delete it) and a new one was created.";
                 Log(StateRootNotice);
             }

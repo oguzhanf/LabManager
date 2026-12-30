@@ -203,7 +203,8 @@ a link into the path meanwhile. A disk behind a link is kept, and the result say
 
 ## State and trust
 
-State is in `%ProgramData%\LabManager`, owned by Administrators with an admin-only access list. Secrets for
+State is in `%ProgramData%\LabManager`, owned by Administrators with an admin-only access list. A folder at that
+place that others own or can change is moved aside when the app starts, and so is every such file in it. Secrets for
 jobs go through a request file in that folder and are deleted after use. Lab files must pass a trust check
 before the app acts on them.
 
