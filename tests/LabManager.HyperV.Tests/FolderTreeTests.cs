@@ -269,6 +269,17 @@ public sealed class FolderTreeTests : IDisposable
         Assert.Equal((_folder[@"shared\labs"], RightsFolder.Users), Tree(LabFolderKind.Sources).FindReplaceableParent(_folder[@"shared\labs\LabSources"]));
     }
 
+    /// <summary>AutomatedLab keeps the folder for machines as it was written in the script of the lab.</summary>
+    [Fact]
+    public void APathWithSlashes_IsReadAsWell()
+    {
+        _folder.Write(@"Machines\BASE_Server.vhdx");
+
+        var report = new FolderTree(LabFolderKind.Machines, RightsFolder.Me).Inspect(_folder["Machines"].Replace('\\', '/'));
+
+        Assert.Equal((_folder["Machines"], 1), (report.Path, report.Items));
+    }
+
     [Fact]
     public void AFolderThatIsNotThere_IsNoProblem()
     {

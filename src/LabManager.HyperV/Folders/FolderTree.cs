@@ -72,11 +72,11 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
     /// <summary>Only reads.</summary>
     public FolderReport Inspect(string path, CancellationToken cancellationToken = default)
     {
-        var report = new FolderReport(path, _rules.Kind);
-        if (!Directory.Exists(path)) return report;
+        if (!Directory.Exists(path)) return new FolderReport(path, _rules.Kind);
 
+        path = Path.GetFullPath(path); // the definition of a lab can have "/" in it
         using var root = FolderItem.Open(path, toChange: false);
-        report = report with { Exists = true };
+        var report = new FolderReport(path, _rules.Kind) { Exists = true };
         if (root.IsLink)
             return report with { Obstacle = $"'{path}' is a link to '{new DirectoryInfo(path).LinkTarget}'. {(_rules.Kind == LabFolderKind.Definitions ? "Replace it with" : "Choose")} the folder itself." };
         if (!root.HasRights) return report with { Obstacle = $"The drive of '{path}' keeps no rights for files, so everybody can change what is on it. Use a drive with NTFS." };
@@ -305,7 +305,7 @@ internal sealed class FolderItem : IDisposable
     {
         try
         {
-            using var handle = CreateFileW(LongPath + path, ReadAttributes, ShareAll, 0, OpenExisting, BackupSemantics, 0);
+            using var handle = CreateFileW(LongPath + System.IO.Path.GetFullPath(path), ReadAttributes, ShareAll, 0, OpenExisting, BackupSemantics, 0);
             return handle.IsInvalid ? null : new FolderItem(handle, path).Path;
         }
         catch (Win32Exception) { return null; }
