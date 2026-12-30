@@ -109,29 +109,33 @@ internal sealed partial class AzureMachineActions(Func<XamlRoot?> root)
         }
     }, obstacle, hint);
 
+    // ---- Sizes ----
+
+    /// <summary>A size as people choose it: "Standard_D2s_v5: 2 vCPUs, 8 GB, 151.11 USD a month". <see cref="ReadSize"/> takes the name out again.</summary>
+    public static string DescribeSize(AzureMachineSize size, RegionOffer offer) => $"{size.Name}: {Format.Count(size.Cpus, "vCPU")}, {size.MemoryGb:0.#} GB"
+        + (offer.MonthlyPriceOf(size.Name) is { } price ? $", {Format.Money(price, LabManager.Azure.Prices.AzurePrices.Currency)} a month" : "");
+
+    public static string ReadSize(string text) => text.Split(':')[0].Trim();
+
     // ---- Plans ----
 
     private async Task ResizeAsync(AzureMachine machine)
     {
         IReadOnlyList<AzureMachineSize> sizes = [];
-        string Line(AzureMachineSize size, IReadOnlyDictionary<string, decimal> prices) => $"{size.Name}: {Format.Count(size.Cpus, "vCPU")}, {size.MemoryGb:0.#} GB"
-            + (prices.TryGetValue(size.Name, out var price) ? $", {Format.Money(price, LabManager.Azure.Prices.AzurePrices.Currency)} a month" : "");
-
         var form = new AzureForm();
         var wanted = await form.AskAsync<string>(root()!, $"Change the size of '{machine.Name}'", async cancellationToken =>
         {
-            var all = await AzureFeature.Limits.GetSizesAsync(machine.Location, cancellationToken);
-            var prices = await AzureFeature.Prices.MachineSizesAsync(machine.Location, machine.IsWindows, cancellationToken);
-            var now = all.FirstOrDefault(s => ArmId.Same(s.Name, machine.Size));
+            var offer = await RegionOffer.ReadAsync(AzureFeature.Limits, AzureFeature.Prices, machine.Location, machine.IsWindows, cancellationToken);
+            var now = offer.Find(machine.Size);
             sizes =
             [
-                .. all.Where(s => s != now && s.IsUsable && (now is null || AzureMachinePlans.FindConflict(machine, now, s) is null))
-                    .OrderBy(s => s.Family != now?.Family).ThenBy(s => prices.GetValueOrDefault(s.Name, decimal.MaxValue)),
+                .. offer.Sizes.Where(s => s != now && s.IsUsable && (now is null || AzureMachinePlans.FindConflict(machine, now, s) is null))
+                    .OrderBy(s => s.Family != now?.Family).ThenBy(s => offer.HourlyPrices.GetValueOrDefault(s.Name, decimal.MaxValue)),
             ];
 
-            var box = form.Suggest("New size", [.. sizes.Select(s => Line(s, prices))], hint: "Standard_D4s_v5",
-                help: $"Now {(now is null ? machine.Size : Line(now, prices))}. Type a part of a name, or \"16 GB\". The list has what this machine can become in {AzureMonitor.TitleOf(machine.Location)}.");
-            return () => box.Text.Split(':')[0].Trim();
+            var box = form.Suggest("New size", [.. sizes.Select(s => DescribeSize(s, offer))], hint: "Standard_D4s_v5",
+                help: $"Now {(now is null ? machine.Size : DescribeSize(now, offer))}. Type a part of a name, or \"16 GB\". The list has what this machine can become in {AzureMonitor.TitleOf(machine.Location)}.");
+            return () => ReadSize(box.Text);
         }, s => sizes.Any(o => ArmId.Same(o.Name, s)) ? [] : [s.Length == 0 ? "Choose a size." : $"'{s}' is not a size this machine can have."], isNew: true);
 
         if (wanted is not null) await PlanFlow.ReviewAndApplyAsync(root()!, $"Change the size of '{machine.Name}'", ct => AzureChanges.ResizeAsync(machine, sizes.First(s => ArmId.Same(s.Name, wanted)).Name, ct));

@@ -21,13 +21,11 @@ namespace LabManager.Azure.Labs;
 public sealed class AzureLabReviews(
     IAzureSession session, AzureLimits limits, AzurePrices prices, ILabStore labs, Func<Task<string>> hostId, TimeProvider? clock = null)
 {
-    private const string SecurityGroup = "nsg", PublicAddress = "lbip0", LoadBalancer = "lb0";
+    private const string SecurityGroup = "nsg", PublicAddress = AzureLabCosts.PublicAddress, LoadBalancer = AzureLabCosts.LoadBalancer;
 
     /// <summary>The names of the rules that lead to a machine through the load balancer: Remote Desktop, PowerShell (twice) and SSH.</summary>
     private static readonly string[] PortRules = ["rdpin", "winrmin", "winrmhttpsin", "sshin"];
 
-    /// <summary>Every Windows image in the Marketplace has a system disk of this size.</summary>
-    private const int SystemDiskGb = 127;
 
     /// <summary>Installing roles takes hours. An automatic shutdown within this time would stop the machines in the middle.</summary>
     private static readonly TimeSpan LongestWork = TimeSpan.FromHours(4);
@@ -274,13 +272,13 @@ public sealed class AzureLabReviews(
         {
             addresses = 1;
             review.Create(ArmTypes.PublicAddresses, PublicAddress, new PropertyChange("Used by", null, "The load balancer, for all machines"));
-            review.Costs.Add(prices.PublicAddressAsync($"Public IP address '{PublicAddress}'", azure.Region));
+            review.Costs.Add(AzureLabCosts.PublicAddressAsync(prices, azure));
         }
 
         if (!content.Has(ArmTypes.LoadBalancers, LoadBalancer))
         {
             review.Create(ArmTypes.LoadBalancers, LoadBalancer, new("From the internet", null, "One port for each way to connect to a machine"), new("To the internet", null, "All machines, through this address"));
-            review.Costs.Add(prices.LoadBalancerAsync($"Load balancer '{LoadBalancer}'", rules: 1));
+            review.Costs.Add(AzureLabCosts.LoadBalancerAsync(prices));
         }
 
         return addresses;
@@ -331,7 +329,7 @@ public sealed class AzureLabReviews(
             foreach (var disk in data.Where(d => !content.Has(ArmTypes.ManagedDisks, d.Name)))
             {
                 review.Create(ArmTypes.ManagedDisks, disk.Name, new("Size", null, $"{disk.SizeGb} GB"), new("Type", null, DiskTitle(azure.DiskType)), new("Used by", null, machine.Name));
-                review.Costs.Add(prices.DiskAsync($"Disk '{disk.Name}'", azure.Region, azure.DiskType, disk.SizeGb));
+                review.Costs.Add(AzureLabCosts.DiskAsync(prices, azure, disk.Name, disk.SizeGb));
             }
         }
     }
@@ -346,7 +344,7 @@ public sealed class AzureLabReviews(
             new("Size", null, size is null ? machine.AzureSize : string.Create(CultureInfo.CurrentCulture, $"{size.Name}: {size.Cpus} vCPUs, {size.MemoryGb:0.##} GB of memory")),
             new("System", null, machine.Os),
             new("Image", null, version is null ? "None" : $"{version.Offer} {version.Sku} {version.Version}"),
-            new("System disk", null, $"{SystemDiskGb} GB, {DiskTitle(azure.DiskType)}"),
+            new("System disk", null, $"{AzureLabCosts.SystemDiskGb} GB, {DiskTitle(azure.DiskType)}"),
             new("Network adapter", null, $"{adapter}, {nic?.Ipv4.Split('/')[0]} in the subnet '{nic?.Network}'"),
         ];
         if (machine.DomainName.Length > 0) shown.Add(new("Domain", null, machine.DomainName));
@@ -362,8 +360,8 @@ public sealed class AzureLabReviews(
             publisher = version?.Publisher, offer = version?.Offer, sku = version?.Sku, version = version?.Version, generation = version?.Generation,
         });
 
-        review.Costs.Add(prices.MachineAsync($"Virtual machine '{machine.Name}'", azure.Region, machine.AzureSize, windows: true));
-        review.Costs.Add(prices.DiskAsync($"System disk of '{machine.Name}'", azure.Region, azure.DiskType, SystemDiskGb));
+        review.Costs.Add(AzureLabCosts.MachineAsync(prices, azure, machine));
+        review.Costs.Add(AzureLabCosts.SystemDiskAsync(prices, azure, machine));
     }
 
     /// <summary>Why a size cannot run a lab machine, as the end of a sentence. Null when it can.</summary>
@@ -428,7 +426,7 @@ public sealed class AzureLabReviews(
         string command, LabReview review, LabDraft lab, string title, string summary, Dictionary<string, object?> own, CancellationToken cancellationToken)
     {
         var azure = lab.Azure!;
-        var cost = review.Costs.Count == 0 ? null : prices.Estimate(await Task.WhenAll(review.Costs).WaitAsync(cancellationToken), "Storage and traffic for LabSources");
+        var cost = review.Costs.Count == 0 ? null : prices.Estimate(await Task.WhenAll(review.Costs).WaitAsync(cancellationToken), AzureLabCosts.NotIncluded);
 
         foreach (var (name, value) in await CommonAsync(review, azure.LabId == Guid.Empty ? "" : azure.LabId.ToString())) own[name] = value;
         own["machines"] = review.Machines;

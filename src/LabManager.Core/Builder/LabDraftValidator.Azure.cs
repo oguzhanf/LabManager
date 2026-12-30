@@ -141,6 +141,12 @@ public static partial class LabDraftValidator
         }
     }
 
+    /// <summary>Why no machine in Azure can have a role. Null when one can.</summary>
+    public static string? WhyNotInAzure(string role) =>
+        role == "Routing" ? "a router has nothing to do in Azure, which routes between the subnets itself."
+        : role.StartsWith("VisualStudio", StringComparison.OrdinalIgnoreCase) ? $"Azure no longer has the images that AutomatedLab needs for {role}."
+        : null;
+
     private static void CheckAzureMachine(MachineDraft m, string subject, Action<string, string?> error, Action<string, string?> warn)
     {
         if (m.Os.Length > 0 && AzureImages.For(m) is null)
@@ -160,8 +166,7 @@ public static partial class LabDraftValidator
 
         foreach (var role in m.Roles.Select(r => r.Name))
         {
-            if (role == "Routing") error($"{subject}: a router has nothing to do in Azure, which routes between the subnets itself. Remove the role.", subject);
-            else if (role.StartsWith("VisualStudio", StringComparison.OrdinalIgnoreCase)) error($"{subject}: Azure no longer has the images that AutomatedLab needs for {role}.", subject);
+            if (WhyNotInAzure(role) is { } reason) error($"{subject}: {reason} Remove the role.", subject);
             else if (role == "DHCP") warn($"{subject}: Azure hands out the addresses itself, so no machine will ever ask this DHCP server.", subject);
             else if (role is "FailoverNode" or "FailoverStorage")
                 warn($"{subject}: other machines cannot reach a failover cluster by its name in Azure, because AutomatedLab creates no load balancer for it.", subject);

@@ -1,7 +1,9 @@
 using LabManager.App.SampleData;
 using LabManager.Azure.Arm;
 using LabManager.Azure.Inventory;
+using LabManager.Azure.Labs;
 using LabManager.Azure.Prices;
+using LabManager.Core.Builder;
 using LabManager.Core.Models;
 using static LabManager.App.SampleData.SamplePrices;
 
@@ -94,6 +96,26 @@ public class AzurePricesTests
         var off = Assert.Single(azure.Machines, m => m.State == VmState.Off);
         Assert.True(bill.Resources[off.Id.ToUpperInvariant()] > 0);
         Assert.DoesNotContain(bill.Total.Lines, l => l.Item.Contains($"machine '{off.Name}'"));
+    }
+
+    [Fact]
+    public async Task ALab_CostsLessWhileItIsOff_ButNotNothing()
+    {
+        var lab = new LabDraft
+        {
+            Azure = new AzureDraft { Region = "westeurope", DiskType = "Standard_LRS" },
+            Machines = [new MachineDraft { Name = "DC1", AzureSize = "Standard_D2s_v5" }, new MachineDraft { Name = "SRV1", AzureSize = "Standard_B2ms", DiskGb = 32 }],
+        };
+
+        var cost = await AzureLabCosts.EstimateAsync(new AzurePrices(new SamplePrices()), lab);
+
+        // Two machines, two system disks, a data disk, the address and the load balancer.
+        Assert.Equal(7, cost.Running.Lines.Count);
+        Assert.Equal(2 * 5.76m + 1.44m + 3.65m + 18.25m, cost.WhileOff);
+        Assert.Equal(cost.WhileOff + 151.11m + 76.65m, cost.Running.MonthlyTotal);
+
+        lab.Machines[0].AzureSize = "";
+        Assert.False((await AzureLabCosts.EstimateAsync(new AzurePrices(new SamplePrices()), lab)).Running.IsComplete);
     }
 
     [Fact]
