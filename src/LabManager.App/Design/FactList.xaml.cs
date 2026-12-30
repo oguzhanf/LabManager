@@ -15,5 +15,14 @@ public sealed partial class FactList : UserControl
 
     public FactList() => InitializeComponent();
 
-    public IReadOnlyList<Fact>? Facts { get => (IReadOnlyList<Fact>?)GetValue(FactsProperty); set => SetValue(FactsProperty, value); }
+    public IReadOnlyList<Fact>? Facts
+    {
+        get => (IReadOnlyList<Fact>?)GetValue(FactsProperty);
+        set
+        {
+            // The same values again would only take away what the user is selecting in them.
+            if (Facts is { } shown && value is not null && shown.SequenceEqual(value)) return;
+            SetValue(FactsProperty, value);
+        }
+    }
 }

@@ -15,8 +15,9 @@ public sealed record GraphContribution
 }
 
 /// <summary>
-/// Adds to the overview map. It is asked whenever the map is built, which can be every few seconds, so it returns
-/// what the feature already knows and never waits for a network call.
+/// Adds to the overview map. It is asked whenever the map is built: when this host changes, which can be every few
+/// seconds, and once a minute. So it returns what the feature already knows and never waits for a network call. When
+/// that is old, it has it read again in the background and raises <see cref="Changed"/> afterwards.
 /// </summary>
 public interface IGraphContributor
 {
@@ -25,7 +26,8 @@ public interface IGraphContributor
 
     /// <summary>
     /// Raise it, from any thread, when there is something new to show: the feature finished reading, or a plan
-    /// changed something. An open map then asks again. By itself it only does that when this host changes.
+    /// changed something. An open map then asks again, and so does Home for what needs attention. Do not raise it when
+    /// a read failed: being asked again would start the next one.
     /// </summary>
     event Action? Changed { add { } remove { } }
 

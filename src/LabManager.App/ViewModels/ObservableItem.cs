@@ -44,5 +44,8 @@ public static class ListSync
             if (at != i) items.Move(at, i);
             update(items[i], data[i]);
         }
+
+        // Rows that isSame cannot tell apart.
+        while (items.Count > data.Count) items.RemoveAt(items.Count - 1);
     }
 }
