@@ -1,3 +1,4 @@
+using LabManager.App.Features;
 using LabManager.App.Services;
 using LabManager.App.ViewModels;
 using LabManager.Core.Builder;
@@ -71,7 +72,8 @@ public sealed partial class LabBuilderView : UserControl
     /// Called by the host page when it is navigated to. Loads the catalogue and host details.
     /// With <paramref name="modifyLabName"/> the builder edits that existing lab instead of a new one.
     /// </summary>
-    public async Task LoadAsync(LabDraft? proposed, string? modifyLabName = null)
+    /// <param name="request">A machine to add to that lab.</param>
+    public async Task LoadAsync(LabDraft? proposed, string? modifyLabName = null, ModifyLabRequest? request = null)
     {
         _cts?.Cancel();
         _cts = new CancellationTokenSource();
@@ -104,6 +106,7 @@ public sealed partial class LabBuilderView : UserControl
             _inventory = await App.Inventory.LoadAsync(token);
             _vm.SetHost(_inventory, _sources);
             if (_modifyName is not null && !await LoadModificationAsync(token)) return;
+            if (request is not null) Guard(() => Select(_vm.AddServer(request.Role, request.Networks)));
             SummaryText.Text = _inventory.Overview.Host is { } host
                 ? $"Host: {host.LogicalProcessorCount} logical processors, {host.TotalMemoryBytes / 1024 / 1024 / 1024} GB memory, " +
                   $"{(_vm.Host.AvailableMemoryBytes ?? 0) / 1024 / 1024 / 1024} GB free"

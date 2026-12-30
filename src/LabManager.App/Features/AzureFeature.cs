@@ -132,8 +132,8 @@ public sealed class AzureFeature : FeatureModule, IAddressPlanFeature
 
         public event Action? Changed
         {
-            add => Inventory.Updated += value;
-            remove => Inventory.Updated -= value;
+            add => AzureMonitor.Changed += value;
+            remove => AzureMonitor.Changed -= value;
         }
 
         public Task<GraphContribution> ContributeAsync(HostOverview overview, CancellationToken cancellationToken)

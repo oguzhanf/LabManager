@@ -209,6 +209,18 @@ public sealed class NewLabViewModel
         return AddMachine(os, template.Role, networkName);
     }
 
+    /// <summary>Adds a server for a role, with the operating system the servers of the lab have if there is an ISO for it.</summary>
+    public MachineDraft AddServer(string role, IReadOnlyList<string> networks)
+    {
+        var inUse = Draft.Machines.Select(m => m.Os).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var machine = OperatingSystems.FirstOrDefault(o => !o.IsClient && inUse.Contains(o.Name)) is { } os
+            ? AddMachine(os, role, networks.FirstOrDefault())
+            : AddFromTemplate(new MachineTemplate("", "", "", role, false), networks.FirstOrDefault());
+
+        machine.Nics.AddRange(networks.Skip(1).Select(n => new NicDraft { Network = n }));
+        return machine;
+    }
+
     public bool AddRole(MachineDraft machine, string role)
     {
         var added = Draft.AddRole(machine, role);

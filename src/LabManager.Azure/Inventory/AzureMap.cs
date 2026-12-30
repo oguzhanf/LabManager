@@ -96,7 +96,7 @@ public static class AzureMap
                 if (!seen.Add(string.Join('|', ends.Order(StringComparer.Ordinal)))) continue;
 
                 var isUp = peering.PeeringState.Equals("Connected", StringComparison.OrdinalIgnoreCase);
-                yield return new GraphEdge { FromId = ends[0], ToId = ends[1], Kind = GraphEdgeKind.Tunnel, Label = peering.Name, State = isUp ? GraphLinkState.Up : GraphLinkState.Down };
+                yield return new GraphEdge { FromId = ends[0], ToId = ends[1], Kind = GraphEdgeKind.Tunnel, Label = "Peering", State = isUp ? GraphLinkState.Up : GraphLinkState.Down };
             }
     }
 
