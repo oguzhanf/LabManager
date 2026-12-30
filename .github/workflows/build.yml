@@ -32,7 +32,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build
-        run: .github/scripts/build.ps1 LabManager.slnx
+        run: .github/scripts/build.ps1 -Build LabManager.slnx
 
   tests:
     name: Tests
@@ -57,7 +57,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build
-        run: .github/scripts/build.ps1 src/LabManager.App -SampleData
+        run: .github/scripts/build.ps1 -Build src/LabManager.App -SampleData
       - name: Take pictures
         if: contains(github.event.head_commit.message, '[pictures')
         env:
