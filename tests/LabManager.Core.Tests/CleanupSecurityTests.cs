@@ -247,6 +247,22 @@ public class SafeDeleteTests : IDisposable
         Assert.True(File.Exists(Precious));
     }
 
+    /// <summary>
+    /// Both places are in the root, and still nobody has confirmed that one. A folder of a lab can become such a link while
+    /// the lab is deleted, and would then lead to the definition of another one.
+    /// </summary>
+    [Fact]
+    public void RefusesAFileBehindAJunction_ThatLeadsToAnotherFolderInTheRoot()
+    {
+        var other = Path.Combine(_root, "lab1", "Lab.xml");
+        Directory.CreateDirectory(Path.GetDirectoryName(other)!);
+        File.WriteAllText(other, "<Lab />");
+        if (!Junction(Path.Combine(_root, "link"), Path.Combine(_root, "lab1"))) return;
+
+        Assert.Contains("is really", Assert.Throws<IOException>(() => SafeDelete.DeleteFile(Path.Combine(_root, "link", "Lab.xml"), _root)).Message);
+        Assert.True(File.Exists(other));
+    }
+
     [Fact]
     public void RefusesAJunctionAsTheTarget_AndLeavesItsDestinationAlone()
     {

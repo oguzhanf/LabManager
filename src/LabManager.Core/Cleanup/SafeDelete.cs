@@ -10,11 +10,12 @@ namespace LabManager.Core.Cleanup;
 /// check cannot redirect the delete.
 ///
 /// Each object is opened without following links (FILE_FLAG_OPEN_REPARSE_POINT).
-/// The opened object must not itself be a link, and its final resolved path (which
-/// accounts for links in any ancestor) must lie strictly below the root. The delete
-/// is then issued on that same handle, so it acts on exactly the object that was
-/// verified. Folders are emptied the same way, entry by entry; a link anywhere
-/// inside aborts the delete and is never followed. The root must be a real folder too.
+/// The opened object must not itself be a link, it must really be at the path by which
+/// it was opened, and that has to be strictly below the root. The delete is then issued
+/// on that same handle, so it acts on exactly the object that was verified. Folders are
+/// emptied the same way, entry by entry; a link anywhere inside aborts the delete and is
+/// never followed, also when it leads to another place below the root: that is the folder
+/// of another lab. The root must be a real folder too.
 /// </summary>
 public static class SafeDelete
 {
@@ -81,7 +82,7 @@ public static class SafeDelete
 
     private static IOException CannotOpen(string path, int error) => new($"Cannot open '{path}': {new Win32Exception(error).Message}");
 
-    private static bool DeleteCore(string path, string canonicalRoot, bool? mustBeDirectory, bool recursive)
+    private static bool DeleteCore(string path, string root, bool? mustBeDirectory, bool recursive)
     {
         using var handle = Open(path, write: true, out var error);
         if (handle is null)
@@ -90,7 +91,8 @@ public static class SafeDelete
             throw CannotOpen(path, error);
         }
 
-        var isDirectory = Verify(handle, path, canonicalRoot, out var finalPath);
+        var real = RequireReal(handle, path, out var isDirectory);
+        if (!real.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase)) throw new IOException($"Refused: '{path}' is outside the allowed folder.");
 
         if (mustBeDirectory == true && !isDirectory) throw new IOException($"'{path}' is not a folder.");
         if (mustBeDirectory == false && isDirectory) throw new IOException($"'{path}' is a folder, not a file.");
@@ -98,26 +100,14 @@ public static class SafeDelete
         if (isDirectory)
         {
             if (!recursive) throw new IOException($"'{path}' is a folder.");
-            foreach (var child in Directory.EnumerateFileSystemEntries(finalPath).ToList())
-                DeleteCore(Path.Combine(finalPath, Path.GetFileName(child)), canonicalRoot, mustBeDirectory: null, recursive: true);
+            foreach (var child in Directory.EnumerateFileSystemEntries(real).ToList())
+                DeleteCore(Path.Combine(real, Path.GetFileName(child)), root, mustBeDirectory: null, recursive: true);
         }
 
         MarkForDeletion(handle, path);
         return true;
     }
 
-    /// <summary>Throws unless the handle is a non-link object strictly under the root.</summary>
-    private static bool Verify(SafeFileHandle handle, string path, string canonicalRoot, out string finalPath)
-    {
-        if (IsLink(handle, path, out var isDirectory)) throw new IOException($"Refused: '{path}' is a link.");
-
-        finalPath = FinalPath(handle, path);
-        if (!(finalPath.Length > canonicalRoot.Length
-              && finalPath.StartsWith(canonicalRoot + "\\", StringComparison.OrdinalIgnoreCase)))
-            throw new IOException($"Refused: '{path}' resolves to '{finalPath}', outside the allowed folder.");
-
-        return isDirectory;
-    }
 
     private static bool IsLink(SafeFileHandle handle, string path, out bool isDirectory)
     {
