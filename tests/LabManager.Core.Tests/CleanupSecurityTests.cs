@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using LabManager.Core.Cleanup;
+using LabManager.Core.LabStore;
 using LabManager.Core.Models;
 
 namespace LabManager.Core.Tests;
@@ -266,6 +267,23 @@ public class SafeDeleteTests : IDisposable
 
         Assert.Throws<IOException>(() => SafeDelete.DeleteTree(dir, _root));
         Assert.True(File.Exists(Precious));
+    }
+
+    /// <summary>A folder in a lab folder can become a link while the definition is deleted.</summary>
+    [Fact]
+    public void ALabDefinition_IsDeletedInTheSameWay()
+    {
+        var lab = Path.Combine(_root, "lab1");
+        Directory.CreateDirectory(lab);
+        File.WriteAllText(Path.Combine(lab, "Lab.xml"), "<Lab />");
+        if (!Junction(Path.Combine(lab, "Certificates"), _outside)) return;
+
+        Assert.Throws<IOException>(() => LabDefinitionDeleter.Delete(lab, _root, MemoryAccessStore.Policy()));
+        Assert.True(File.Exists(Precious));
+
+        Directory.Delete(Path.Combine(lab, "Certificates"));
+        LabDefinitionDeleter.Delete(lab, _root, MemoryAccessStore.Policy());
+        Assert.False(Directory.Exists(lab));
     }
 
     [Fact]

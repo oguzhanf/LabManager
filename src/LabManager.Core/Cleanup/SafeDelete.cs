@@ -26,6 +26,7 @@ public static class SafeDelete
     private const uint BackupSemantics = 0x02000000;
     private const uint AttrDirectory = 0x10;
     private const uint AttrReparsePoint = 0x400;
+    private const uint LeadsElsewhere = 0x20000000;
 
     private const int ErrorFileNotFound = 2;
     private const int ErrorPathNotFound = 3;
@@ -37,6 +38,23 @@ public static class SafeDelete
     /// <returns>False when the folder was already gone.</returns>
     public static bool DeleteTree(string path, string root) => DeleteObject(path, root, mustBeDirectory: true, recursive: true);
 
+    /// <summary>
+    /// Deletes a file that the user has confirmed by its full path, wherever it is. It has to be at that path: when a
+    /// folder in the path is a link, the file is in a place that nobody has confirmed.
+    /// </summary>
+    /// <returns>False when the file was already gone.</returns>
+    /// <exception cref="IOException">There is a link in the path, or the file is in use.</exception>
+    public static bool DeleteConfirmedFile(string path)
+    {
+        using var handle = Open(path, write: true, out var error);
+        if (handle is null) return error is ErrorFileNotFound or ErrorPathNotFound ? false : throw CannotOpen(path, error);
+
+        RequireReal(handle, path, out var isDirectory);
+        if (isDirectory) throw new IOException($"'{path}' is a folder, not a file.");
+        MarkForDeletion(handle, path);
+        return true;
+    }
+
     private static bool DeleteObject(string path, string root, bool mustBeDirectory, bool recursive) =>
         DeleteCore(path, RequireRealFolder(root), mustBeDirectory, recursive);
 
@@ -47,14 +65,21 @@ public static class SafeDelete
     /// <exception cref="IOException">There is a link in the path, or the folder cannot be opened.</exception>
     public static string RequireRealFolder(string folder)
     {
-        using var handle = Open(folder, write: false, out var error)
-            ?? throw new IOException($"Cannot open the folder '{folder}'.", new Win32Exception(error));
-        if (IsLink(handle, folder, out _)) throw new IOException($"Refused: '{folder}' is a link.");
-
-        var real = FinalPath(handle, folder);
-        return real.Equals(LongName(folder), StringComparison.OrdinalIgnoreCase) ? real
-            : throw new IOException($"Refused: '{folder}' is really '{real}', because a folder above it is a link.");
+        using var handle = Open(folder, write: false, out var error) ?? throw CannotOpen(folder, error);
+        return RequireReal(handle, folder, out _);
     }
+
+    /// <summary>Throws when an open file or folder is a link, or was reached through one.</summary>
+    private static string RequireReal(SafeFileHandle handle, string path, out bool isDirectory)
+    {
+        if (IsLink(handle, path, out isDirectory)) throw new IOException($"Refused: '{path}' is a link.");
+
+        var real = FinalPath(handle, path);
+        return real.Equals(LongName(path), StringComparison.OrdinalIgnoreCase) ? real
+            : throw new IOException($"Refused: '{path}' is really '{real}', because a folder above it is a link.");
+    }
+
+    private static IOException CannotOpen(string path, int error) => new($"Cannot open '{path}': {new Win32Exception(error).Message}");
 
     private static bool DeleteCore(string path, string canonicalRoot, bool? mustBeDirectory, bool recursive)
     {
@@ -62,7 +87,7 @@ public static class SafeDelete
         if (handle is null)
         {
             if (error is ErrorFileNotFound or ErrorPathNotFound) return false;
-            throw new IOException($"Cannot open '{path}' for deletion.", new Win32Exception(error));
+            throw CannotOpen(path, error);
         }
 
         var isDirectory = Verify(handle, path, canonicalRoot, out var finalPath);
@@ -99,8 +124,9 @@ public static class SafeDelete
         if (!GetFileInformationByHandleEx(handle, 9 /* FileAttributeTagInfo */, out var info, (uint)Marshal.SizeOf<AttributeTagInfo>()))
             throw new IOException($"Cannot inspect '{path}'.", new Win32Exception());
 
+        // Windows gives the same attribute to files that it compresses or stores only once. These lead nowhere else.
         isDirectory = (info.FileAttributes & AttrDirectory) != 0;
-        return (info.FileAttributes & AttrReparsePoint) != 0;
+        return (info.FileAttributes & AttrReparsePoint) != 0 && (info.ReparseTag & LeadsElsewhere) != 0;
     }
 
     private static SafeFileHandle? Open(string path, bool write, out int error)
@@ -130,9 +156,8 @@ public static class SafeDelete
         if (length == 0) throw new IOException($"Cannot resolve '{path}'.", new Win32Exception());
 
         var result = buffer.ToString();
-        if (result.StartsWith(@"\\?\UNC\", StringComparison.Ordinal))
-            throw new IOException($"Refused: '{path}' resolves to a network path.");
-        if (result.StartsWith(@"\\?\", StringComparison.Ordinal)) result = result[4..];
+        if (result.StartsWith(@"\\?\UNC\", StringComparison.Ordinal)) result = @"\\" + result[8..];
+        else if (result.StartsWith(@"\\?\", StringComparison.Ordinal)) result = result[4..];
         return result.TrimEnd('\\');
     }
 

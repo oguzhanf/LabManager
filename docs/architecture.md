@@ -197,6 +197,10 @@ The planner compares lab folders, Hyper-V objects and switches. It lists stale l
 configuration, flags items for review, and removes only items that pass trust checks. When a check cannot
 decide, the item is left alone.
 
+Files and folders are deleted with `SafeDelete`, also the disks of a machine and the definition of a lab. It checks the
+open file or folder and deletes that one. Deleting by path, as a script does, can end in another place when somebody puts
+a link into the path meanwhile. A disk behind a link is kept, and the result says so.
+
 ## State and trust
 
 State is in `%ProgramData%\LabManager`, owned by Administrators with an admin-only access list. Secrets for

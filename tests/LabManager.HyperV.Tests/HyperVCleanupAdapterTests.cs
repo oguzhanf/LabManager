@@ -40,7 +40,7 @@ public class HyperVCleanupAdapterTests
         var call = Assert.Single(runner.Calls);
         Assert.Equal("RemoveVm", call.Operation);
         Assert.Contains(VmId, call.ParametersJson, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("\"DeleteVhds\":false", call.ParametersJson);
+        Assert.Contains("\"VhdPaths\":[]", call.ParametersJson);
     }
 
     [Fact]

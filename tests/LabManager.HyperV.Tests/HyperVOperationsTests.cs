@@ -175,14 +175,34 @@ public class HyperVOperationsTests
 
         using var first = JsonDocument.Parse(runner.Invocations[0].ParametersJson);
         using var second = JsonDocument.Parse(runner.Invocations[1].ParametersJson);
-        Assert.False(first.RootElement.GetProperty("DeleteVhds").GetBoolean());
-        Assert.True(second.RootElement.GetProperty("DeleteVhds").GetBoolean());
+        Assert.Equal(0, first.RootElement.GetProperty("VhdPaths").GetArrayLength());
         Assert.Equal(@"D:\vm\a.vhdx", second.RootElement.GetProperty("VhdPaths")[0].GetString());
 
-        // The script refuses a running VM, and never deletes a disk another VM uses.
+        // The script refuses a running VM, says which disks another VM uses, and deletes no file itself.
         var script = runner.Invocations[0].Script;
         Assert.Contains("must be turned off", script);
         Assert.Contains("Still used by another VM", script);
+        Assert.DoesNotContain("Remove-Item", script);
+    }
+
+    /// <summary>Whoever can change a folder in the path of a disk must not decide which file is deleted.</summary>
+    [Fact]
+    public async Task RemoveVm_DeletesADisk_OnlyWhereTheUserHasSeenIt()
+    {
+        using var folder = new RightsFolder();
+        folder.Write(@"elsewhere\b.vhdx");
+        folder.Link("linked", "elsewhere");
+        var (disk, moved, gone) = (folder.Write(@"vm\a.vhdx"), folder[@"linked\b.vhdx"], folder[@"vm\gone.vhdx"]);
+        var answer = new { ok = true, data = new { FreeVhds = new[] { disk, moved, gone }, SkippedVhds = new[] { new { Path = @"D:\base.vhdx", Reason = "Still used by another VM." } } } };
+
+        var result = await Create(new FakeRunner("@@LM@@" + JsonSerializer.Serialize(answer))).Ops.RemoveVmAsync(VmId, [disk, moved, gone, @"D:\base.vhdx"]);
+
+        var outcome = result.GetData<RemoveVmOutcome>()!;
+        Assert.Equal([disk, gone], outcome.DeletedVhds);
+        Assert.Equal([@"D:\base.vhdx", moved], outcome.SkippedVhds.Select(s => s.Path));
+        Assert.Contains("is a link", outcome.SkippedVhds[1].Reason);
+        Assert.False(File.Exists(disk));
+        Assert.True(File.Exists(folder[@"elsewhere\b.vhdx"]));
     }
 
     [Fact]
@@ -346,18 +366,28 @@ public class HyperVOperationsTests
     }
 
     [Fact]
-    public async Task DetachVhd_CanDeleteTheFile_OnlyWhenAsked()
+    public async Task DetachVhd_DeletesTheFileThatTheUserHasSeen_OnlyWhenAsked()
     {
+        using var folder = new RightsFolder();
+        var disk = folder.Write("a.vhdx");
+        folder.Write(@"elsewhere\b.vhdx");
+        folder.Link("linked", "elsewhere");
         var (ops, runner) = Create();
 
-        await ops.DetachVhdAsync(VmId, "SCSI", 0, 1);
-        await ops.DetachVhdAsync(VmId, "SCSI", 0, 1, deleteFile: true);
+        Assert.True((await ops.DetachVhdAsync(VmId, "SCSI", 0, 1)).Success);
+        Assert.True(File.Exists(disk));
 
-        bool Delete(int i) => JsonDocument.Parse(runner.Invocations[i].ParametersJson)
-            .RootElement.GetProperty("DeleteFile").GetBoolean();
+        Assert.True((await ops.DetachVhdAsync(VmId, "SCSI", 0, 1, disk)).Success);
+        Assert.False(File.Exists(disk));
 
-        Assert.False(Delete(0));
-        Assert.True(Delete(1));
+        var moved = await ops.DetachVhdAsync(VmId, "SCSI", 0, 1, folder[@"linked\b.vhdx"]);
+        Assert.StartsWith("The disk is detached, but its file is still there.", moved.Error);
+        Assert.True(File.Exists(folder[@"elsewhere\b.vhdx"]));
+
+        // The script compares this with the disk that is attached there by then.
+        string? Confirmed(int i) => JsonDocument.Parse(runner.Invocations[i].ParametersJson).RootElement.GetProperty("DeletePath").GetString();
+        Assert.Null(Confirmed(0));
+        Assert.Equal(disk, Confirmed(1));
     }
 
     [Fact]
