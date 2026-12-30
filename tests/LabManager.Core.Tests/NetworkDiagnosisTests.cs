@@ -36,6 +36,18 @@ public class NetworkDiagnosisTests
     [Fact]
     public void AHealthyHost_HasNoFindings() => Assert.Empty(Run(Healthy));
 
+    [Fact]
+    public void ALabInAzure_IsNoConcernOfThisHost()
+    {
+        // The same network name and addresses as lab1, which works as long as nothing links the two.
+        var labs = Deployed(Lab1, AzureLab("lab1", "192.168.100.0/24", ("AZDC1", "192.168.100.10"), ("AZDC2", "192.168.100.1")));
+        Assert.Empty(Run(Healthy, labs));
+
+        // Its domain still belongs to a lab, so a rule for it is not left over from one.
+        var rule = new NameRule { Id = "{1}", Namespaces = NameRuleChange.NamespacesOf("azure.contoso.com"), Servers = ["10.10.1.4"], Comment = NameRule.OwnComment };
+        Assert.Empty(Run(Healthy with { NameRules = [rule] }, labs));
+    }
+
     // ---- NAT and addresses ----
 
     [Fact]

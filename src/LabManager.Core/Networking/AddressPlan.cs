@@ -44,8 +44,17 @@ public sealed record AddressClaim
     /// <summary>For a <see cref="AddressUse.Container"/>: the <see cref="Network"/> of everything that belongs in it.</summary>
     public IReadOnlyList<string> Holds { get; init; } = [];
 
-    /// <summary>For the NAT network that the labs of this host share: its range grows to take in a new one.</summary>
-    internal bool Grows { get; init; }
+    /// <summary>
+    /// For the NAT network of this host that all labs share: a network with <see cref="SharesNat"/> belongs in it, and its
+    /// range grows for that. False for one of containers, which stays as it is.
+    /// </summary>
+    public bool IsShared { get; init; }
+
+    /// <summary>
+    /// For a network that is about to be made on this host: true when it may be in the range of the shared NAT network.
+    /// That is so for one that gets NAT, and for the network of a lab: those of planned labs count as belonging there too.
+    /// </summary>
+    public bool SharesNat { get; init; }
 
     /// <summary>False for a network that is only planned, such as that of a lab that is not deployed.</summary>
     public bool Exists { get; init; } = true;
@@ -83,8 +92,9 @@ public sealed record AddressOverlap(AddressClaim First, AddressClaim Second, boo
 public sealed class AddressPlan
 {
     /// <summary>
-    /// Where new networks go when no NAT network says so, the best place first. Routers at home and in offices use the
-    /// low ranges of 192.168.0.0/16 and 10.0.0.0/8, so those come later. The Default Switch and WSL pick new ranges in
+    /// Where new networks go, the best place first. Routers at home and in offices use the low ranges of
+    /// 192.168.0.0/16 and 10.0.0.0/8, so those come later. Labs that start in one block stay close together, and then
+    /// one NAT network can cover them without covering anything else. The Default Switch and WSL pick new ranges in
     /// 172.16.0.0/12 after a restart, so that comes last.
     /// </summary>
     private static readonly Ipv4Prefix[] Preferred =
@@ -123,26 +133,45 @@ public sealed class AddressPlan
     /// <summary>What the plan does not know. Then a range it calls free can still be in use there.</summary>
     public IReadOnlyList<string> Problems { get; }
 
+    /// <summary>True when a feature was still busy. The plan then has what that one said before, or names it as missing.</summary>
+    public bool IsWaiting { get; init; }
+
     /// <summary>What a network would collide with that is not in the plan yet.</summary>
     public IReadOnlyList<AddressOverlap> Check(AddressClaim planned) => Summarize(Claims.Select(c => Compare(planned, c)));
 
     /// <summary>
     /// The next free network, or null when there is no room. It overlaps nothing in any zone, so it can also be
-    /// linked to Azure later. When this host has a NAT network, it is one that this can take in.
+    /// linked to Azure later. For a network on this host, use <see cref="FindFreeOnHost"/>.
     /// </summary>
     /// <param name="also">More ranges to stay away from, such as other networks of the same draft.</param>
-    public Ipv4Prefix? FindFree(int length = 24, IEnumerable<Ipv4Prefix>? also = null) =>
-        Ipv4Space.FindFree(length, AroundNat().Concat(Preferred),
-            Claims.Where(c => c.Use != AddressUse.Container).Select(c => c.Range).Concat(_avoid).Concat(also ?? []));
+    public Ipv4Prefix? FindFree(int length = 24, IEnumerable<Ipv4Prefix>? also = null) => FindFree(length, Preferred, also);
 
     /// <summary>
-    /// The range of the NAT network, and what it becomes as it grows. All labs share it, so it covers everything
-    /// between them, and the best place for a new one is where it grows the least. It cannot grow over something that
-    /// does not belong in it, such as the network of this host.
+    /// The same for a new network on this host. With NAT, it is one that the NAT network can take in: all labs share that,
+    /// so its range also covers everything between them. Without NAT, it is outside of that range.
+    /// </summary>
+    /// <param name="withNat">Whether the new network gets NAT.</param>
+    /// <param name="also">More ranges to stay away from.</param>
+    public Ipv4Prefix? FindFreeOnHost(int length = 24, bool withNat = true, IEnumerable<Ipv4Prefix>? also = null)
+    {
+        var closed = Claims.Where(c => c is { Use: AddressUse.Container, Zone: AddressClaim.HostZone } && !(withNat && c.IsShared)).Select(c => c.Range);
+
+        // Inside a wide NAT range, the best places come first too. The last ones are all private addresses, so nothing of
+        // the range is left out.
+        var inNat = AroundNat().SelectMany(nat => Preferred.Where(nat.Overlaps).Select(p => nat.Contains(p) ? p : nat));
+        return FindFree(length, withNat ? inNat.Concat(Preferred) : Preferred, closed.Concat(also ?? []));
+    }
+
+    private Ipv4Prefix? FindFree(int length, IEnumerable<Ipv4Prefix> within, IEnumerable<Ipv4Prefix>? also) =>
+        Ipv4Space.FindFree(length, within, Claims.Where(c => c.Use != AddressUse.Container).Select(c => c.Range).Concat(_avoid).Concat(also ?? []));
+
+    /// <summary>
+    /// The range of the NAT network, and what it becomes as it grows. The best place for a new network is where it grows
+    /// the least. It cannot grow over something that does not belong in it, such as the network of this host.
     /// </summary>
     private IEnumerable<Ipv4Prefix> AroundNat()
     {
-        var shared = Claims.Where(c => c.Grows).ToList();
+        var shared = Claims.Where(c => c.IsShared).ToList();
         if (shared.Count == 0) yield break;
 
         for (var nat = shared[0] with { Range = Ipv4Prefix.Covering(shared.Select(c => c.Range)) };
@@ -160,7 +189,7 @@ public sealed class AddressPlan
 
         return (a.Use, b.Use) switch
         {
-            (AddressUse.Container, AddressUse.Network) when IsSameZone(a, b) && !a.Holds.Contains(b.Network, StringComparer.OrdinalIgnoreCase) =>
+            (AddressUse.Container, AddressUse.Network) when IsSameZone(a, b) && !(a.IsShared && b.SharesNat) && !a.Holds.Contains(b.Network, StringComparer.OrdinalIgnoreCase) =>
                 Say(a, b, true, $"The range of {a.Owner} ({a.Range}) also covers {Name(b)}, which does not belong in it."),
 
             // The smaller range wins. A network of the host itself is no use when something takes a part of it away.

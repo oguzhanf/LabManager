@@ -26,9 +26,12 @@ public sealed class NetworkOverview
     private static readonly string[] DomainControllerRoles = ["RootDC", "FirstChildDC", "DC"];
 
     /// <param name="network">Read without <see cref="HostNetworkParts.Machines"/>: these come from the host view.</param>
+    /// <param name="host">With everything the app knows. Only what is on this host is used.</param>
     /// <param name="labProblem">Why the labs could not be read, or null. Without them, much looks unused that is not.</param>
     public NetworkOverview(HostNetwork network, HostOverview host, string? labProblem = null)
     {
+        host = OnThisHost(host);
+
         Network = host.HostStateKnown && (network.Parts & HostNetworkParts.Machines) == 0
             ? network with
             {
@@ -41,7 +44,8 @@ public sealed class NetworkOverview
 
         // A copy of a lab names the same networks as the lab itself.
         LabNetworks = host.Labs.Where(l => !l.IsDuplicateOfAnotherLab)
-            .SelectMany(l => l.Definition.Networks, (l, n) => new LabNetwork(l, n, Ipv4Prefix.TryParse(n.AddressSpace, out var range) ? range : null))
+            .SelectMany(l => l.Definition.Networks.Where(n => n.Platform == LabPlatform.HyperV),
+                (l, n) => new LabNetwork(l, n, Ipv4Prefix.TryParse(n.AddressSpace, out var range) ? range : null))
             .ToList();
 
         Domains = host.DistinctMachines
@@ -52,13 +56,24 @@ public sealed class NetworkOverview
             .ToList();
     }
 
+    /// <summary>
+    /// A lab can have machines and networks in Azure. Neither their names nor their addresses mean anything here: a
+    /// virtual network with the name of a switch is another network. The Azure feature adds them to the address plan.
+    /// </summary>
+    private static HostOverview OnThisHost(HostOverview host) => host with
+    {
+        Labs = host.Labs.Select(l => l with { Machines = l.Machines.Where(m => m.Platform == LabPlatform.HyperV).ToList() }).ToList(),
+    };
+
     public HostNetwork Network { get; }
+
+    /// <summary>The labs with the machines they have on this host. What they have in Azure is left out.</summary>
     public HostOverview Host { get; }
 
     /// <summary>Why the lab definitions are missing here, ready to show, or null when they were read.</summary>
     public string? LabProblem { get; }
 
-    /// <summary>Every network of every lab, also of labs that are not deployed.</summary>
+    /// <summary>Every network that a lab has on this host, also of labs that are not deployed.</summary>
     public IReadOnlyList<LabNetwork> LabNetworks { get; }
 
     /// <summary>The domains of deployed labs that have a domain controller.</summary>
@@ -129,7 +144,7 @@ public sealed class NetworkOverview
     {
         if (!network.IsInternal || network.Range is not { Length: < 31 } range) return null;
 
-        var taken = Host.Labs.SelectMany(l => l.Definition.Machines).SelectMany(m => m.NetworkAdapters)
+        var taken = Host.Labs.SelectMany(l => l.Machines).SelectMany(m => m.Definition?.NetworkAdapters ?? [])
             .Select(a => a.Ipv4Address)
             .Concat(Host.DistinctMachines.SelectMany(m => m.Host?.GuestIpAddresses ?? [])).ToHashSet();
 

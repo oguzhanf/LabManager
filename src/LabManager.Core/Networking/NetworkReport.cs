@@ -55,7 +55,7 @@ public static class NetworkReport
         used = plan.Claims.Select(c => new { range = c.Range.ToString(), c.Owner, c.Description, use = c.Use.ToString(), onlyPlanned = c.Exists ? (bool?)null : true }),
         conflicts = Some(plan.Overlaps.Where(o => o.IsConflict).Select(o => o.Text)),
         notes = Some(plan.Overlaps.Where(o => !o.IsConflict).Select(o => o.Text)),
-        nextFree = plan.FindFree()?.ToString(),
+        nextFree = plan.FindFreeOnHost()?.ToString(),
         missing = Some(plan.Problems),
     };
 
