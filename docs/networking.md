@@ -45,7 +45,8 @@ Host Compute Network API directly, because the PowerShell modules for the same d
 - Without administrator rights, Hyper-V answers with an empty list instead of an error. The reader notices that and
   reports the part as failed.
 - `NetworkOverview` joins the network with the labs and machines, and answers what uses a switch, an address or a
-  NAT network.
+  NAT network. It leaves out what labs have in Azure: a virtual network with the name of a switch is another network,
+  and an address there can be free here.
 
 In the app, use `NetworkMonitor.Shared`. It has the overview, the address plan and the findings of the last reading,
 and it follows the host from its first use on.
@@ -56,6 +57,8 @@ and it follows the host from its first use on.
 - `Updated` is for pages: on the UI thread, after every reading. `Changed` is for everything else: on any thread, and
   only after a reading that succeeded.
 - `PlanAsync` makes a plan on a new reading, which also tests the connection of this host.
+- `GetAsync` has everything the other features know, and waits for them. A page or a check does not: how fast Azure
+  answers must not decide when someone sees the switches of this host.
 
 ## What is left alone
 
@@ -75,9 +78,12 @@ Name rules of other programs, routes from DHCP or a VPN, and rules from Group Po
   zone. Every Azure virtual network is a zone of its own.
 - A **link** joins two zones. Without one, the same addresses twice are only a note: both networks work, and cannot
   be linked until one of them changes.
-- `FindFree` stays away from every range in every zone. The first lab starts in 192.168.64.0/18, away from the usual
-  ranges of home and office networks. When this host has a NAT network, the next one goes as close to it as possible:
-  all labs share that NAT network, so its range also covers everything between them.
+- `FindFree` stays away from every range in every zone. It starts in 192.168.64.0/18, away from the usual ranges of
+  home and office networks.
+- `FindFreeOnHost` is for a new network on this host. With NAT, it starts as close to the NAT network as possible: all
+  labs share that, so its range also covers everything between them. Without NAT, it stays out of that range.
+- `Check` says what a network would collide with before it exists. Set `SharesNat` in the claim when it gets NAT: it
+  then belongs in the NAT network that the labs share. In any other NAT range it is a conflict.
 - What a **route** leads to counts too, also behind a VPN connection. The default route does not, even when a VPN
   has split it into two halves.
 
@@ -111,9 +117,12 @@ internal sealed class AzureAddresses : IAddressPlanContributor
 
 A feature that connects networks returns `Links`: `new AddressLink("azure:" + networkId, AddressClaim.HostZone)`.
 
-- The plan is built again with every reading of this host, which happens whenever a machine or a job changed
-  something. Answer with what the feature knows already, and refresh that in the background. The pages wait for the
-  answer, and after 15 seconds they go on without it.
+- The plan asks with every reading of this host, which happens whenever a machine or a job changed something, and once
+  a minute while Home or the map is open. Answer with what the feature knows already, and refresh that in the
+  background.
+- Raise `Changed` when there is something new, for example after a sign-in. The plan then asks again.
+- A page waits one second for the answer. Until it comes, the plan has what the feature said last, or says that there is
+  no answer yet. A new network waits up to 15 seconds, because its addresses have to be right.
 - Throw when the networks are not known. The plan then names what is missing, and the page says so next to the free
   network. An empty answer means that there are none, and then their addresses count as free.
 

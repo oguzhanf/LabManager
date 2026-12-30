@@ -76,11 +76,12 @@ public static class NetworkDiagnosis
 
     private static IEnumerable<NetworkFinding> CheckAddresses(AddressPlan plan)
     {
-        var free = plan.FindFree();
-
         foreach (var overlap in plan.Overlaps.Where(o => o.IsConflict))
         {
             var (a, b) = (overlap.First, overlap.Second);
+
+            // Two networks in Azure can be in each other's way too.
+            var free = new[] { a, b }.Any(c => c.Zone == AddressClaim.HostZone) ? plan.FindFreeOnHost() : plan.FindFree();
 
             // A NAT range that is too wide can be made again. Everything else needs new addresses for its machines.
             var labs = plan.Claims.Where(c => a.Holds.Contains(c.Network) && c.Use == AddressUse.Network).Select(c => c.Range).Distinct().ToList();

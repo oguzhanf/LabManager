@@ -96,7 +96,7 @@ public sealed partial class NetworksPage : Page
     {
         var now = state.Overview.Network;
         var nat = now.NatNetworks.Count == 0 ? (now.Knows(HostNetworkParts.Nat) ? "no NAT" : "") : "NAT for " + string.Join(", ", now.NatNetworks.Select(n => n.Range?.ToString() ?? n.Name));
-        var free = state.Addresses.FindFree() is { } next ? $"next free network {next}" : "no free network left";
+        var free = state.Addresses.FindFreeOnHost() is { } next ? $"next free network {next}" : "no free network left";
 
         return string.Join(", ", new[] { Format.Count(now.Switches.Count, "virtual switch", "virtual switches"), nat, free }.Where(t => t.Length > 0));
     }

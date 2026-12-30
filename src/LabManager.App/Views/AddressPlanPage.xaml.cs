@@ -96,7 +96,7 @@ public sealed partial class AddressPlanPage : Page
 
     private void ShowFree(AddressPlan plan)
     {
-        _free = plan.FindFree(Lengths[Math.Max(0, SizeBox.SelectedIndex)]);
+        _free = plan.FindFreeOnHost(Lengths[Math.Max(0, SizeBox.SelectedIndex)]);
         FreeText.Text = _free?.ToString() ?? "No room left";
         FreeNote.Text = _free is not null ? "It overlaps nothing in this plan, so it can also be linked to Azure later."
             : "Every private network of this size overlaps something in this plan. A VPN connection can take them all. Check one here that you know is free.";
