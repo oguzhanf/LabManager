@@ -100,7 +100,7 @@ public class NetworkDiagnosisTests
         var finding = Assert.Single(Run(Healthy, labs));
 
         Assert.Equal(FindingSeverity.Warning, finding.Severity); // lab2 is not deployed yet
-        Assert.Contains("192.168.64.0/24 is free", finding.ManualAction);
+        Assert.Contains("192.168.101.0/24 is free", finding.ManualAction);
         Assert.Empty(finding.Repairs);
     }
 
@@ -312,7 +312,7 @@ public class NetworkDiagnosisTests
             GuestIpAddresses = [m.Name == "A" ? "192.168.100.10" : "192.168.100.1"],
         }).ToList());
 
-        Assert.Empty(Run(Healthy.WithSwitch("other", null), solved).Where(f => f.Id.StartsWith("address.machines")));
+        Assert.DoesNotContain(Run(Healthy.WithSwitch("other", null), solved), f => f.Id.StartsWith("address.machines"));
 
         // B took the first address of the network, which the host would have had.
         var view = View(Healthy, solved);

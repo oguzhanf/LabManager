@@ -45,7 +45,7 @@ public static partial class HostNetworkPlanner
         var range = Ipv4Prefix.Covering(ranges.Append(network));
 
         return range == network || Ipv4Space.Private.Any(p => p.Contains(range))
-            ? SetNatRange(now, range)
+            ? SetNatRange(now, range, network)
             : NetworkPlanPart.Blocked(
                 $"Windows supports one NAT network, and no private range holds both {string.Join(", ", ranges)} and {network}. " +
                 "Use a network that is close to the existing one.");
@@ -55,7 +55,10 @@ public static partial class HostNetworkPlanner
     /// Makes the one NAT network of the host cover exactly this range. Port mappings to machines that are no longer
     /// in it are dropped, because Windows refuses them.
     /// </summary>
-    public static NetworkPlanPart SetNatRange(HostNetwork now, Ipv4Prefix range)
+    public static NetworkPlanPart SetNatRange(HostNetwork now, Ipv4Prefix range) => SetNatRange(now, range, null);
+
+    /// <param name="wanted">The network that asked for NAT, or null.</param>
+    private static NetworkPlanPart SetNatRange(HostNetwork now, Ipv4Prefix range, Ipv4Prefix? wanted)
     {
         if (now.FindProblem(Everything) is { } problem) return NetworkPlanPart.Blocked($"NAT for {range} cannot be planned. {problem}");
         if (now.NatNetworks.Select(now.FindLock).FirstOrDefault(l => l is not null) is { } locked) return NetworkPlanPart.Blocked(locked);
@@ -73,6 +76,7 @@ public static partial class HostNetworkPlanner
         if (mappings[false].Any())
             warnings.Add($"These port mappings go to machines outside {range} and are lost: {string.Join(", ", mappings[false].Select(PortMappingChange.Describe))}.");
 
+        warnings.AddRange(FindSwitchesThatGainOrLoseNat(now, range, wanted));
         warnings.AddRange(FindUnreachableThroughNat(now, range));
 
         return NetworkPlanPart.For(new NatChange
@@ -95,7 +99,7 @@ public static partial class HostNetworkPlanner
 
         var behind = now.Interfaces
             .Where(i => now.IsInternal(i) && i.Addresses.Any(a => nat.Range?.Contains(a.Address.Address) == true))
-            .Select(i => $"'{i.PortName}'").ToList();
+            .Select(i => $"'{now.FindSwitch(i.SwitchId)!.Name}'").Distinct().ToList();
 
         return NetworkPlanPart.For(new NatChange { Before = [NatSettings.From(nat, now)] },
             behind.Count == 0 ? [] : [$"Machines on {string.Join(", ", behind)} lose their connection to other networks."]);
@@ -116,9 +120,28 @@ public static partial class HostNetworkPlanner
                 yield return $"The NAT range {range} overlaps {used}, which belongs to {system.Title}.";
     }
 
+    /// <summary>
+    /// The range covers whatever is between the labs that need it. A switch without NAT is often meant to be on its
+    /// own, so nobody should find out later that it has a way out.
+    /// </summary>
+    private static IEnumerable<string> FindSwitchesThatGainOrLoseNat(HostNetwork now, Ipv4Prefix range, Ipv4Prefix? wanted)
+    {
+        var networks = now.Interfaces.Where(i => now.IsInternal(i) && now.FindOwner(i) is null)
+            .SelectMany(i => i.Addresses, (i, a) => (Switch: now.FindSwitch(i.SwitchId)!.Name, Range: a.Address.Network)).Distinct()
+            .ToLookup(n => (HasNat: now.NatNetworks.Any(nat => nat.Range?.Contains(n.Range) == true), GetsNat: range.Contains(n.Range)));
+
+        if (Name(networks[(true, false)]) is { Length: > 0 } lose)
+            yield return $"Machines on {lose} lose their connection to other networks, because the NAT range {range} does not cover them.";
+
+        if (Name(networks[(false, true)].Where(n => wanted?.Overlaps(n.Range) != true)) is { Length: > 0 } gain)
+            yield return $"Machines on {gain} can reach other networks too, because the NAT range {range} also covers them.";
+
+        static string Name(IEnumerable<(string Switch, Ipv4Prefix Range)> networks) => string.Join(", ", networks.Select(n => $"'{n.Switch}' ({n.Range})"));
+    }
+
     private static IEnumerable<string> FindUnreachableThroughNat(HostNetwork now, Ipv4Prefix range) =>
         now.Routes
-            .Where(r => r.NextHop is not null && !r.IsDefault && range.Contains(r.Destination)
+            .Where(r => !now.IsOwnNetwork(r) && !r.IsDefault && range.Contains(r.Destination)
                         && now.FindInterface(r.InterfaceId) is { } adapter && !now.IsInternal(adapter))
             .Select(r => $"Machines behind NAT cannot reach {r.Destination}, because it is inside the NAT range {range}.");
 
@@ -202,7 +225,11 @@ public static partial class HostNetworkPlanner
         {
             var name = now.FindInterface(route.InterfaceId)?.Name ?? "an adapter that is gone";
 
-            if (route.IsSaved && before is null)
+            if (route.IsSaved && FindSoftwareLock(now, route) is not null)
+            {
+                blockers.Add($"A VPN connection or another program already sends {destination} through '{name}'.");
+            }
+            else if (route.IsSaved && before is null)
             {
                 before = new RouteSettings
                 {
@@ -216,7 +243,7 @@ public static partial class HostNetworkPlanner
             {
                 blockers.Add($"This host has several routes to {destination}. Delete the ones that are not needed first.");
             }
-            else if (route.NextHop is null)
+            else if (now.IsOwnNetwork(route))
             {
                 blockers.Add($"This host is in {destination} itself, through '{name}'. A route would not be used.");
             }
@@ -246,6 +273,8 @@ public static partial class HostNetworkPlanner
         if (!route.IsSaved)
             return NetworkPlanPart.Blocked($"The route to {destination} comes from Windows, DHCP or a VPN connection. It would come back, so it is not deleted.");
 
+        if (FindSoftwareLock(now, route) is { } locked) return NetworkPlanPart.Blocked(locked);
+
         return Make(now, new RouteChange
         {
             Before = new RouteSettings
@@ -257,6 +286,10 @@ public static partial class HostNetworkPlanner
             },
         });
     }
+
+    /// <summary>Why a route is left alone that a VPN connection or another program saved with its own adapter.</summary>
+    public static string? FindSoftwareLock(HostNetwork now, HostRoute route) =>
+        now.FindInterface(route.InterfaceId) is { Kind: HostInterfaceKind.Other } adapter ? now.FindLock(adapter) : null;
 
     // ---- addresses of the host ----
 
@@ -316,8 +349,8 @@ public static partial class HostNetworkPlanner
                 .Where(x => x.Network.Overlaps(network))
                 .Select(x => $"{network} overlaps {x.Network}, where this host is through '{x.Adapter.Name}'. It could then no longer tell the two networks apart."));
 
-            problems.AddRange(now.Routes.Where(r => r.Destination == network && r.NextHop is not null)
-                .Select(r => $"This host reaches {network} through the router {r.NextHop} already."));
+            problems.AddRange(now.Routes.Where(r => r.Destination == network && !now.IsOwnNetwork(r))
+                .Select(r => $"This host reaches {network} through {(r.NextHop is { } hop ? $"the router {hop}" : $"'{now.FindInterface(r.InterfaceId)?.Name}'")} already."));
         }
 
         return problems.Distinct().ToList();

@@ -98,6 +98,7 @@ public class NetworkIntegrationTests
         static string Edges(HostNetwork network) => string.Join(", ", NetworkMap.Build(View(network), View(network).Host).Edges.Select(e => $"{e.FromId}>{e.ToId}"));
 
         Assert.Equal("switch:lab1>network:nat:shared, network:nat:shared>network:host", Edges(Healthy));
+        Assert.Equal("192.168.100.0/24", NetworkMap.Build(View(Healthy), View(Healthy).Host).Nodes.Single(n => n.Kind == GraphNodeKind.Gateway).IpAddress);
 
         // With an external switch, that switch is the way out.
         Assert.Equal("switch:lab1>network:nat:shared, network:nat:shared>switch:office", Edges(Healthy.WithExternalSwitch()));
@@ -131,6 +132,6 @@ public class NetworkIntegrationTests
 
         var findings = NetworkDiagnosis.Run(view, new AddressPlan([HostAddresses.From(view)]));
         Assert.Equal("1. Delete the port mapping (deletes something)", Json(NetworkReport.Describe(findings, view)).GetProperty("findings")[0].GetProperty("repairs")[0].GetString());
-        Assert.Equal("192.168.64.0/24", Json(NetworkReport.Describe(new AddressPlan([HostAddresses.From(view)]))).GetProperty("nextFree").GetString());
+        Assert.Equal("192.168.101.0/24", Json(NetworkReport.Describe(new AddressPlan([HostAddresses.From(view)]))).GetProperty("nextFree").GetString());
     }
 }

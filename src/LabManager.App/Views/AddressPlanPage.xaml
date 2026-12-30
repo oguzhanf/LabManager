@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="LabManager.App.Views.AddressPlanPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:design="using:LabManager.App.Design"
+    xmlns:views="using:LabManager.App.Views"
+    xmlns:vm="using:LabManager.App.ViewModels">
+
+    <Grid Margin="{StaticResource PageContentMargin}" RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <design:PageHeader x:Name="Header" Title="Address plan" IsBusy="True">
+            <Button Style="{StaticResource LmIconButtonStyle}" Click="OnRefreshClick"
+                    AutomationProperties.Name="Refresh" ToolTipService.ToolTip="Refresh">
+                <FontIcon Glyph="&#xE72C;" FontSize="14" />
+            </Button>
+        </design:PageHeader>
+
+        <StackPanel Grid.Row="1" Spacing="8">
+            <design:AccessNotice Area="Network" />
+            <views:NetworkNotice />
+            <InfoBar x:Name="MissingBar" IsClosable="False" IsOpen="False" Severity="Warning"
+                     Title="The plan is not complete, so a network it calls free can be in use" />
+        </StackPanel>
+
+        <ScrollViewer x:Name="Scroller" Grid.Row="2" Padding="0,0,16,0" Margin="0,0,-16,0" Visibility="Collapsed">
+            <StackPanel Spacing="24">
+                <StackPanel x:Name="ConflictList" Spacing="8" />
+
+                <Border Style="{StaticResource LmCardStyle}">
+                    <Grid ColumnSpacing="40">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Next free network" Style="{StaticResource LmSectionTitleStyle}" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBlock x:Name="FreeText" Style="{StaticResource LmMetricStyle}" IsTextSelectionEnabled="True" />
+                                <Button x:Name="CopyButton" Style="{StaticResource LmIconButtonStyle}" Click="OnCopyClick" VerticalAlignment="Center"
+                                        AutomationProperties.Name="Copy" ToolTipService.ToolTip="Copy">
+                                    <FontIcon Glyph="&#xE8C8;" FontSize="14" />
+                                </Button>
+                            </StackPanel>
+                            <TextBlock x:Name="FreeNote" Style="{StaticResource LmCaptionStyle}" />
+                            <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                                <ComboBox x:Name="SizeBox" SelectionChanged="OnSizeChanged" MinWidth="200" AutomationProperties.Name="Size" />
+                                <design:ActionButtons x:Name="CreateActions" IsMainAccent="True" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="1" Spacing="8">
+                            <TextBlock Text="Check a network" Style="{StaticResource LmSectionTitleStyle}" />
+                            <TextBox x:Name="CheckBox" PlaceholderText="10.1.0.0/16" TextChanged="OnCheckChanged" AutomationProperties.Name="Network to check" />
+                            <TextBlock x:Name="CheckText" Style="{StaticResource LmSecondaryStyle}" AutomationProperties.LiveSetting="Polite" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <StackPanel Spacing="12">
+                    <design:SectionHeader Title="Private addresses" Description="A cell is filled when something in it is used. Point at one to see what." />
+                    <views:AddressMap x:Name="Picture" />
+                </StackPanel>
+
+                <StackPanel Spacing="12">
+                    <design:SectionHeader Title="All ranges" />
+                    <Border Style="{StaticResource LmPanelStyle}">
+                        <ListView x:Name="RangeList" SelectionMode="None" IsItemClickEnabled="True" ItemClick="OnRangeClick"
+                                  ItemContainerStyle="{StaticResource LmRowContainerStyle}" ScrollViewer.VerticalScrollMode="Disabled"
+                                  ScrollViewer.VerticalScrollBarVisibility="Disabled" AutomationProperties.Name="All ranges">
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="vm:RangeItem">
+                                    <Grid Padding="{StaticResource LmRowPadding}" ColumnSpacing="16">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="170" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="1" VerticalAlignment="Center">
+                                            <TextBlock Text="{x:Bind Range, Mode=OneWay}" Style="{StaticResource LmMonoStyle}" />
+                                            <TextBlock Text="{x:Bind Size, Mode=OneWay}" Style="{StaticResource LmCaptionStyle}" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                                            <TextBlock Text="{x:Bind Owner, Mode=OneWay}" Style="{StaticResource LmStrongStyle}" />
+                                            <TextBlock Text="{x:Bind Description, Mode=OneWay}" Style="{StaticResource LmCaptionStyle}"
+                                                       Visibility="{x:Bind design:Show.IfText(Description), Mode=OneWay}" />
+                                        </StackPanel>
+                                        <Border Grid.Column="2" Style="{StaticResource LmTagStyle}" Visibility="{x:Bind design:Show.IfText(Tag), Mode=OneWay}">
+                                            <TextBlock Text="{x:Bind Tag, Mode=OneWay}" FontSize="12" />
+                                        </Border>
+                                        <design:StatusPill Grid.Column="3" Look="{x:Bind Look, Mode=OneWay}" VerticalAlignment="Center"
+                                                           Visibility="{x:Bind design:Show.If(HasLook), Mode=OneWay}" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                    </Border>
+                </StackPanel>
+
+                <Expander x:Name="NoteBox" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                    <TextBlock x:Name="NoteText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                </Expander>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Page>

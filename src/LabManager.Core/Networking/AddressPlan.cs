@@ -44,6 +44,9 @@ public sealed record AddressClaim
     /// <summary>For a <see cref="AddressUse.Container"/>: the <see cref="Network"/> of everything that belongs in it.</summary>
     public IReadOnlyList<string> Holds { get; init; } = [];
 
+    /// <summary>For the NAT network that the labs of this host share: its range grows to take in a new one.</summary>
+    internal bool Grows { get; init; }
+
     /// <summary>False for a network that is only planned, such as that of a lab that is not deployed.</summary>
     public bool Exists { get; init; } = true;
 
@@ -80,9 +83,8 @@ public sealed record AddressOverlap(AddressClaim First, AddressClaim Second, boo
 public sealed class AddressPlan
 {
     /// <summary>
-    /// Where new networks go, the best place first. Routers at home and in offices use the low ranges of
-    /// 192.168.0.0/16 and 10.0.0.0/8, so those come later. Labs that start in one block stay close together, and then
-    /// one NAT network can cover them without covering anything else. The Default Switch and WSL pick new ranges in
+    /// Where new networks go when no NAT network says so, the best place first. Routers at home and in offices use the
+    /// low ranges of 192.168.0.0/16 and 10.0.0.0/8, so those come later. The Default Switch and WSL pick new ranges in
     /// 172.16.0.0/12 after a restart, so that comes last.
     /// </summary>
     private static readonly Ipv4Prefix[] Preferred =
@@ -103,12 +105,14 @@ public sealed class AddressPlan
 
         foreach (var link in contributions.SelectMany(c => c.Links)) Join(link);
 
-        Overlaps = Claims
-            .SelectMany((first, i) => Claims.Skip(i + 1).Select(second => Compare(first, second)).OfType<AddressOverlap>())
-            // One line for two networks, also when both sides have several claims with these addresses.
+        Overlaps = Summarize(Claims.SelectMany((first, i) => Claims.Skip(i + 1).Select(second => Compare(first, second))));
+    }
+
+    /// <summary>One entry for two networks, also when both sides have several claims with these addresses.</summary>
+    private static List<AddressOverlap> Summarize(IEnumerable<AddressOverlap?> overlaps) =>
+        overlaps.OfType<AddressOverlap>()
             .DistinctBy(o => (string.Join('\n', new[] { o.First.Network, o.Second.Network }.Order(StringComparer.OrdinalIgnoreCase)), o.Range, o.IsConflict))
             .OrderByDescending(o => o.IsConflict).ToList();
-    }
 
     /// <summary>Every range in use, in the order of the addresses.</summary>
     public IReadOnlyList<AddressClaim> Claims { get; }
@@ -120,16 +124,32 @@ public sealed class AddressPlan
     public IReadOnlyList<string> Problems { get; }
 
     /// <summary>What a network would collide with that is not in the plan yet.</summary>
-    public IReadOnlyList<AddressOverlap> Check(AddressClaim planned) =>
-        Claims.Select(c => Compare(planned, c)).OfType<AddressOverlap>().OrderByDescending(o => o.IsConflict).ToList();
+    public IReadOnlyList<AddressOverlap> Check(AddressClaim planned) => Summarize(Claims.Select(c => Compare(planned, c)));
 
     /// <summary>
     /// The next free network, or null when there is no room. It overlaps nothing in any zone, so it can also be
-    /// linked to Azure later.
+    /// linked to Azure later. When this host has a NAT network, it is one that this can take in.
     /// </summary>
     /// <param name="also">More ranges to stay away from, such as other networks of the same draft.</param>
     public Ipv4Prefix? FindFree(int length = 24, IEnumerable<Ipv4Prefix>? also = null) =>
-        Ipv4Space.FindFree(length, Preferred, Claims.Where(c => c.Use != AddressUse.Container).Select(c => c.Range).Concat(_avoid).Concat(also ?? []));
+        Ipv4Space.FindFree(length, AroundNat().Concat(Preferred),
+            Claims.Where(c => c.Use != AddressUse.Container).Select(c => c.Range).Concat(_avoid).Concat(also ?? []));
+
+    /// <summary>
+    /// The range of the NAT network, and what it becomes as it grows. All labs share it, so it covers everything
+    /// between them, and the best place for a new one is where it grows the least. It cannot grow over something that
+    /// does not belong in it, such as the network of this host.
+    /// </summary>
+    private IEnumerable<Ipv4Prefix> AroundNat()
+    {
+        var shared = Claims.Where(c => c.Grows).ToList();
+        if (shared.Count == 0) yield break;
+
+        for (var nat = shared[0] with { Range = Ipv4Prefix.Covering(shared.Select(c => c.Range)) };
+             Ipv4Space.Private.Any(p => p.Contains(nat.Range)) && !Check(nat).Any(o => o.IsConflict);
+             nat = nat with { Range = Ipv4Prefix.Containing(nat.Range.Network, nat.Range.Length - 1) })
+            yield return nat.Range;
+    }
 
     private AddressOverlap? Compare(AddressClaim a, AddressClaim b)
     {
@@ -141,29 +161,30 @@ public sealed class AddressPlan
         return (a.Use, b.Use) switch
         {
             (AddressUse.Container, AddressUse.Network) when IsSameZone(a, b) && !a.Holds.Contains(b.Network, StringComparer.OrdinalIgnoreCase) =>
-                new(a, b, true, $"The range of {a.Owner} ({a.Range}) also covers {Name(b)}, which does not belong in it."),
+                Say(a, b, true, $"The range of {a.Owner} ({a.Range}) also covers {Name(b)}, which does not belong in it."),
 
             // The smaller range wins. A network of the host itself is no use when something takes a part of it away.
             (AddressUse.Remote, AddressUse.Network) when IsSameZone(a, b) && b.Range.Contains(a.Range) =>
-                new(a, b, true, $"{Name(b)} covers {Name(a)}. Only one of them can have these addresses."),
+                Say(a, b, true, $"{Name(b)} covers {Name(a)}. Only one of them can have these addresses."),
 
             (AddressUse.Remote, AddressUse.Network) when IsSameZone(a, b) =>
-                new(a, b, false, $"{Name(b)} uses addresses of {Name(a)}. This host does not reach computers there that have the same addresses."),
+                Say(a, b, false, $"{Name(b)} uses addresses of {Name(a)}. This host does not reach computers there that have the same addresses."),
 
             (AddressUse.Network, AddressUse.Network) when IsSameZone(a, b) =>
-                new(a, b, true, $"{Name(a)} and {Name(b)} use the same addresses. This host reaches only one of them."),
+                Say(a, b, true, $"{Name(a)} and {Name(b)} use the same addresses. This host reaches only one of them."),
 
             (AddressUse.Network, AddressUse.Network) when IsLinked(a, b) =>
-                new(a, b, true, $"{Name(a)} and {Name(b)} are linked and use the same addresses, so they cannot reach each other."),
+                Say(a, b, true, $"{Name(a)} and {Name(b)} are linked and use the same addresses, so they cannot reach each other."),
 
             (AddressUse.Network, AddressUse.Network) =>
-                new(a, b, false, $"{Name(a)} and {Name(b)} use the same addresses. Both work, but they cannot be linked until one of them gets other addresses."),
+                Say(a, b, false, $"{Name(a)} and {Name(b)} use the same addresses. Both work, but they cannot be linked until one of them gets other addresses."),
 
             _ => null,
         };
 
         static int Rank(AddressClaim claim) => claim.Use switch { AddressUse.Container => 0, AddressUse.Remote => 1, _ => 2 };
         static string Name(AddressClaim claim) => $"{claim.Owner} ({claim.Range})";
+        static AddressOverlap Say(AddressClaim a, AddressClaim b, bool isConflict, string text) => new(a, b, isConflict, char.ToUpperInvariant(text[0]) + text[1..]);
     }
 
     private static bool IsSameZone(AddressClaim a, AddressClaim b) => string.Equals(a.Zone, b.Zone, StringComparison.OrdinalIgnoreCase);
