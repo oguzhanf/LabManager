@@ -160,6 +160,24 @@ public class LinkDiagnoserTests
     }
 
     [Fact]
+    public void TheRangeOfALabThatIsGone_CanLeaveTheLink_ButNotThatOfALabWhoseDefinitionIsNotUsed()
+    {
+        // Azure uses addresses of 'lab1', and only 'lab2' is known.
+        var link = Link with { Labs = ["lab1", "lab2"], HyperV = Link.HyperV with { Networks = [LabRange, P("192.168.110.0/24")] } };
+        var gone = Healthy.With((LocalGatewayFacts l) => l with { Networks = link.HyperV.Networks })
+            .With((NetworkFacts n) => n with { AddressSpace = [AzureRange, P("192.168.100.0/26")] }) with { LabNetworks = [Healthy.LabNetworks[1]] };
+        Assert.Equal(LinkAspects.LocalGateway, Check(gone, "overlap", link).Repair);
+
+        LinkFacts Damaged(string lab) => gone with { LabProblems = new Dictionary<string, string> { [lab] = $"The definition of lab '{lab}' cannot be read." } };
+        Assert.Equal(LinkAspects.None, Check(Damaged("lab1"), "overlap", link).Repair);
+        Assert.Equal(CheckResult.Warning, Check(Damaged("lab1"), "lab-definition", link).Result);
+
+        // One that has nothing to do with the link changes nothing.
+        Assert.Equal(LinkAspects.LocalGateway, Check(Damaged("lab3"), "overlap", link).Repair);
+        Assert.DoesNotContain(LinkDiagnoser.Diagnose(link, Damaged("lab3")).Checks, c => c.Id == "lab-definition");
+    }
+
+    [Fact]
     public void AHostInAzureWithoutAnAddressOfItsOwn_IsAWarningOnly()
     {
         var facts = Healthy.With((HostFacts h) => h with { IsInAzure = true, Azure = new AzureHostFacts { MachineId = "m", WayOut = AzureWayOut.Default } });

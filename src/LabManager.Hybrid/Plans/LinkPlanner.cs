@@ -134,6 +134,9 @@ public sealed partial class LinkPlanner
         foreach (var blocker in _request.Blockers) _draft.Block(blocker);
         if (_request.Aspects == LinkAspects.None) return Build();
 
+        // The networks and machines of such a lab would be missing in the plan.
+        foreach (var problem in _facts.FindLabProblems(_link.Labs.Concat(_request.Known?.Link.Labs ?? []))) _draft.Block(problem);
+
         if (_facts.Network.Value is not { } network)
         {
             _draft.Block(_facts.Network.Problem ?? "The virtual network does not exist.");

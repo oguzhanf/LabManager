@@ -56,6 +56,15 @@ public sealed record LinkFacts
     /// <summary>The networks of all labs on this host.</summary>
     public IReadOnlyList<LabNetworkFacts> LabNetworks { get; init; } = [];
 
+    /// <summary>
+    /// Why the definition of a lab is not used, by the name of the lab. The networks and machines of such a lab are
+    /// missing here.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> LabProblems { get; init; } = new Dictionary<string, string>();
+
+    public IReadOnlyList<string> FindLabProblems(IEnumerable<string> labs) =>
+        [.. labs.Distinct(StringComparer.OrdinalIgnoreCase).Select(l => LabProblems.GetValueOrDefault(l)).OfType<string>()];
+
     /// <summary>The address the DNS name of the local network gateway leads to now. Null when it has none.</summary>
     public Reading<PublicAddressFacts>? DnsNameAddress { get; init; }
 

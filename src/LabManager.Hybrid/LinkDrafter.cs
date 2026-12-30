@@ -21,6 +21,9 @@ public sealed record LabChoice
     public required string Name { get; init; }
     public required IReadOnlyList<LabNetworkFacts> Networks { get; init; }
 
+    /// <summary>Why the definition of the lab is not used, or null. The lab has no networks here then, and cannot be linked.</summary>
+    public string? Problem { get; init; }
+
     /// <summary>The best one first.</summary>
     public IReadOnlyList<MachineChoice> Machines { get; init; } = [];
 

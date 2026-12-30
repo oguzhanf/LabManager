@@ -76,13 +76,17 @@ public class LinkFormTests : IDisposable
     }
 
     [Fact]
-    public void ARangeThatIsUsedAtBothEnds_IsShownBeforeThePlanIsMade()
+    public void ALabThatCannotBeLinked_SaysWhyBeforeThePlanIsMade()
     {
         var form = new LinkForm([Lab1]) { Network = Network with { Network = Network.Network with { AddressSpace = [P("192.168.0.0/16")] } } };
         form.Choose(Lab1, true);
 
-        Assert.StartsWith("192.168.100.0/24 overlaps 192.168.0.0/16 in Azure.", form.FindOverlap(Lab1));
-        Assert.Equal(form.FindOverlap(Lab1), form.Missing);
+        Assert.StartsWith("192.168.100.0/24 overlaps 192.168.0.0/16 in Azure.", form.FindObstacle(Lab1));
+        Assert.Equal(form.FindObstacle(Lab1), form.Missing);
+
+        var damaged = new LinkForm([new LabChoice { Name = "lab1", Networks = [], Problem = "The definition of lab 'lab1' cannot be read." }]) { Network = Network };
+        damaged.Choose(damaged.Labs[0], true);
+        Assert.Equal("The definition of lab 'lab1' cannot be read.", damaged.Missing);
     }
 
     [Fact]

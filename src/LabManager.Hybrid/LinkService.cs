@@ -120,7 +120,7 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, ILinkPric
         var strangers = connections.Where(c => !stored.Records.Any(r => ResourceIds.Same(r.Link.Azure.ConnectionId, c.Id))).ToList();
         if (strangers.Count > 0)
         {
-            var labs = LabDefinitions.Read(sources.Labs);
+            var labs = ReadLabs(problems);
             var machines = await Task.Run(() => ReadMachines(problems), ct);
             entries.AddRange(await Task.WhenAll(strangers.Select(async c => await DescribeAsync(reader!, c, await gateways[c.GatewayId], labs, machines, ct))));
         }
@@ -175,6 +175,22 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, ILinkPric
         // Whether it ends here, only the machine can tell. That takes seconds, so an answer is good for a while.
         if (Latest.Find(entry.Link.Id) is { Record: null, Tunnel: { IsKnown: true } known, TunnelReadAt: var at } && DateTimeOffset.Now - at < TunnelLasts) return entry.WithTunnel(known, at);
         return entry.WithTunnel(await ReadTunnelAsync(entry, ct), DateTimeOffset.Now);
+    }
+
+    /// <summary>A link of a lab that is missing here looks as if it ended somewhere else, so the reason is a problem of the list.</summary>
+    private IReadOnlyList<Lab> ReadLabs(List<string> problems)
+    {
+        try
+        {
+            var labs = LabDefinitions.Read(sources.Labs);
+            problems.AddRange(labs.Problems.Values);
+            return labs.Usable;
+        }
+        catch (InvalidOperationException ex)
+        {
+            problems.Add(ex.Message);
+            return [];
+        }
     }
 
     private IReadOnlyList<HostVirtualMachine> ReadMachines(List<string> problems)
@@ -261,7 +277,8 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, ILinkPric
         sources.Access.RequireView(CapabilityArea.Hybrid, "Reading labs for a link");
         var machines = await Task.Run(sources.Machines.GetVirtualMachines, ct);
 
-        return LabDefinitions.Read(sources.Labs).Select(lab =>
+        var labs = LabDefinitions.Read(sources.Labs);
+        var usable = labs.Usable.Select(lab =>
         {
             var known = LabDefinitions.MachinesOf(lab)
                 .Select(m => (Definition: m, Host: machines.FirstOrDefault(h => h.Name.Equals(m.Name, StringComparison.OrdinalIgnoreCase))))
@@ -278,7 +295,9 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, ILinkPric
                 DnsServers = [.. known.Where(x => LabDefinitions.IsDnsServer(x.Definition) && Ipv4Address.TryParse(x.Definition.PlannedIpv4Address, out _))
                     .Select(x => new DnsServerChoice(x.Ref.Name, x.Definition.DomainName, Ipv4Address.Parse(x.Definition.PlannedIpv4Address), Machine: x.Ref))],
             };
-        }).Where(l => l.Networks.Count > 0).ToList();
+        }).Where(l => l.Networks.Count > 0);
+
+        return [.. usable.Concat(labs.Problems.Select(p => new LabChoice { Name = p.Key, Problem = p.Value, Networks = [] })).OrderBy(l => l.Name, StringComparer.CurrentCultureIgnoreCase)];
     }
 
     private static MachineChoice ToChoice(LabMachine definition, HostVirtualMachine host, MachineRef machine)
@@ -306,7 +325,7 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, ILinkPric
         var adapters = (await access).Adapters.Where(a => a.MachineId is not null).ToList();
 
         // AutomatedLab names the virtual network after the network of the lab, and its machines after those of the lab.
-        var lab = LabDefinitions.Read(sources.Labs).FirstOrDefault(l =>
+        var lab = LabDefinitions.Read(sources.Labs).Usable.FirstOrDefault(l =>
             l.Networks.Any(n => n.Platform == LabPlatform.Azure && n.Name.Equals(network.Name, StringComparison.OrdinalIgnoreCase)));
         var servers = (lab?.Machines ?? []).Where(m => m.Platform == LabPlatform.Azure && LabDefinitions.IsDnsServer(m))
             .SelectMany(m => adapters.Where(a => m.Name.Equals(a.MachineName, StringComparison.OrdinalIgnoreCase) && a.Addresses.Count > 0),

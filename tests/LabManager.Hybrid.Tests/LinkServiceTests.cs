@@ -276,6 +276,46 @@ public class LinkServiceTests : IDisposable
         Assert.Empty(_world.Links);
     }
 
+    // ---- definitions that other people can change ----
+
+    [Fact]
+    public async Task ALabWhoseDefinitionOthersCanChange_IsNotUsed_AndItsLinkCanOnlyBeRemoved()
+    {
+        await _world.LinkedAsync();
+        _world.Distrusted["lab1"] = "Lab.xml: other users can write to it";
+        const string reason = "The definition of lab 'lab1' is not used, because other people can change it. Lab.xml: other users can write to it";
+        var service = _world.Service;
+        var entry = Assert.Single((await service.ListAsync(default)).Links);
+
+        var choice = (await service.ReadLabsAsync(default)).Single(l => l.Name == "lab1");
+        Assert.Equal((reason, 0, 0), (choice.Problem, choice.Networks.Count, choice.Machines.Count));
+
+        var checks = (await service.DiagnoseAsync(entry, null, default)).Diagnosis.Checks;
+        Assert.Equal((CheckResult.Warning, reason), checks.Where(c => c.Id == "lab-definition").Select(c => (c.Result, c.Text)).Single());
+        Assert.Equal([reason], checks.Single(c => c is { Id: "lab-routes", Result: CheckResult.NotChecked }).Evidence);
+
+        Assert.Contains(reason, (await service.PlanRepairAsync(entry, LinkAspects.Key, KeySource.Generated, null, default)).Blockers);
+        Assert.Contains(reason, (await service.PlanChangeAsync(entry, l => l with { Labs = ["lab2"] }, null, default)).Blockers);
+
+        // What belongs to the link is written down, so the definition is not needed for this.
+        var removal = await _world.RunAsync(await service.PlanRemovalAsync(entry, null, default));
+        Assert.True(removal.Succeeded, removal.Error);
+        Assert.DoesNotContain($"{AzureRange}", _world.Dc.Routes.Keys);
+        Assert.Empty(_world.Gateway.Interfaces);
+    }
+
+    [Fact]
+    public async Task ALinkOfConnectLab_WhoseLabIsNotUsed_IsOnlyShown_AndTheListSaysWhy()
+    {
+        AddConnectLabLink();
+        _world.Distrusted["lab2"] = "Lab.xml: other users can write to it";
+
+        var list = await _world.Service.ListAsync(default);
+
+        Assert.False(Assert.Single(list.Links).IsOurs);
+        Assert.StartsWith("The definition of lab 'lab2' is not used", Assert.Single(list.Problems));
+    }
+
     // ---- a new link ----
 
     [Fact]

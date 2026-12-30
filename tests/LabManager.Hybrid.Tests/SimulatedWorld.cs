@@ -469,11 +469,15 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
     /// <summary>Labs that AutomatedLab made in Azure.</summary>
     public List<Lab> AzureLabs { get; } = [];
 
+    /// <summary>Why the definition of a lab cannot be trusted, by the name of the lab.</summary>
+    public Dictionary<string, string> Distrusted { get; } = [];
+
     public IReadOnlyList<Lab> ReadAllLabs() => [Define("lab1", LabRange), Define("lab2", "192.168.110.0/24"), .. AzureLabs];
 
     private Lab Define(string name, string range) => new()
     {
         Name = name, DirectoryPath = "", DefaultVirtualizationEngine = "HyperV", Networks = [new VirtualNetworkDefinition { Name = name, AddressSpace = range }],
+        TrustProblem = Distrusted.GetValueOrDefault(name),
         Machines =
         [
             .. Machines.Where(m => m.Ref.Lab == name).Select(m => new LabMachine

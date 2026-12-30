@@ -108,7 +108,7 @@
                                                         <TextBlock Text="{x:Bind Name}" />
                                                         <TextBlock Text="{x:Bind Networks}" Style="{StaticResource LmSecondaryStyle}" />
                                                     </StackPanel>
-                                                    <design:StatusPill Kind="Critical" Text="{x:Bind Overlap}" IsQuiet="True" Visibility="{x:Bind design:Show.IfText(Overlap)}" />
+                                                    <design:StatusPill Kind="Critical" Text="{x:Bind Obstacle}" IsQuiet="True" Visibility="{x:Bind design:Show.IfText(Obstacle)}" />
                                                 </StackPanel>
                                             </CheckBox>
                                         </DataTemplate>

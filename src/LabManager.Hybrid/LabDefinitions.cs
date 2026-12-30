@@ -6,28 +6,48 @@ using LabManager.Hybrid.Model;
 
 namespace LabManager.Hybrid;
 
+/// <summary>The labs of this computer, as their definitions describe them.</summary>
+/// <param name="Usable">
+/// Also those in Azure. A backup copy of a lab is left out, because it has the machines and networks of the original.
+/// </param>
+/// <param name="Problems">Why the definition of a lab is not used, by the name of the lab.</param>
+internal sealed record LabSet(IReadOnlyList<Lab> Usable, IReadOnlyDictionary<string, string> Problems);
+
 /// <summary>What a link needs to know about labs, from their definitions.</summary>
 internal static class LabDefinitions
 {
     private static readonly string[] DomainControllers = ["RootDC", "FirstChildDC", "DC"];
 
     /// <summary>
-    /// Every lab, also those in Azure. A backup copy of a lab is left out, because it has the machines and networks of the
-    /// original. Empty when the definitions cannot be read.
+    /// Reads every definition. It decides which traffic goes to Azure, so one that other people can change is not used.
     /// </summary>
-    public static IReadOnlyList<Lab> Read(ILabStore store)
+    /// <exception cref="InvalidOperationException">The definitions cannot be read at all.</exception>
+    public static LabSet Read(ILabStore store)
     {
+        IReadOnlyList<Lab> labs;
+
         try
         {
-            var labs = store.ReadAllLabs();
-            var copies = LabInventoryBuilder.Build(labs, [], hostStateKnown: false).Labs.Where(l => l.IsDuplicateOfAnotherLab).Select(l => l.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            return [.. labs.Where(l => !copies.Contains(l.Name))];
+            labs = store.ReadAllLabs();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return [];
+            throw new InvalidOperationException($"The lab definitions could not be read. {ex.Message}", ex);
         }
+
+        var usable = labs.Where(l => FindProblem(l) is null).ToList();
+        var copies = LabInventoryBuilder.Build(usable, [], hostStateKnown: false).Labs.Where(l => l.IsDuplicateOfAnotherLab).Select(l => l.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        return new LabSet(
+            [.. usable.Where(l => !copies.Contains(l.Name))],
+            // A lab in Azure has no network here that somebody could miss.
+            labs.Where(l => l.Platform != LabPlatform.Azure).Select(l => (l.Name, Problem: FindProblem(l))).Where(l => l.Problem is not null)
+                .ToDictionary(l => l.Name, l => l.Problem!, StringComparer.OrdinalIgnoreCase));
     }
+
+    private static string? FindProblem(Lab lab) =>
+        lab.TrustProblem is { } distrust ? $"The definition of lab '{lab.Name}' is not used, because other people can change it. {distrust}"
+        : lab.ParseError is { } damage ? $"The definition of lab '{lab.Name}' cannot be read. {damage}" : null;
 
     /// <summary>The machines of a lab on this host. Others can be in Azure.</summary>
     public static IEnumerable<LabMachine> MachinesOf(Lab lab) => lab.Machines.Where(m => m.Platform == LabPlatform.HyperV);

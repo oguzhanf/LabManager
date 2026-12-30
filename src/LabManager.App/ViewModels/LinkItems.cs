@@ -120,7 +120,7 @@ public sealed class LinkLabOption
     {
         Lab = lab;
         IsChosen = form.IsChosen(lab);
-        Overlap = form.FindOverlap(lab) ?? "";
+        Obstacle = form.FindObstacle(lab) ?? "";
     }
 
     internal LabChoice Lab { get; }
@@ -130,10 +130,10 @@ public sealed class LinkLabOption
     public bool IsChosen { get; }
 
     /// <summary>Why it cannot be linked with the chosen network, or "".</summary>
-    public string Overlap { get; }
+    public string Obstacle { get; }
 
     /// <summary>A lab that is chosen can always be taken out again.</summary>
-    public bool CanChoose => Overlap.Length == 0 || IsChosen;
+    public bool CanChoose => Obstacle.Length == 0 || IsChosen;
 }
 
 /// <summary>The labelled values about a link.</summary>

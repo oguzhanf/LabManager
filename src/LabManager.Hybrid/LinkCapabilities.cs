@@ -33,7 +33,7 @@ public static class LinkCapabilities
         {
             Id = "hybrid.wayout", Title = "Way to the internet", Area = CapabilityArea.Hybrid, Order = 2,
             Description = "How a gateway machine gets to Azure: this host's NAT, the Default Switch or an external switch.",
-        }, async ct => CheckWayOut(await new LinkReader(sources).ReadHostAsync(ct), LabDefinitions.NetworksOf(LabDefinitions.Read(sources.Labs)))),
+        }, async ct => CheckWayOut(await new LinkReader(sources).ReadHostAsync(ct), LabDefinitions.NetworksOf(LabDefinitions.Read(sources.Labs).Usable))),
 
         new CapabilityProvider(new CapabilityDefinition
         {
@@ -67,11 +67,12 @@ public static class LinkCapabilities
         if (labs.Count == 0)
             return CapabilityReport.NeedsSetup("There is no lab on this host to link.") with { ManualAction = "Create a lab first." };
 
-        var evidence = labs.Select(lab => lab.Machines switch
+        var evidence = labs.Select(lab => lab switch
         {
-            [] => new CapabilityEvidence(lab.Name, "No machine of this lab is on this host", EvidenceOutcome.Warning, source),
-            [{ Problem: null } best, ..] => new CapabilityEvidence(lab.Name, $"{best.Machine.Name}{(best.IsRouter ? ", with the role Routing" : "")}", EvidenceOutcome.Pass, source),
-            [var first, ..] => new CapabilityEvidence(lab.Name, $"{first.Machine.Name}: {first.Problem}", EvidenceOutcome.Warning, source),
+            { Problem: { } problem } => new CapabilityEvidence(lab.Name, problem, EvidenceOutcome.Warning, source),
+            { Machines: [] } => new CapabilityEvidence(lab.Name, "No machine of this lab is on this host", EvidenceOutcome.Warning, source),
+            { Machines: [{ Problem: null } best, ..] } => new CapabilityEvidence(lab.Name, $"{best.Machine.Name}{(best.IsRouter ? ", with the role Routing" : "")}", EvidenceOutcome.Pass, source),
+            _ => new CapabilityEvidence(lab.Name, $"{lab.Machines[0].Machine.Name}: {lab.Machines[0].Problem}", EvidenceOutcome.Warning, source),
         }).ToArray();
 
         var usable = evidence.Count(e => e.Outcome == EvidenceOutcome.Pass);

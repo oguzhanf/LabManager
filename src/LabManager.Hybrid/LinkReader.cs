@@ -85,7 +85,8 @@ public sealed class LinkReader(LinkSources sources)
 
         facts = facts with
         {
-            LabNetworks = LabDefinitions.NetworksOf(labs),
+            LabNetworks = LabDefinitions.NetworksOf(labs.Usable),
+            LabProblems = labs.Problems,
             Host = network.Value is null
                 ? Reading.Unknown<HostFacts>(network.Problem ?? "The network of this host could not be read.")
                 : await Reading.TryAsync(async () => (HostFacts?)await ReadHostAsync(network.Value, gatewayAddress, ct)),
@@ -112,7 +113,7 @@ public sealed class LinkReader(LinkSources sources)
         {
             report?.Invoke("Looking into the machines of the lab");
             string[] names = [.. link.Labs, .. known?.Link.Labs ?? [], .. owned.Select(o => o.Machine?.Lab).OfType<string>()];
-            facts = facts with { LabMachines = await ReadLabMachinesAsync(link, names, labs, network, ct) };
+            facts = facts with { LabMachines = await ReadLabMachinesAsync(link, names, labs.Usable, network, ct) };
         }
 
         return facts;

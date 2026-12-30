@@ -99,6 +99,7 @@ public sealed class LinkTools(LinkService service, StartPlan start)
             {
                 var labs = await service.ReadLabsAsync(ct);
                 if (labs.FirstOrDefault(l => Same(l.Name, a.GetString("lab"))) is not { } lab) return ToolResult.Error($"There is no lab '{a.GetString("lab")}' on this host. Labs: {string.Join(", ", labs.Select(l => l.Name))}.");
+                if (lab.Problem is { } problem) return ToolResult.Error(problem);
 
                 var networks = await service.ListNetworksAsync(ct);
                 if (networks.FirstOrDefault(n => Same(n.Name, a.GetString("virtualNetwork"))) is not { } network)

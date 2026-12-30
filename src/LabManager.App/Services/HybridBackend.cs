@@ -21,7 +21,7 @@ internal static class HybridBackend
     {
         Azure = AzureFeature.Session,
         Access = AppServices.Access,
-        Labs = Backend.LabStore,
+        Labs = AzureBackend.TrustedLabs,
         Machines = Backend.HyperVInventory,
         HostNetwork = NetworkBackend.Reader,
         Host = new HostProbe(),

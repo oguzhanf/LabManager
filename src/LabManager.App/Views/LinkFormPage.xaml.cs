@@ -212,13 +212,13 @@ public sealed partial class LinkFormPage : Page
         { IsVpn: false } => $"Its gateway '{gateway.Name}' is not for VPN.",
         { IsRouteBased: false } => $"Its gateway '{gateway.Name}' is policy-based, and Windows cannot connect to it.",
         { IsRetired: true } => $"The link uses its gateway '{gateway.Name}'. Azure has retired its size {gateway.Size}, so the plan moves it to {GatewaySizes.Find(gateway.Size)!.ReplacedBy} first.",
-        _ => $"The link uses its gateway '{gateway.Name}' ({gateway.Size}), so it costs nothing more.",
+        _ => $"The link uses its gateway '{gateway.Name}' ({gateway.Size}), whose price covers {LinkPrices.LinksIncluded} links.",
     };
 
     private void RenderLabs(LinkForm form)
     {
         var labs = form.Labs.Select(l => new LinkLabOption(l, form)).ToList();
-        if (LabList.ItemsSource is not List<LinkLabOption> shown || !shown.Select(l => (l.Name, l.IsChosen, l.Overlap)).SequenceEqual(labs.Select(l => (l.Name, l.IsChosen, l.Overlap))))
+        if (LabList.ItemsSource is not List<LinkLabOption> shown || !shown.Select(l => (l.Name, l.IsChosen, l.Obstacle)).SequenceEqual(labs.Select(l => (l.Name, l.IsChosen, l.Obstacle))))
             LabList.ItemsSource = labs;
         NoLabs.Visibility = Show.If(labs.Count == 0);
     }
@@ -233,7 +233,8 @@ public sealed partial class LinkFormPage : Page
             MachineBox.ItemsSource = machines;
         MachineBox.SelectedItem = (MachineBox.ItemsSource as List<LinkOption>)!.FirstOrDefault(o => ((MachineChoice)o.Value).Machine.Id == form.Machine?.Machine.Id);
 
-        var hasNone = form.ChosenLabs.Count > 0 && form.Machines.All(m => m.Problem is not null);
+        // The machines of a lab whose definition is not used are not known.
+        var hasNone = form.ChosenLabs.Count > 0 && form.ChosenLabs.All(l => l.Problem is null) && form.Machines.All(m => m.Problem is not null);
         MachineBox.IsEnabled = !form.UsesOwnRouter && machines.Count > 0;
         NoMachineBar.IsOpen = hasNone && !form.UsesOwnRouter;
         AddMachineButton.Content = $"Add one to {form.ChosenLabs.FirstOrDefault()?.Name}";

@@ -72,7 +72,7 @@ public sealed class LinkForm(IReadOnlyList<LabChoice> labs, LinkEntry? existing 
     }
 
     /// <summary>Why this lab and the virtual network cannot be linked, or null. The plan checks more than that.</summary>
-    public string? FindOverlap(LabChoice lab) =>
+    public string? FindObstacle(LabChoice lab) => lab.Problem ??
         (from own in lab.Networks
          from azure in Network?.Network is { } network ? network.AddressSpace.Concat(network.Peerings.SelectMany(p => p.RemoteAddressSpace)) : []
          where own.Range.Overlaps(azure)
@@ -218,7 +218,7 @@ public sealed class LinkForm(IReadOnlyList<LabChoice> labs, LinkEntry? existing 
     {
         { Network: null } => "Choose a virtual network.",
         { ChosenLabs.Count: 0 } => "Choose at least one lab.",
-        _ when ChosenLabs.Select(FindOverlap).FirstOrDefault(o => o is not null) is { } overlap => overlap,
+        _ when ChosenLabs.Select(FindObstacle).FirstOrDefault(o => o is not null) is { } obstacle => obstacle,
         { UsesOwnRouter: false, Machine: null } => "None of the chosen labs has a machine that can end the tunnel.",
         { UsesOwnRouter: false, Machine: { Problem: { } problem } machine } => $"'{machine.Machine.Name}' cannot end the tunnel. {problem}",
         { Endpoint: null, EndpointChoice: EndpointChoice.Address } => "Enter the public address of this side.",

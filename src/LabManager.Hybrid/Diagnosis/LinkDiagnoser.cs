@@ -62,6 +62,7 @@ public sealed class LinkDiagnoser
             CheckEncryption();
         }
         CheckKey();
+        CheckLabDefinitions();
         CheckOverlaps();
         CheckRanges();
         if (HasMachine) CheckLabMachines();
@@ -410,6 +411,20 @@ public sealed class LinkDiagnoser
 
     // --- Address ranges -----------------------------------------------------------------------------
 
+    private void CheckLabDefinitions()
+    {
+        if (_facts.FindLabProblems(_link.Labs) is { Count: > 0 } problems)
+            Warning("lab-definition", "Definition of the lab", problems[0], advice: "Correct that first. Until then the link can be removed, but not changed or repaired.", evidence: [.. problems.Skip(1)]);
+    }
+
+    /// <summary>
+    /// True when a range of the link belongs to no lab any more. Nobody knows that while the definition of a linked lab is
+    /// not used, because the range can be the one of that lab.
+    /// </summary>
+    private bool IsOfNoLab(Ipv4Prefix range) =>
+        _facts.LabNetworks.Count > 0 && !_facts.LabNetworks.Any(l => l.Range.Overlaps(range))
+        && _facts.FindLabProblems(_link.Labs.Count > 0 ? _link.Labs : _facts.LabProblems.Keys).Count == 0;
+
     private void CheckOverlaps()
     {
         const string id = "overlap", title = "Overlapping ranges";
@@ -424,8 +439,7 @@ public sealed class LinkDiagnoser
         }
 
         // An entry that belongs to no lab any more can go. Anything else means that one side has to move.
-        var unused = _wanted.HyperV.Networks
-            .Where(n => overlaps.Any(o => o.Range == n || o.Other == n) && _facts.LabNetworks.Count > 0 && !_facts.LabNetworks.Any(l => l.Range.Overlaps(n))).ToList();
+        var unused = _wanted.HyperV.Networks.Where(n => overlaps.Any(o => o.Range == n || o.Other == n) && IsOfNoLab(n)).ToList();
         var canRepair = unused.Count > 0 && unused.Count < _wanted.HyperV.Networks.Count && overlaps.All(o => unused.Contains(o.Range) || unused.Contains(o.Other));
 
         if (canRepair) Correct(l => l with { HyperV = l.HyperV with { Networks = [.. l.HyperV.Networks.Except(unused)] } });
@@ -444,7 +458,7 @@ public sealed class LinkDiagnoser
 
         // A lab that was built again can have another network than the link knows.
         var labs = _facts.LabNetworks.Where(n => _link.Labs.Contains(n.Lab, StringComparer.OrdinalIgnoreCase)).ToList();
-        var stale = _wanted.HyperV.Networks.Where(n => labs.Count > 0 && !_facts.LabNetworks.Any(l => l.Range.Overlaps(n))).ToList();
+        var stale = _wanted.HyperV.Networks.Where(n => labs.Count > 0 && IsOfNoLab(n)).ToList();
         var moved = stale.Count == 0 ? [] : labs.Where(l => !_wanted.HyperV.Networks.Any(n => n.Contains(l.Range))).ToList();
         if (moved.Count > 0)
         {
@@ -487,7 +501,7 @@ public sealed class LinkDiagnoser
 
         var missing = new List<string>();
         var machines = _facts.LabMachines.Where(m => m.Machine.Id != gateway.Machine.Id).ToList();
-        var unread = machines.Where(m => m.NotRead is not null).Select(m => $"'{m.Machine.Name}' was not looked at: {m.NotRead}").ToList();
+        var unread = machines.Where(m => m.NotRead is not null).Select(m => $"'{m.Machine.Name}' was not looked at: {m.NotRead}").Concat(_facts.FindLabProblems(_link.Labs)).ToList();
         var read = machines.Where(m => m.NotRead is null).ToList();
 
         foreach (var machine in read)
@@ -503,7 +517,7 @@ public sealed class LinkDiagnoser
         if (missing.Count > 0)
             Problem(id, title, missing.Count == 1 ? missing[0] : $"{missing.Count} machines do not send their traffic for Azure to the gateway machine.", LinkAspects.MachineRoutes,
                 evidence: [.. missing.Count == 1 ? [] : missing, .. unread]);
-        else if (machines.Count == 0)
+        else if (machines.Count == 0 && unread.Count == 0)
             NotUsed(id, title, "The linked labs have no other machines on this host.");
         else if (read.Count == 0)
             NotChecked(id, title, "No machine of the lab could be looked at.", unread);
