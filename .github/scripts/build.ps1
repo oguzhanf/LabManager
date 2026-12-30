@@ -1,0 +1,148 @@
+<#
+.SYNOPSIS
+  Builds, tests and takes pictures on GitHub, and says in annotations how it went.
+.DESCRIPTION
+  'gh run view' shows the annotations of a run and nothing else of its log. GitHub keeps only ten of a kind for each
+  step, so a project gets a single one, with everything that failed in it.
+.EXAMPLE
+  .github/scripts/build.ps1 src/LabManager.App -SampleData
+.EXAMPLE
+  .github/scripts/build.ps1 -Tests Core, HyperV
+#>
+[CmdletBinding()]
+param(
+    [Parameter(ParameterSetName = 'Build', Mandatory, Position = 0)] [string] $Project,
+    [Parameter(ParameterSetName = 'Build')] [switch] $SampleData,
+
+    # Test projects by the middle of their names, such as Core for LabManager.Core.Tests. Each one runs, whatever the others do.
+    [Parameter(ParameterSetName = 'Test', Mandatory)] [string[]] $Tests,
+
+    # A script for Node that ends with another code than 0 when something is wrong.
+    [Parameter(ParameterSetName = 'Check', Mandatory)] [string] $Check,
+
+    # A commit message with [pictures] in it, or with [pictures Home LabDetail:lab1] for these pages only.
+    [Parameter(ParameterSetName = 'Pictures', Mandatory)] [string] $PicturesFor
+)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+
+$root = Split-Path (Split-Path $PSScriptRoot)
+Set-Location $root
+
+# GitHub cuts the rest of an annotation.
+$longest = 4000
+
+function Write-Annotation([string] $Kind, [string[]] $Lines) {
+    $text = Limit ($Lines -join "`n") $longest
+    Write-Host ("::${Kind}::" + $text.Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A'))
+}
+
+function Limit([string] $Text, [int] $Length) {
+    if ($Text.Length -gt $Length) { $Text.Substring(0, $Length) + '…' } else { $Text }
+}
+
+<# Says whether it worked. #>
+function Invoke-Build([string] $What, [string[]] $Options) {
+    dotnet build $What -v quiet -clp:NoSummary @Options | Tee-Object -Variable output | Out-Host
+    if ($LASTEXITCODE -eq 0) { return $true }
+
+    # Every project that needs a broken one repeats its errors.
+    $errors = @($output | Where-Object { $_ -match '\berror\b' } |
+        ForEach-Object { $_.Trim().Replace("$root\", '') -replace '\s*\[[^\]]+proj[^\]]*\]$' } | Select-Object -Unique)
+    if (-not $errors) { $errors = @($output | Select-Object -Last 20) }
+    Write-Annotation error (@("$($What.Replace("$root\", '')) does not compile") + ($errors | Select-Object -First 20 | ForEach-Object { Limit $_ 500 }))
+    $false
+}
+
+<# Says whether every test passed. #>
+function Show-Results([string] $Name, [string] $File, [int] $ExitCode, [string[]] $Output) {
+    if (-not (Test-Path $File)) {
+        Write-Annotation error (@("${Name}: the tests did not run (code $ExitCode)") + ($Output | Select-Object -Last 20))
+        return $false
+    }
+
+    $run = ([xml] (Get-Content $File -Raw)).TestRun
+    $counts = $run.ResultSummary.Counters
+    $seconds = ([datetime] $run.Times.finish - [datetime] $run.Times.start).TotalSeconds
+    $summary = "${Name}: $($counts.passed) passed, $($counts.failed) failed, $($counts.total - $counts.executed) skipped, $([int] $seconds) s"
+
+    $results = @($run.Results.UnitTestResult)
+    Write-Host 'The slowest:'
+    $results | Where-Object duration | Sort-Object { [timespan] $_.duration } -Descending | Select-Object -First 8 |
+        ForEach-Object { Write-Host ('{0,7:n1} s  {1}' -f ([timespan] $_.duration).TotalSeconds, $_.testName) }
+
+    $failed = @($results | Where-Object outcome -eq 'Failed')
+    if ($ExitCode -eq 0 -and -not $failed) {
+        Write-Annotation notice $summary
+        return $true
+    }
+
+    # As many with their messages as fit, and of the others at least the names.
+    $lines = @($summary)
+    $alsoFailed = @()
+    foreach ($test in $failed) {
+        $info = $test.Output.ErrorInfo
+        $at = "$($info.StackTrace)" -split '\r?\n' | Where-Object { $_ -match ':line \d+' } | Select-Object -First 1
+        $details = '', "FAILED $($test.testName)", (Limit "$($info.Message)".Trim() 700), "$at".Trim().Replace("$root\", '')
+        if (($lines + $details -join "`n").Length -lt $longest * 0.75) { $lines += $details } else { $alsoFailed += $test.testName }
+    }
+    if ($alsoFailed) { $lines += '', "ALSO FAILED ($($alsoFailed.Count)): $($alsoFailed -join ', ')" }
+
+    # The test process ended early, for example.
+    if (-not $failed) { $lines += "The run failed (code $ExitCode)."; $lines += $run.ResultSummary.RunInfos.RunInfo.Text }
+    Write-Annotation error $lines
+    $false
+}
+
+switch ($PSCmdlet.ParameterSetName) {
+    'Build' {
+        $options = if ($SampleData) { '-p:SampleData=true' }
+        if (-not (Invoke-Build $Project $options)) { exit 1 }
+    }
+
+    'Test' {
+        $projects = @(Get-ChildItem tests -Directory | Where-Object {
+            $name = $_.Name -replace '^LabManager\.|\.Tests$'
+            @($Tests | Where-Object { $name -like $_ }).Count -gt 0
+        })
+        if (-not $projects) { throw "There is no test project named $($Tests -join ', ')." }
+
+        $isGood = $true
+        foreach ($project in $projects) {
+            Write-Host "::group::$($project.Name)"
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            if (Invoke-Build $project.FullName) {
+                Write-Host "Built in $([int] $clock.Elapsed.TotalSeconds) s."
+                $file = Join-Path $root "TestResults\$($project.Name).trx"
+                dotnet test $project.FullName --no-build -v quiet --logger "trx;LogFileName=$file" | Tee-Object -Variable output | Out-Host
+                $isGood = (Show-Results $project.Name $file $LASTEXITCODE $output) -and $isGood
+            }
+            else { $isGood = $false }
+            Write-Host '::endgroup::'
+        }
+        if (-not $isGood) { exit 1 }
+    }
+
+    'Check' {
+        node $Check 2>&1 | Tee-Object -Variable output | Out-Host
+        if ($LASTEXITCODE -ne 0) {
+            Write-Annotation error (@("$Check failed") + ($output | ForEach-Object { "$_" } | Select-Object -Last 30))
+            exit 1
+        }
+        Write-Annotation notice "${Check}: passed"
+    }
+
+    'Pictures' {
+        $pages = if ($PicturesFor -match '\[pictures[:\s]+([^\]]+)\]') { $Matches[1] -split '[\s,]+' | Where-Object { $_ } }
+        else {
+            'Home', 'Map', 'Labs', 'LabDetail:lab1', 'LabDetail:azlab1', 'Machines', 'Networks', 'AddressPlan', 'NetworkHealth', 'Links',
+            'NewLab', 'Jobs', 'Guest', 'LabSources', 'Cleanup', 'Assistant', 'Capabilities', 'Settings'
+        }
+
+        # Windows does not make a window larger than the screen, and that of the runner is small.
+        Set-DisplayResolution -Width 1920 -Height 1080 -Force
+        tools/sample-screenshots.ps1 -Pages $pages -OutDir pictures -NoBuild
+        Write-Annotation notice "$(@(Get-ChildItem pictures -Filter *.png).Count) pictures of $($pages -join ', '). To get them: gh run download $env:GITHUB_RUN_ID -n pictures"
+    }
+}
