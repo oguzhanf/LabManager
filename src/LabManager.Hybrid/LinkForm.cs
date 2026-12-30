@@ -74,7 +74,7 @@ public sealed class LinkForm(IReadOnlyList<LabChoice> labs, LinkEntry? existing 
     /// <summary>Why this lab and the virtual network cannot be linked, or null. The plan checks more than that.</summary>
     public string? FindOverlap(LabChoice lab) =>
         (from own in lab.Networks
-         from azure in Network?.Network.AddressSpace ?? []
+         from azure in Network?.Network is { } network ? network.AddressSpace.Concat(network.Peerings.SelectMany(p => p.RemoteAddressSpace)) : []
          where own.Range.Overlaps(azure)
          select $"{own.Range} overlaps {azure} in Azure. One of the two needs another range.").FirstOrDefault();
 

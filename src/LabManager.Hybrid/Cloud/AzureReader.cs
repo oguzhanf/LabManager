@@ -438,6 +438,7 @@ internal sealed class AzureReader(ArmClient client)
             RemoteNetworkId = p.RemoteVirtualNetworkId?.ToString() ?? "",
             RemoteAddressSpace = Prefixes(
                 p.RemoteVirtualNetworkAddressSpace?.AddressPrefixes ?? p.RemoteAddressSpace?.AddressPrefixes),
+            SharesGateway = p.AllowGatewayTransit == true && p.PeeringState == VirtualNetworkPeeringState.Connected,
         }).ToList(),
     };
 

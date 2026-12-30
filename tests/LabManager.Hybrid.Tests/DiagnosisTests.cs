@@ -252,6 +252,7 @@ public class LinkRepairTests : IDisposable
         { "the interface connects to another address", "interface" },
         { "a lab network is missing in Azure", "ranges" },
         { "an Azure range is missing in the tunnel", "ranges" },
+        { "another network shares the gateway since", "ranges" },
         { "a lab machine lost its route", "lab-routes" },
         { "the encryption settings differ", "encryption" },
         { "Windows does not have Azure's encryption", "encryption" },
@@ -284,6 +285,12 @@ public class LinkRepairTests : IDisposable
             case "the interface connects to another address": Tunnel.Destination = "203.0.113.250"; break;
             case "a lab network is missing in Azure": Properties(Hub.LocalGateway)["localNetworkAddressSpace"]!["addressPrefixes"] = new JsonArray("192.168.77.0/24"); break;
             case "an Azure range is missing in the tunnel": Tunnel.Routes = []; break;
+            case "another network shares the gateway since":
+                Properties(Hub.Network)["virtualNetworkPeerings"] = new JsonArray(JsonNode.Parse($$"""
+                    { "name": "to-lab", "properties": { "remoteVirtualNetwork": { "id": "{{Hub.Network}}-lab" }, "peeringState": "Connected", "allowGatewayTransit": true,
+                      "remoteVirtualNetworkAddressSpace": { "addressPrefixes": ["10.9.0.0/16"] } } }
+                    """));
+                break;
             case "a lab machine lost its route": _world.Dc.Routes.Clear(); break;
             case "the encryption settings differ":
                 Properties(Hub.Gateway)["sku"]!["name"] = "VpnGw1AZ";

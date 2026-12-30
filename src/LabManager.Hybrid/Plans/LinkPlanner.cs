@@ -99,7 +99,10 @@ public sealed partial class LinkPlanner
     /// <summary>What a step of this plan takes away. It stays in Lab Manager's list until it is gone.</summary>
     private readonly HashSet<OwnedItem> _leaving = [];
 
-    /// <summary>The ranges in Azure, with one this plan adds.</summary>
+    /// <summary>The ranges of the virtual network, with one this plan adds.</summary>
+    private List<Ipv4Prefix> _networkRanges = [];
+
+    /// <summary>What the lab reaches over the link: these, and the ranges of the networks that share the gateway.</summary>
     private List<Ipv4Prefix> _azureRanges = [];
 
     /// <summary>Addresses of the gateway machine that this plan adds, by network.</summary>
@@ -137,7 +140,8 @@ public sealed partial class LinkPlanner
             return Build();
         }
 
-        _azureRanges = [.. network.AddressSpace];
+        _networkRanges = [.. network.AddressSpace];
+        _azureRanges = [.. network.LinkedRanges];
 
         // Taking over a link that something else made: what belongs to it has to be known before any of it changes.
         if (_request.Known is null && !IsNew)
@@ -243,7 +247,7 @@ public sealed partial class LinkPlanner
         if (_facts.OtherLinksProblem is { } unread && (IsNew || _draft.Has<SetLocalGateway>()))
             _draft.Block($"The other links of the gateway could not be read, so it is not known whether they use the same ranges or the same address. {unread}");
 
-        foreach (var problem in RangeCheck.FindOverlaps(_link, _facts, network, _azureRanges)) _draft.Block(problem.ToString());
+        foreach (var problem in RangeCheck.FindOverlaps(_link, _facts, network, _networkRanges)) _draft.Block(problem.ToString());
 
         if (_facts.Host.Value?.Network is { } host)
             foreach (var (adapter, own, azure) in RangeCheck.FindHostOverlaps(host, _azureRanges))
@@ -444,7 +448,7 @@ public sealed partial class LinkPlanner
         var resource = new PlanResource("Link", _link.Name, Location: "Lab Manager");
         LinkRecord Record(IEnumerable<OwnedItem> owned, bool isUnfinished) => new()
         {
-            Link = _link with { Azure = _link.Azure with { Networks = _azureRanges } }, Owned = [.. owned],
+            Link = _link with { Azure = _link.Azure with { Networks = _networkRanges } }, Owned = [.. owned],
             CreatedAt = known?.CreatedAt ?? _request.Now, ChangedAt = _request.Now, IsUnfinished = isUnfinished,
         };
 

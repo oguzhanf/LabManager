@@ -27,12 +27,14 @@ public static class RangeCheck
         void Compare(Ipv4Prefix range, string where, IEnumerable<Ipv4Prefix> others, string otherWhere) =>
             overlaps.AddRange(others.Where(range.Overlaps).Select(o => new RangeOverlap(range, where, o, otherWhere)));
 
+        string PeerName(PeeringFacts peering) => $"the network '{ResourceIds.NameOf(peering.RemoteNetworkId)}', which is peered with '{network.Name}'";
+
         for (var i = 0; i < labs.Count; i++)
         {
             var name = LabName(labs[i]);
             Compare(labs[i], name, azure, $"the virtual network '{network.Name}'");
             foreach (var peering in network.Peerings)
-                Compare(labs[i], name, peering.RemoteAddressSpace, $"the network '{ResourceIds.NameOf(peering.RemoteNetworkId)}', which is peered with '{network.Name}'");
+                Compare(labs[i], name, peering.RemoteAddressSpace, PeerName(peering));
             foreach (var other in facts.OtherLinks)
                 Compare(labs[i], name, other.Networks, $"the link '{other.Name}' of the same gateway");
             foreach (var lab in labs.Skip(i + 1))
@@ -42,7 +44,11 @@ public static class RangeCheck
         // A network the gateway machine is in itself always wins against a route into the tunnel.
         foreach (var adapter in facts.Machine.Value?.Adapters ?? [])
             foreach (var own in adapter.Addresses.Where(a => !labs.Contains(a.Network)))
+            {
                 Compare(own.Network, $"'{adapter.Name}' of the gateway machine", azure, $"the virtual network '{network.Name}'");
+                foreach (var peering in network.SharesGatewayWith)
+                    Compare(own.Network, $"'{adapter.Name}' of the gateway machine", peering.RemoteAddressSpace, PeerName(peering));
+            }
 
         return overlaps;
     }

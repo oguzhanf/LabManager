@@ -233,6 +233,7 @@ public sealed partial class LinkPlanner
                 return false;
             }
 
+            _networkRanges.Add(added);
             _azureRanges.Add(added);
             _draft.Add("azure:range", ChangeAction.Update, InAzure("Virtual network", network.Id), $"Add the range {added} to the virtual network '{network.Name}'",
                 new AddAddressRange(network.Id, added),

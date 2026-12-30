@@ -37,7 +37,7 @@ public sealed class LinkDiagnoser
     private bool HasMachine => _link.HyperV.Gateway is not null;
     private string MachineName => _link.HyperV.Gateway?.Name ?? "";
     private VpnErrorKind Error => _isConnected || _interface is null ? VpnErrorKind.None : VpnErrors.KindOf(_interface.LastError);
-    private IReadOnlyList<Ipv4Prefix> AzureRanges => _facts.Network.Value?.AddressSpace ?? [];
+    private IReadOnlyList<Ipv4Prefix> AzureRanges => _facts.Network.Value?.LinkedRanges ?? [];
 
     private LinkDiagnosis Diagnose()
     {
@@ -437,7 +437,7 @@ public sealed class LinkDiagnoser
     private void CheckRanges()
     {
         const string id = "ranges", title = "Address ranges of the link";
-        if (_facts.LocalGateway.Value is not { } localGateway || _facts.Network.Value is null) return;
+        if (_facts.LocalGateway.Value is not { } localGateway || _facts.Network.Value is not { } network) return;
 
         var missing = new List<string>();
         var repair = LinkAspects.None;
@@ -463,6 +463,8 @@ public sealed class LinkDiagnoser
         if (_interface is { } current && AzureRanges.Where(r => !current.Routes.Any(x => x.Contains(r))).ToList() is { Count: > 0 } unrouted)
         {
             missing.Add($"The VPN interface has no route to {string.Join(", ", unrouted)}, so the gateway machine sends no traffic for it into the tunnel.");
+            missing.AddRange(network.SharesGatewayWith.Where(p => p.RemoteAddressSpace.Any(unrouted.Contains))
+                .Select(p => $"'{ResourceIds.NameOf(p.RemoteNetworkId)}' ({string.Join(", ", p.RemoteAddressSpace)}) is peered with '{network.Name}' and may use its gateway."));
             repair |= LinkAspects.Interface;
         }
 

@@ -26,7 +26,7 @@ public static class LinkExport
 
         Row("Address of the gateway in Azure", facts.Gateway.Value?.PublicAddress ?? "not known yet");
         Row("Address Azure expects your router at", link.HyperV.PublicEndpoint.ToString());
-        Row("Networks in Azure", List(network?.AddressSpace));
+        Row("Networks in Azure", List(network?.LinkedRanges));
         Row("Networks behind your router", List(link.HyperV.Networks));
         Row("Type", "Route-based, IKEv2, shared key");
         Row("Traffic selectors", "0.0.0.0/0 on both ends");
@@ -40,7 +40,7 @@ public static class LinkExport
             ? "Azure's default settings apply. Azure also accepts other combinations, listed in \"About VPN devices\" in the Azure documentation."
             : "These encryption settings are set on the connection, and Azure accepts no others.");
         text.AppendLine().AppendLine("Allow UDP 500 and 4500 to and from the gateway. If your router is behind NAT, it has to start the tunnel. The tunnel does not carry fragmented packets.");
-        text.AppendLine().AppendLine($"Send {List(network?.AddressSpace)} into the tunnel, and let machines in the lab use your router for these networks.");
+        text.AppendLine().AppendLine($"Send {List(network?.LinkedRanges)} into the tunnel, and let machines in the lab use your router for these networks.");
         return text.ToString();
     }
 }

@@ -25,6 +25,12 @@ public sealed record NetworkFacts
 
     /// <summary>The subnets that can have machines in them.</summary>
     public IEnumerable<SubnetFacts> MachineSubnets => Subnets.Where(s => s != GatewaySubnet);
+
+    /// <summary>The peered networks that use the gateway of this one, so a link reaches them as well.</summary>
+    public IEnumerable<PeeringFacts> SharesGatewayWith => Peerings.Where(p => p.SharesGateway);
+
+    /// <summary>Every range that is reached through the gateway of this network. Its own come first.</summary>
+    public IReadOnlyList<Ipv4Prefix> LinkedRanges => [.. AddressSpace.Concat(SharesGatewayWith.SelectMany(p => p.RemoteAddressSpace)).Distinct()];
 }
 
 public sealed record SubnetFacts
@@ -45,6 +51,9 @@ public sealed record PeeringFacts
     public required string Name { get; init; }
     public required string RemoteNetworkId { get; init; }
     public IReadOnlyList<Ipv4Prefix> RemoteAddressSpace { get; init; } = [];
+
+    /// <summary>True when the peering works and the other network may use the gateway of this one.</summary>
+    public bool SharesGateway { get; init; }
 }
 
 /// <summary>A gateway of a virtual network.</summary>

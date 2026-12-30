@@ -646,6 +646,18 @@ public class LinkPlannerTests
     }
 
     [Fact]
+    public void ANetworkThatSharesTheGateway_IsReachedToo()
+    {
+        PeeringFacts Peer(string name, string range, bool shares) => new() { Name = name, RemoteNetworkId = $"/x/{name}", RemoteAddressSpace = [P(range)], SharesGateway = shares };
+
+        var operations = Plan(Unlinked.With((NetworkFacts n) => n with { Peerings = [Peer("vnet-lab", "10.9.0.0/16", true), Peer("vnet-other", "10.8.0.0/16", false)] })).Payload().Operations;
+
+        Assert.Equal([AzureRange, P("10.9.0.0/16")], Assert.IsType<SetVpnInterface>(operations["machine:interface"]).Routes);
+        Assert.Equal([AzureRange, P("10.9.0.0/16")], Assert.IsType<SetMachineRoutes>(operations[Dc1Routes]).Ranges);
+        Assert.Equal([AzureRange], Assert.IsType<SaveLink>(operations["link"]).Record.Link.Azure.Networks);
+    }
+
+    [Fact]
     public void MoreLinksThanThePriceOfAGatewayCovers_CostMore_AndMoreThanItCanHaveAreRefused()
     {
         ChangePlan PlanWith(int others, string size) => Plan(Unlinked with
