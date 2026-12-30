@@ -259,7 +259,7 @@ public sealed class AzureIntegrationTests : IDisposable
         foreach (var folder in new[] { Path.Combine(one, "Az.Accounts", "2.10.0"), Path.Combine(two, "Az.Accounts", "5.5.3"), Path.Combine(one, "Az.Compute", "4.30.0"), Path.Combine(one, "Az.Compute", "en-US") })
             Directory.CreateDirectory(folder);
 
-        var modules = AzureHostFacts.FindModules([one, two, Path.Combine(_store.Root, "missing")]).ToDictionary(m => m.Name);
+        var modules = AzureModules.FindIn([one, two, Path.Combine(_store.Root, "missing")]).ToDictionary(m => m.Name);
 
         Assert.Equal((true, new Version(5, 5, 3)), (modules["Az.Accounts"].IsReady, modules["Az.Accounts"].Installed));
         Assert.Equal((false, new Version(4, 30, 0)), (modules["Az.Compute"].IsReady, modules["Az.Compute"].Installed));

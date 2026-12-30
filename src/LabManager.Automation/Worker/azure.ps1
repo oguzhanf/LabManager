@@ -497,12 +497,6 @@ function Start-AzureJob {
     Set-PSFConfig -Module AutomatedLab -Name UseLatestAzureProviderApi -Value $false
     # AutomatedLab gives this computer another power plan when it loads a lab, which does nothing for one in Azure.
     Set-PSFConfig -Module AutomatedLab -Name OverridePowerPlan -Value $false
-
-    # With prompts off, AutomatedLab would change how this computer hands out credentials without asking.
-    if (-not (Test-LabHostRemoting)) {
-        throw ("PowerShell remoting to lab machines is not set up on this computer. AutomatedLab needs it, and it lets this computer send credentials to any host. " +
-            "If you want that, run Enable-LabHostRemoting in Windows PowerShell as administrator, then try again. Nothing was created.")
-    }
 }
 
 function Invoke-AzureStage {

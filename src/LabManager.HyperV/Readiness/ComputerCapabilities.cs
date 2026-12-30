@@ -151,6 +151,24 @@ public static class ComputerCapabilities
             : CapabilityReport.Ready($"Version {installed}.", evidence);
     }
 
+    /// <summary>Whether AutomatedLab loads a lab on this computer. Without this setting it asks, and a job cannot answer.</summary>
+    public static CapabilityReport LabRemoting(ComputerFacts facts, HostSetup setup)
+    {
+        var remoting = facts.Remoting;
+        static CapabilityEvidence Fact(string label, bool isSet) => new(label, isSet ? "Yes" : "No", isSet ? EvidenceOutcome.Pass : EvidenceOutcome.Fail, "Windows registry");
+        CapabilityEvidence[] evidence =
+        [
+            Fact("Connects to computers it cannot identify", remoting.TrustsEveryHost), Fact("Passes credentials on (CredSSP)", remoting.UsesCredSsp),
+            Fact("Policies allow that", remoting.MaySendCredentials), Fact("Accepts computers without the fix for CVE-2018-0886", remoting.AcceptsUnpatched),
+        ];
+
+        return remoting.IsReady ? CapabilityReport.Ready("AutomatedLab can connect to the machines of a lab.", evidence)
+            : remoting.IsRefusedByPolicy ? CapabilityReport.NeedsSetup("Group Policy does not let AutomatedLab connect to lab machines from this computer.", evidence)
+                with { ManualAction = "Ask whoever manages this computer to allow CredSSP and every trusted host for the WinRM client." }
+            : CapabilityReport.NeedsSetup("AutomatedLab cannot connect to lab machines from this computer yet, so no job can work on a lab.", evidence)
+                with { Fixes = [setup.FixFor(HostSetup.AllowLabRemoting)] };
+    }
+
     public static CapabilityReport Ssh(ComputerFacts facts, bool hasKey, HostSetup setup)
     {
         CapabilityEvidence[] evidence =

@@ -6,6 +6,7 @@ using LabManager.Azure.Inventory;
 using LabManager.Azure.Labs;
 using LabManager.Azure.Machines;
 using LabManager.Azure.Networking;
+using LabManager.Core.Builder;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Inventory;
 using LabManager.Core.Models;
@@ -214,9 +215,10 @@ internal static class AzureTools
 
     private static async Task<ChangePlan> CreateNetworkAsync(ToolArgs args, AzureInventory azure, CancellationToken cancellationToken)
     {
-        const int usual = 16;
         var addresses = (await NetworkMonitor.Shared.GetAsync(cancellationToken)).Addresses;
-        var range = args.Has("range") ? args.GetString("range").Trim() : addresses.FindFree(usual)?.ToString() ?? throw new InvalidOperationException("No range is free. Name one.");
+        var range = args.Has("range") ? args.GetString("range").Trim() : AzureDraft.FindAddressSpace(addresses);
+        if (range.Length == 0) throw new InvalidOperationException("No range is free. Name one.");
+
         var subnets = args.GetString("subnets").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries).Select(s => s.Split('=', StringSplitOptions.TrimEntries)).ToList();
         if (subnets.Any(s => s.Length != 2)) throw new ArgumentException("subnets looks like 'servers=10.20.1.0/24, clients=10.20.2.0/24'.");
 

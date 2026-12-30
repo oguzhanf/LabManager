@@ -140,6 +140,20 @@ public class HostNetworkPlannerTests
     }
 
     [Fact]
+    public void AnotherNatRange_NamesTheSwitchesThatGetAWayOut_AndThoseThatLoseIt()
+    {
+        var now = Lab1.WithSwitch("isolated", "192.168.101.1/24").WithSwitch("lab2", "192.168.102.1/24").WithNat("lab1", "192.168.100.0/24");
+
+        // Lab2 asked for it. The switch between the two labs did not.
+        var wider = HostNetworkPlanner.ShareNat(now, P("192.168.102.0/24")).Warnings;
+        Assert.Contains(wider, w => w.StartsWith("Machines on 'isolated' (192.168.101.0/24) can reach other networks too"));
+        Assert.DoesNotContain(wider, w => w.Contains("lose their connection"));
+
+        Assert.Contains(HostNetworkPlanner.SetNatRange(now, P("192.168.102.0/24")).Warnings,
+            w => w.StartsWith("Machines on 'lab1' (192.168.100.0/24) lose their connection to other networks"));
+    }
+
+    [Fact]
     public void DeletingNat_IsDestructive_AndNamesTheSwitchesBehindIt()
     {
         var part = HostNetworkPlanner.DeleteNat(Lab1.WithNat("lab1", "192.168.100.0/24"), "lab1");
@@ -207,6 +221,17 @@ public class HostNetworkPlannerTests
             Routes = [.. Lab1.Routes, new HostRoute { Destination = P("10.1.0.0/16"), NextHop = A("10.99.0.1"), InterfaceId = IdOf("Contoso VPN") }],
         };
         Assert.Contains("'Contoso VPN'", Blocker(HostNetworkPlanner.SetRoute(vpn, P("10.1.0.0/16"), A("192.168.100.4"))));
+
+        // Most VPN connections name no router. That does not mean that this host is in the network itself.
+        var direct = vpn with { Routes = vpn.Routes.Select(r => r.Destination == P("10.1.0.0/16") ? r with { NextHop = null } : r).ToList() };
+        Assert.Contains("a VPN connection already sends 10.1.0.0/16 through 'Contoso VPN'", Blocker(HostNetworkPlanner.SetRoute(direct, P("10.1.0.0/16"), A("192.168.100.4"))));
+        Assert.Contains("through 'Contoso VPN' already", Blocker(HostNetworkPlanner.SetHostAddress(direct, "lab1", Ipv4HostAddress.Parse("10.1.0.1/16"))));
+
+        // Also when the VPN program saved it. Its adapter is left alone too.
+        var saved = vpn with { Routes = vpn.Routes.Select(r => r.Destination == P("10.1.0.0/16") ? r with { IsSaved = true } : r).ToList() };
+        Assert.Contains("'Contoso VPN'", Blocker(HostNetworkPlanner.SetRoute(saved, P("10.1.0.0/16"), A("192.168.100.4"))));
+        Assert.Contains("does not change these", Blocker(HostNetworkPlanner.DeleteRoute(saved, P("10.1.0.0/16"), A("10.99.0.1"))));
+        Assert.Contains("does not change these", Blocker(HostNetworkPlanner.SetAddresses(new NetworkOverview(saved, new LabManager.Core.Inventory.HostOverview()), IdOf("Contoso VPN"), new Ipv4Settings { UseDhcp = true })));
     }
 
     [Fact]

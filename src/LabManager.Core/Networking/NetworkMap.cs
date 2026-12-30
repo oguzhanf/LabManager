@@ -37,9 +37,10 @@ public static class NetworkMap
                 {
                     Id = HostNetworkId,
                     Kind = GraphNodeKind.Switch,
-                    Label = $"Network of this host",
+                    Label = "Network of this host",
                     Subnets = connection.Addresses.Select(a => a.Address.Network.ToString()).Distinct().ToList(),
                     PageTag = HostAddresses.PageTag,
+                    PageParameter = $"adapter:{connection.Id}",
                     Details =
                     [
                         new GraphDetail("Adapter", connection.Name),
@@ -50,29 +51,33 @@ public static class NetworkMap
                 });
         }
 
-        void Gateway(string id, string label, IReadOnlyList<GraphDetail> details, IEnumerable<HostSwitch> switches)
+        void Gateway(string id, string label, string kind, string? range, GraphDetail more, IEnumerable<HostSwitch> switches, string item)
         {
             var behind = switches.Where(s => onMap.Contains(s.Name)).ToList();
             if (behind.Count == 0) return;
 
-            nodes.Add(new GraphNode { Id = id, Kind = GraphNodeKind.Gateway, Label = label, Details = details, PageTag = HostAddresses.PageTag });
+            nodes.Add(new GraphNode
+            {
+                Id = id, Kind = GraphNodeKind.Gateway, Label = label, IpAddress = range, PageTag = HostAddresses.PageTag, PageParameter = item,
+                Details = [new GraphDetail("Kind", kind), new GraphDetail("Range", range ?? "Unknown"), more],
+            });
             edges.AddRange(behind.Select(s => new GraphEdge { FromId = IdOf(s), ToId = id }));
             if (outside is not null) edges.Add(new GraphEdge { FromId = id, ToId = outside });
         }
 
         foreach (var nat in now.NatNetworks)
-            Gateway(Prefix + "nat:" + nat.Name, nat.Name,
-            [
-                new GraphDetail("Kind", "NAT network of this host"),
-                new GraphDetail("Range", nat.Range?.ToString() ?? "Unknown"),
-                new GraphDetail("Port mappings", now.PortMappings.Where(m => NatSettings.IsName(m.NatName, nat.Name)).Select(m => $"{PortMappingChange.Describe(m)} to {m.InternalAddress}").ToList() is { Count: > 0 } ports
-                    ? string.Join(", ", ports) : "None"),
-            ], view.SwitchesBehind(nat));
+        {
+            var ports = now.PortMappings.Where(m => NatSettings.IsName(m.NatName, nat.Name)).Select(m => $"{PortMappingChange.Describe(m)} to {m.InternalAddress}").ToList();
+
+            Gateway(Prefix + "nat:" + nat.Name, nat.Name, "NAT network of this host", nat.Range?.ToString(),
+                new GraphDetail("Port mappings", ports.Count > 0 ? string.Join(", ", ports) : "None"), view.SwitchesBehind(nat), $"nat:{nat.Name}");
+        }
 
         // The Default Switch has a NAT of its own. Without machines it is of no interest here.
-        Gateway(Prefix + "default", "NAT of Windows",
-            [new GraphDetail("Kind", "Internet Connection Sharing"), new GraphDetail("Range", "Windows chooses it, and it changes after a restart")],
-            now.Switches.Where(s => now.FindOwner(s)?.Feature == SystemFeature.DefaultSwitch && view.MachinesOn(s).Count > 0));
+        if (now.Switches.FirstOrDefault(s => now.FindOwner(s)?.Feature == SystemFeature.DefaultSwitch && view.MachinesOn(s).Count > 0) is { } defaultSwitch)
+            Gateway(Prefix + "default", "NAT of Windows", "Internet Connection Sharing",
+                now.FindOwner(defaultSwitch)!.Ranges is { Count: > 0 } ranges ? string.Join(", ", ranges) : null,
+                new GraphDetail("Good to know", "Windows chooses the range, and it changes after a restart"), [defaultSwitch], HostAddresses.SwitchKey(defaultSwitch.Name));
 
         // Nothing leads to the network of the host: then it only takes up room.
         if (outside == HostNetworkId && edges.All(e => e.ToId != HostNetworkId)) nodes.RemoveAll(n => n.Id == HostNetworkId);

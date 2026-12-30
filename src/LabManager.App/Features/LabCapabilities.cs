@@ -13,6 +13,7 @@ internal static class LabCapabilities
     public const string Definitions = "labs.definitions";
     public const string Sources = "labs.sources";
     public const string Images = "labs.images";
+    public const string Remoting = "labs.remoting";
 
     public static IReadOnlyList<ICapabilityProvider> Create() =>
     [
@@ -43,8 +44,14 @@ internal static class LabCapabilities
 
         new CapabilityProvider(new()
         {
-            Id = "labs.deploy", Title = "Build and deploy labs", Area = CapabilityArea.Labs, Order = 50,
-            DependsOn = [MachinesFeature.HyperV, AutomatedLab, Sources, Images],
+            Id = Remoting, Title = "Connecting to lab machines", Area = CapabilityArea.Labs, Order = 50, DependsOn = [AutomatedLab],
+            Description = "AutomatedLab works on machines over PowerShell remoting and passes credentials on. Without this setting it does not load a lab.",
+        }, _ => Task.FromResult(ComputerCapabilities.LabRemoting(HostReadiness.Facts(), HostReadiness.Setup))),
+
+        new CapabilityProvider(new()
+        {
+            Id = "labs.deploy", Title = "Build and deploy labs", Area = CapabilityArea.Labs, Order = 60,
+            DependsOn = [MachinesFeature.HyperV, AutomatedLab, Sources, Images, Remoting],
             Description = "Create a lab in the builder, install it, and change it later.",
         }, _ => Task.FromResult(CheckDeploy())),
     ];

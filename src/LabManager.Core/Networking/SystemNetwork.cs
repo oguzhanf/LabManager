@@ -99,7 +99,8 @@ public static partial class NetworkOwnership
 
     /// <summary>Why an adapter of the host must not be changed, ready to show, or null when it may be.</summary>
     public static string? FindLock(this HostNetwork network, HostInterface adapter) =>
-        network.FindSwitch(adapter.SwitchId) is { } hostSwitch ? network.FindLock(hostSwitch) : null;
+        adapter.Kind == HostInterfaceKind.Other ? $"'{adapter.Name}' is a VPN connection or another software adapter. Lab Manager does not change these."
+        : network.FindSwitch(adapter.SwitchId) is { } hostSwitch ? network.FindLock(hostSwitch) : null;
 
     private static string? Lock(HostNetwork network, string item, SystemNetwork? owner)
     {

@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using LabManager.Core.Networking;
 
 namespace LabManager.Core.Builder;
@@ -157,6 +158,12 @@ public sealed class LabDraft
     public List<NetworkDraft> Networks { get; set; } = [];
     public List<MachineDraft> Machines { get; set; } = [];
 
+    /// <summary>
+    /// The networks of this host, of its labs and in Azure. New networks stay clear of them. Null while nobody has looked.
+    /// </summary>
+    [JsonIgnore]
+    public AddressPlan? Addresses { get; set; }
+
     /// <summary>The ISO each role is installed from, by the name <see cref="RoleMedia.NameFor"/> gives it.</summary>
     public Dictionary<string, MediaFile> Media { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -193,6 +200,14 @@ public sealed class LabDraft
         };
         Networks.Add(network);
         return network;
+    }
+
+    /// <summary>Takes note of what is in use, and gives every new network without addresses some that are free.</summary>
+    public void UseAddresses(AddressPlan addresses)
+    {
+        Addresses = addresses;
+        if (Azure is { AddressSpace.Length: 0 }) Azure.AddressSpace = AzureDraft.FindAddressSpace(addresses);
+        foreach (var network in Networks.Where(n => !n.IsExisting && n.AddressSpace.Length == 0)) network.AddressSpace = NextAddressSpace();
     }
 
     /// <summary>Adds a network that is an existing host switch. Returns the existing entry when already present.</summary>
@@ -378,25 +393,15 @@ public sealed class LabDraft
         }
     }
 
-    /// <summary>A free part of the virtual network: a /24, or a quarter of a small network. Empty when it is full.</summary>
-    private string NextSubnet(string virtualNetwork)
-    {
-        if (!Ipv4Prefix.TryParse(virtualNetwork, out var space)) return "";
-        var used = Networks.Select(n => Ipv4Prefix.TryParse(n.AddressSpace, out var subnet) ? subnet : (Ipv4Prefix?)null).OfType<Ipv4Prefix>();
-        return Ipv4Space.FindFree(Math.Clamp(space.Length + 2, 24, 29), space, used)?.ToString() ?? "";
-    }
-
-    /// <summary>The next unused 192.168.N.0/24 not already in the draft.</summary>
+    /// <summary>
+    /// Free addresses for a network, or an empty text when there are none. In Azure they are a part of the virtual
+    /// network: a /24, or a quarter of a small one.
+    /// </summary>
     private string NextAddressSpace()
     {
-        if (Azure is not null) return NextSubnet(Azure.AddressSpace);
+        var used = Networks.Select(n => Ipv4Prefix.TryParse(n.AddressSpace, out var range) ? range : (Ipv4Prefix?)null).OfType<Ipv4Prefix>();
+        if (Azure is null) return (Addresses ?? new AddressPlan([])).FindFree(24, used)?.ToString() ?? "";
 
-        var used = Networks.Select(n => n.AddressSpace).ToHashSet(StringComparer.Ordinal);
-        for (var third = 90; third < 250; third++)
-        {
-            var candidate = $"192.168.{third}.0/24";
-            if (!used.Contains(candidate)) return candidate;
-        }
-        return "10.77.0.0/24";
+        return Ipv4Prefix.TryParse(Azure.AddressSpace, out var space) ? Ipv4Space.FindFree(Math.Clamp(space.Length + 2, 24, 29), space, used)?.ToString() ?? "" : "";
     }
 }

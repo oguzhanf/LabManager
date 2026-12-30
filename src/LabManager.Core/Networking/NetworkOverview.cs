@@ -16,9 +16,15 @@ public sealed record LabNetwork(LabOverview Lab, VirtualNetworkDefinition Defini
     public bool IsDeployed => Lab.DeployedCount > 0;
 }
 
+/// <summary>A domain of a lab that is on this host, with the machines that know its names.</summary>
+/// <param name="Servers">Its domain controllers.</param>
+public sealed record LabDomain(string Name, string LabName, IReadOnlyList<Ipv4Address> Servers);
+
 /// <summary>The networking of this host joined with its labs and machines: who uses what.</summary>
 public sealed class NetworkOverview
 {
+    private static readonly string[] DomainControllerRoles = ["RootDC", "FirstChildDC", "DC"];
+
     /// <param name="network">Read without <see cref="HostNetworkParts.Machines"/>: these come from the host view.</param>
     /// <param name="labProblem">Why the labs could not be read, or null. Without them, much looks unused that is not.</param>
     public NetworkOverview(HostNetwork network, HostOverview host, string? labProblem = null)
@@ -37,6 +43,13 @@ public sealed class NetworkOverview
         LabNetworks = host.Labs.Where(l => !l.IsDuplicateOfAnotherLab)
             .SelectMany(l => l.Definition.Networks, (l, n) => new LabNetwork(l, n, Ipv4Prefix.TryParse(n.AddressSpace, out var range) ? range : null))
             .ToList();
+
+        Domains = host.DistinctMachines
+            .Where(m => m is { IsDeployed: true, Definition.DomainName.Length: > 0 } && m.RoleNames.Any(DomainControllerRoles.Contains))
+            .SelectMany(m => m.Definition!.NetworkAdapters, (m, a) => (Domain: m.Definition!.DomainName.ToLowerInvariant(), m.LabName, a.Ipv4Address))
+            .Where(x => Ipv4Address.TryParse(x.Ipv4Address, out _)).GroupBy(x => x.Domain).OrderBy(g => g.Key, StringComparer.Ordinal)
+            .Select(g => new LabDomain(g.Key, g.First().LabName, g.Select(x => Ipv4Address.Parse(x.Ipv4Address)).Distinct().ToList()))
+            .ToList();
     }
 
     public HostNetwork Network { get; }
@@ -47,6 +60,9 @@ public sealed class NetworkOverview
 
     /// <summary>Every network of every lab, also of labs that are not deployed.</summary>
     public IReadOnlyList<LabNetwork> LabNetworks { get; }
+
+    /// <summary>The domains of deployed labs that have a domain controller.</summary>
+    public IReadOnlyList<LabDomain> Domains { get; }
 
     /// <summary>The networks that labs define for a switch. An extension of a lab names the switch of that lab.</summary>
     public IReadOnlyList<LabNetwork> LabNetworksOn(string switchName) =>
