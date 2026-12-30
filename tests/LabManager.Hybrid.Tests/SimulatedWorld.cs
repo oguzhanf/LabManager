@@ -44,7 +44,7 @@ internal sealed class SimulatedMachine(MachineRef machine, string? switchId, str
     public bool IsDnsServer { get; init; }
 
     /// <summary>Its role in the definition of the lab: "RootDC", "Routing".</summary>
-    public string? Role { get; init; }
+    public string? Role { get; set; }
 
     /// <summary>Why no script can run in it, or null.</summary>
     public string? Unreachable { get; set; }

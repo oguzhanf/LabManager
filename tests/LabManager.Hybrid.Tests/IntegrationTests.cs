@@ -186,6 +186,23 @@ public class LinkAddressTests : IDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(() => new LinkAddresses(new DamagedStore(), _world.Service).ContributeAsync(default));
     }
 
+    [Fact]
+    public async Task ALinkThatIsInNoFile_IsAnnounced_WhenTheListWasReadInTheBackground()
+    {
+        _world.Gateway.Role = "Routing";
+        await _world.LinkedAsync();
+        _world.Links.Clear();
+        var addresses = new LinkAddresses(_world, _world.Service);
+        var changed = new TaskCompletionSource();
+        addresses.Changed += () => changed.TrySetResult();
+
+        await addresses.ContributeAsync(default);
+        await changed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        var link = Assert.Single((await addresses.ContributeAsync(default)).Links);
+        Assert.Equal(new AddressLink($"azure:{Hub.Network.ToLowerInvariant()}", AddressClaim.HostZone), link);
+    }
+
     private sealed class DamagedStore : ILinkStore
     {
         public StoredLinks Load() => new([], ["The saved link in link-1.json was not used. It is damaged."]);

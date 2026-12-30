@@ -132,7 +132,7 @@ public sealed partial class LinkDetailPage : Page
         RenderEnds(entry);
         RenderChecks(entry);
 
-        SettingFacts.Facts = LinkFactLists.OfSettings(entry, _prices);
+        SettingFacts.Facts = LinkFactLists.OfSettings(entry, Report?.Facts, _prices);
         OwnedFacts.Facts = entry.Record is { } record ? LinkFactLists.OfOwned(record) : null;
         OwnedPanel.Visibility = Show.IfAny(entry.Record);
         OwnedColumn.Width = new GridLength(entry.Record is null ? 0 : 1, GridUnitType.Star);

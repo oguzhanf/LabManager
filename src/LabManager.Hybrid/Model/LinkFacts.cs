@@ -1,3 +1,5 @@
+using LabManager.Core.Networking;
+
 namespace LabManager.Hybrid.Model;
 
 /// <summary>
@@ -56,6 +58,12 @@ public sealed record LinkFacts
 
     /// <summary>The address the DNS name of the local network gateway leads to now. Null when it has none.</summary>
     public Reading<PublicAddressFacts>? DnsNameAddress { get; init; }
+
+    /// <summary>What this host itself reaches through the tunnel, also by routes that the link did not make.</summary>
+    public IReadOnlyList<Ipv4Prefix> ReachedFromHost =>
+        Host.Value is { } host && Machine.Value is { } machine && Network.Value is { } network
+            ? [.. host.Network.Routes.Where(r => machine.Addresses.Any(a => a.Address == r.NextHop) && network.LinkedRanges.Any(r.Destination.Overlaps)).Select(r => r.Destination)]
+            : [];
 
     private static Reading<T> NotAsked<T>() where T : class => Reading.Unknown<T>("It was not looked at.");
 }

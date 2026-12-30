@@ -10,18 +10,31 @@ namespace LabManager.Hybrid;
 /// Tells the address plan which virtual networks are linked with this host. The same addresses at both ends are then a
 /// conflict, and the plan knows these networks while nobody is signed in to Azure.
 /// </summary>
-public sealed class LinkAddresses(ILinkStore store, LinkService service) : IAddressPlanContributor
+public sealed class LinkAddresses : IAddressPlanContributor
 {
+    private readonly ILinkStore _store;
+    private readonly LinkService _service;
+
+    public LinkAddresses(ILinkStore store, LinkService service)
+    {
+        (_store, _service) = (store, service);
+        service.Updated += (_, _) => Changed?.Invoke();
+    }
+
     public CapabilityArea Area => CapabilityArea.Hybrid;
+
+    public event Action? Changed;
 
     public Task<AddressContribution> ContributeAsync(CancellationToken cancellationToken)
     {
-        var stored = store.Load();
+        _service.RefreshInBackground();
+
+        var stored = _store.Load();
         if (stored.Problems.Count > 0) throw new InvalidOperationException(string.Join(" ", stored.Problems));
 
-        // A link that something else made is in no file. It is known once the list was read.
+        // A link that something else made is in no file. It is known once the list was read, and then the plan asks again.
         var links = stored.Records.Select(r => r.Link)
-            .Concat(service.Latest.Links.Where(l => l is { IsOurs: true, Record: null }).Select(l => l.Link))
+            .Concat(_service.Latest.Links.Where(l => l is { IsOurs: true, Record: null }).Select(l => l.Link))
             .Where(l => l.Azure.VirtualNetworkId.Length > 0).ToList();
 
         return Task.FromResult(new AddressContribution

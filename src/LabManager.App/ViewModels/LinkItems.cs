@@ -183,7 +183,7 @@ internal static class LinkFactLists
         return facts;
     }
 
-    public static IReadOnlyList<Fact> OfSettings(LinkEntry entry, LinkPrices? prices)
+    public static IReadOnlyList<Fact> OfSettings(LinkEntry entry, LinkFacts? seen, LinkPrices? prices)
     {
         var link = entry.Link;
         var encryption = entry.Connection is { } connection ? connection.Encryption : link.Encryption;
@@ -206,7 +206,8 @@ internal static class LinkFactLists
         if (entry.IsOurs)
         {
             facts.Add(new("Names", names.Count > 0 ? string.Join(Environment.NewLine, names) : "Not set up by this link"));
-            facts.Add(new("This host", link.HostUsesLink ? "Uses the link too" : "Does not use the link itself"));
+            facts.Add(new("This host", link.HostUsesLink ? "Uses the link too"
+                : seen?.ReachedFromHost is { Count: > 0 } reached ? $"Reaches {List(reached)} through it, by a route that is not part of the link" : "Does not use the link itself"));
         }
         if (prices?.TogetherPerMonth(entry.Gateway?.Size ?? link.Azure.GatewaySize) is { } cost)
             facts.Add(new("Cost", $"About {Format.Money(cost, prices.Currency)} a month for the gateway and its public IP, without traffic. {prices.Basis}"));

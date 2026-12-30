@@ -612,6 +612,10 @@ public class LinkPlannerTests
         var record = Assert.IsType<SaveLink>(on.Payload().Operations["link"]).Record;
         Assert.Equal(["link", "route:10.0.0.0/16", "link:done"], Plan(withRoute, record, wanted with { HostUsesLink = false }).Changing());
 
+        // The page names such a route when the link did not make it. The default route covers Azure too, but leads elsewhere.
+        Assert.Equal([AzureRange], withRoute.ReachedFromHost);
+        Assert.Empty(facts.ReachedFromHost);
+
         var covered = facts.With((NetworkFacts n) => n with { AddressSpace = [AzureRange, P("192.168.1.0/24")] });
         Assert.Contains(Plan(covered, KnownLink, wanted).Blockers, b => b.Contains("Turn that option off"));
     }
