@@ -83,6 +83,8 @@ dotnet build LabManager.slnx -c Debug
 dotnet test LabManager.slnx --no-build
 ```
 
+GitHub does both for every push, see [CONTRIBUTING.md](CONTRIBUTING.md#builds-on-github).
+
 To build the installer, run `tools/build-installer.ps1` in PowerShell 7. It publishes the app, builds
 `artifacts/LabManager-X.Y.Z.msi` with the WiX toolset (restored from NuGet) and writes the `.sha256` and
 `.sig` files. It signs with the key in `%LOCALAPPDATA%\LabManager-release\update-signing-key.bin` and creates

@@ -18,3 +18,28 @@ Thanks for your interest in Lab Manager.
 6. Security problems: do not open a public issue. See [SECURITY.md](SECURITY.md).
 
 By contributing, you agree that your contribution is licensed under the MIT license.
+
+## Builds on GitHub
+
+GitHub builds every push to a branch: the solution, the sample build and all test projects, as administrator on
+Windows Server. That takes two to three minutes.
+
+```powershell
+git push origin my-branch
+tools/wait-for-build.ps1   # waits for the last commit, then shows what 'gh run view' shows
+```
+
+- The annotations at the end have the totals of each test project, and the messages of failed tests and of the compiler.
+- A newer push to the same branch cancels the older build.
+- Live tests are skipped there.
+
+To see the app, ask for pictures in the message of the last commit. GitHub keeps them for three days, and the
+annotations have the command that downloads them.
+
+| In the message | Pictures |
+|---|---|
+| `[pictures]` | The main pages with sample data, light and dark |
+| `[pictures Home LabDetail:lab1]` | Only these pages |
+| `[pictures Labs Labs=View]` | This page while the area Labs is at View |
+
+`.github/workflows/build.yml` has the jobs, and `.github/scripts/build.ps1` has what they do.

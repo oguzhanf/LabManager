@@ -21,7 +21,8 @@ param(
     # A script for Node that ends with another code than 0 when something is wrong.
     [Parameter(ParameterSetName = 'Check', Mandatory)] [string] $Check,
 
-    # A commit message with [pictures] in it, or with [pictures Home LabDetail:lab1] for these pages only.
+    # A commit message with [pictures] in it, [pictures Home LabDetail:lab1] for these pages only, or
+    # [pictures Labs Labs=View] for a page at another access level.
     [Parameter(ParameterSetName = 'Pictures', Mandatory)] [string] $PicturesFor
 )
 $ErrorActionPreference = 'Stop'
@@ -142,15 +143,17 @@ switch ($PSCmdlet.ParameterSetName) {
     }
 
     'Pictures' {
-        $pages = if ($PicturesFor -match '\[pictures[:\s]+([^\]]+)\]') { $Matches[1] -split '[\s,]+' | Where-Object { $_ } }
-        else {
-            'Home', 'Map', 'Labs', 'LabDetail:lab1', 'LabDetail:azlab1', 'Machines', 'Networks', 'AddressPlan', 'NetworkHealth', 'Links',
-            'NewLab', 'Jobs', 'Guest', 'LabSources', 'Cleanup', 'Assistant', 'Capabilities', 'Settings'
+        $words = if ($PicturesFor -match '\[pictures([^\]]*)\]') { $Matches[1] -split '[\s,]+' | Where-Object { $_ -match '\w' } }
+        $levels = @($words | Where-Object { $_ -like '*=*' })
+        $pages = @($words | Where-Object { $_ -notlike '*=*' })
+        if (-not $pages) {
+            $pages = 'Home', 'Map', 'Labs', 'LabDetail:lab1', 'LabDetail:azlab1', 'Machines', 'Networks', 'AddressPlan', 'NetworkHealth',
+                'Links', 'NewLab', 'Jobs', 'Guest', 'LabSources', 'Cleanup', 'Assistant', 'Capabilities', 'Settings'
         }
 
         # Windows does not make a window larger than the screen, and that of the runner is small.
         Set-DisplayResolution -Width 1920 -Height 1080 -Force
-        tools/sample-screenshots.ps1 -Pages $pages -OutDir pictures -NoBuild
-        Write-Annotation notice "$(@(Get-ChildItem pictures -Filter *.png).Count) pictures of $($pages -join ', '). To get them: gh run download $env:GITHUB_RUN_ID -n pictures"
+        tools/sample-screenshots.ps1 -Pages $pages -Levels $levels -OutDir pictures -NoBuild
+        Write-Annotation notice "$(@(Get-ChildItem pictures -Filter *.png).Count) pictures of $(($pages + $levels) -join ', '). To get them: gh run download $env:GITHUB_RUN_ID -n pictures -D artifacts/pictures"
     }
 }
