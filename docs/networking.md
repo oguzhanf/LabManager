@@ -76,9 +76,12 @@ Name rules of other programs, routes from DHCP or a VPN, and rules from Group Po
   zone. Every Azure virtual network is a zone of its own.
 - A **link** joins two zones. Without one, the same addresses twice are only a note: both networks work, and cannot
   be linked until one of them changes.
-- `FindFree` stays away from every range in every zone. The first lab starts in 192.168.64.0/18, away from the usual
-  ranges of home and office networks. When this host has a NAT network, the next one goes as close to it as possible:
-  all labs share that NAT network, so its range also covers everything between them.
+- `FindFree` stays away from every range in every zone. It starts in 192.168.64.0/18, away from the usual ranges of
+  home and office networks.
+- `FindFreeOnHost` is for a new network on this host. With NAT, it starts as close to the NAT network as possible: all
+  labs share that, so its range also covers everything between them. Without NAT, it stays out of that range.
+- `Check` says what a network would collide with before it exists. Set `SharesNat` in the claim when it gets NAT: it
+  then belongs in the NAT network that the labs share. In any other NAT range it is a conflict.
 - What a **route** leads to counts too, also behind a VPN connection. The default route does not, even when a VPN
   has split it into two halves.
 

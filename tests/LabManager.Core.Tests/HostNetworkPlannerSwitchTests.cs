@@ -63,6 +63,50 @@ public class HostNetworkPlannerSwitchTests
         Assert.Contains("are linked", Outcome(HostNetworkPlanner.CreateNetwork(View(), wanted, Plan(new AddressLink("azure:hub", AddressClaim.HostZone)))));
     }
 
+    [Fact]
+    public void TheNetworkThatThePlanProposes_CanBeCreated_AgainAndAgain()
+    {
+        var now = Lab1Host.WithNat("shared", "192.168.100.0/24");
+
+        for (var i = 2; i <= 20; i++)
+        {
+            var plan = new AddressPlan([HostAddresses.From(View(now))]);
+            var wanted = new NewNetwork { Name = $"lab{i}", Range = plan.FindFreeOnHost()!.Value };
+
+            var part = HostNetworkPlanner.CreateNetwork(View(now), wanted, plan);
+            Assert.Empty(part.Blockers);
+
+            now = now.WithSwitch(wanted.Name, $"{wanted.Range.FirstUsable}/24");
+            if (part.Changes.GetValueOrDefault("nat") is NatChange { After: { } nat }) now = now with { NatNetworks = [new NatNetwork { Name = nat.Name, Range = nat.Range }] };
+        }
+
+        // The smallest range that holds 20 networks and the first one.
+        Assert.Equal("192.168.96.0/19", Assert.Single(now.NatNetworks).Range.ToString());
+    }
+
+    [Fact]
+    public void ANetworkBelongsInTheNatNetworkItShares_AndInNoOther()
+    {
+        string Create(HostNetwork now, string? range, bool withNat)
+        {
+            var plan = new AddressPlan([HostAddresses.From(View(now))]);
+            return Outcome(HostNetworkPlanner.CreateNetwork(View(now),
+                new NewNetwork { Name = "lab2", Range = range is null ? plan.FindFreeOnHost(withNat: withNat)!.Value : P(range), UseNat = withNat }, plan));
+        }
+
+        var shared = Lab1Host.WithNat("shared", "192.168.100.0/22");
+        Assert.Equal("Create switch:lab2, Create address:vEthernet (lab2), NoChange nat", Create(shared, "192.168.103.0/24", withNat: true));
+        Assert.Contains("does not belong in it", Create(shared, "192.168.103.0/24", withNat: false));
+        Assert.Equal("Create switch:lab2, Create address:vEthernet (lab2)", Create(shared, null, withNat: false));
+
+        var containers = Lab1Host.WithNat("nat", "192.168.64.0/20") with
+        {
+            SystemNetworks = [.. Lab1Host.SystemNetworks, new SystemNetwork { Id = IdOf("containers"), Name = "nat", Type = "NAT", Ranges = [P("192.168.64.0/24")] }],
+        };
+        Assert.Contains("does not belong in it", Create(containers, "192.168.65.0/24", withNat: true));
+        Assert.Equal("Create switch:lab2, Create address:vEthernet (lab2)", Create(containers, null, withNat: false));
+    }
+
     // ---- switches ----
 
     [Fact]

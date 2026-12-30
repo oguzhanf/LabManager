@@ -217,10 +217,13 @@ public class AddressPlanTests
     public void TheNextNetwork_IsOneThatTheNatNetworkOfThisHostCanTakeIn(string lab, string next)
     {
         var now = Host.WithDefaultSwitch().WithSwitch("lab1", $"{P(lab).FirstUsable}/24").WithNat("lab1", lab);
-        var free = Plan(now).FindFree();
+        var free = Plan(now).FindFreeOnHost();
 
         Assert.Equal(next, free.ToString());
         Assert.Empty(HostNetworkPlanner.ShareNat(now, free!.Value).Blockers);
+
+        // A network somewhere else has no reason to be close to it.
+        Assert.Equal("192.168.64.0/24", Plan(now).FindFree().ToString());
     }
 
     [Fact]
@@ -228,13 +231,13 @@ public class AddressPlanTests
     {
         // One step more, and it covers the network of this host.
         var full = Host.WithSwitch("lab1", "192.168.2.1/23").WithNat("lab1", "192.168.2.0/23");
-        Assert.Equal("192.168.64.0/24", Plan(full).FindFree().ToString());
+        Assert.Equal("192.168.64.0/24", Plan(full).FindFreeOnHost().ToString());
 
         var containers = Host.WithNat("nat", "172.20.0.0/20") with
         {
             SystemNetworks = [new SystemNetwork { Id = IdOf("containers"), Name = "nat", Type = "NAT", Ranges = [P("172.20.0.0/20")] }],
         };
-        Assert.Equal("192.168.64.0/24", Plan(containers).FindFree().ToString());
+        Assert.Equal("192.168.64.0/24", Plan(containers).FindFreeOnHost().ToString());
     }
 
     [Fact]

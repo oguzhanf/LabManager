@@ -144,7 +144,7 @@ public static partial class HostAddresses
             Description = "Machines in this range reach other networks through this host",
             Use = AddressUse.Container,
             Holds = network.FindOwner(n) is { } owner ? [$"system:{owner.Id}", .. inside] : inside,
-            Grows = network.FindLock(n) is null,
+            IsShared = network.FindLock(n) is null,
             PageTag = PageTag,
         }));
 

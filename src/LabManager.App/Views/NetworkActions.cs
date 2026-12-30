@@ -193,11 +193,23 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
     /// <param name="wantedRange">What the form starts with. Null for the next free network.</param>
     public async Task NewNetworkAsync(Ipv4Prefix? wantedRange = null)
     {
+        string Propose(bool withNat) => State.Addresses.FindFreeOnHost(wantedRange?.Length ?? 24, withNat)?.ToString() ?? "";
+        var proposal = wantedRange?.ToString() ?? Propose(withNat: true);
+
         var form = new NetworkForm();
         var name = form.Text("Name", hint: "lab-net", help: "The virtual switch gets this name. A lab whose network has the same name uses it.");
-        var range = form.Text("Network", (wantedRange ?? State.Addresses.FindFree())?.ToString() ?? "", "192.168.90.0/24", "Filled in with one that nothing uses, as far as Lab Manager knows.");
+        var range = form.Text("Network", proposal, "192.168.90.0/24", "Filled in with one that nothing uses, as far as Lab Manager knows.");
         var address = form.Text("Address of this host", hint: "The first one", help: "Machines use it as their gateway.");
         var nat = form.Check("Machines reach other networks through this host (NAT)", true);
+
+        // A network without NAT has to be outside of the range of the NAT network. What the user typed stays.
+        void OnNatChanged(object sender, RoutedEventArgs e)
+        {
+            if (range.Text == proposal) range.Text = proposal = Propose(nat.IsChecked == true);
+        }
+
+        nat.Checked += OnNatChanged;
+        nat.Unchecked += OnNatChanged;
 
         await AskAsync(form, "New network", () =>
         {

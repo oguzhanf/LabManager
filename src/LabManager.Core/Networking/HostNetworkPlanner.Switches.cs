@@ -40,7 +40,7 @@ public static partial class HostNetworkPlanner
             warnings.Add($"{range} is not private. Machines there cannot reach the computers on the Internet that have these addresses.");
 
         foreach (var overlap in (addresses ?? new AddressPlan([HostAddresses.From(view)]))
-                     .Check(new AddressClaim { Network = HostAddresses.SwitchKey(name), Range = range, Owner = $"the network '{name}'" }))
+                     .Check(new AddressClaim { Network = HostAddresses.SwitchKey(name), Range = range, Owner = $"the network '{name}'", SharesNat = wanted.UseNat }))
             (overlap.IsConflict ? blockers : warnings).Add(overlap.Text);
 
         if (blockers.Count > 0) return new NetworkPlanPart { Warnings = warnings, Blockers = blockers };
