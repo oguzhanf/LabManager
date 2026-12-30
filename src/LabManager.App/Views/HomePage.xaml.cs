@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using LabManager.App.Design;
 using LabManager.App.Features;
 using LabManager.App.Services;
@@ -6,6 +7,7 @@ using LabManager.Automation;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Inventory;
 using LabManager.Core.Models;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
@@ -23,13 +25,32 @@ public sealed partial class HomePage : Page
     /// <summary>A job that failed longer ago no longer says anything about today.</summary>
     private static readonly TimeSpan FailedJobMatters = TimeSpan.FromDays(3);
 
-    public HomePage() => InitializeComponent();
+    private readonly ObservableCollection<AttentionRow> _attention = [];
+
+    /// <summary>
+    /// Waits a moment when a feature reports something. Others may report as well, and a feature that reports each
+    /// time it is asked must not keep this page busy.
+    /// </summary>
+    private readonly DispatcherQueueTimer _calm;
+
+    public HomePage()
+    {
+        InitializeComponent();
+        AttentionList.ItemsSource = _attention;
+
+        _calm = DispatcherQueue.CreateTimer();
+        _calm.Interval = TimeSpan.FromSeconds(1);
+        _calm.IsRepeating = false;
+        _calm.Tick += (_, _) => AskFeatures();
+    }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
 
         App.Host.Updated += Render;
+        App.Host.MinutePassed += AskFeatures;
+        AppServices.Map.Changed += OnFeatureChanged;
         App.Jobs.Updated += RenderJobs;
         App.Jobs.Finished += OnJobFinished;
         AppServices.Capabilities.StatusChanged += OnCapabilityChanged;
@@ -43,6 +64,9 @@ public sealed partial class HomePage : Page
         base.OnNavigatedFrom(e);
 
         App.Host.Updated -= Render;
+        App.Host.MinutePassed -= AskFeatures;
+        AppServices.Map.Changed -= OnFeatureChanged;
+        _calm.Stop();
         App.Jobs.Updated -= RenderJobs;
         App.Jobs.Finished -= OnJobFinished;
         AppServices.Capabilities.StatusChanged -= OnCapabilityChanged;
@@ -54,6 +78,12 @@ public sealed partial class HomePage : Page
     private void OnCapabilityChanged(object? sender, CapabilityStatus status) => DispatcherQueue.TryEnqueue(Render);
 
     private void OnLevelChanged(object? sender, AccessLevelChangedEventArgs e) => DispatcherQueue.TryEnqueue(Render);
+
+    /// <summary>A feature has something new for the map, and perhaps for the list here. It says so on a thread of its own.</summary>
+    private void OnFeatureChanged() => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (!_calm.IsRunning) _calm.Start();
+    });
 
     // ---- What there is ----
 
@@ -109,6 +139,11 @@ public sealed partial class HomePage : Page
 
     // ---- What needs attention ----
 
+    private void AskFeatures()
+    {
+        if (App.Host.Current is { } host) RenderAttention(host);
+    }
+
     private void RenderAttention(HostOverview host)
     {
         var found = FindAttention(host)
@@ -116,7 +151,7 @@ public sealed partial class HomePage : Page
             .OrderByDescending(i => i.Level)
             .ToList();
 
-        AttentionList.ItemsSource = found.Select(i => new AttentionRow(i)).ToList();
+        _attention.Sync(found, AttentionRow.IsSame, i => new AttentionRow(i), (row, i) => row.Update(i));
         AttentionHeader.Title = found.Count > 0 ? $"Needs attention ({found.Count})" : "Needs attention";
 
         var checking = AppServices.Capabilities.Current.Any(s => s.CheckedAt is null && s.State != ReadinessState.Off);

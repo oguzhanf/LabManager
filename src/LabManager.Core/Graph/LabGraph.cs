@@ -71,7 +71,10 @@ public sealed record GraphNode
     /// </summary>
     public IReadOnlyList<string> Labs { get; init; } = [];
 
-    /// <summary>For a machine: the switches it attaches to, with their subnets.</summary>
+    /// <summary>
+    /// For a machine or a gateway: the networks it attaches to, by name. They only count while it has no
+    /// <see cref="GraphEdgeKind.Link"/> to a network, see <see cref="LabGraph.FindNetworks"/>.
+    /// </summary>
     public IReadOnlyList<GraphSwitchRef> Switches { get; init; } = [];
 
     /// <summary>For a switch: its subnets (from lab network definitions and machine addresses).</summary>
@@ -93,7 +96,7 @@ public sealed record GraphSwitchRef(string Name, IReadOnlyList<string> Subnets);
 /// <summary>What a graph edge means.</summary>
 public enum GraphEdgeKind
 {
-    /// <summary>Structure: a lab owns a machine, a machine attaches to a switch.</summary>
+    /// <summary>Structure: a lab owns a machine, a machine or a gateway attaches to a network.</summary>
     Link,
 
     /// <summary>A domain controller to a machine in its domain (domain membership).</summary>
@@ -140,18 +143,42 @@ public sealed record LabGraph
     /// </summary>
     public IReadOnlyList<GatewayLine> FindGatewayLines()
     {
-        HashSet<string> Ids(Func<GraphNode, bool> which) => Nodes.Where(which).Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
-
         var groups = Nodes.Where(n => n.Kind == GraphNodeKind.Lab).Select(n => n.Cluster).ToHashSet(StringComparer.Ordinal);
-        var gateways = Ids(n => n.Kind == GraphNodeKind.Gateway && !groups.Contains(n.Cluster));
-        var networks = Ids(n => n.Kind == GraphNodeKind.Switch);
+        var gateways = FindIds(n => n.Kind == GraphNodeKind.Gateway && !groups.Contains(n.Cluster));
+
+        return FindNetworkLinks().Where(l => gateways.Contains(l.Node)).Select(l => new GatewayLine(l.Node, l.Network)).Distinct().ToList();
+    }
+
+    /// <summary>
+    /// The networks that each machine and each gateway is in, by node id. Its links say it. Only one without a link to
+    /// a network goes by the names in <see cref="GraphNode.Switches"/>, because a name is not unique: two resource
+    /// groups can each have a virtual network "vnet1".
+    /// </summary>
+    public ILookup<string, string> FindNetworks()
+    {
+        var byLink = FindNetworkLinks().ToLookup(l => l.Node, l => l.Network, StringComparer.Ordinal);
+        var byName = Nodes.Where(n => n.Kind == GraphNodeKind.Switch).ToLookup(n => (n.Platform, n.Label.ToUpperInvariant()), n => n.Id);
+
+        IEnumerable<string> NetworksOf(GraphNode node) => byLink.Contains(node.Id)
+            ? byLink[node.Id]
+            : node.Switches.SelectMany(s => byName[(node.Platform, s.Name.ToUpperInvariant())]);
+
+        return Nodes.Where(n => n.Kind is GraphNodeKind.Machine or GraphNodeKind.Gateway)
+            .SelectMany(n => NetworksOf(n).Distinct(StringComparer.Ordinal), (node, network) => (Node: node.Id, Network: network))
+            .ToLookup(m => m.Node, m => m.Network, StringComparer.Ordinal);
+    }
+
+    /// <summary>The links that have a network at one end, with what is at the other end.</summary>
+    private IEnumerable<(string Node, string Network)> FindNetworkLinks()
+    {
+        var networks = FindIds(n => n.Kind == GraphNodeKind.Switch);
 
         return Edges.Where(e => e.Kind == GraphEdgeKind.Link)
-            .SelectMany(e => new[] { new GatewayLine(e.FromId, e.ToId), new GatewayLine(e.ToId, e.FromId) })
-            .Where(l => gateways.Contains(l.GatewayId) && networks.Contains(l.NetworkId))
-            .Distinct()
-            .ToList();
+            .SelectMany(e => new[] { (Node: e.FromId, Network: e.ToId), (Node: e.ToId, Network: e.FromId) })
+            .Where(l => networks.Contains(l.Network));
     }
+
+    private HashSet<string> FindIds(Func<GraphNode, bool> which) => Nodes.Where(which).Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
 }
 
 /// <summary>A line on the map between a gateway in no group and a network it serves or leads to.</summary>
@@ -258,22 +285,26 @@ public static class LabGraphBuilder
     {
         var nodes = new List<GraphNode>();
         var edges = new List<GraphEdge>();
-        var switchIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var subnets = SubnetsBySwitch(overview);
 
-        foreach (var hostSwitch in overview.Switches)
+        // A lab can write the name of a switch in another case than Hyper-V. It is the same switch.
+        var switchIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        string SwitchNode(string name)
         {
-            var id = SwitchIdPrefix + hostSwitch.Name;
-            if (!switchIds.Add(id)) continue;
+            if (switchIds.TryGetValue(name, out var known)) return known;
 
             nodes.Add(new GraphNode
             {
-                Id = id,
+                Id = SwitchIdPrefix + name,
                 Kind = GraphNodeKind.Switch,
-                Label = hostSwitch.Name,
-                Subnets = SubnetsOf(subnets, hostSwitch.Name),
+                Label = name,
+                Subnets = SubnetsOf(subnets, name),
             });
+            return switchIds[name] = SwitchIdPrefix + name;
         }
+
+        foreach (var hostSwitch in overview.Switches) SwitchNode(hostSwitch.Name);
 
         foreach (var lab in overview.Labs)
         {
@@ -323,24 +354,9 @@ public static class LabGraphBuilder
                 edges.Add(new GraphEdge { FromId = LabIdPrefix + labName, ToId = id });
             }
 
+            // A switch the host no longer has gets a node here.
             foreach (var switchName in machine.SwitchNames)
-            {
-                var switchId = SwitchIdPrefix + switchName;
-
-                // A lab can reference a switch the host no longer has.
-                if (switchIds.Add(switchId))
-                {
-                    nodes.Add(new GraphNode
-                    {
-                        Id = switchId,
-                        Kind = GraphNodeKind.Switch,
-                        Label = switchName,
-                        Subnets = SubnetsOf(subnets, switchName),
-                    });
-                }
-
-                edges.Add(new GraphEdge { FromId = id, ToId = switchId });
-            }
+                edges.Add(new GraphEdge { FromId = id, ToId = SwitchNode(switchName) });
         }
 
         return new LabGraph { Nodes = nodes, Edges = edges };

@@ -41,7 +41,8 @@ public abstract class FeatureModule
 
     /// <summary>
     /// What the user should know about, for the list at the top of Home: a link that is down, a resource nobody
-    /// uses. Runs on the UI thread each time Home draws, so return what is already known.
+    /// uses. Runs on the UI thread each time Home draws and once a minute, so return what is already known, and read
+    /// again in the background when that is old. <see cref="IGraphContributor.Changed"/> makes Home ask again.
     /// </summary>
     public virtual IEnumerable<AttentionItem> GetAttentionItems() => [];
 

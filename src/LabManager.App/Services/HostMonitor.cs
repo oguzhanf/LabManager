@@ -13,6 +13,7 @@ namespace LabManager.App.Services;
 public sealed class HostMonitor(InventoryService inventory)
 {
     private DispatcherQueue? _queue;
+    private DispatcherQueueTimer? _minute;
     private bool _watching;
     private bool _reading;
     private bool _readAgain;
@@ -30,6 +31,12 @@ public sealed class HostMonitor(InventoryService inventory)
     /// <summary>Raised when a read brought something, also when it failed.</summary>
     public event Action? Updated;
 
+    /// <summary>
+    /// Raised once a minute while the window can be seen, also when nothing changed. A page that shows what the
+    /// features know asks them again then: Azure does not announce a change, so a feature reads it when it is asked.
+    /// </summary>
+    public event Action? MinutePassed;
+
     public LabOverview? FindLab(string name) =>
         Current?.Labs.FirstOrDefault(l => string.Equals(l.Name, name, StringComparison.OrdinalIgnoreCase));
 
@@ -43,14 +50,23 @@ public sealed class HostMonitor(InventoryService inventory)
         if (visible == _watching) return;
 
         _watching = visible;
+        if (_minute is null)
+        {
+            _minute = queue.CreateTimer();
+            _minute.Interval = TimeSpan.FromMinutes(1);
+            _minute.Tick += (_, _) => MinutePassed?.Invoke();
+        }
+
         if (visible)
         {
             inventory.Changed += OnChanged;
+            _minute.Start();
             _ = RefreshAsync();
         }
         else
         {
             inventory.Changed -= OnChanged;
+            _minute.Stop();
         }
     }
 

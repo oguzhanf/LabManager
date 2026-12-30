@@ -1,6 +1,6 @@
 // Verifies the WebView-free layout logic in lab-layout.js with morpho's real engine:
 // per-lab layout, shelf packing, lab rectangles that never overlap, network
-// membership, and that a refresh with unchanged topology keeps positions.
+// boundaries, and that a refresh with unchanged topology keeps positions.
 //
 //   node tools/verify-lab-layout.mjs
 //
@@ -17,12 +17,18 @@ process.chdir(root);
 const { LayoutEngine } = await import(pathToFileURL(resolve(root, 'vendor/force_layout.js')).href);
 const layoutModule = await import(pathToFileURL(resolve(root, 'lab-layout.js')).href);
 const {
-  computeLayout, shelfPack, suggestWidth, convexHull, orderGroups, topologyKey, cardOutline, wayDown,
-  CARD, GATEWAY_CARD, SWITCH_CARD,
+  computeLayout, shelfPack, suggestWidth, convexHull, orderGroups, topologyKey, cardOutline, boundaryHull, wayDown,
+  CARD, GATEWAY_CARD, NETWORK_PAD, SWITCH_CARD,
 } = layoutModule;
 
 const failures = [];
 const check = (condition, message) => { if (!condition) failures.push(message); };
+
+// The app hands over the networks of a machine or a gateway by index (MorphoGraphAdapter). Here they are written as ids.
+const graph = (nodes, relations = []) => ({
+  nodes: nodes.map(n => ({ ...n, networks: (n.networks ?? []).map(id => nodes.findIndex(other => other.id === id)) })),
+  relations, pinNet: [], pinCell: [], netDriverCell: [],
+});
 
 // ---- pure pieces -----------------------------------------------------------
 
@@ -42,11 +48,11 @@ const hull = convexHull([{ x: 0, y: 0 }, { x: 4, y: 0 }, { x: 4, y: 4 }, { x: 0,
 check(hull.length === 4, `convexHull should drop the interior point, got ${hull.length} points`);
 
 const order = orderGroups([
-  { key: 'a', count: 2, switches: ['x'] },
-  { key: 'b', count: 5, switches: ['y'] },
-  { key: 'c', count: 1, switches: ['X'] },
+  { key: 'a', count: 2, networks: [7] },
+  { key: 'b', count: 5, networks: [8] },
+  { key: 'c', count: 1, networks: [7] },
 ]);
-check(order.join() === 'b,a,c', `orderGroups should put the biggest component first and keep switch-sharing labs together, got ${order}`);
+check(order.join() === 'b,a,c', `orderGroups should put the biggest component first and keep network-sharing labs together, got ${order}`);
 
 // A machine of another network stands below the network, and the gateway right below that machine.
 const [leaves] = wayDown(cardOutline(300, 100, { w: 560, h: 90 }), { x: 300, y: 500 },
@@ -57,9 +63,8 @@ check(Math.abs(leaves.x - 300) > CARD.w / 2 && Math.abs(leaves.x - 300) < CARD.w
 // ---- full layout on a synthetic host ----------------------------------------
 
 const nodes = [];
-const machine = (name, lab, switches, labs = [lab]) => ({
-  id: `machine:${name}`, label: name, kind: 'machine', cluster: lab, labs,
-  switches: switches.map(s => ({ name: s, subnets: [] })), roles: [], state: 'Running',
+const machine = (name, lab, networks, labs = [lab]) => ({
+  id: `machine:${name}`, label: name, kind: 'machine', cluster: lab, labs, networks, roles: [], state: 'Running',
 });
 
 const labNames = ['alpha', 'beta', 'gamma', 'delta-backup'];
@@ -70,19 +75,14 @@ for (const sw of ['corp', 'mgmt', 'unused']) nodes.push({ id: `switch:${sw}`, la
 for (const [lab, count] of Object.entries(specs)) {
   for (let i = 0; i < count; i++) {
     // 'mgmt' is shared by every lab; it must not fuse them.
-    nodes.push(machine(`${lab}-${i}`, lab, i % 2 ? ['corp', 'mgmt'] : ['mgmt']));
+    nodes.push(machine(`${lab}-${i}`, lab, i % 2 ? ['switch:corp', 'switch:mgmt'] : ['switch:mgmt']));
   }
 }
 
-nodes.push(machine('shared-vm', 'alpha', ['corp'], ['alpha', 'beta']));
-nodes.push({ id: 'machine:stray', label: 'stray', kind: 'machine', cluster: '(unmanaged)', labs: [], switches: [], roles: [], state: 'Off' });
+nodes.push(machine('shared-vm', 'alpha', ['switch:corp'], ['alpha', 'beta']));
+nodes.push({ id: 'machine:stray', label: 'stray', kind: 'machine', cluster: '(unmanaged)', labs: [], roles: [], state: 'Off' });
 
-const data = {
-  cellCapacity: nodes.length, cellCount: nodes.length,
-  cellParent: nodes.map(() => -1), cellActive: nodes.map(() => 1),
-  pinNet: [], pinCell: [], netDriverCell: [], nodes,
-};
-
+const data = graph(nodes);
 const layout = computeLayout(data, LayoutEngine);
 
 check(layout.groups.length === 5, `expected 4 labs + unmanaged = 5 groups, got ${layout.groups.length}`);
@@ -117,7 +117,7 @@ for (const a of cards) {
 }
 
 const mgmt = layout.networks.find(n => n.name === 'mgmt');
-check(mgmt && mgmt.members.length === nodes.filter(n => n.kind === 'machine' && n.switches.some(s => s.name === 'mgmt')).length,
+check(mgmt && mgmt.members.length === nodes.filter(n => n.networks?.includes('switch:mgmt')).length,
   'the mgmt network should list every machine attached to it');
 check(layout.loose.length === 1 && nodes[layout.loose[0]].label === 'unused', 'a switch with no machines should be loose');
 
@@ -130,32 +130,31 @@ changed.nodes.forEach(n => { if (n.kind === 'machine') n.state = 'Off'; });
 check(topologyKey(changed) === topologyKey(data), 'a state-only change must not change the topology key');
 
 const moved = structuredClone(data);
-moved.nodes.push(machine('new-vm', 'beta', ['corp']));
+moved.nodes.push(machine('new-vm', 'beta', []));
 check(topologyKey(moved) !== topologyKey(data), 'adding a machine must change the topology key');
+
+const rewired = structuredClone(data);
+rewired.nodes.find(n => n.label === 'alpha-0').networks = [nodes.findIndex(n => n.id === 'switch:corp')];
+check(topologyKey(rewired) !== topologyKey(data), 'another network of a machine must change the topology key');
 
 // ---- Azure beside this computer ------------------------------------------------
 
-const azure = (id, label, kind, extra) => ({ id, label, kind, platform: 'azure', switches: [], labs: [], roles: [], state: 'Running', ...extra });
+const azure = (id, label, kind, extra) => ({ id, label, kind, platform: 'azure', labs: [], roles: [], state: 'Running', ...extra });
 const hybridNodes = [
   { id: 'lab:lab1', label: 'lab1', kind: 'lab', cluster: 'lab1', platform: 'hyperv' },
-  machine('lab1-DC1', 'lab1', ['lab1']),
-  machine('lab1-WEB1', 'lab1', ['lab1']),
+  machine('lab1-DC1', 'lab1', ['switch:lab1']),
+  machine('lab1-WEB1', 'lab1', ['switch:lab1']),
   { id: 'switch:lab1', label: 'lab1', kind: 'switch', platform: 'hyperv', subnets: [] },
-  { id: 'hybrid:router', label: 'router1', kind: 'gateway', platform: 'hyperv', cluster: 'lab1', switches: [{ name: 'lab1', subnets: [] }] },
+  { id: 'hybrid:router', label: 'router1', kind: 'gateway', platform: 'hyperv', cluster: 'lab1', networks: ['switch:lab1'] },
   // The resource group, its network and one machine have the names of the lab, the switch and a machine here.
   azure('azure:rg', 'lab1', 'lab', { cluster: 'azure:rg' }),
-  azure('azure:vm', 'lab1-DC1', 'machine', { cluster: 'azure:rg', switches: [{ name: 'lab1', subnets: [] }] }),
+  azure('azure:vm', 'lab1-DC1', 'machine', { cluster: 'azure:rg', networks: ['azure:vnet'] }),
   azure('azure:vnet', 'lab1', 'switch', { subnets: ['10.20.0.0/16'] }),
-  azure('azure:gw', 'vpngw-lab1', 'gateway', { cluster: 'azure:rg' }),
+  azure('azure:gw', 'vpngw-lab1', 'gateway', { cluster: 'azure:rg', networks: ['azure:vnet'] }),
   azure('azure:lone', 'natgw', 'gateway', {}),
 ];
 const at = id => hybridNodes.findIndex(n => n.id === id);
-const hybrid = {
-  nodes: hybridNodes,
-  // The gateway is attached to its network by an edge, not by name.
-  netDriverCell: [at('azure:gw')], pinNet: [0], pinCell: [at('azure:vnet')],
-  relations: [{ from: at('hybrid:router'), to: at('azure:gw'), kind: 'tunnel', label: 'cn-lab1', state: 'Up' }],
-};
+const hybrid = graph(hybridNodes, [{ from: at('hybrid:router'), to: at('azure:gw'), kind: 'tunnel', label: 'cn-lab1', state: 'Up' }]);
 const two = computeLayout(hybrid, LayoutEngine);
 
 check(layout.zones.length === 0, 'a host without Azure needs no zones');
@@ -173,12 +172,32 @@ check(membersOf('switch:lab1') === 'hybrid:router,machine:lab1-DC1,machine:lab1-
 check(membersOf('azure:vnet') === 'azure:gw,azure:vm', `the virtual network has the wrong members: ${membersOf('azure:vnet')}`);
 check(two.loose.map(i => hybridNodes[i].id).join() === 'azure:lone', 'a gateway in no group should be loose');
 
+// ---- Networks of one name --------------------------------------------------------
+
+// Two Azure labs, each with a virtual network "vnet1". Their machines are in it because a feature linked them to it, and
+// name no network themselves.
+const twinNodes = ['rg1', 'rg2'].flatMap(rg => [
+  azure(`azure:${rg}`, rg, 'lab', { cluster: rg }),
+  ...[1, 2, 3].map(i => azure(`azure:${rg}-vm${i}`, `${rg}-VM${i}`, 'machine', { cluster: rg, networks: [`azure:${rg}-vnet1`] })),
+  azure(`azure:${rg}-vnet1`, 'vnet1', 'switch', { subnets: ['10.0.0.0/16'] }),
+]);
+const twins = computeLayout(graph(twinNodes), LayoutEngine);
+
+check(twins.networks.length === 2 && twins.loose.length === 0, `each lab should be in its own network, got ${twins.networks.length} networks and ${twins.loose.length} loose cards`);
+for (const { nodeIndex, members } of twins.networks) {
+  const rg = twinNodes[nodeIndex].id.slice(6, 9);
+  const group = twins.groups.find(g => g.name === rg);
+  check(members.length === 3 && members.every(m => twinNodes[m].cluster === rg), `the network of ${rg} has the wrong machines: ${members.map(m => twinNodes[m].label)}`);
+  check(boundaryHull(members, twins.wx, twins.wy, CARD, NETWORK_PAD).every(p => p.x > group.x && p.x < group.x + group.w && p.y > group.y && p.y < group.y + group.h),
+    `the network of ${rg} reaches out of its lab`);
+}
+
 // ---- Gateways in no group --------------------------------------------------------
 
 // Ten labs in several rows, all behind one NAT, and most with a second network whose machines are in the way. The
 // switch of Windows is behind another NAT, and both lead outside. In Azure there are only networks and gateways, so
 // that half is as narrow as one card.
-const loose = (id, kind, platform = 'hyperv') => ({ id, label: id, kind, platform, cluster: '', switches: [], labs: [], roles: [], subnets: [], state: 'Running' });
+const loose = (id, kind, platform = 'hyperv') => ({ id, label: id, kind, platform, cluster: '', labs: [], roles: [], subnets: [], state: 'Running' });
 const wayLabs = Array.from({ length: 10 }, (_, i) => `lab${i}`);
 const wayNodes = [
   ...wayLabs.flatMap((lab, i) => [
@@ -199,10 +218,8 @@ const wayLinks = [
   ...wayLabs.map(lab => [`${lab}-net`, 'nat']), ['shared-net', 'nat'], ['outside', 'nat'], ['default', 'windows-nat'], ['outside', 'windows-nat'],
   ['vnet1', 'vpn1'], ['vnet2', 'vpn2'], ['vnet3', 'vpn3'],
 ];
-const ways = computeLayout({
-  nodes: wayNodes, pinNet: [], pinCell: [], netDriverCell: [],
-  relations: wayLinks.map(([network, gateway]) => ({ from: wayIndex(network), to: wayIndex(gateway), kind: 'gateway' })),
-}, LayoutEngine);
+const ways = computeLayout(
+  graph(wayNodes, wayLinks.map(([network, gateway]) => ({ from: wayIndex(network), to: wayIndex(gateway), kind: 'gateway' }))), LayoutEngine);
 
 const boxes = wayNodes.map((n, i) => ({ n, i, ...(n.kind === 'machine' ? CARD : n.kind === 'gateway' ? GATEWAY_CARD : SWITCH_CARD) }))
   .filter(b => b.n.kind === 'machine' || ways.loose.includes(b.i));
@@ -247,6 +264,7 @@ check(computeLayout(across, LayoutEngine).lines[0]?.way.every(p => Number.isFini
   'a line from one half to the other has no way');
 
 console.log(`ways out   : ${ways.lines.length} lines around ${rows} rows of labs, ${ways.loose.length} cards outside the groups`);
+console.log(`one name   : ${twins.networks.map(n => `${n.name} in ${twinNodes[n.members[0]].cluster}: ${n.members.length}`).join(', ')}`);
 console.log(`zones      : ${two.zones.map(z => `${z.name}(${Math.round(z.w)}x${Math.round(z.h)})`).join(', ')}`);
 console.log(`groups     : ${layout.groups.map(g => `${g.name}(${Math.round(g.w)}x${Math.round(g.h)})`).join(', ')}`);
 console.log(`networks   : ${layout.networks.map(n => `${n.name}:${n.members.length}`).join(', ')}`);

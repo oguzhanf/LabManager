@@ -72,14 +72,14 @@
                                                     <ColumnDefinition Width="*" />
                                                     <ColumnDefinition Width="Auto" />
                                                 </Grid.ColumnDefinitions>
-                                                <design:StatusPill Look="{x:Bind Look}" IsQuiet="True" VerticalAlignment="Top" Margin="0,2,0,0"
-                                                                   AutomationProperties.Name="{x:Bind Level}" />
+                                                <design:StatusPill Look="{x:Bind Look, Mode=OneWay}" IsQuiet="True" VerticalAlignment="Top" Margin="0,2,0,0"
+                                                                   AutomationProperties.Name="{x:Bind Level, Mode=OneWay}" />
                                                 <StackPanel Grid.Column="1" Spacing="1">
-                                                    <TextBlock Text="{x:Bind Title}" Style="{StaticResource LmStrongStyle}" TextWrapping="Wrap" />
-                                                    <TextBlock Text="{x:Bind Message}" Style="{StaticResource LmCaptionStyle}" MaxLines="3"
-                                                               TextTrimming="WordEllipsis" ToolTipService.ToolTip="{x:Bind Message}" />
+                                                    <TextBlock Text="{x:Bind Title, Mode=OneWay}" Style="{StaticResource LmStrongStyle}" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{x:Bind Message, Mode=OneWay}" Style="{StaticResource LmCaptionStyle}" MaxLines="3"
+                                                               TextTrimming="WordEllipsis" ToolTipService.ToolTip="{x:Bind Message, Mode=OneWay}" />
                                                 </StackPanel>
-                                                <design:ActionButtons Grid.Column="2" Actions="{x:Bind Actions}" VerticalAlignment="Center" />
+                                                <design:ActionButtons Grid.Column="2" Actions="{x:Bind Actions, Mode=OneWay}" VerticalAlignment="Center" />
                                             </Grid>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>

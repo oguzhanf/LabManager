@@ -233,10 +233,10 @@ public class ReviewFixTests
         Assert.Contains("lab folder can be deleted", lab.HealthDetail);
     }
 
-    // ---- Adapter: labs[], switches[], subnets ----
+    // ---- Adapter: labs[], networks[], subnets ----
 
     [Fact]
-    public void Adapter_CarriesLabsSwitchesAndSubnetsOnMachineNodes()
+    public void Adapter_CarriesTheLabsAndNetworksOfAMachine_AndTheSubnetsOfANetwork()
     {
         var lab = new Lab
         {
@@ -265,15 +265,9 @@ public class ReviewFixTests
         Assert.Equal(["alpha", "alpha-backup"], machine.Labs);
         Assert.Equal("alpha", machine.Cluster);
 
-        var corp = Assert.Single(machine.Switches, s => s.Name == "corp");
-        Assert.Equal(["10.1.0.0/24"], corp.Subnets);
-
-        // No subnet in the definition: derived from the planned address and prefix.
-        var mgmt = Assert.Single(machine.Switches, s => s.Name == "mgmt");
-        Assert.Equal(["172.16.0.0/20"], mgmt.Subnets);
-
-        var corpSwitch = Assert.Single(data.Nodes, n => n.Kind == "switch" && n.Label == "corp");
-        Assert.Equal(["10.1.0.0/24"], corpSwitch.Subnets);
+        // The second has no subnet in the definition: derived from the planned address and prefix.
+        Assert.Equal([("corp", "10.1.0.0/24"), ("mgmt", "172.16.0.0/20")],
+            machine.Networks.Select(i => (data.Nodes[i].Label, Assert.Single(data.Nodes[i].Subnets))));
 
         var backupNode = Assert.Single(data.Nodes, n => n.Kind == "lab" && n.Label == "alpha-backup");
         Assert.Equal("DuplicateOfAnotherLab", backupNode.Health);
@@ -301,7 +295,7 @@ public class ReviewFixTests
         var json = MorphoGraphAdapter.ToJson(LabGraphBuilder.Build(overview));
 
         Assert.Contains("\"labs\":", json);
-        Assert.Contains("\"switches\":", json);
+        Assert.Contains("\"networks\":", json);
         Assert.Contains("\"subnets\":", json);
     }
 
@@ -416,10 +410,7 @@ public class ReviewFixTests
     /// </summary>
     private static LabGraph WaysOut()
     {
-        static GraphNode Node(string id, GraphNodeKind kind, string cluster = "", params string[] networks) => new()
-        {
-            Id = id, Kind = kind, Label = id, Cluster = cluster, Switches = networks.Select(n => new GraphSwitchRef(n, [])).ToList(),
-        };
+        static GraphNode Node(string id, GraphNodeKind kind, string cluster = "") => new() { Id = id, Kind = kind, Label = id, Cluster = cluster };
         static GraphEdge Link(string from, string to) => new() { FromId = from, ToId = to };
 
         return new LabGraph
@@ -427,8 +418,8 @@ public class ReviewFixTests
             Nodes =
             [
                 Node("lab", GraphNodeKind.Lab, "lab"),
-                Node("vm", GraphNodeKind.Machine, "lab", "net1", "net2", "net3", "default"),
-                Node("gateway-in-lab", GraphNodeKind.Gateway, "lab", "net1"),
+                Node("vm", GraphNodeKind.Machine, "lab"),
+                Node("gateway-in-lab", GraphNodeKind.Gateway, "lab"),
                 .. Enumerable.Range(1, 7).Select(i => Node($"unused{i}", GraphNodeKind.Switch)),
                 Node("outside", GraphNodeKind.Switch), Node("default", GraphNodeKind.Switch), Node("net1", GraphNodeKind.Switch),
                 Node("net2", GraphNodeKind.Switch), Node("net3", GraphNodeKind.Switch), Node("vnet", GraphNodeKind.Switch),
@@ -436,7 +427,7 @@ public class ReviewFixTests
             ],
             Edges =
             [
-                Link("lab", "vm"), Link("vm", "net1"), Link("gateway-in-lab", "net1"),
+                Link("lab", "vm"), Link("vm", "net1"), Link("vm", "net2"), Link("vm", "net3"), Link("vm", "default"), Link("gateway-in-lab", "net1"),
                 Link("net1", "nat"), Link("net2", "nat"), Link("net3", "nat"), Link("nat", "outside"),
                 Link("default", "windows-nat"), Link("windows-nat", "outside"), Link("vnet", "vpn"),
                 new GraphEdge { FromId = "net1", ToId = "vpn", Kind = GraphEdgeKind.Tunnel, Label = "link1" },
