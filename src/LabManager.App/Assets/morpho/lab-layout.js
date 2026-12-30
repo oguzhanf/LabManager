@@ -213,10 +213,10 @@ export function separateCards(xs, ys, size, padding = 14, maxPasses = 400) {
   }
 }
 
-/// Orders lab groups so labs that share a switch sit next to each other (their
-/// network boundary then spans neighbours rather than the whole canvas). Components
-/// of the shares-a-switch relation come largest first; inside one, bigger labs first.
-/// groups: [{key, count, switches: string[]}] -> keys in order. Deterministic.
+/// Orders lab groups so labs that share a network sit next to each other (its
+/// boundary then spans neighbours rather than the whole canvas). Components of
+/// the shares-a-network relation come largest first; inside one, bigger labs first.
+/// groups: [{key, count, networks: number[]}] -> keys in order. Deterministic.
 export function orderGroups(groups) {
   const parent = new Map(groups.map(g => [g.key, g.key]));
   const find = k => {
@@ -226,10 +226,9 @@ export function orderGroups(groups) {
 
   const owner = new Map();
   for (const g of groups) {
-    for (const s of g.switches) {
-      const name = s.toLowerCase();
-      if (owner.has(name)) parent.set(find(g.key), find(owner.get(name)));
-      else owner.set(name, g.key);
+    for (const network of g.networks) {
+      if (owner.has(network)) parent.set(find(g.key), find(owner.get(network)));
+      else owner.set(network, g.key);
     }
   }
 
@@ -281,19 +280,18 @@ function layOutGroup(machines, nodes, LayoutEngine) {
   const ys = new Array(count).fill(0);
 
   if (count > 1) {
-    // Machines on a common switch are linked (a star per switch), so morpho pulls
-    // each network's machines together. Switches themselves are not cells.
-    const bySwitch = new Map();
+    // Machines in a common network are linked (a star per network), so morpho pulls
+    // them together. Networks themselves are not cells.
+    const byNetwork = new Map();
     machines.forEach((nodeIndex, local) => {
-      for (const s of nodes[nodeIndex].switches ?? []) {
-        const key = s.name.toLowerCase();
-        if (!bySwitch.has(key)) bySwitch.set(key, []);
-        bySwitch.get(key).push(local);
+      for (const network of nodes[nodeIndex].networks ?? []) {
+        if (!byNetwork.has(network)) byNetwork.set(network, []);
+        byNetwork.get(network).push(local);
       }
     });
 
     const pinNet = [], pinCell = [], netDriver = [];
-    for (const members of bySwitch.values()) {
+    for (const members of byNetwork.values()) {
       for (let m = 1; m < members.length; m++) {
         pinNet.push(netDriver.length);
         pinCell.push(members[m]);
@@ -364,27 +362,11 @@ function layOutGroup(machines, nodes, LayoutEngine) {
 
 const isAzure = node => node.platform === 'azure';
 
-/// For each switch, by node index: the machines and gateways attached to it. A machine
-/// names its switches; a gateway may also be linked to one by an edge. Only nodes of the
-/// same platform count, because a virtual network can have the name of a local switch.
-function findNetworkMembers(data, nodes) {
-  const members = new Map();
-  nodes.forEach((n, i) => {
-    if (n.kind !== 'switch') return;
-
-    const name = n.label.toLowerCase();
-    members.set(i, new Set(nodes.flatMap((m, mi) =>
-      (m.kind === 'machine' || m.kind === 'gateway') && isAzure(m) === isAzure(n)
-      && (m.switches ?? []).some(s => s.name.toLowerCase() === name) ? [mi] : [])));
-  });
-
-  (data.pinCell ?? []).forEach((cell, pin) => {
-    const driver = data.netDriverCell[data.pinNet[pin]];
-    for (const [network, other] of [[driver, cell], [cell, driver]]) {
-      if (members.has(network) && nodes[other].kind === 'gateway') members.get(network).add(other);
-    }
-  });
-
+/// For each network, by node index: the machines and gateways in it. Which those are was decided
+/// before (LabGraph.FindNetworks), never by name: two networks can have the same one.
+function findNetworkMembers(nodes) {
+  const members = new Map(nodes.flatMap((n, i) => n.kind === 'switch' ? [[i, []]] : []));
+  nodes.forEach((n, i) => (n.networks ?? []).forEach(network => members.get(network).push(i)));
   return members;
 }
 
@@ -443,9 +425,9 @@ export function computeLayout(data, LayoutEngine) {
   // Networks: every switch with machines gets a boundary; the rest are cards.
   const networks = [];
   const loose = [];
-  for (const [nodeIndex, members] of findNetworkMembers(data, nodes)) {
+  for (const [nodeIndex, members] of findNetworkMembers(nodes)) {
     // One that is only attached to a gateway outside all groups has nothing to be drawn around.
-    const drawn = [...members].filter(m => groupNode.has(nodes[m].cluster) || nodes[m].kind === 'machine');
+    const drawn = members.filter(m => groupNode.has(nodes[m].cluster) || nodes[m].kind === 'machine');
     if (drawn.length > 0) networks.push({ nodeIndex, name: nodes[nodeIndex].label, members: drawn });
     else loose.push(nodeIndex);
   }
@@ -494,7 +476,7 @@ export function computeLayout(data, LayoutEngine) {
     const order = orderGroups(own.map(g => ({
       key: g.key,
       count: g.members.length,
-      switches: [...new Set(g.members.flatMap(m => (nodes[m].switches ?? []).map(s => s.name)))],
+      networks: [...new Set(g.members.flatMap(m => nodes[m].networks ?? []))],
     })));
     const byKey = new Map(own.map(g => [g.key, g]));
     const sorted = order.map(k => byKey.get(k));
@@ -618,11 +600,11 @@ export function computeLayout(data, LayoutEngine) {
 }
 
 /// A key that changes only when the picture's structure changes (which nodes, which
-/// lab and switch memberships, which links). State, addresses and health are
+/// lab and network memberships, which links). State, addresses and health are
 /// excluded, so a refresh that only changes those keeps every node where it is.
 export function topologyKey(data) {
   return JSON.stringify([
-    (data.nodes ?? []).map(n => [n.id, n.kind, n.platform, n.cluster, n.labs, (n.switches ?? []).map(s => s.name)]),
+    (data.nodes ?? []).map(n => [n.id, n.kind, n.platform, n.cluster, n.labs, n.networks]),
     data.pinNet, data.pinCell, data.netDriverCell,
   ]);
 }

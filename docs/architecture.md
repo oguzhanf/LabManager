@@ -144,8 +144,10 @@ A feature adds to the map with an `IGraphContributor`. It uses the kinds that ex
 
 - An Azure resource group is a `Lab` node, a virtual network is a `Switch`, a VPN or NAT gateway is a `Gateway`.
   `Platform` says that they are in Azure.
-- A machine or gateway belongs to the group with the same `Cluster`, and to the networks in its `Switches`. A network
-  is matched by its label, within one platform.
+- A machine or gateway belongs to the group with the same `Cluster`, and to every network it has a `Link` to. The
+  machine can already be on the map: that is how the machines of an Azure lab get their virtual network. The names in
+  `Switches` count only for a machine or gateway without such a link, and within one platform. They are not enough where
+  two resource groups each have a virtual network of the same name.
 - A VPN tunnel or a peering is an edge of kind `Tunnel` with a `Label` and a `State`. It can start and end at any node:
   a gateway, a machine that routes, a network or a group.
 - A gateway in no group stands below the groups: the NAT of this computer, or a VPN gateway whose resource group is

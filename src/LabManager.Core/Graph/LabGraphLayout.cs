@@ -49,12 +49,13 @@ public static class LabGraphLayout
         bool IsMember(GraphNode node) => node.Kind == GraphNodeKind.Machine
             || (node.Kind == GraphNodeKind.Gateway && labClusters.Contains(node.Cluster));
 
+        var attached = graph.FindNetworks();
         var members = graph.Nodes.Where(IsMember).ToLookup(n => n.Cluster, StringComparer.Ordinal);
-        var groups = labs.Select(lab => LayOutGroup(lab.Id, lab.Label, lab.Id, members[lab.Cluster].ToList())).ToList();
+        var groups = labs.Select(lab => LayOutGroup(lab.Id, lab.Label, lab.Id, members[lab.Cluster].ToList(), attached)).ToList();
 
         // Machines of no lab, and those a feature added without a group: kept together, but without a boundary.
         groups.AddRange(members.Where(m => !labClusters.Contains(m.Key))
-            .Select(m => LayOutGroup("ungrouped:" + m.Key, m.Key, null, m.ToList())));
+            .Select(m => LayOutGroup("ungrouped:" + m.Key, m.Key, null, m.ToList(), attached)));
 
         // Largest first so big labs anchor the top; name breaks ties deterministically.
         var ordered = groups
@@ -138,12 +139,9 @@ public static class LabGraphLayout
             top += PillHeight + Gap / 2;
         }
 
-        // Networks with machines above the gateways, those they only lead to below. The names of a switch here and of a
-        // virtual network can be the same.
-        var inUse = graph.Nodes.Where(n => n.Kind == GraphNodeKind.Machine)
-            .SelectMany(m => m.Switches.Select(s => (m.Platform, s.Name.ToUpperInvariant())))
-            .ToHashSet();
-        var byUse = networks.Where(n => gatewaysOf.Contains(n.Id)).ToLookup(n => inUse.Contains((n.Platform, n.Label.ToUpperInvariant())));
+        // Networks with machines above the gateways, those they only lead to below.
+        var inUse = graph.Nodes.Where(n => n.Kind == GraphNodeKind.Machine).SelectMany(m => attached[m.Id]).ToHashSet(StringComparer.Ordinal);
+        var byUse = networks.Where(n => gatewaysOf.Contains(n.Id)).ToLookup(n => inUse.Contains(n.Id));
 
         PlaceRow(byUse[true].OrderBy(n => gateways.FindIndex(g => gatewaysOf[n.Id].Contains(g.Id))), gatewaysOf);
         PlaceRow(gateways, networksOf);
@@ -159,7 +157,7 @@ public static class LabGraphLayout
         return new LabGraphLayoutResult(positions, regions, drawn, totalWidth, totalHeight);
     }
 
-    private static Group LayOutGroup(string id, string name, string? labId, List<GraphNode> machines)
+    private static Group LayOutGroup(string id, string name, string? labId, List<GraphNode> machines, ILookup<string, string> attached)
     {
         var local = new Dictionary<string, (double X, double Y)>(StringComparer.Ordinal);
 
@@ -167,19 +165,11 @@ public static class LabGraphLayout
             return new Group(id, name, labId, machines, local,
                 CardWidth + 2 * LabPadding, TabHeight + 2 * LabPadding);
 
-        // A sub-graph of just this lab's machines, linked through the switches they
+        // A sub-graph of just this lab's machines, linked through the networks they
         // share, so the force layout clusters machines by network.
-        var bySwitch = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var machine in machines)
-            foreach (var attached in machine.Switches)
-            {
-                if (!bySwitch.TryGetValue(attached.Name, out var list)) bySwitch[attached.Name] = list = [];
-                list.Add(machine.Id);
-            }
-
-        var edges = bySwitch.Values
-            .SelectMany(list => list.Skip(1).Select(other => new GraphEdge { FromId = list[0], ToId = other }))
+        var edges = machines.SelectMany(m => attached[m.Id], (m, network) => (Machine: m.Id, Network: network))
+            .GroupBy(a => a.Network, a => a.Machine, StringComparer.Ordinal)
+            .SelectMany(g => g.Skip(1).Select(other => new GraphEdge { FromId = g.First(), ToId = other }))
             .ToList();
 
         var side = Math.Max(600, Math.Sqrt(machines.Count) * 300);

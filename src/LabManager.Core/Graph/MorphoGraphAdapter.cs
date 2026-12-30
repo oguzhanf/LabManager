@@ -110,21 +110,14 @@ public sealed record MorphoNodeInfo
     /// <summary>Machines only: all labs defining the machine, primary lab (the parent) first.</summary>
     [JsonPropertyName("labs")] public IReadOnlyList<string> Labs { get; init; } = [];
 
-    /// <summary>Machines only: the switches the machine attaches to, with their subnets.</summary>
-    [JsonPropertyName("switches")] public IReadOnlyList<MorphoSwitchInfo> Switches { get; init; } = [];
+    /// <summary>Machines and gateways only: the networks it is in, by cell index.</summary>
+    [JsonPropertyName("networks")] public IReadOnlyList<int> Networks { get; init; } = [];
 
     /// <summary>Switches only: the switch's subnets, for the network boundary label.</summary>
     [JsonPropertyName("subnets")] public IReadOnlyList<string> Subnets { get; init; } = [];
 
     /// <summary>Labs only: the lab health, so the boundary can mark a backup copy.</summary>
     [JsonPropertyName("health")] public string? Health { get; init; }
-}
-
-/// <summary>A switch attachment on a machine node.</summary>
-public sealed record MorphoSwitchInfo
-{
-    [JsonPropertyName("name")] public required string Name { get; init; }
-    [JsonPropertyName("subnets")] public IReadOnlyList<string> Subnets { get; init; } = [];
 }
 
 /// <summary>
@@ -215,6 +208,8 @@ public static class MorphoGraphAdapter
             From = cellIndex[line.NetworkId], To = cellIndex[line.GatewayId], Kind = "gateway",
         }));
 
+        var networks = graph.FindNetworks();
+
         return new MorphoGraphData
         {
             // morpho allocates against capacity, so leave headroom for growth.
@@ -225,12 +220,12 @@ public static class MorphoGraphAdapter
             PinNet = [.. pinNet],
             PinCell = [.. pinCell],
             NetDriverCell = [.. netDriver],
-            Nodes = graph.Nodes.Select(ToNodeInfo).ToList(),
+            Nodes = graph.Nodes.Select(n => ToNodeInfo(n, networks[n.Id].Select(id => cellIndex[id]).ToList())).ToList(),
             Relations = relations,
         };
     }
 
-    private static MorphoNodeInfo ToNodeInfo(GraphNode node) => new()
+    private static MorphoNodeInfo ToNodeInfo(GraphNode node, IReadOnlyList<int> networks) => new()
     {
         Id = node.Id,
         Label = node.Label,
@@ -251,7 +246,7 @@ public static class MorphoGraphAdapter
         Domain = node.Domain,
         IsDomainController = node.IsDomainController,
         Labs = node.Labs,
-        Switches = node.Switches.Select(s => new MorphoSwitchInfo { Name = s.Name, Subnets = s.Subnets }).ToList(),
+        Networks = networks,
         Subnets = node.Subnets,
         Health = node.Health?.ToString(),
     };
