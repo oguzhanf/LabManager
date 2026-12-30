@@ -681,7 +681,8 @@ function Invoke-GetHostVirtualSwitchesCommand {
 # Derived from the Install-Lab parameters of AutomatedLab 5.61, in the order
 # Install-Lab runs its own blocks. Not phases: NoValidation and
 # DelayBetweenComputers (modifiers) and CreateCheckPoints (only modifies the
-# domain stage).
+# domain stage). InstallRdsCertificates is left out: it makes this computer trust
+# whatever certificate a lab machine hands over, as a root and for everything.
 #
 # Domains, Routing, DHCP and AdTrusts are ONE stage on purpose: inside Install-Lab
 # the order is root DC, routing, DHCP, child DCs, other DCs, trusts. Run alone,
@@ -718,7 +719,6 @@ $script:InstallPhases = @(
     @{ Name = 'StartRemainingMachines'; Switches = @('StartRemainingMachines'); Label = 'Starting remaining machines' }
     @{ Name = 'PostInstallations'; Switches = @('PostInstallations'); Label = 'Running post-installation activities' }
     @{ Name = 'AzureServices'; Switches = @('AzureServices'); Label = 'Configuring Azure services' }
-    @{ Name = 'InstallRdsCertificates'; Switches = @('InstallRdsCertificates'); Label = 'Installing RDS certificates' }
     @{ Name = 'InstallSshKnownHosts'; Switches = @('InstallSshKnownHosts'); Label = 'Registering SSH known hosts' }
     @{ Name = 'PostDeploymentTests'; Switches = @('PostDeploymentTests'); Label = 'Running post-deployment tests' }
 )
@@ -862,6 +862,31 @@ function Invoke-InstallLabCommand {
     Set-CommandResult @{ labName = $labName; phasesRun = @($run) }
 }
 
+function Read-LabFile {
+    <#
+    .SYNOPSIS
+        Reads an XML file of a lab.
+    .DESCRIPTION
+        AutomatedLab writes no document type. One could name other files and addresses, and Windows PowerShell would open them.
+    #>
+    param([string]$Path)
+
+    $settings = New-Object System.Xml.XmlReaderSettings
+    $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+    $settings.XmlResolver = $null
+
+    $xml = New-Object System.Xml.XmlDocument
+    $xml.XmlResolver = $null
+    $stream = $null
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        $xml.Load([System.Xml.XmlReader]::Create($stream, $settings))
+    }
+    catch { throw "'$Path' cannot be read: $($_.Exception.GetBaseException().Message)" }
+    finally { if ($stream) { $stream.Dispose() } }
+    , $xml
+}
+
 function Get-OtherPlatform {
     <#
     .SYNOPSIS
@@ -876,9 +901,7 @@ function Get-OtherPlatform {
         $path = Join-Path $Directory $file
         if (-not (Test-Path -LiteralPath $path)) { continue }
 
-        $xml = New-Object System.Xml.XmlDocument
-        $xml.Load($path)
-
+        $xml = Read-LabFile -Path $path
         foreach ($node in $xml.SelectNodes('/Lab/DefaultVirtualizationEngine | /Lab/VirtualNetworks/VirtualNetwork/@HostType | /*/Machine/HostType')) {
             $name = "$($node.InnerText)".Trim()
             if ($name -and $name -ne 'HyperV') { return $name }
@@ -915,9 +938,7 @@ function Get-HyperVMachinesFromLabDirectory {
     $file = Join-Path $Directory 'Machines.xml'
     if (-not (Test-Path -LiteralPath $file)) { return @() }
 
-    $xml = New-Object System.Xml.XmlDocument
-    $xml.Load($file)
-
+    $xml = Read-LabFile -Path $file
     @($xml.DocumentElement.SelectNodes('Machine') | ForEach-Object {
         $platform = $_.SelectSingleNode('HostType')
         if ($platform -and $platform.InnerText.Trim() -and $platform.InnerText.Trim() -ne 'HyperV') { return }
@@ -1572,6 +1593,25 @@ function Invoke-Request {
     }
 }
 
+function New-WorkerPipe {
+    <#
+    .SYNOPSIS
+        The pipe the app talks to the worker through. Without rights of its own, everybody on this computer could connect
+        and keep its only connection busy.
+    #>
+    param([string]$Name)
+
+    $security = New-Object System.IO.Pipes.PipeSecurity
+    foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') {   # SYSTEM, Administrators
+        $security.AddAccessRule((New-Object System.IO.Pipes.PipeAccessRule(
+            (New-Object System.Security.Principal.SecurityIdentifier($sid)), 'FullControl', 'Allow')))
+    }
+
+    New-Object System.IO.Pipes.NamedPipeServerStream(
+        $Name, [System.IO.Pipes.PipeDirection]::InOut, 1, [System.IO.Pipes.PipeTransmissionMode]::Byte,
+        [System.IO.Pipes.PipeOptions]::None, 0, 0, $security)
+}
+
 function Start-WorkerServer {
     Import-AutomatedLab
 
@@ -1590,11 +1630,7 @@ function Start-WorkerServer {
 
     try {
         while ($true) {
-            $script:Pipe = New-Object System.IO.Pipes.NamedPipeServerStream(
-                $PipeName, [System.IO.Pipes.PipeDirection]::InOut, 1,
-                [System.IO.Pipes.PipeTransmissionMode]::Byte,
-                [System.IO.Pipes.PipeOptions]::None)
-
+            $script:Pipe = New-WorkerPipe -Name $PipeName
             $script:Pipe.WaitForConnection()
 
             $encoding = New-Object System.Text.UTF8Encoding $false

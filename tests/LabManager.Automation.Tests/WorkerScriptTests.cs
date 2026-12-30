@@ -73,17 +73,55 @@ public class WorkerScriptTests(WorkerFunctions worker) : IClassFixture<WorkerFun
     }
 
     [Fact]
+    public async Task ALabFile_ThatRefersToAnotherFile_DoesNotReadThatFile()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var folder = Directory.CreateTempSubdirectory("lm-reference-").FullName;
+        try
+        {
+            var other = Path.Combine(folder, "other.txt");
+            File.WriteAllText(other, "content-of-another-file");
+            File.WriteAllText(Path.Combine(folder, "Machines.xml"),
+                $"<!DOCTYPE Machines [<!ENTITY other SYSTEM \"{new Uri(other).AbsoluteUri}\">]><Machines><Machine><Name>&other;</Name></Machine></Machines>");
+
+            var answer = Assert.Single(await worker.RunAsync(folder, """
+                try { (Get-MachineNamesFromLabDirectory -Directory $env:ProgramData) -join ', ' } catch { "$_" }
+                """));
+
+            Assert.Contains(@"\Machines.xml' cannot be read", answer);
+            Assert.DoesNotContain("content-of-another-file", answer);
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    [Fact]
+    public async Task OnlyAdministratorsAndTheSystem_CanConnectToTheWorker()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var rules = await worker.RunAsync(Path.GetTempPath(), """
+            $pipe = New-WorkerPipe -Name ([guid]::NewGuid().ToString('N'))
+            try { $pipe.GetAccessControl().GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { "$($_.AccessControlType) $($_.IdentityReference)" } }
+            finally { $pipe.Dispose() }
+            """);
+
+        Assert.Equal(["Allow S-1-5-18", "Allow S-1-5-32-544"], rules.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
     public void EveryInstallLab51Switch_ThatIsAPhase_AppearsInThePhaseList()
     {
         // The switches of Install-Lab in AutomatedLab 5.61. NoValidation,
-        // DelayBetweenComputers and CreateCheckPoints are modifiers, not phases.
+        // DelayBetweenComputers and CreateCheckPoints are modifiers, not phases,
+        // and InstallRdsCertificates is left out on purpose.
         string[] phases =
         [
             "NetworkSwitches", "BaseImages", "VMs", "Domains", "AdTrusts", "DHCP", "Routing", "PostInstallations",
             "SQLServers", "Orchestrator2012", "WebServers", "SharepointServer", "CA", "ADFS", "DSCPullServer",
             "VisualStudio", "Office2013", "Office2016", "AzureServices", "TeamFoundation", "FailoverStorage",
             "FailoverCluster", "FileServer", "HyperV", "WindowsAdminCenter", "Scvmm", "Scom", "Dynamics",
-            "RemoteDesktop", "ConfigurationManager", "StartRemainingMachines", "InstallRdsCertificates",
+            "RemoteDesktop", "ConfigurationManager", "StartRemainingMachines",
             "InstallSshKnownHosts", "PostDeploymentTests",
         ];
 

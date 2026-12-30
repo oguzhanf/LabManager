@@ -101,8 +101,8 @@ public sealed class AzureJobTests : IClassFixture<WorkerFunctions>, IDisposable
         Assert.Equal(
         [
             "New-LabDefinition azlab1", "1 images for the definition", "Export-LabDefinition", "deploy 6 resources to azlab1", "New-LabVM went on for azlab1-DC1",
-            "Install-Lab AdTrusts, DHCP, Domains, Routing", "Install-Lab StartRemainingMachines", "Install-Lab PostInstallations", "Install-Lab InstallRdsCertificates",
-            "Install-Lab InstallSshKnownHosts", "Install-Lab PostDeploymentTests",
+            "Install-Lab AdTrusts, DHCP, Domains, Routing", "Install-Lab StartRemainingMachines", "Install-Lab PostInstallations",
+            "Install-Lab InstallSshKnownHosts", "Install-Lab PostDeploymentTests", // and no certificate of a machine becomes a trusted root here
             "PUT /resourceGroups/azlab1/providers/Microsoft.DevTestLab/schedules/shutdown-computevm-azlab1-DC1",
         ], outcome.Calls.SkipWhile(c => c != "PUT /resourceGroups/azlab1").Skip(1).Where(c => !c.StartsWith("connect", StringComparison.Ordinal)));
 

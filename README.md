@@ -115,6 +115,8 @@ tools/sample-screenshots.ps1 -Pages Home, Map, LabDetail:lab1 -NoBuild
   does not use a module in your Documents folder. A script that you run on the host can add a folder itself:
   `$env:PSModulePath += ';C:\Tools\Modules'`.
 - SSH host keys of guests are pinned on first use.
+- Lab Manager does not add the certificates of lab machines to the trusted certificates of this computer. So Remote
+  Desktop asks once for each machine whether you trust it.
 - The assistant sends its API key only to the endpoint you pinned. A change of endpoint needs your
   confirmation. Plain HTTP is accepted only for loopback and private network addresses.
 - AutomatedLab lab files can contain plain-text credentials and product keys. The app hides them by default.
