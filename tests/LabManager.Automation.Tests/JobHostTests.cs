@@ -228,19 +228,25 @@ public class JobHostTests : IDisposable
         Assert.Equal(JobStatus.Interrupted, _jobs.GetSnapshot(jobId).Status);
     }
 
-    [ElevatedFact]
-    public async Task AnUpdate_IsRefusedWhileAnyJobIsRunning()
+    /// <summary>An update of AutomatedLab, for example: the processes of a lab job would take what is there of the new one.</summary>
+    [Fact]
+    public async Task APlanThatRunsAlone_DoesNotStartBesideAnotherJob_AndNoneStartsBesideIt()
     {
-        var sleeper = await _jobs.StartJobAsync("RunScript", Script("Start-Sleep -Seconds 120"), Allowed);
+        var jobs = new JobHost(_host, (_, _) => true, new PlanRunnerProcess("not-started.exe"), new PlainStateFiles());
+        var plan = Review();
+        var alone = plan with { Title = "Update AutomatedLab", Scope = "host:setup", RunsAlone = true };
+        Directory.CreateDirectory(_host.JobDirectory);
 
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => _jobs.StartJobAsync("UpdateAutomatedLab", new Dictionary<string, object?>(), Allowed));
+        void SaysItRuns(object parameters) => File.WriteAllText(_host.GetJobLogPath(Guid.NewGuid().ToString()),
+            JsonSerializer.Serialize(new { type = "jobStarted", command = "RunScript", pid = 4242, parameters }) + "\n");
+        static async Task<string> RefusalAsync(Task<string> start) => (await Assert.ThrowsAsync<InvalidOperationException>(() => start)).Message;
 
-        Assert.Contains("running", ex.Message);
-        Assert.Equal(1, _jobs.CountRunningJobs());
+        SaysItRuns(new { });
+        Assert.Contains("while a job is running", await RefusalAsync(jobs.StartPlanJobAsync(alone, new PlanApproval(alone.Id), Allowed)));
 
-        await _jobs.CancelAsync(sleeper);
-        Assert.Equal(0, _jobs.CountRunningJobs());
+        SaysItRuns(new { plan = new { runsAlone = true } });
+        Assert.Contains("no other job can run", await RefusalAsync(jobs.StartPlanJobAsync(plan, new PlanApproval(plan.Id), Allowed)));
+        Assert.Contains("no other job can run", await RefusalAsync(jobs.StartJobAsync("RunScript", Script("1"), Allowed)));
     }
 
     [Fact]
@@ -387,7 +393,6 @@ public class JobHostTests : IDisposable
     [InlineData("RestoreLabCheckpoint")]
     [InlineData("RemoveLabCheckpoint")]
     [InlineData("ExportLab")]
-    [InlineData("UpdateAutomatedLab")]
     [InlineData("RunScript")]
     [InlineData("ModifyLab")]
     public void EveryContractCommand_IsAJobCommand(string command) =>

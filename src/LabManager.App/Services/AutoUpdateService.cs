@@ -1,30 +1,23 @@
 using LabManager.Automation;
 using LabManager.Automation.Protocol;
 using LabManager.Core.Capabilities;
+using LabManager.Core.Plans;
+using LabManager.Core.PowerShell;
 
 namespace LabManager.App.Services;
 
-/// <summary>What the worker's CheckAutomatedLabUpdate returns.</summary>
-public sealed record UpdateCheckResult
-{
-    public string? InstalledVersion { get; init; }
-    public string? GalleryVersion { get; init; }
-    public bool UpdateAvailable { get; init; }
-    public string? CheckedAt { get; init; }
-    public string? Error { get; init; }
-}
-
 /// <summary>
-/// Keeps AutomatedLab current. Checks PSGallery shortly after launch and every 12
-/// hours; when a newer version exists and no job is running it installs it in an
-/// update job, restarts the warm worker on the new version and announces the change.
-/// A running job defers the update (retried every 15 minutes). The decisions live in
-/// <see cref="UpdatePolicy"/>, which is unit-tested.
+/// Keeps AutomatedLab current. Asks the source of modules shortly after launch and every 12 hours. When it has a newer
+/// version and no job is running, that is installed with the same plan that the user can review in Settings, and
+/// announced. A running job defers it (retried every 15 minutes). The decisions live in <see cref="UpdatePolicy"/>,
+/// which is unit-tested.
 ///
-/// AutomatedLab belongs to the Labs area: at View it only checks, and at Off it does nothing.
+/// AutomatedLab belongs to the Labs area: at View it only checks, and at Off it does nothing. It also only checks as long
+/// as the user has to choose a source first, see <see cref="ModuleSources"/>.
 /// </summary>
 public sealed class AutoUpdateService(AutomationService automation)
 {
+    private readonly ModuleFeed _feed = new(Backend.CreateModuleHandler());
     private readonly SemaphoreSlim _cycle = new(1, 1);
     private readonly CancellationTokenSource _stop = new();
 
@@ -32,7 +25,10 @@ public sealed class AutoUpdateService(AutomationService automation)
     private int _failedAttempts;
 
     public string? InstalledVersion { get; private set; }
-    public string? GalleryVersion { get; private set; }
+
+    /// <summary>The newest version that the source of modules has. Null before its first answer.</summary>
+    public string? NewestVersion { get; private set; }
+
     public DateTimeOffset? LastChecked { get; private set; }
 
     /// <summary>One line for Settings: what the updater is doing or last did.</summary>
@@ -43,7 +39,7 @@ public sealed class AutoUpdateService(AutomationService automation)
     /// <summary>Raised (on a background thread) whenever any property above changes.</summary>
     public event Action? Changed;
 
-    /// <summary>Raised after a successful update, with the old and new version.</summary>
+    /// <summary>Raised after an update that nobody asked for, with the old and new version.</summary>
     public event Action<string, string>? Updated;
 
     public void Start() => _ = Task.Run(() => LoopAsync(_stop.Token));
@@ -58,7 +54,7 @@ public sealed class AutoUpdateService(AutomationService automation)
 
             while (!cancellationToken.IsCancellationRequested)
             {
-                var next = await RunCycleAsync(allowUpdate: true, cancellationToken);
+                var next = await RunCycleAsync(cancellationToken);
                 await Task.Delay(next, cancellationToken);
             }
         }
@@ -68,8 +64,9 @@ public sealed class AutoUpdateService(AutomationService automation)
         }
     }
 
-    /// <summary>Checks the gallery now; updates too when <paramref name="allowUpdate"/> and the policy allows.</summary>
-    public async Task<TimeSpan> RunCycleAsync(bool allowUpdate, CancellationToken cancellationToken = default)
+    /// <summary>Asks for the newest version now, and installs it when the policy and the user allow that.</summary>
+    /// <returns>When to ask again.</returns>
+    public async Task<TimeSpan> RunCycleAsync(CancellationToken cancellationToken = default)
     {
         await _cycle.WaitAsync(cancellationToken);
         try
@@ -80,11 +77,14 @@ public sealed class AutoUpdateService(AutomationService automation)
                 return UpdatePolicy.CheckInterval;
             }
 
-            UpdateCheckResult? check;
+            var (source, whyChoose) = AppServices.ModuleSources.Current;
             try
             {
-                check = await automation.SendAsync<UpdateCheckResult>("CheckAutomatedLabUpdate",
-                    cancellationToken: cancellationToken);
+                var newest = await _feed.FindNewestAsync(source, "AutomatedLab", cancellationToken)
+                    ?? throw new InvalidOperationException($"{source.Address} does not have AutomatedLab.");
+
+                InstalledVersion = await Task.Run(() => HostReadiness.Facts().AutomatedLabVersion, cancellationToken);
+                (NewestVersion, LastChecked) = (newest.ToString(), DateTimeOffset.Now);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -93,35 +93,24 @@ public sealed class AutoUpdateService(AutomationService automation)
                 return UpdatePolicy.DeferredRetry;
             }
 
-            if (check is null) return UpdatePolicy.CheckInterval;
-
-            InstalledVersion = check.InstalledVersion;
-            GalleryVersion = check.GalleryVersion;
-            LastChecked = DateTimeOffset.Now;
-
-            if (check.Error is { Length: > 0 })
+            if (InstalledVersion is null)
             {
-                SetStatus($"Could not check for updates: {check.Error}");
+                SetStatus("AutomatedLab is not installed.");
                 return UpdatePolicy.CheckInterval;
             }
 
-            var decision = UpdatePolicy.Decide(
-                check.InstalledVersion, check.GalleryVersion,
-                automation.CountRunningJobs(), _failedVersion, _failedAttempts);
-
-            if (!allowUpdate || decision.Action != UpdateAction.UpdateNow)
+            var decision = UpdatePolicy.Decide(InstalledVersion, NewestVersion, automation.CountRunningJobs(), _failedVersion, _failedAttempts);
+            if (decision.Action != UpdateAction.UpdateNow)
             {
                 SetStatus(decision.Reason);
                 return decision.NextCheckIn;
             }
 
-            if (AppServices.Access.WhyNot(CapabilityArea.Labs, AccessLevel.Manage, "Installing the update") is { } refusal)
-            {
-                SetStatus($"AutomatedLab {check.GalleryVersion} is available. {refusal}");
-                return UpdatePolicy.CheckInterval;
-            }
+            var refusal = whyChoose is not null ? "Choose where modules come from to install it."
+                : AppServices.Access.WhyNot(CapabilityArea.Labs, AccessLevel.Manage, "Installing the update");
+            if (refusal is not null) SetStatus($"AutomatedLab {NewestVersion} is available. {refusal}");
+            else await UpdateAsync(InstalledVersion, NewestVersion, cancellationToken);
 
-            await UpdateAsync(check.InstalledVersion!, check.GalleryVersion!, cancellationToken);
             return UpdatePolicy.CheckInterval;
         }
         finally
@@ -130,46 +119,24 @@ public sealed class AutoUpdateService(AutomationService automation)
         }
     }
 
-    /// <summary>Updates regardless of schedule (the Settings button). Throws if a job is running.</summary>
-    public async Task UpdateNowAsync(CancellationToken cancellationToken = default)
+    /// <summary>A setup job has ended, for example an update that the user started in Settings.</summary>
+    public void OnSetupFinished(string? installedVersion)
     {
-        await _cycle.WaitAsync(cancellationToken);
-        try
-        {
-            var check = await automation.SendAsync<UpdateCheckResult>("CheckAutomatedLabUpdate",
-                cancellationToken: cancellationToken)
-                ?? throw new InvalidOperationException("The worker returned no update information.");
-
-            if (check.Error is { Length: > 0 }) throw new InvalidOperationException(check.Error);
-
-            InstalledVersion = check.InstalledVersion;
-            GalleryVersion = check.GalleryVersion;
-            LastChecked = DateTimeOffset.Now;
-
-            if (!UpdatePolicy.IsNewer(check.InstalledVersion, check.GalleryVersion))
-            {
-                SetStatus("AutomatedLab is up to date.");
-                return;
-            }
-
-            await UpdateAsync(check.InstalledVersion!, check.GalleryVersion!, cancellationToken, rethrow: true);
-        }
-        finally
-        {
-            _cycle.Release();
-        }
+        InstalledVersion = installedVersion;
+        if (IsUpdating || NewestVersion is null || installedVersion is null) Changed?.Invoke();
+        else SetStatus(UpdatePolicy.IsNewer(installedVersion, NewestVersion) ? $"AutomatedLab {NewestVersion} is available." : "AutomatedLab is up to date.");
     }
 
-    private async Task UpdateAsync(
-        string from, string to, CancellationToken cancellationToken, bool rethrow = false)
+    private async Task UpdateAsync(string from, string to, CancellationToken cancellationToken)
     {
         IsUpdating = true;
         SetStatus($"Updating AutomatedLab {from} → {to}…");
 
         try
         {
-            var jobId = await automation.StartJobAsync(
-                JobHost.UpdateCommand, new Dictionary<string, object?>(), cancellationToken);
+            // Nobody reviews this one: with Labs at Manage the user allows it. The plan is in the log of the job.
+            var plan = await HostReadiness.Setup.BuildUpdateAsync(from, to, cancellationToken);
+            var jobId = await automation.StartPlanJobAsync(plan, new PlanApproval(plan.Id), cancellationToken: cancellationToken);
 
             WorkerRecord? last = null;
             await foreach (var record in automation.FollowJobAsync(jobId, cancellationToken))
@@ -181,16 +148,12 @@ public sealed class AutoUpdateService(AutomationService automation)
                         ? message
                         : "The update job did not finish.");
 
-            var installed = WorkerRecordParser.GetData<UpdateCheckResult>(last)?.InstalledVersion ?? to;
-
-            // The warm worker still has the old module loaded.
-            await automation.RestartWorkerAsync(cancellationToken);
-
-            InstalledVersion = installed;
+            // HostReadiness restarts the worker, which still has the old version loaded.
+            InstalledVersion = to;
             _failedVersion = null;
             _failedAttempts = 0;
-            SetStatus($"Updated AutomatedLab {from} → {installed}.");
-            Updated?.Invoke(from, installed);
+            SetStatus($"Updated AutomatedLab {from} → {to}.");
+            Updated?.Invoke(from, to);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -199,7 +162,6 @@ public sealed class AutoUpdateService(AutomationService automation)
 
             App.Log($"AutomatedLab update to {to} failed: {ex}");
             SetStatus($"Update to {to} failed: {ex.Message}");
-            if (rethrow) throw;
         }
         finally
         {

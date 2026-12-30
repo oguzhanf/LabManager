@@ -18,6 +18,9 @@ param(
     # one runs whatever happens to the others.
     [Parameter(ParameterSetName = 'Test', Mandatory)] [string[]] $Tests,
 
+    # Only the tests with this in their name.
+    [Parameter(ParameterSetName = 'Test')] [string] $Named,
+
     # A script for Node that ends with another code than 0 when something is wrong.
     [Parameter(ParameterSetName = 'Check', Mandatory)] [string] $Check,
 
@@ -121,7 +124,8 @@ switch ($PSCmdlet.ParameterSetName) {
 
         $runs = $names | ForEach-Object -ThrottleLimit $names.Count -Parallel {
             $file = Join-Path $using:root "TestResults\$_.trx"
-            $output = dotnet test (Join-Path $using:root "tests\$_") --no-build -v quiet --logger "trx;LogFileName=$file" 2>&1 | ForEach-Object { "$_" }
+            $only = if ($using:Named) { '--filter', "FullyQualifiedName~$using:Named" }
+            $output = dotnet test (Join-Path $using:root "tests\$_") --no-build -v quiet --logger "trx;LogFileName=$file" @only 2>&1 | ForEach-Object { "$_" }
             @{ Name = $_; File = $file; ExitCode = $LASTEXITCODE; Output = $output }
         }
         foreach ($run in $runs | Sort-Object { $_.Name }) {

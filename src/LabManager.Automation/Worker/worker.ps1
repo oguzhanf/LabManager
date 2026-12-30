@@ -13,7 +13,7 @@
 
     Job (-RunJob <jobId> -RequestFile <path>)
         A detached, single-purpose process for one LONG command (deploying a lab,
-        removing one, updating AutomatedLab ...). It reads its request, writes
+        removing one ...). It reads its request, writes
         %ProgramData%\LabManager\Jobs\<jobId>.ndjson, and exits. The job log is the
         source of truth: the app follows it, and finds it again after a restart.
         Long commands never run in the warm worker, so they cannot block it and a
@@ -208,14 +208,11 @@ $script:CommandResult = $null
 $script:CollectOutput = $false
 $script:CollectedOutput = $null
 
-# Last gallery lookup, so opening Settings never has to hit the network.
-$script:GalleryCache = @{ version = $null; error = $null; checkedAt = $null }
-
 # Commands that run as jobs. The warm worker refuses them.
 $script:LongCommands = @(
     'DeployLab', 'InstallLab', 'StartLab', 'StopLab', 'StartLabVM', 'StopLabVM', 'RemoveLab',
     'CheckpointLab', 'RestoreLabCheckpoint', 'RemoveLabCheckpoint', 'ExportLab',
-    'UpdateAutomatedLab', 'RunScript', 'ModifyLab',
+    'RunScript', 'ModifyLab',
     'DeployAzureLab', 'InstallAzureLab', 'ModifyAzureLab', 'RemoveAzureLab'
 )
 
@@ -414,22 +411,6 @@ function Import-AutomatedLab {
     Import-Module AutomatedLab -ErrorAction Stop
 }
 
-function Get-GalleryProblem {
-    <#
-    .SYNOPSIS
-        Returns a clear message when PSGallery cannot be used, else $null.
-    #>
-    if (-not (Get-Command Find-Module -ErrorAction SilentlyContinue)) {
-        return 'PowerShellGet is not available in Windows PowerShell, so PSGallery cannot be queried. Install the PowerShellGet module.'
-    }
-    $nuget = Get-PackageProvider -ListAvailable -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -eq 'NuGet' }
-    if (-not $nuget) {
-        return "The NuGet package provider is not installed, so PSGallery cannot be queried. Run 'Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force' in an elevated Windows PowerShell."
-    }
-    $null
-}
-
 function Get-ChildDirectoryNames {
     param([string]$Path)
     if (-not (Test-Path $Path)) { return @() }
@@ -510,53 +491,11 @@ function Invoke-PingCommand {
 
 function Invoke-GetModuleInfoCommand {
     $installed = Get-InstalledAutomatedLab
-    $installedText = if ($installed) { $installed.Version.ToString() } else { $null }
-
-    # Never calls the gallery: that is CheckAutomatedLabUpdate's job. A lookup here
-    # could stall the single-threaded worker whenever the host is offline.
-    $gallery = $script:GalleryCache.version
-
-    Set-CommandResult @{
-        installedVersion = $installedText
-        loadedVersion    = (Get-Module AutomatedLab).Version.ToString()
-        galleryVersion   = $gallery
-        latestVersion    = $gallery
-        updateAvailable  = ($null -ne $gallery -and $null -ne $installed -and
-                            [version]$gallery -gt $installed.Version)
-        checkedAt        = $script:GalleryCache.checkedAt
-        checkError       = $script:GalleryCache.error
-        labSourcesPath   = (Get-LabSourcesLocationInternal)
-    }
-}
-
-function Invoke-CheckAutomatedLabUpdateCommand {
-    $installed = Get-InstalledAutomatedLab
-    $gallery = $null
-    $problem = Get-GalleryProblem
-
-    if (-not $problem) {
-        try {
-            $gallery = (Find-Module -Name AutomatedLab -Repository PSGallery -ErrorAction Stop).Version.ToString()
-        }
-        catch {
-            # No gallery access is a normal offline condition, not a failure.
-            $problem = "Could not reach PSGallery: $($_.Exception.Message)"
-        }
-    }
-
-    $script:GalleryCache = @{
-        version   = $gallery
-        error     = $problem
-        checkedAt = (Get-Date).ToUniversalTime().ToString('o')
-    }
 
     Set-CommandResult @{
         installedVersion = if ($installed) { $installed.Version.ToString() } else { $null }
-        galleryVersion   = $gallery
-        updateAvailable  = ($null -ne $gallery -and $null -ne $installed -and
-                            [version]$gallery -gt $installed.Version)
-        checkedAt        = $script:GalleryCache.checkedAt
-        error            = $problem
+        loadedVersion    = (Get-Module AutomatedLab).Version.ToString()
+        labSourcesPath   = (Get-LabSourcesLocationInternal)
     }
 }
 
@@ -1368,30 +1307,6 @@ function Invoke-ModifyLabCommand {
     }
 }
 
-function Invoke-UpdateAutomatedLabCommand {
-    <#
-    .SYNOPSIS
-        Installs the newest AutomatedLab from PSGallery.
-    .DESCRIPTION
-        Runs in a job that has NOT imported AutomatedLab, because the module files
-        being replaced would otherwise be locked. The AutomatedLab documentation
-        installs and upgrades with Install-Module -SkipPublisherCheck -AllowClobber.
-    #>
-    $before = Get-InstalledAutomatedLab
-    $problem = Get-GalleryProblem
-    if ($problem) { throw $problem }
-
-    Send-Log -Message 'Installing the newest AutomatedLab from PSGallery.'
-    Install-Module -Name AutomatedLab -Repository PSGallery -Scope AllUsers `
-        -Force -AllowClobber -SkipPublisherCheck -ErrorAction Stop
-
-    $after = Get-InstalledAutomatedLab
-    Set-CommandResult @{
-        previousVersion  = if ($before) { $before.Version.ToString() } else { $null }
-        installedVersion = if ($after) { $after.Version.ToString() } else { $null }
-    }
-}
-
 function Invoke-RunScriptCommand {
     <#
     .SYNOPSIS
@@ -1443,7 +1358,6 @@ function Invoke-QuickCommand {
     switch ($Command) {
         'Ping' { Invoke-PingCommand }
         'GetModuleInfo' { Invoke-GetModuleInfoCommand }
-        'CheckAutomatedLabUpdate' { Invoke-CheckAutomatedLabUpdateCommand }
         'GetLabSources' { Invoke-GetLabSourcesCommand }
         'GetHostVirtualSwitches' { Invoke-GetHostVirtualSwitchesCommand }
         'GetAvailableOperatingSystems' { Invoke-GetAvailableOperatingSystemsCommand }
@@ -1472,7 +1386,7 @@ function Invoke-LongCommand {
     param([string]$Command, [hashtable]$Parameters)
 
     # All others load a lab.
-    if ($Command -notin 'UpdateAutomatedLab', 'RunScript') { Assert-LabRemoting }
+    if ($Command -ne 'RunScript') { Assert-LabRemoting }
 
     switch ($Command) {
         'DeployLab' { Invoke-DeployLabCommand -Parameters $Parameters }
@@ -1483,7 +1397,6 @@ function Invoke-LongCommand {
         'InstallAzureLab' { Invoke-InstallAzureLabCommand -Parameters $Parameters }
         'ModifyAzureLab' { Invoke-ModifyAzureLabCommand -Parameters $Parameters }
         'RemoveAzureLab' { Invoke-RemoveAzureLabCommand -Parameters $Parameters }
-        'UpdateAutomatedLab' { Invoke-UpdateAutomatedLabCommand }
         'RunScript' { Invoke-RunScriptCommand -Parameters $Parameters }
         { $_ -in 'StartLab', 'StopLab', 'StartLabVM', 'StopLabVM', 'RemoveLab',
                  'CheckpointLab', 'RestoreLabCheckpoint', 'RemoveLabCheckpoint' } {
