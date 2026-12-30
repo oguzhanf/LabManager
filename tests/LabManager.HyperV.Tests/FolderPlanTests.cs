@@ -150,6 +150,25 @@ public sealed class FolderPlanTests : IDisposable
         Assert.True(_folder.Inspect("AutomatedLab", LabFolderKind.Definitions).IsProtected);
     }
 
+    /// <summary>The review and the job have to agree on whose labs are left out. The group of all users stands in for the user himself.</summary>
+    [Fact]
+    public async Task ALabThatOnlyTheUserHimselfCanChange_IsPartOfThePlanForTheStore()
+    {
+        _folder.Write(@"AutomatedLab\Labs\lab1\Lab.xml");
+        _folder.Allow(@"AutomatedLab\Labs\lab1", FileSystemRights.FullControl);
+        var plans = new FolderPlans(new HyperV(NoDisks), _folder["state"],
+            (path, kind, cancellationToken) => new FolderTree(kind, RightsFolder.Me, own: RightsFolder.Users).Inspect(path, cancellationToken), own: RightsFolder.Users);
+
+        var plan = await plans.ProtectAsync(_folder["AutomatedLab"], LabFolderKind.Definitions, ["lab1"]);
+
+        Assert.StartsWith("Your other programs could change lab1 until now", plan.Warnings[1]);
+        Assert.Equal(2, plan.Warnings.Count);
+        var result = await new PlanRunner(new FixedAccess(AccessLevel.Manage))
+            .RunAsync(plan, new PlanApproval(plan.Id), new FolderPlanExecutor(new HyperV(NoDisks), RightsFolder.Me, own: RightsFolder.Users));
+        Assert.Equal(PlanOutcome.Succeeded, result.Outcome);
+        Assert.True(_folder.Inspect("AutomatedLab", LabFolderKind.Definitions).IsProtected);
+    }
+
     /// <summary>Jobs refuse these labs until then, and use them afterwards, whoever has written them.</summary>
     [Theory]
     [InlineData(LabFolderKind.Definitions, "delete the labs that you do not know")]

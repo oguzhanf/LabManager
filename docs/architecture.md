@@ -204,9 +204,10 @@ a link into the path meanwhile. A disk behind a link is kept, and the result say
 ## State and trust
 
 State is in `%ProgramData%\LabManager`, owned by Administrators with an admin-only access list. A folder at that
-place that others own or can change is moved aside when the app starts, and so is every such file in it. Secrets for
-jobs go through a request file in that folder and are deleted after use. Lab files must pass a trust check
-before the app acts on them.
+place that others own or can change is moved aside when the app starts, and so is every such file in it. Explorer gives
+the user full control of a folder and of everything in it when he looks into it and chooses Continue. The app takes that
+right away again as soon as it needs the folder. Secrets for jobs go through a request file in that folder and are
+deleted after use. Lab files must pass a trust check before the app acts on them.
 
 ## Folders of labs
 
@@ -240,7 +241,8 @@ it builds machines on base images. So only administrators and Windows may change
   original.
 - A job checks the definition again after it has written it, because by default everybody may add files to the lab store.
 - A lab that somebody else can change is shown and not used. A plan that protects the folder leaves it as it is, because
-  it would count as checked otherwise. It has a plan of its own, which says who could change it.
+  it would count as checked otherwise. It has a plan of its own, which says who could change it. Labs that only the user
+  himself can change are part of the plan for the folder: Explorer gives him rights on each of them when he looks into it.
 - The settings that are stored for AutomatedLab are not loaded, because other programs can change them. Every command to
   the worker names the folders instead. `LabFolderService` takes what the user chose in Settings, which is in
   `lab-folders.json` in the state folder, or else what it finds on the drives.

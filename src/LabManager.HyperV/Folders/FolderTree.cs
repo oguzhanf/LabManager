@@ -47,12 +47,14 @@ public sealed record MachineDisk(Guid Id, string Name, string Path, bool IsOwn);
 /// judged and changed through that handle, so nobody can put something else in its place in between.
 /// </summary>
 /// <param name="administrators">Who may do everything, besides Windows. Another account only in tests.</param>
-public sealed class FolderTree(LabFolderKind kind, string administrators = AclTrust.Administrators)
+/// <param name="own">The account of the user. Another one only in tests.</param>
+public sealed class FolderTree(LabFolderKind kind, string administrators = AclTrust.Administrators, string? own = null)
 {
     /// <summary>Where the lab store keeps the labs.</summary>
     private const string Labs = @"Labs\";
 
     private readonly FolderRules _rules = new(kind, administrators);
+    private readonly string _own = own ?? Accounts.Own;
 
     /// <summary>Creates a folder that has its rights from the first moment, with those above it that are missing. One that exists stays as it is.</summary>
     public void Create(string path)
@@ -112,11 +114,12 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
                 {
                     if (item.IsLink) { foreign.Add(new(name, "", IsLink: true)); continue; }
 
-                    // What everything in the folder has is said about the folder, not about each item.
-                    var own = item.Rights;
-                    var who = _rules.FindOtherOn(own)
-                        ?? (changedBy.Count == 0 ? _rules.OthersWhoCanChange(own, item.IsDirectory).FirstOrDefault() : null)
-                        ?? (seenBy.Count == 0 ? _rules.OthersWhoCanLook(own).FirstOrDefault() : null);
+                    // What everything in the folder has is said about the folder, not about each item. And of two people, the
+                    // one who is not the user counts.
+                    var now = item.Rights;
+                    var who = _rules.FindOtherOn(now, except: _own) ?? _rules.FindOtherOn(now)
+                        ?? (changedBy.Count == 0 ? _rules.OthersWhoCanChange(now, item.IsDirectory).FirstOrDefault() : null)
+                        ?? (seenBy.Count == 0 ? _rules.OthersWhoCanLook(now).FirstOrDefault() : null);
                     if (who is not null) foreign.Add(new(name, who));
                     if (item.IsDirectory) folders.Push(item.Path);
                 }
@@ -128,7 +131,7 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
 
     /// <summary>
     /// Lets only administrators and Windows change the folder and what is in it, and gives them what belongs to somebody
-    /// else. In the lab store, labs of somebody else stay as they are: they would count as checked otherwise.
+    /// else. In the lab store, labs of other people stay as they are: they would count as checked otherwise.
     /// </summary>
     /// <param name="disks">The disks of all machines. Each machine can open its own afterwards.</param>
     public void Protect(string path, IEnumerable<MachineDisk> disks, CancellationToken cancellationToken = default)
@@ -193,7 +196,7 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
                     if (item.IsLink || !IsBelow(item.Path, root)) continue; // the check afterwards says so
 
                     var now = item.Rights;
-                    if (staysWithOther && _rules.FindOtherOn(now) is not null) continue;
+                    if (staysWithOther && _rules.FindOtherOn(now, except: _own) is not null) continue;
 
                     var next = _rules.Clean(now, folder.Rights, item.IsDirectory, disks[item.Path].Select(d => (d.Id, d.IsOwn)));
                     if (next is not null) item.Set(next);
@@ -209,7 +212,7 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
         try
         {
             using var item = FolderItem.Open(path, toChange: false);
-            return item.IsLink || _rules.FindOtherOn(item.Rights) is not null;
+            return item.IsLink || _rules.FindOtherOn(item.Rights, except: _own) is not null;
         }
         catch (Win32Exception ex) { return !FolderItem.IsGone(ex); }
     }

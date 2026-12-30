@@ -65,6 +65,20 @@ public class FolderReadinessTests
         Assert.StartsWith("folders.protect.definitions folders.takeover", Of(Definitions(store with { ChangedBy = [Person] })).Fixes);
     }
 
+    /// <summary>Explorer gives the user rights on every lab when he looks into the store, and then no job uses them. One plan is enough.</summary>
+    [Fact]
+    public void LabsThatOnlyTheUserHimselfCanChange_AreNamed_AndProtectedWithTheStore()
+    {
+        var report = Definitions(Report(LabFolderKind.Definitions) with
+        {
+            Foreign = [new(@"Labs\lab1", Me), new(@"Labs\lab2", Me), new(@"Labs\lab2\Lab.xml", Person), new(@"Labs\lab3", Me), new(@"Labs\lab3\closed", "")],
+        });
+
+        Assert.StartsWith("3 labs are not used", report.Summary);
+        Assert.Equal((ReadinessState.Limited, "folders.protect.definitions folders.takeover folders.takeover"), Of(report));
+        Assert.Equal(["Take over 'lab2'", "Take over 'lab3'"], report.Fixes.Skip(1).Select(f => f.Title)); // something there is of another person, or nobody knows whose
+    }
+
     [Fact]
     public void ADamagedDefinition_IsNamed_WhenNothingElseIsWrong()
     {

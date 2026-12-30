@@ -230,12 +230,46 @@ public static class SecureStateRoot
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public static void AssertTrusted(string path)
     {
+        if (IsTrusted(path, out var isOpenToUser) || (isOpenToUser && TakeBack(path))) return;
+
+        throw new InvalidOperationException(
+            $"Refusing to use '{path}': it is a link, is hard-linked, is not owned by Administrators or SYSTEM, or others can change it.");
+    }
+
+    /// <param name="isOpenToUser">All that is wrong with it is a right of the user himself.</param>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static bool IsTrusted(string path, out bool isOpenToUser)
+    {
         using var info = InspectNative(path)
             ?? throw new InvalidOperationException($"Refusing to use '{path}': it cannot be opened or does not exist.");
 
-        if (!ShouldKeepChild(info.IsReparsePoint, info.OwnerSid, migrateFromOwnerSid: null, info.LinkCount, info.ChangedBy))
-            throw new InvalidOperationException(
-                $"Refusing to use '{path}': it is a link, is hard-linked, is not owned by Administrators or SYSTEM, or others can change it.");
+        var isReal = ShouldKeepChild(info.IsReparsePoint, info.OwnerSid, linkCount: info.LinkCount);
+        isOpenToUser = isReal && info.ChangedBy.Count > 0 && info.ChangedBy.All(sid => sid == CurrentUserSid());
+        return isReal && info.ChangedBy.Count == 0;
+    }
+
+    private static readonly object TakingBack = new();
+
+    /// <summary>
+    /// Takes the rights of the user himself away again, in the whole state folder and as at start-up. Explorer gives him
+    /// full control of everything in it when he looks into the folder and chooses Continue. Without this, nothing that
+    /// needs the folder would work until the next start.
+    /// </summary>
+    /// <returns>False when it is not in a state folder that this process has checked, or not only he can change that one.</returns>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static bool TakeBack(string path)
+    {
+        var full = System.IO.Path.GetFullPath(path).TrimEnd('\\') + "\\";
+        if (Vetted.Keys.FirstOrDefault(r => full.StartsWith(r + "\\", StringComparison.OrdinalIgnoreCase)) is not { } root) return false;
+
+        lock (TakingBack)
+        {
+            if (IsTrusted(path, out var isOpenToUser)) return true; // another thread was faster
+            if (!isOpenToUser || Inspect(root) != Verdict.Trusted) return false;
+
+            if (Ensure(root).ChildQuarantineMessage() is { } message) throw new InvalidOperationException(message);
+            return IsTrusted(path, out _);
+        }
     }
 
     /// <summary>
@@ -298,6 +332,8 @@ public static class SecureStateRoot
             foreach (var path in Directory.EnumerateFileSystemEntries(dir).ToList())
             {
                 var info = inspect(path);
+                if (info is null && !System.IO.Path.Exists(path)) continue; // gone since: files come and go while the app runs
+
                 if (info is not null && ShouldKeepChild(info.IsReparsePoint, info.OwnerSid, migrateFromOwnerSid, info.LinkCount, info.ChangedBy))
                 {
                     try

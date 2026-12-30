@@ -183,6 +183,19 @@ public sealed class FolderTreeTests : IDisposable
         Assert.True(_folder.Inspect("AutomatedLab", LabFolderKind.Definitions).IsProtected);
     }
 
+    /// <summary>Explorer gives the user rights on every lab when he looks into the store. He does not have to take over each one.</summary>
+    [Fact]
+    public void ALabThatOnlyTheUserHimselfCanChange_IsProtectedWithTheStore()
+    {
+        _folder.Write(@"AutomatedLab\Labs\lab1\Lab.xml");
+        _folder.Allow(@"AutomatedLab\Labs\lab1", FileSystemRights.FullControl);
+
+        // Here, the group of all users stands in for him.
+        new FolderTree(LabFolderKind.Definitions, RightsFolder.Me, own: RightsFolder.Users).Protect(_folder["AutomatedLab"], []);
+
+        Assert.True(_folder.Inspect("AutomatedLab", LabFolderKind.Definitions).IsProtected);
+    }
+
     /// <summary>A machine may only be able to open its disk because everybody can. It must not lose it.</summary>
     [Fact]
     public void AMachine_KeepsTheRightToItsDisks_WhenItsFolderIsProtected()

@@ -32,11 +32,13 @@ public delegate FolderReport FolderInspector(string path, LabFolderKind kind, Ca
 /// </summary>
 /// <param name="stateDirectory">Where the rights of before are saved.</param>
 /// <param name="inspector">Another one only for tests and sample data.</param>
-public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirectory, FolderInspector? inspector = null)
+/// <param name="own">The account of the user. Another one only in tests.</param>
+public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirectory, FolderInspector? inspector = null, string? own = null)
 {
     public const string PlanKind = "host.folders";
 
     private readonly FolderInspector _inspect = inspector ?? FolderTree.Inspect;
+    private readonly string _own = own ?? Accounts.Own;
 
     /// <summary>Protects a folder.</summary>
     /// <param name="labs">The labs in it, for the review.</param>
@@ -79,7 +81,8 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
         }
 
         var machines = FolderTree.DisksIn(path, disks).SelectMany(d => d).Select(d => d.Name).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
-        var left = kind == LabFolderKind.Definitions ? FolderReadiness.LabsOfOthers(report) : [];
+        var left = kind == LabFolderKind.Definitions ? FolderReadiness.LabsOfOthers(report, _own) : [];
+        var ofUser = kind == LabFolderKind.Definitions ? FolderReadiness.FindUnusedLabs(report, _own).Where(l => l.Who == _own).Select(l => l.Name).ToList() : [];
         var taken = report.Foreign.Where(f => !left.Any(l => FolderTree.IsBelow(f.Path, l.Path) || f.Path == l.Path)).ToList();
         if (taken.FirstOrDefault(f => f.IsLink) is { } link)
             blockers.Add($"'{link.Path}' in it is a link to another place, and Lab Manager does not change what is behind a link. Remove the link, or choose another folder in Settings.");
@@ -91,11 +94,13 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
         if (labs.Count > 0) changes.Add(new("Labs in it", string.Join(", ", labs), string.Join(", ", labs)));
         if (machines.Count > 0) changes.Add(new("Machines with disks in it", string.Join(", ", machines), "Each keeps the right to its own disks, or gets it"));
 
-        return ToPlan(path, new FolderPayload
-        {
-            Path = path, Kind = kind, Others = [.. OthersIn(report, taken)], Backup = NewBackup(),
-        }, $"Protect '{path}'", "Lets only administrators and Windows change this folder and what is in it. Nothing in it is moved or deleted.",
-            changes, [.. Warnings(kind, [.. OthersIn(report, taken)]), .. left.Select(l => $"The lab '{l.Name}' stays as it is, and Lab Manager does not use it, because {Accounts.Describe([l.Who])} can change it. You can take it over afterwards.")], blockers);
+        List<string> others = [.. OthersIn(report, taken)];
+        List<string> warnings = [.. Warnings(kind, others)];
+        if (ofUser.Count > 0) warnings.Add($"Your other programs could change {string.Join(", ", ofUser)} until now, also without administrator rights. Lab Manager uses what is there now.");
+        warnings.AddRange(left.Select(l => $"The lab '{l.Name}' stays as it is, and Lab Manager does not use it, because {Accounts.Describe([l.Who])} can change it. You can take it over afterwards."));
+
+        return ToPlan(path, new FolderPayload { Path = path, Kind = kind, Others = others, Backup = NewBackup() },
+            $"Protect '{path}'", "Lets only administrators and Windows change this folder and what is in it. Nothing in it is moved or deleted.", changes, warnings, blockers);
     }
 
     public ChangePlan TakeOver(string path, CancellationToken cancellationToken = default)
@@ -151,7 +156,7 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
     };
 
     /// <param name="others">Who could change something until now. What they changed is used afterwards, because nothing is wrong with its rights any more.</param>
-    private static IEnumerable<string> Warnings(LabFolderKind kind, IReadOnlyCollection<string> others)
+    private IEnumerable<string> Warnings(LabFolderKind kind, IReadOnlyCollection<string> others)
     {
         if (FindPeople(others) is { } people)
         {
@@ -174,14 +179,14 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
     }
 
     /// <summary>Windows checks rights when a file is opened, and not again while it is open.</summary>
-    private static IEnumerable<string> OpenFiles(IReadOnlyCollection<string> others) =>
+    private IEnumerable<string> OpenFiles(IReadOnlyCollection<string> others) =>
         FindPeople(others) is { } people
             ? [$"Whoever has something in this folder open can change it until he closes it. When you do not trust {people}, restart this computer before you look at the folder and use it."]
             : [];
 
     /// <summary>The names of those who are not the user himself. Null when there is nobody else.</summary>
-    private static string? FindPeople(IReadOnlyCollection<string> others) =>
-        others.Where(o => o != Accounts.Own).ToList() is { Count: > 0 } people ? Accounts.Describe(people) : null;
+    private string? FindPeople(IReadOnlyCollection<string> others) =>
+        others.Where(o => o != _own).ToList() is { Count: > 0 } people ? Accounts.Describe(people) : null;
 
     private string NewBackup() => Path.Combine(stateDirectory, "FolderRights", $"{DateTime.Now:yyyyMMdd-HHmmss}.txt");
 
@@ -232,19 +237,20 @@ internal static class MachineDisks
 
 /// <summary>Applies the plans, in the process of a plan job.</summary>
 /// <param name="administrators">Another account only in tests.</param>
-public sealed class FolderPlanExecutor(IHyperVProcessRunner runner, string administrators = AclTrust.Administrators) : IPlanExecutor
+/// <param name="own">The account of the user. Another one only in tests.</param>
+public sealed class FolderPlanExecutor(IHyperVProcessRunner runner, string administrators = AclTrust.Administrators, string? own = null) : IPlanExecutor
 {
     public Task<StepCheck> CheckAsync(ChangeStep step, PlanContext context, CancellationToken cancellationToken) =>
         Task.Run(() => Check(context.GetPayload<FolderPayload>(), cancellationToken), cancellationToken);
 
     private StepCheck Check(FolderPayload plan, CancellationToken cancellationToken)
     {
-        var report = new FolderTree(plan.Kind, administrators).Inspect(plan.Path, cancellationToken);
+        var report = new FolderTree(plan.Kind, administrators, own).Inspect(plan.Path, cancellationToken);
         if (!report.Exists) throw new PlanOutOfDateException($"'{plan.Path}' does not exist any more.");
         if (report.Obstacle is not null) throw new PlanOutOfDateException(report.Obstacle);
 
-        // Labs of somebody else stay as they are when the whole store is protected.
-        var left = plan.Kind == LabFolderKind.Definitions && !plan.IsOneLab ? FolderReadiness.LabsOfOthers(report) : [];
+        // Labs of other people stay as they are when the whole store is protected.
+        var left = plan.Kind == LabFolderKind.Definitions && !plan.IsOneLab ? FolderReadiness.LabsOfOthers(report, own) : [];
         var open = report.Foreign.Where(f => !left.Any(l => f.Path == l.Path || FolderTree.IsBelow(f.Path, l.Path))).ToList();
 
         // The lab store gives everybody the right to read until it is protected itself.
@@ -264,7 +270,7 @@ public sealed class FolderPlanExecutor(IHyperVProcessRunner runner, string admin
         var missing = await SaveRightsAsync(plan, cancellationToken);
         context.Log($"Saved the rights of '{plan.Path}' to '{plan.Backup}'.{(missing.Length > 0 ? $" Not these, because they refuse administrators: {missing}" : "")}");
 
-        var tree = new FolderTree(plan.Kind, administrators);
+        var tree = new FolderTree(plan.Kind, administrators, own);
         if (plan.IsOneLab)
         {
             await Task.Run(() => tree.TakeOver(plan.Path, cancellationToken), cancellationToken);

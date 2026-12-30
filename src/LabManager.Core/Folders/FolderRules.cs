@@ -90,9 +90,10 @@ public sealed class FolderRules(LabFolderKind kind, string administrators = AclT
     /// Who an item in the folder belongs to, or who has rights of his own on it that the folder does not give him. Null when
     /// that is nobody else.
     /// </summary>
-    public string? FindOtherOn(RawSecurityDescriptor item) =>
-        item.Owner?.Value is { } owner && IsOther(owner) ? owner
-            : Entries(item).Where(e => !e.IsInherited && LetsOtherIn(e)).Select(e => e.SecurityIdentifier.Value).FirstOrDefault();
+    /// <param name="except">An account that does not count.</param>
+    public string? FindOtherOn(RawSecurityDescriptor item, string? except = null) =>
+        item.Owner?.Value is { } owner && IsOther(owner) && owner != except ? owner
+            : Entries(item).Where(e => !e.IsInherited && LetsOtherIn(e)).Select(e => e.SecurityIdentifier.Value).FirstOrDefault(sid => sid != except);
 
     /// <summary>
     /// An entry that gives somebody else more than he may have. In LabSources reading is fine: Hyper-V gives a machine such an

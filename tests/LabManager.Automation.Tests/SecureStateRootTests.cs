@@ -89,6 +89,45 @@ public class SecureStateRootTests : IDisposable
         Assert.Empty(Directory.EnumerateFileSystemEntries(root.FullName));
     }
 
+    /// <summary>
+    /// Explorer gives the user full control of a folder and of everything in it when he looks into it and chooses Continue.
+    /// The app has to go on working after that, and not only from the next start on.
+    /// </summary>
+    [ElevatedFact]
+    public void ARightOfTheUserHimself_IsTakenAway_WhileTheAppRuns()
+    {
+        var me = WindowsIdentity.GetCurrent().User!;
+        var root = new DirectoryInfo(Path.Combine(_base, "LabManager"));
+        SecureStateRoot.Ensure(root.FullName);
+        var file = new FileInfo(Path.Combine(root.FullName, "lab-folders.json"));
+        using (SecureStateRoot.CreateNewFile(file.FullName)) { }
+        OpenTo(root, me);
+        OpenTo(file, me);
+
+        SecureStateRoot.AssertTrusted(root.FullName);
+
+        SecureStateRoot.AssertTrusted(file.FullName);
+        foreach (var rules in new[] { root.GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier)), file.GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier)) })
+            Assert.DoesNotContain(rules.Cast<FileSystemAccessRule>(), r => me.Equals(r.IdentityReference));
+
+        // Not in a folder that this process has never checked as a whole.
+        var elsewhere = new FileInfo(Path.Combine(_base, "x.json"));
+        using (SecureStateRoot.CreateNewFile(elsewhere.FullName)) { }
+        OpenTo(elsewhere, me);
+        Assert.Throws<InvalidOperationException>(() => SecureStateRoot.AssertTrusted(elsewhere.FullName));
+    }
+
+    /// <summary>The folder is also secured while jobs run, and they delete their files.</summary>
+    [Fact]
+    public void SecureChildren_LeavesOutAFileThatIsGoneSince()
+    {
+        var root = Directory.CreateDirectory(Path.Combine(_base, "LabManager")).FullName;
+        File.WriteAllText(Path.Combine(root, "request.json"), "x");
+
+        Assert.Empty(SecureStateRoot.SecureChildren(root, path => { File.Delete(path); return null; }, _ => { },
+            null, () => throw new InvalidOperationException("no quarantine expected"), out _));
+    }
+
     [ElevatedFact]
     public void AFileThatEverybodyCanChange_IsRefused_AndSetAsideAtTheNextStart()
     {
@@ -209,13 +248,13 @@ public class SecureStateRootTests : IDisposable
     [Fact]
     public void ChildQuarantineMessage_NamesTheCountAndFolder_AndIsNullWhenNothingWasMoved()
     {
-        Assert.Null(new SecureStateRoot.EnsureResult(@"C:", null).ChildQuarantineMessage());
+        Assert.Null(new SecureStateRoot.EnsureResult(@"C:\state", null).ChildQuarantineMessage());
 
-        var two = new SecureStateRoot.EnsureResult(@"C:", null, ["a", "b"], @"C:.untrusted-1");
+        var two = new SecureStateRoot.EnsureResult(@"C:\state", null, ["a", "b"], @"C:\state.untrusted-1");
         Assert.Contains("2 entries", two.ChildQuarantineMessage());
-        Assert.Contains(@"C:.untrusted-1", two.ChildQuarantineMessage());
+        Assert.Contains(@"C:\state.untrusted-1", two.ChildQuarantineMessage());
 
-        var one = new SecureStateRoot.EnsureResult(@"C:", null, ["a"], @"C:.untrusted-1");
+        var one = new SecureStateRoot.EnsureResult(@"C:\state", null, ["a"], @"C:\state.untrusted-1");
         Assert.Contains("1 entry", one.ChildQuarantineMessage());
     }
 
