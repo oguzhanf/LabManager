@@ -53,13 +53,16 @@ public sealed class LabStoreReader : ILabStore
     }
 
     /// <summary>Reads a single lab from its directory.</summary>
-    public Lab ReadLab(string labDirectory)
+    public Lab ReadLab(string labDirectory) => ReadLab(labDirectory, trustProblem: null);
+
+    /// <param name="trustProblem">What an earlier check of the lab found. The result has it too.</param>
+    internal Lab ReadLab(string labDirectory, string? trustProblem)
     {
         var name = Path.GetFileName(labDirectory.TrimEnd(Path.DirectorySeparatorChar));
 
         try
         {
-            var problems = new List<string>();
+            List<string> problems = trustProblem is null ? [] : [trustProblem];
             // A damaged definition file must not look like a lab that defines nothing: that lab could be cleaned
             // up, and the damaged file is what says whether it has machines in Azure.
             var damaged = new List<string>();
@@ -86,7 +89,7 @@ public sealed class LabStoreReader : ILabStore
         }
         catch (Exception ex)
         {
-            return new Lab { Name = name, DirectoryPath = labDirectory, ParseError = ex.Message };
+            return new Lab { Name = name, DirectoryPath = labDirectory, ParseError = ex.Message, TrustProblem = trustProblem };
         }
     }
 

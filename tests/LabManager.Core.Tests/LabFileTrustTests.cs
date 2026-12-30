@@ -103,6 +103,46 @@ public sealed class LabFileTrustTests : IDisposable
         Assert.Empty(lab.Machines);
     }
 
+    // ---- the store for the pages ----
+
+    [Fact]
+    public void ALabThatOthersCanChange_IsStillShown_AndMarked()
+    {
+        var lab = Assert.Single(new CheckedLabStore(_store, Opener(new() { ["Lab.xml"] = Stranger })).ReadAllLabs());
+
+        Assert.Contains($"Lab.xml: it is owned by {Stranger}", lab.TrustProblem);
+        Assert.Equal(@"D:\vm", lab.VmPath);
+        Assert.Equal("m1", Assert.Single(lab.Machines).Name);
+
+        File.WriteAllText(Path.Combine(_lab, "Machines.xml"), "<Machines>");
+        lab = Assert.Single(new CheckedLabStore(_store, Opener(new() { ["Lab.xml"] = Stranger })).ReadAllLabs());
+        Assert.NotNull(lab.TrustProblem);
+        Assert.Contains("Machines.xml", lab.ParseError);
+    }
+
+    [Fact]
+    public void ALabThatPassesTheCheck_IsReadFromTheFilesThatWereChecked()
+    {
+        // Someone swaps the file right after it was checked.
+        var opener = Opener();
+        var lab = Assert.Single(new CheckedLabStore(_store, path =>
+        {
+            var opened = opener(path);
+            if (!path.EndsWith("Machines.xml")) return opened;
+
+            using var file = opened.Stream!;
+            var kept = new MemoryStream();
+            file.CopyTo(kept);
+            kept.Position = 0;
+            file.Close();
+            File.WriteAllText(path, "<Machines><Machine><Name>swapped</Name></Machine></Machines>");
+            return new TrustedOpen(kept);
+        }).ReadAllLabs());
+
+        Assert.Null(lab.TrustProblem);
+        Assert.Equal("m1", Assert.Single(lab.Machines).Name);
+    }
+
     [Fact]
     public void Planner_LabWithUntrustedFile_ProposesNoVmDiskOrSwitchAction()
     {
