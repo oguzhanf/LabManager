@@ -35,6 +35,12 @@ public static class LabDraftJson
             draft.Domains ??= [];
             draft.Networks ??= [];
             draft.Machines ??= [];
+            if (draft.Azure is { } azure)
+            {
+                azure.AllowedAddresses ??= [];
+                azure.LabId = Guid.NewGuid(); // It proves whose a resource is, so the model has no say in it.
+            }
+            draft.Media = new(StringComparer.OrdinalIgnoreCase); // The builder picks files that exist.
             foreach (var m in draft.Machines)
             {
                 m.Roles ??= [];

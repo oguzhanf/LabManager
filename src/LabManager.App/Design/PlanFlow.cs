@@ -22,8 +22,9 @@ public static class PlanFlow
     /// Builds the plan while a dialog says so, then shows it for review. Returns the id of the job that applies
     /// it, or null when the user did not apply it. Building must only read. If it fails, the dialog shows why.
     /// </summary>
+    /// <param name="start">Starts the work and returns its job id, for a plan that no executor applies. Null for all others.</param>
     public static async Task<string?> ReviewAndApplyAsync(
-        XamlRoot root, string title, Func<CancellationToken, Task<ChangePlan>> build)
+        XamlRoot root, string title, Func<CancellationToken, Task<ChangePlan>> build, Func<PlanReview, Task<string>>? start = null)
     {
         using var closed = new CancellationTokenSource();
         string? jobId = null;
@@ -133,7 +134,7 @@ public static class PlanFlow
             starting = true;
             try
             {
-                jobId = await App.Automation.StartPlanJobAsync(review.Plan, review.Approval, review.Secrets);
+                jobId = start is null ? await App.Automation.StartPlanJobAsync(review.Plan, review.Approval, review.Secrets) : await start(review);
             }
             catch (Exception ex)
             {

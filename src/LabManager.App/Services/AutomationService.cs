@@ -132,6 +132,23 @@ public sealed class AutomationService : IAsyncDisposable
     }
 
     /// <summary>
+    /// The same for a command whose effects the user has reviewed as a plan, although AutomatedLab makes them. Lab
+    /// jobs in Azure only start this way. Refused unless the approval fits the plan.
+    /// </summary>
+    public async Task<string> StartReviewedJobAsync(
+        string command,
+        IReadOnlyDictionary<string, object?> parameters,
+        ChangePlan review,
+        PlanApproval approval,
+        CancellationToken cancellationToken = default)
+    {
+        GuardStateRoot();
+        var jobId = await _jobs.StartReviewedJobAsync(command, parameters, review, approval, AppServices.Access, cancellationToken);
+        JobsChanged?.Invoke();
+        return jobId;
+    }
+
+    /// <summary>
     /// Applies a plan the user has reviewed, as a job that outlives the app, and returns the job id. Refused
     /// unless every area the plan changes is at Manage and the approval fits the plan.
     /// </summary>

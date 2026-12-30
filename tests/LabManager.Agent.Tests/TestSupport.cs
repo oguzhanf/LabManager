@@ -121,8 +121,10 @@ internal sealed class FakeHost : IAgentHost
         };
 
         var host = new HyperVHostInfo { ComputerName = "HOST", LogicalProcessorCount = 16, TotalMemoryBytes = 64L << 30 };
-        return Task.FromResult(new InventorySnapshot(LabInventoryBuilder.Build([lab], vms, [], host)));
+        return Task.FromResult(new InventorySnapshot(LabInventoryBuilder.Build([lab, .. OtherLabs], vms, [], host)));
     }
+
+    public IReadOnlyList<Lab> OtherLabs { get; init; } = [];
 
     public IReadOnlyList<OsEdition> GetOsEditions() =>
         [new OsEdition("Windows Server 2022 Datacenter", "10.0.20348", "ServerDatacenter", "x64", "Server", "x.iso")];

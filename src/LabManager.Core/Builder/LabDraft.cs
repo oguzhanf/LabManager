@@ -1,3 +1,5 @@
+using LabManager.Core.Networking;
+
 namespace LabManager.Core.Builder;
 
 /// <summary>How a draft network relates to the host's Hyper-V switches.</summary>
@@ -38,6 +40,12 @@ public sealed class NetworkDraft
 
     /// <summary>CIDR, e.g. 192.168.90.0/24. Empty for an existing switch lets AutomatedLab read it from the host.</summary>
     public string AddressSpace { get; set; } = "";
+
+    /// <summary>
+    /// For a subnet of an existing Azure lab: the virtual network it is in. Empty means the network of the lab's own
+    /// name, which is the only one a new lab gets.
+    /// </summary>
+    public string VirtualNetwork { get; set; } = "";
 }
 
 public sealed class RoleDraft
@@ -87,6 +95,12 @@ public sealed class MachineDraft
     public int MaxMemoryMb { get; set; } = 4096;
 
     /// <summary>
+    /// The size of a machine in Azure: "Standard_D2s_v5". It decides processors and memory, which then only show what
+    /// the size has.
+    /// </summary>
+    public string AzureSize { get; set; } = "";
+
+    /// <summary>
     /// Size of an extra data disk in GB, 0 for none. AutomatedLab sizes the OS disk for the
     /// whole lab, not per machine; see <see cref="LabDraft.OsDiskGb"/>.
     /// </summary>
@@ -110,7 +124,7 @@ public sealed class MachineDraft
     /// <summary>For an existing machine: the name it had when loaded. The lock is checked against it.</summary>
     public string ExistingName { get; set; } = "";
 
-    /// <summary>For an existing machine: true when a Hyper-V VM of that name exists on the host.</summary>
+    /// <summary>For an existing machine: true when its virtual machine exists, on the host or in Azure.</summary>
     public bool IsDeployed { get; set; }
 
     /// <summary>For an existing, deployed machine: the VM's power state when loaded.</summary>
@@ -128,6 +142,9 @@ public sealed class LabDraft
 {
     public string Name { get; set; } = "";
 
+    /// <summary>Set for a lab in Azure, null for one on this host.</summary>
+    public AzureDraft? Azure { get; set; }
+
     /// <summary>Where VMs are stored. Empty lets AutomatedLab choose.</summary>
     public string VmPath { get; set; } = "";
 
@@ -139,6 +156,25 @@ public sealed class LabDraft
     public List<string> Domains { get; set; } = [];
     public List<NetworkDraft> Networks { get; set; } = [];
     public List<MachineDraft> Machines { get; set; } = [];
+
+    /// <summary>The ISO each role is installed from, by the name <see cref="RoleMedia.NameFor"/> gives it.</summary>
+    public Dictionary<string, MediaFile> Media { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The ISOs that new machines need, by the same names. SQL Server in Azure needs none while it comes with the image.
+    /// </summary>
+    public IEnumerable<string> NeededMedia(IEnumerable<MachineDraft> machines) => machines.Where(m => !m.IsExisting)
+        .SelectMany(m => m.Roles.Where(r => Azure is null || AzureImages.SqlRoleOf(m) != r.Name)).Select(r => RoleMedia.NameFor(r.Name))
+        .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Chooses an ISO for each role without one. What was chosen before stays while the file is there.</summary>
+    public void ChooseMedia(IReadOnlyCollection<MediaFile> available)
+    {
+        var needed = NeededMedia(Machines).ToList();
+        foreach (var name in Media.Keys.Where(k => !needed.Contains(k, StringComparer.OrdinalIgnoreCase) || !available.Contains(Media[k])).ToList()) Media.Remove(name);
+        foreach (var name in needed)
+            if (!Media.ContainsKey(name) && RoleMedia.Find(name, available) is { } file) Media[name] = file;
+    }
 
     public NetworkDraft? FindNetwork(string name) =>
         Networks.FirstOrDefault(n => n.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
@@ -295,6 +331,7 @@ public sealed class LabDraft
                 MaxMemoryMb = source.MaxMemoryMb,
                 DiskGb = source.DiskGb,
                 DomainName = source.DomainName,
+                AzureSize = source.AzureSize,
                 X = source.X + 24 * (i + 1),
                 Y = source.Y + 24 * (i + 1),
             };
@@ -336,14 +373,24 @@ public sealed class LabDraft
     {
         for (var i = 1; ; i++)
         {
-            var candidate = i == 1 ? "LabNet" : $"LabNet{i}";
+            var candidate = Azure is not null ? $"subnet{i}" : i == 1 ? "LabNet" : $"LabNet{i}";
             if (FindNetwork(candidate) is null) return candidate;
         }
+    }
+
+    /// <summary>A free part of the virtual network: a /24, or a quarter of a small network. Empty when it is full.</summary>
+    private string NextSubnet(string virtualNetwork)
+    {
+        if (!Ipv4Prefix.TryParse(virtualNetwork, out var space)) return "";
+        var used = Networks.Select(n => Ipv4Prefix.TryParse(n.AddressSpace, out var subnet) ? subnet : (Ipv4Prefix?)null).OfType<Ipv4Prefix>();
+        return Ipv4Space.FindFree(Math.Clamp(space.Length + 2, 24, 29), space, used)?.ToString() ?? "";
     }
 
     /// <summary>The next unused 192.168.N.0/24 not already in the draft.</summary>
     private string NextAddressSpace()
     {
+        if (Azure is not null) return NextSubnet(Azure.AddressSpace);
+
         var used = Networks.Select(n => n.AddressSpace).ToHashSet(StringComparer.Ordinal);
         for (var third = 90; third < 250; third++)
         {

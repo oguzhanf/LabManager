@@ -109,6 +109,24 @@ public class SwitchUsageTests
     }
 
     [Fact]
+    public void AnAzureNetworkWithTheNameOfASwitch_IsNotUsageOfTheSwitch()
+    {
+        var machine = new LabMachine
+        {
+            Name = "web1", Platform = LabPlatform.Azure, NetworkAdapters = [new LabNetworkAdapter { SwitchName = "corp" }],
+        };
+        var overview = Overview(
+            [new MachineOverview { LabName = "lab1", Definition = machine }],
+            [Switch("corp")],
+            [new VirtualNetworkDefinition { Name = "corp", Platform = LabPlatform.Azure }]);
+
+        var usage = SwitchUsage.Compute(overview)["corp"];
+
+        Assert.Equal(0, usage.PlannedOnlyMachineCount);
+        Assert.Empty(usage.LabNetworks);
+    }
+
+    [Fact]
     public void GuestAttacher_AttachesPerAdapterAddresses()
     {
         var nic = new HostNetworkAdapter { Id = @"Microsoft:vm\port1", SwitchName = "net" };

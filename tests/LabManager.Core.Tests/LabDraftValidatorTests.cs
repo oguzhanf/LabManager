@@ -210,18 +210,40 @@ public class LabDraftValidatorTests
     }
 
     [Fact]
-    public void Roles_that_need_media_warn_when_labsources_lacks_it()
+    public void A_role_is_installed_from_the_iso_that_fits_and_its_absence_is_an_error()
     {
         var draft = GoodDraft();
         draft.AddRole(draft.Machines[1], "SQLServer2019");
+        MediaFile update = new(@"D:\LabSources\ISOs\sql_2019_cu.iso", 500), product = new(@"D:\LabSources\ISOs\en_sql_server_2019.iso", 1500), other = new(@"D:\LabSources\ISOs\sql_server_2022.iso", 9000);
 
-        var without = Roomy with { LabSourcesMedia = ["en_windows_server_2019.iso"] };
-        var with = Roomy with { LabSourcesMedia = ["en_sql_server_2019_standard.iso"] };
+        string[] Errors(params MediaFile[] files)
+        {
+            draft.ChooseMedia(files);
+            return [.. LabDraftValidator.Validate(draft, Roomy with { LabSourcesMedia = files }, Password).Errors.Select(e => e.Message)];
+        }
 
-        Assert.Contains(LabDraftValidator.Validate(draft, without, Password).Warnings, w => w.Message.Contains("SQLServer2019"));
-        Assert.DoesNotContain(LabDraftValidator.Validate(draft, with, Password).Warnings, w => w.Message.Contains("SQLServer2019"));
-        Assert.DoesNotContain(LabDraftValidator.Validate(draft, Roomy, Password).Warnings, w => w.Message.Contains("SQLServer2019"));
+        Assert.Contains("SQLServer2019 is installed from an ISO", Assert.Single(Errors(other)));
+        Assert.DoesNotContain("Add-LabIsoImageDefinition", LabScriptGenerator.Generate(draft));
+
+        Assert.Empty(Errors(update, product, other));
+        Assert.Contains(@"Add-LabIsoImageDefinition -Name 'SQLServer2019' -Path 'D:\LabSources\ISOs\en_sql_server_2019.iso' -NoDisplay", LabScriptGenerator.Generate(draft));
+
+        draft.Media["SQLServer2019"] = update; // the user's choice
+        Assert.Empty(Errors(update, product));
+        Assert.Equal(update, draft.Media["SQLServer2019"]);
+
+        draft.RemoveRole(draft.Machines[1], "SQLServer2019");
+        Assert.Empty(Errors(update, product));
+        Assert.Empty(draft.Media);
     }
+
+    [Theory]
+    [InlineData("ScomManagement", "Scom")]
+    [InlineData("Scvmm2022", "Scvmm2022")]
+    [InlineData("ConfigurationManager", null)] // downloaded by AutomatedLab
+    [InlineData("TfsBuildWorker", null)]
+    [InlineData("WebServer", null)]
+    public void AutomatedLab_looks_for_the_iso_of_a_role_under_this_name(string role, string? name) => Assert.Equal(name, RoleMedia.NameFor(role));
 
     [Fact]
     public void Memory_beyond_what_is_free_is_an_error_and_cpu_oversubscription_a_warning()
