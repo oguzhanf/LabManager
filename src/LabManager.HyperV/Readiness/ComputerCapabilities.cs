@@ -134,9 +134,15 @@ public static class ComputerCapabilities
     public static CapabilityReport AutomatedLab(ComputerFacts facts, string? newestVersion, HostSetup setup)
     {
         if (facts.AutomatedLabVersion is not { } installed)
-            return CapabilityReport.NeedsSetup("AutomatedLab is not installed.",
-                    new CapabilityEvidence("Module", "Not installed", EvidenceOutcome.Fail, "Windows PowerShell modules for all users"))
+        {
+            var missing = new CapabilityEvidence("Module", "Not installed", EvidenceOutcome.Fail, "Windows PowerShell modules for all users");
+            return (facts.AutomatedLabInDocuments is { } copy
+                ? CapabilityReport.NeedsSetup(
+                    $"AutomatedLab {copy.Version} is only in your Documents folder. Lab Manager runs as administrator and does not use that copy, because every program you run can change it.",
+                    missing, new CapabilityEvidence("Module in Documents", $"{copy.Version}, not used", EvidenceOutcome.Warning, copy.Folder))
+                : CapabilityReport.NeedsSetup("AutomatedLab is not installed.", missing))
                 with { Fixes = [setup.FixFor(HostSetup.InstallAutomatedLab)] };
+        }
 
         var isOld = Version.TryParse(newestVersion, out var newest) && Version.TryParse(installed, out var current) && newest > current;
         CapabilityEvidence[] evidence =

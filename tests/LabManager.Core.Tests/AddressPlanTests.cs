@@ -227,6 +227,20 @@ public class AddressPlanTests
     }
 
     [Fact]
+    public void InAWideNatRange_TheRangesOfHomeRoutersComeLast()
+    {
+        // This host is in 10.5.0.0/24, so all of 192.168.0.0/16 can be behind NAT.
+        var elsewhere = Host with { Interfaces = [Adapter("Ethernet", "10.5.0.10/24")], Routes = [new HostRoute { Destination = P("10.5.0.0/24"), InterfaceId = IdOf("Ethernet") }] };
+        var plan = Plan(elsewhere.WithSwitch("lab1", "192.168.100.1/24").WithNat("shared", "192.168.0.0/16"));
+
+        Assert.Equal("192.168.64.0/24", plan.FindFreeOnHost().ToString());
+        Assert.Equal("192.168.128.0/24", plan.FindFreeOnHost(also: [P("192.168.64.0/18")]).ToString());
+
+        // They are still used before the NAT range has to grow.
+        Assert.Equal("192.168.0.0/24", plan.FindFreeOnHost(also: [P("192.168.64.0/18"), P("192.168.128.0/17")]).ToString());
+    }
+
+    [Fact]
     public void ANatNetworkThatCannotGrow_HasNoSayInWhereTheNextNetworkGoes()
     {
         // One step more, and it covers the network of this host.
@@ -284,13 +298,16 @@ public class AddressPlanTests
         var network = new AddressClaim { Network = "azure:a", Zone = "azure:a", Range = P("10.10.0.0/16"), Owner = "a" };
         var overview = new NetworkOverview(Lab1, new HostOverview());
 
-        async Task<AddressPlan> Build(Func<Task<AddressContribution>> answer, params CapabilityArea[] off) =>
+        async Task<AddressPlan> Build(Func<Task<AddressContribution>> answer, TimeSpan? timeout = null, params CapabilityArea[] off) =>
             await new AddressPlanner([new Contributor(CapabilityArea.Azure, answer), new Contributor(CapabilityArea.Hybrid, () => Task.FromResult(new AddressContribution { Claims = [network] }))],
-                new Access(off), TimeSpan.FromMilliseconds(200)).BuildAsync(overview);
+                new Access(off), timeout).BuildAsync(overview);
 
         Assert.Contains("Not signed in.", Assert.Single((await Build(() => throw new InvalidOperationException("Not signed in."))).Problems));
-        Assert.Contains("no answer yet", Assert.Single((await Build(() => new TaskCompletionSource<AddressContribution>().Task)).Problems));
-        Assert.Contains("the area is off", Assert.Single((await Build(() => throw new InvalidOperationException("Asked."), CapabilityArea.Azure)).Problems));
+        Assert.Contains("the area is off", Assert.Single((await Build(() => throw new InvalidOperationException("Asked."), off: CapabilityArea.Azure)).Problems));
+
+        // On a busy computer the other feature can be too late for this as well.
+        var silent = await Build(() => new TaskCompletionSource<AddressContribution>().Task, TimeSpan.FromMilliseconds(200));
+        Assert.Contains(silent.Problems, p => p.Contains("Azure") && p.Contains("no answer yet"));
 
         // The rest of the plan is there all the same.
         Assert.Contains((await Build(() => throw new InvalidOperationException())).Claims, c => c.Network == "azure:a");

@@ -412,11 +412,6 @@ internal sealed class SampleHyperVRunner : IHyperVProcessRunner
         object? data = invocation.Operation switch
         {
             "GetVmDetails" => Details(invocation),
-            "ListHostAdapters" => new[]
-            {
-                new HostAdapterInfo { Name = "Ethernet", InterfaceDescription = "Contoso 10 Gigabit Ethernet Adapter", Status = "Up", LinkSpeed = "10 Gbps", UsedBySwitch = true },
-                new HostAdapterInfo { Name = "Ethernet 2", InterfaceDescription = "Contoso Gigabit Ethernet Adapter", Status = "Up", LinkSpeed = "1 Gbps" },
-            },
 
             // The check of something that can be set up, such as "capability:openssh-client". Nothing is there yet.
             var id when id.Contains(':') => new { applied = false, detail = "Not installed." },

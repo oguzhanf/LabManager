@@ -50,7 +50,10 @@ public sealed record AddressClaim
     /// </summary>
     public bool IsShared { get; init; }
 
-    /// <summary>For a network that is about to be made on this host: true when it gets NAT.</summary>
+    /// <summary>
+    /// For a network that is about to be made on this host: true when it may be in the range of the shared NAT network.
+    /// That is so for one that gets NAT, and for the network of a lab: those of planned labs count as belonging there too.
+    /// </summary>
     public bool SharesNat { get; init; }
 
     /// <summary>False for a network that is only planned, such as that of a lab that is not deployed.</summary>
@@ -147,12 +150,16 @@ public sealed class AddressPlan
     /// The same for a new network on this host. With NAT, it is one that the NAT network can take in: all labs share that,
     /// so its range also covers everything between them. Without NAT, it is outside of that range.
     /// </summary>
-    /// <param name="withNat">What the new network gets, see <see cref="AddressClaim.SharesNat"/>.</param>
+    /// <param name="withNat">Whether the new network gets NAT.</param>
     /// <param name="also">More ranges to stay away from.</param>
     public Ipv4Prefix? FindFreeOnHost(int length = 24, bool withNat = true, IEnumerable<Ipv4Prefix>? also = null)
     {
         var closed = Claims.Where(c => c is { Use: AddressUse.Container, Zone: AddressClaim.HostZone } && !(withNat && c.IsShared)).Select(c => c.Range);
-        return FindFree(length, withNat ? AroundNat().Concat(Preferred) : Preferred, closed.Concat(also ?? []));
+
+        // Inside a wide NAT range, the best places come first too. The last ones are all private addresses, so nothing of
+        // the range is left out.
+        var inNat = AroundNat().SelectMany(nat => Preferred.Where(nat.Overlaps).Select(p => nat.Contains(p) ? p : nat));
+        return FindFree(length, withNat ? inNat.Concat(Preferred) : Preferred, closed.Concat(also ?? []));
     }
 
     private Ipv4Prefix? FindFree(int length, IEnumerable<Ipv4Prefix> within, IEnumerable<Ipv4Prefix>? also) =>

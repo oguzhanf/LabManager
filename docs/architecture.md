@@ -28,6 +28,12 @@ whose process is gone without a final record is shown as interrupted.
 The app is unpackaged, self-contained and requests administrator rights, because Hyper-V and AutomatedLab
 need them.
 
+Windows PowerShell looks for modules in the user's Documents folder first, and every program of the user can change
+that folder. So each PowerShell process of the app gets its list of folders from `ModuleFolders`: the modules of
+Windows, then those installed for all users. The processes that AutomatedLab starts inherit the list. A new place that
+starts PowerShell calls `ModuleFolders.Restrict`. `worker.ps1` checks the list before anything else and ends when it
+has another folder in it.
+
 Change plans run as jobs too, in a second process of the app's own executable without a window
 (`LabManager.exe --apply-plan <job id> --request <file> --state <folder>`). They use the same log format,
 so the Jobs page treats both kinds alike. See [Change plans](#change-plans).
@@ -78,7 +84,7 @@ dependency does not work is Blocked and names it. A fix only builds a change pla
 | `machines.change` | the Hyper-V PowerShell module is installed | add the module |
 | `machines.console` | the Hyper-V tools are installed | add the tools |
 | `machines.capacity` | there is memory and disk space for another machine | |
-| `labs.automatedlab` | the newest known version is installed | install it from the PowerShell Gallery |
+| `labs.automatedlab` | the newest known version is installed for all users | install it from the PowerShell Gallery |
 | `labs.definitions` | every lab definition can be read | |
 | `labs.sources` | the lab sources folder exists | download the folder |
 | `labs.images` | there are ISOs, and they have been scanned | |
@@ -170,8 +176,11 @@ A feature adds to the map with an `IGraphContributor`. It uses the kinds that ex
 The page of a lab asks the features as well, and shows what belongs to the lab: what stands in its group, and the
 networks it uses (`GraphComposer.ComposeForLabAsync`).
 
-As soon as anything is in Azure, the map has two halves: this computer and Azure. `lab-layout.js` places everything
-and knows nothing about drawing. `node tools/verify-lab-layout.mjs` checks it. `lab-renderer.js` draws, in the
+As soon as anything is in Azure, the map has two halves: this computer and Azure. Tunnels and the lines to gateways run
+through the gaps between the groups, so none passes behind a card or across a group that has nothing to do with it. Between
+the halves each tunnel has a row of its own for its label, and the gap is as wide as the widest label needs. `lab-layout.js`
+places everything, with the ways of the lines from `lab-ways.js`, and both know nothing about drawing.
+`node tools/verify-lab-layout.mjs` checks them. `lab-renderer.js` draws, in the
 colours and with the signs of the design system.
 
 ## Builder

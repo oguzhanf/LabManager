@@ -53,7 +53,7 @@ community and is released under the MIT license. Lab Manager is not affiliated w
 - Windows 10 or 11, or Windows Server, with the Hyper-V feature and PowerShell module enabled
 - Administrator rights (the app requests elevation)
 - Windows PowerShell 5.1
-- [AutomatedLab](https://github.com/AutomatedLab/AutomatedLab) (the app can install or update it)
+- [AutomatedLab](https://github.com/AutomatedLab/AutomatedLab), installed for all users (the app can install or update it)
 - Microsoft Edge WebView2 Runtime (included with current Windows 11)
 
 ## Install
@@ -111,6 +111,9 @@ tools/sample-screenshots.ps1 -Pages Home, Map, LabDetail:lab1 -NoBuild
   something needs its name typed.
 - Cleanup and lab operations check that a lab file is trusted before acting on it, and refuse when they
   cannot decide.
+- The app loads PowerShell modules only from Windows and from Program Files, which only administrators can change. It
+  does not use a module in your Documents folder. A script that you run on the host can add a folder itself:
+  `$env:PSModulePath += ';C:\Tools\Modules'`.
 - SSH host keys of guests are pinned on first use.
 - The assistant sends its API key only to the endpoint you pinned. A change of endpoint needs your
   confirmation. Plain HTTP is accepted only for loopback and private network addresses.

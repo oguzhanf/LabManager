@@ -329,7 +329,7 @@ public static class BuiltInTools
             "Run a PowerShell script on the host as a background job. Prefer the other tools when one fits.",
             ToolRisk.Mutating,
             [
-                ToolParam.Str("script", "The PowerShell script."),
+                ToolParam.Str("script", "The PowerShell script. It finds only modules that are installed for all users. For others it adds their folder to $env:PSModulePath."),
                 ToolParam.Str("description", "One sentence: what the script does and why."),
                 ToolParam.Bool("importAutomatedLab", "True to import the AutomatedLab module first."),
             ],

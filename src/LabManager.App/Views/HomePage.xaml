@@ -77,7 +77,8 @@
                                                 <StackPanel Grid.Column="1" Spacing="1">
                                                     <TextBlock Text="{x:Bind Title, Mode=OneWay}" Style="{StaticResource LmStrongStyle}" TextWrapping="Wrap" />
                                                     <TextBlock Text="{x:Bind Message, Mode=OneWay}" Style="{StaticResource LmCaptionStyle}" MaxLines="3"
-                                                               TextTrimming="WordEllipsis" ToolTipService.ToolTip="{x:Bind Message, Mode=OneWay}" />
+                                                               TextTrimming="WordEllipsis" ToolTipService.ToolTip="{x:Bind Message, Mode=OneWay}"
+                                                               Visibility="{x:Bind design:Show.IfText(Message), Mode=OneWay}" />
                                                 </StackPanel>
                                                 <design:ActionButtons Grid.Column="2" Actions="{x:Bind Actions, Mode=OneWay}" VerticalAlignment="Center" />
                                             </Grid>

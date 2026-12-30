@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using LabManager.Core.PowerShell;
 
 namespace LabManager.Automation;
 
@@ -56,6 +57,9 @@ public sealed class WorkerHost
     public static string WindowsPowerShellPath { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.System),
         "WindowsPowerShell", "v1.0", "powershell.exe");
+
+    /// <summary>The worker script ends with this code when it could load modules from other folders than <see cref="ModuleFolders.Trusted"/>.</summary>
+    internal const int UntrustedModuleFolders = 3;
 
     /// <summary>Reads the lock file, returning null when absent or unreadable.</summary>
     public WorkerLock? ReadLock()
@@ -127,10 +131,37 @@ public sealed class WorkerHost
     public WorkerLock EnsureWorker()
     {
         var existing = ReadLock();
-        if (IsWorkerAlive(existing)) return existing!;
+        if (IsWorkerAlive(existing))
+        {
+            if (existing!.PipeName.StartsWith(PipePrefix, StringComparison.Ordinal)) return existing;
+            StopWorker();
+        }
 
         return StartWorker();
     }
+
+    /// <summary>
+    /// How the name of the pipe starts. It has the version of the app in it, because a worker outlives the app: one of an
+    /// older version runs that version's script, and may find modules in other folders.
+    /// </summary>
+    internal static string PipePrefix { get; } = $"LabManager.Worker.{typeof(WorkerHost).Assembly.GetName().Version}.";
+
+    /// <summary>Windows PowerShell with the worker script, for the warm worker and for every job.</summary>
+    internal ProcessStartInfo CreateStart(params string[] arguments)
+    {
+        var start = new ProcessStartInfo { FileName = WindowsPowerShellPath, UseShellExecute = false, CreateNoWindow = true };
+        ModuleFolders.Restrict(start);
+
+        foreach (var argument in (string[])
+            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", _workerScriptPath, .. arguments, "-StateDirectory", _stateDirectory])
+            start.ArgumentList.Add(argument);
+        return start;
+    }
+
+    /// <summary>Why a process ended before it could report anything itself.</summary>
+    internal static string ExplainExit(int exitCode) => exitCode == UntrustedModuleFolders
+        ? "Windows PowerShell also looks for modules in folders that every program can change."
+        : $"its process ended with code {exitCode}.";
 
     /// <summary>Starts a new detached worker and waits for it to publish its lock file.</summary>
     public WorkerLock StartWorker(TimeSpan? timeout = null)
@@ -140,36 +171,19 @@ public sealed class WorkerHost
         if (!File.Exists(_workerScriptPath))
             throw new FileNotFoundException($"Worker script not found at '{_workerScriptPath}'.", _workerScriptPath);
 
+        // The worker would find that out after some seconds, and could not say it.
+        if (ModuleFolders.Find("AutomatedLab") is null)
+            throw new InvalidOperationException("AutomatedLab is not installed for all users of this computer. Open Capabilities to install it.");
+
         // Secure the whole state root (owner, DACL) before anything is put in it.
         SecureStateRoot.Ensure(_stateDirectory, vetChildren: false);
 
         // A stale lock file would otherwise be mistaken for the new worker.
         DeleteLockFile();
 
-        var pipeName = $"LabManager.Worker.{Guid.NewGuid():N}";
+        var pipeName = $"{PipePrefix}{Guid.NewGuid():N}";
 
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = WindowsPowerShellPath,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-
-        // See JobHost: an inherited PowerShell 7 module path breaks AutomatedLab's import.
-        startInfo.Environment.Remove("PSModulePath");
-
-        startInfo.ArgumentList.Add("-NoProfile");
-        startInfo.ArgumentList.Add("-NonInteractive");
-        startInfo.ArgumentList.Add("-ExecutionPolicy");
-        startInfo.ArgumentList.Add("Bypass");
-        startInfo.ArgumentList.Add("-File");
-        startInfo.ArgumentList.Add(_workerScriptPath);
-        startInfo.ArgumentList.Add("-PipeName");
-        startInfo.ArgumentList.Add(pipeName);
-        startInfo.ArgumentList.Add("-StateDirectory");
-        startInfo.ArgumentList.Add(_stateDirectory);
-
-        using var process = Process.Start(startInfo)
+        using var process = Process.Start(CreateStart("-PipeName", pipeName))
             ?? throw new InvalidOperationException("Failed to start the AutomatedLab worker process.");
 
         // The worker writes its lock file only after Import-Module AutomatedLab
@@ -179,8 +193,7 @@ public sealed class WorkerHost
         while (DateTime.UtcNow < deadline)
         {
             if (process.HasExited)
-                throw new InvalidOperationException(
-                    $"The AutomatedLab worker exited during start-up with code {process.ExitCode}.");
+                throw new InvalidOperationException($"The AutomatedLab worker did not start: {ExplainExit(process.ExitCode)}");
 
             var workerLock = ReadLock();
             if (workerLock is not null && workerLock.PipeName == pipeName)
