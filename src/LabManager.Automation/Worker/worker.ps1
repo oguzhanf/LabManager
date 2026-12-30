@@ -55,6 +55,22 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Get-UntrustedModuleFolders {
+    <#
+    .SYNOPSIS
+        The folders where PowerShell looks for modules, apart from those of Windows and Program Files.
+    .DESCRIPTION
+        There should be none: the app sets the folders (ModuleFolders.cs), and the processes that AutomatedLab starts
+        get them from this one. But Windows PowerShell adds the user's Documents folder when it takes the setting for its
+        own default, and every program of the user can put a module there. Uses no command that comes from a module.
+    #>
+    $trusted = @("$PSHOME\Modules", "$([Environment]::GetFolderPath('ProgramFiles'))\WindowsPowerShell\Modules")
+    $env:PSModulePath -split ';' | Where-Object { $_ -and $trusted -notcontains $_ }
+}
+
+# First of all, before a command loads a module.
+if (Get-UntrustedModuleFolders) { exit 3 }   # WorkerHost.UntrustedModuleFolders
+
 function Assert-SecureStateRoot {
     <#
     .SYNOPSIS
@@ -384,6 +400,17 @@ function Get-InstalledAutomatedLab {
     Get-Module -ListAvailable -Name AutomatedLab |
         Sort-Object Version -Descending |
         Select-Object -First 1
+}
+
+function Import-AutomatedLab {
+    <#
+    .SYNOPSIS
+        Loads AutomatedLab, or says what to do when it is missing.
+    #>
+    if (-not (Get-InstalledAutomatedLab)) {
+        throw 'AutomatedLab is not installed for all users of this computer. Open Capabilities to install it.'
+    }
+    Import-Module AutomatedLab -ErrorAction Stop
 }
 
 function Get-GalleryProblem {
@@ -1512,7 +1539,7 @@ function Invoke-Request {
 }
 
 function Start-WorkerServer {
-    Import-Module AutomatedLab -ErrorAction Stop
+    Import-AutomatedLab
 
     $lockFile = Join-Path $StateDirectory 'worker.lock'
     # Created owned by Administrators; Set-Content below then overwrites it in place.
@@ -1660,7 +1687,7 @@ function Invoke-JobMain {
         }
 
         if ($needsModule) {
-            $null = Invoke-Streamed -Body { Import-Module AutomatedLab -ErrorAction Stop }
+            $null = Invoke-Streamed -Body { Import-AutomatedLab }
         }
 
         $data = Invoke-Streamed -Body { Invoke-LongCommand -Command $command -Parameters $parameters }

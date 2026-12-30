@@ -28,6 +28,12 @@ whose process is gone without a final record is shown as interrupted.
 The app is unpackaged, self-contained and requests administrator rights, because Hyper-V and AutomatedLab
 need them.
 
+Windows PowerShell looks for modules in the user's Documents folder first, and every program of the user can change
+that folder. So each PowerShell process of the app gets its list of folders from `ModuleFolders`: the modules of
+Windows, then those installed for all users. The processes that AutomatedLab starts inherit the list. A new place that
+starts PowerShell calls `ModuleFolders.Restrict`. `worker.ps1` checks the list before anything else and ends when it
+has another folder in it.
+
 Change plans run as jobs too, in a second process of the app's own executable without a window
 (`LabManager.exe --apply-plan <job id> --request <file> --state <folder>`). They use the same log format,
 so the Jobs page treats both kinds alike. See [Change plans](#change-plans).
@@ -78,7 +84,7 @@ dependency does not work is Blocked and names it. A fix only builds a change pla
 | `machines.change` | the Hyper-V PowerShell module is installed | add the module |
 | `machines.console` | the Hyper-V tools are installed | add the tools |
 | `machines.capacity` | there is memory and disk space for another machine | |
-| `labs.automatedlab` | the newest known version is installed | install it from the PowerShell Gallery |
+| `labs.automatedlab` | the newest known version is installed for all users | install it from the PowerShell Gallery |
 | `labs.definitions` | every lab definition can be read | |
 | `labs.sources` | the lab sources folder exists | download the folder |
 | `labs.images` | there are ISOs, and they have been scanned | |

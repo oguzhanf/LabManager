@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using LabManager.Core.PowerShell;
 
 namespace LabManager.Automation.Tests;
 
@@ -50,8 +51,7 @@ public sealed class WorkerFunctions : IDisposable
                 "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes("[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false\n" + Server)),
             },
         };
-        // The modules of the shell that runs the tests can be made for another PowerShell.
-        start.Environment["PSModulePath"] = Path.Combine(Path.GetDirectoryName(WorkerHost.WindowsPowerShellPath)!, "Modules");
+        ModuleFolders.Restrict(start);
         return Process.Start(start)!;
     }
 

@@ -171,23 +171,8 @@ public sealed class JobHost
         var jobId = Guid.NewGuid().ToString("D");
         var requestPath = WriteRequestFile(jobId, JsonSerializer.Serialize(new { command, parameters }));
 
-        var startInfo = new ProcessStartInfo { FileName = WorkerHost.WindowsPowerShellPath };
-
-        // A PSModulePath inherited from PowerShell 7 (or Visual Studio) breaks module
-        // loading in Windows PowerShell 5.1; let it rebuild its own default.
-        startInfo.Environment.Remove("PSModulePath");
-
-        foreach (var argument in new[]
-        {
-            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-            "-File", _host.WorkerScriptPath,
-            "-RunJob", jobId,
-            "-RequestFile", requestPath,
-            "-StateDirectory", _host.StateDirectory,
-        })
-            startInfo.ArgumentList.Add(argument);
-
-        await LaunchAsync(jobId, command, requestPath, startInfo, startTimeout, cancellationToken);
+        await LaunchAsync(
+            jobId, command, requestPath, _host.CreateStart("-RunJob", jobId, "-RequestFile", requestPath), startTimeout, cancellationToken);
         return jobId;
     }
 
@@ -271,8 +256,7 @@ public sealed class JobHost
                     if (new JobLogReader(logPath).ReadAll().Any(r => r.Type == WorkerRecordType.JobStarted))
                         return;
 
-                    throw new InvalidOperationException(
-                        $"The job process for '{name}' exited during start-up with code {process.ExitCode}.");
+                    throw new InvalidOperationException($"The job '{name}' did not start: {WorkerHost.ExplainExit(process.ExitCode)}");
                 }
 
                 if (DateTime.UtcNow > deadline)

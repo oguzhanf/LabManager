@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using LabManager.Core.PowerShell;
 
 namespace LabManager.HyperV;
 
@@ -132,8 +133,7 @@ public sealed class PowerShellProcessRunner : IHyperVProcessRunner
             StandardInputEncoding = new UTF8Encoding(false),
         };
 
-        // Inherited from PowerShell 7, this hides the modules of Windows PowerShell. It rebuilds its own.
-        psi.Environment.Remove("PSModulePath");
+        ModuleFolders.Restrict(psi);
 
         foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-NoLogo", "-ExecutionPolicy", "Bypass", "-EncodedCommand" })
             psi.ArgumentList.Add(arg);
