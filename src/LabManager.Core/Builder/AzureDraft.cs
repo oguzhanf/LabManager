@@ -1,3 +1,5 @@
+using LabManager.Core.Networking;
+
 namespace LabManager.Core.Builder;
 
 /// <summary>
@@ -15,7 +17,7 @@ public sealed class AzureDraft
     public string RegionTitle { get; set; } = "";
 
     /// <summary>The range of the virtual network. Every subnet lies in it.</summary>
-    public string AddressSpace { get; set; } = "10.20.0.0/16";
+    public string AddressSpace { get; set; } = "";
 
     /// <summary>
     /// Public addresses that may connect to the machines. The computer that deploys has to be among them, because
@@ -37,4 +39,11 @@ public sealed class AzureDraft
     /// another one of the same name.
     /// </summary>
     public Guid LabId { get; set; } = Guid.NewGuid();
+
+    /// <summary>
+    /// A free range for a virtual network, or an empty text when there is none. It leaves room for more subnets, such as
+    /// those of a gateway and of Bastion. A network of this size would take all of 192.168.0.0/16 from the labs on this
+    /// computer, so it goes elsewhere.
+    /// </summary>
+    public static string FindAddressSpace(AddressPlan addresses) => addresses.FindFree(16, [Ipv4Prefix.Parse("192.168.0.0/16")])?.ToString() ?? "";
 }

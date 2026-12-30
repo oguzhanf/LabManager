@@ -47,7 +47,7 @@ public static class Status
     };
 
     public static StatusLook Of(VmState state, bool isMissing = false) => isMissing
-        ? new(StatusKind.Critical, "Not on host")
+        ? new(StatusKind.Critical, "Not deployed")
         : state switch
         {
             VmState.Running => new(StatusKind.Success, "Running"),

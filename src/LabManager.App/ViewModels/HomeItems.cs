@@ -54,9 +54,10 @@ public sealed class AttentionRow : ObservableItem
 public sealed class LabTile(LabOverview lab)
 {
     public string Name { get; } = lab.Name;
-    public string Counts { get; } = LabFacts.CountsOf(lab);
+    public string Glyph { get; } = lab.Definition.IsHyperVOnly ? "\uE821" : "\uE753";
+    public string Counts { get; } = LabFacts.CountsOf(lab) + (lab.Definition.IsAzureOnly ? ", in Azure" : "");
 
-    public StatusLook Look { get; } = App.Jobs.RunningOnLab(lab.Name) is { } job
+    public StatusLook Look { get; } = App.Jobs.RunningOnLab(lab) is { } job
         ? new StatusLook(StatusKind.Progress, job.Title)
         : Status.Of(lab.Health);
 

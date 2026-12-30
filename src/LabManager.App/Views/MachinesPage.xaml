@@ -23,6 +23,7 @@
 
         <StackPanel Grid.Row="1" Spacing="8">
             <design:AccessNotice Area="Machines" />
+            <design:AccessNotice x:Name="AzureNotice" Area="Azure" What="changes to machines in Azure" IsNeeded="False" />
             <views:HostNotice />
         </StackPanel>
 

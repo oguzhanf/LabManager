@@ -1,5 +1,5 @@
-# Stand-ins for AutomatedLab and the Az modules, for the tests of azure.ps1. They keep state, and where it matters
-# they do what AutomatedLab 5.60 does: which cmdlets it calls, with what, and in which order.
+# Stand-ins for AutomatedLab and the Az modules, for the tests of the worker's jobs. They keep state, and where it
+# matters they do what AutomatedLab 5.60 does: which cmdlets it calls, with what, and in which order.
 
 $global:Calls = New-Object System.Collections.ArrayList    # what was asked of Azure and AutomatedLab
 $global:Azure = @{}                                        # every resource, by its id in lower case
@@ -100,6 +100,7 @@ namespace AutomatedLab.Azure {
 function global:Get-Type { param($GenericType, $T) $store = [type]'AutomatedLab.ListXmlStore`1'; $item = [type]$T; $store.MakeGenericType(@($item)) }
 function global:Set-PSFConfig { param($Module, $Name, $Value) Note "setting $Name = $Value" }
 function global:Test-LabHostRemoting { -not $global:Fail['remoting'] }
+function Get-TrustedHosts { if ($global:Fail['trusted hosts']) { $global:Fail['trusted hosts'] } else { '*' } }
 
 # The lab: machines as name -> size, and what AutomatedLab knows about them.
 $global:Machines = New-Object System.Collections.ArrayList
@@ -175,7 +176,9 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
     function Export-LabDefinition { [CmdletBinding()] param([switch]$Force, [switch]$ExportDefaultUnattendedXml)
         Note 'Export-LabDefinition'; $dir = Join-Path $env:ProgramData "AutomatedLab\Labs\$($global:Definition.Name)"; $null = New-Item -ItemType Directory -Force $dir; Set-Content "$dir\Lab.xml" '<Lab />' }
     function Import-LabDefinition { [CmdletBinding()] param($Name) $global:Definition = New-FakeLab -Name $Name }
-    function Import-Lab { [CmdletBinding()] param($Name, [switch]$NoValidation, [switch]$NoDisplay) $global:Lab = if ($global:PreparedLab) { $global:PreparedLab } else { New-FakeLab -Name $Name } }
+    function Import-Lab { [CmdletBinding()] param($Name, $Path, [switch]$NoValidation, [switch]$NoDisplay)
+        if (-not (Test-LabHostRemoting)) { throw 'Windows PowerShell is in NonInteractive mode. Read and Prompt functionality is not available.' } # it asks here
+        $global:Lab = if ($global:PreparedLab) { $global:PreparedLab } else { New-FakeLab -Name $Name } }
     function Get-Lab { [CmdletBinding()] param() $global:Lab }
     function Get-LabVM { [CmdletBinding()] param([string[]]$ComputerName, [string[]]$Role, [switch]$All)
         $global:Machines | Where-Object { (-not $ComputerName -or $ComputerName -contains $_.Name) -and (-not $Role -or @($_.Roles | Where-Object { $Role -contains $_.Name }).Count) } }

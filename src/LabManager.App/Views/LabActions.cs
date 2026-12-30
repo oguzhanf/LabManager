@@ -22,10 +22,23 @@ internal static class LabActions
     private static readonly HashSet<string> Starting = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Whether something is being done to the lab right now.</summary>
-    private static bool IsBusy(LabOverview lab) => Starting.Contains(lab.Name) || App.Jobs.RunningOnLab(lab.Name) is not null;
+    internal static bool IsBusy(LabOverview lab) => Starting.Contains(lab.Name) || App.Jobs.RunningOnLab(lab) is not null;
 
     /// <param name="isOpen">True on the page of the lab, which needs no action that opens it.</param>
     public static ResourceActions For(LabOverview lab, Func<XamlRoot?> root, bool isOpen = false)
+    {
+        // The page of the lab shows Modify as a button of its own.
+        var showOnMap = ResourceAction.OpenPage("Show on map", "\uE707", "Map", LabGraphBuilder.LabIdPrefix + lab.Name);
+        List<ResourceAction> more = isOpen ? [showOnMap]
+            : [ResourceAction.OpenPage("Open", "\uE8A7", "LabDetail", lab.Name), .. ModifyOf(lab) is { } change ? [change] : Array.Empty<ResourceAction>(), showOnMap];
+
+        // LabFacts.ProblemOf says why the others have no more than this.
+        return lab.Definition.IsHyperVOnly ? ForHyperV(lab, root, more)
+            : lab.Definition.IsAzureOnly ? AzureLabActions.For(lab, root, more)
+            : new ResourceActions(null, more);
+    }
+
+    private static ResourceActions ForHyperV(LabOverview lab, Func<XamlRoot?> root, List<ResourceAction> more)
     {
         var idle = !IsBusy(lab);
         var isCopy = lab.IsDuplicateOfAnotherLab;
@@ -35,16 +48,11 @@ internal static class LabActions
         ResourceAction Change(string text, string glyph, bool isEnabled, Func<Task> run, string hint = "") =>
             new(text, glyph, run, CapabilityArea.Labs) { IsEnabled = isEnabled, Hint = hint };
 
-        var open = ResourceAction.OpenPage("Open", "\uE8A7", "LabDetail", lab.Name);
-        var showOnMap = ResourceAction.OpenPage("Show on map", "\uE707", "Map", LabGraphBuilder.LabIdPrefix + lab.Name);
-        var modify = ModifyOf(lab);
         var start = Change("Start", "\uE768", hasMachines && lab.RunningCount < lab.DeployedCount, () => RunAsync(lab, "StartLab"), "Starts its machines in the right order");
         var stop = Change("Stop", "\uE71A", hasMachines && lab.RunningCount > 0, () => RunAsync(lab, "StopLab"), "Shuts its machines down");
         var install = Change(lab.DeployedCount > 0 ? "Install remaining" : "Install", "\uE896", canInstall, () => RunAsync(lab, "InstallLab"),
             "Creates the machines that are not on this host");
 
-        // The page of the lab shows Modify as a button of its own.
-        var more = isOpen ? new List<ResourceAction> { showOnMap } : [open, modify, showOnMap];
         more.AddRange(
         [
             start with { StartsGroup = true },
@@ -65,26 +73,37 @@ internal static class LabActions
             more.Add(Change("Delete definition only…", "\uE74D", idle, () => DeleteDefinitionAsync(lab, root),
                 "Deletes only the folder of this lab. No machine is touched.") with { StartsGroup = isCopy });
 
-        var main = App.Jobs.RunningOnLab(lab.Name) is { } job ? ResourceAction.OpenPage("Open job", "\uE9D5", "Jobs", job.JobId)
+        var main = OpenJobOf(lab) is { } job ? job
             : canInstall ? install
             : isCopy || lab.Health == LabHealth.Unreadable ? null
-            : lab.Machines.Count == 0 ? modify
+            : lab.Machines.Count == 0 ? ModifyOf(lab)
             : lab.DeployedCount == 0 ? null
             : lab.RunningCount < lab.DeployedCount ? start
             : stop;
         return new ResourceActions(main, more);
     }
 
-    public static ResourceAction ModifyOf(LabOverview lab) => ResourceAction.OpenPage("Modify…", "\uE70F", "ModifyLab", lab.Name) with
-    {
-        Area = CapabilityArea.Labs,
-        IsEnabled = !IsBusy(lab) && lab.Health != LabHealth.Unreadable,
-        Hint = "Add or remove machines, or change their size",
-    };
+    /// <summary>Opens the job that is working on the lab. Null while there is none.</summary>
+    internal static ResourceAction? OpenJobOf(LabOverview lab) =>
+        App.Jobs.RunningOnLab(lab) is { } job ? ResourceAction.OpenPage("Open job", "\uE9D5", "Jobs", job.JobId) : null;
+
+    /// <summary>Null for a lab that Lab Manager does not change, see <see cref="Places.WhyNotManaged"/>.</summary>
+    public static ResourceAction? ModifyOf(LabOverview lab) => Places.WhyNotManaged(lab.Definition) is not null ? null
+        : ResourceAction.OpenPage("Modify…", "\uE70F", "ModifyLab", lab.Name) with
+        {
+            Area = CapabilityArea.Labs,
+            AlsoNeeds = lab.Definition.IsAzureOnly ? CapabilityArea.Azure : null,
+            IsEnabled = !IsBusy(lab) && lab.Health != LabHealth.Unreadable,
+            Hint = "Add or remove machines, or change their size",
+        };
 
     /// <summary>What can be done to a machine through its lab. For the rest, open the machine.</summary>
     public static ResourceActions ForMachine(LabOverview lab, MachineOverview machine, Func<XamlRoot?> root)
     {
+        // The jobs of AutomatedLab only work on labs that are completely on this host.
+        if (lab.Definition.IsAzureOnly) return AzureLabActions.ForMachine(lab, machine, root);
+        if (!lab.Definition.IsHyperVOnly) return MachineActions.For(machine, root, isInsideLab: true);
+
         var idle = !IsBusy(lab) && !MachineActions.IsBusy(machine);
         var canStart = machine.State is VmState.Off or VmState.Saved or VmState.Paused;
         var canStop = machine.State == VmState.Running;
@@ -231,16 +250,20 @@ internal static class LabActions
         if (!Starting.Add(lab.Name)) return;
         try
         {
-            var id = await App.Automation.StartJobAsync(command, parameters ?? new() { ["labName"] = lab.Name });
-            await App.Jobs.RefreshAsync();
-
-            var title = App.Jobs.Find(id)?.Title ?? command;
-            App.Notify(InfoBarSeverity.Informational, $"Started: {title}", "It goes on even if you close Lab Manager.",
-                "Open job", () => App.NavigateTo("Jobs", id));
+            await AnnounceAsync(await App.Automation.StartJobAsync(command, parameters ?? new() { ["labName"] = lab.Name }), command);
         }
         finally
         {
             Starting.Remove(lab.Name);
         }
+    }
+
+    /// <summary>Says that a job was started, with the way to it.</summary>
+    /// <param name="title">What to call it when its log cannot be read yet.</param>
+    internal static async Task AnnounceAsync(string jobId, string title)
+    {
+        await App.Jobs.RefreshAsync();
+        App.Notify(InfoBarSeverity.Informational, $"Started: {App.Jobs.Find(jobId)?.Title ?? title}", "It goes on even if you close Lab Manager.",
+            "Open job", () => App.NavigateTo("Jobs", jobId));
     }
 }

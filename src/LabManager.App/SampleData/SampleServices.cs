@@ -21,6 +21,7 @@ internal sealed class SampleComputer : IComputerProbe
         PowerShellVersion = "5.1.26100.1",
         AutomatedLabVersion = "5.61.0",
         AutomatedLabFolder = @"C:\Program Files\WindowsPowerShell\Modules\AutomatedLab\5.61.0",
+        Remoting = new RemotingFacts { TrustsEveryHost = true, UsesCredSsp = true, MaySendCredentials = true, AcceptsUnpatched = true },
         IsElevated = true,
     };
 }

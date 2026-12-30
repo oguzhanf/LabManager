@@ -55,9 +55,34 @@ public sealed class GraphComposer(
         remove { foreach (var contributor in contributors) contributor.Changed -= value; }
     }
 
-    public async Task<ComposedGraph> ComposeAsync(HostOverview overview, CancellationToken cancellationToken = default)
+    public Task<ComposedGraph> ComposeAsync(HostOverview overview, CancellationToken cancellationToken = default) =>
+        AddToAsync(LabGraphBuilder.Build(overview), overview, cancellationToken);
+
+    /// <summary>
+    /// The map of one lab, see <see cref="LabGraphBuilder.BuildForLab"/>. Of what the features add, it has only what
+    /// belongs to the lab: the networks its machines are in, and what stands in its group.
+    /// </summary>
+    public async Task<ComposedGraph> ComposeForLabAsync(HostOverview overview, string labName, CancellationToken cancellationToken = default)
     {
-        var graph = LabGraphBuilder.Build(overview);
+        if (LabGraphBuilder.OnlyLab(overview, labName) is not { } scoped) return new ComposedGraph(new LabGraph(), []);
+
+        var map = await AddToAsync(LabGraphBuilder.BuildLab(scoped), scoped, cancellationToken);
+        var networks = map.Graph.FindNetworks();
+        var inGroup = map.Graph.Nodes.Where(n => n.Cluster == scoped.Labs[0].Name).Select(n => n.Id).ToList();
+        var kept = inGroup.Concat(inGroup.SelectMany(id => networks[id])).ToHashSet(StringComparer.Ordinal);
+
+        return map with
+        {
+            Graph = new LabGraph
+            {
+                Nodes = map.Graph.Nodes.Where(n => kept.Contains(n.Id)).ToList(),
+                Edges = map.Graph.Edges.Where(e => kept.Contains(e.FromId) && kept.Contains(e.ToId)).ToList(),
+            },
+        };
+    }
+
+    private async Task<ComposedGraph> AddToAsync(LabGraph graph, HostOverview overview, CancellationToken cancellationToken)
+    {
         var problems = new List<string>();
 
         var asked = contributors.Where(c => access.CanView(c.Area)).ToList();

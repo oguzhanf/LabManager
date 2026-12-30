@@ -37,6 +37,7 @@ public sealed partial class ManageScope : ContentControl
 public sealed partial class AccessNotice : ContentControl
 {
     private readonly InfoBar _bar = new() { IsClosable = false, Severity = InfoBarSeverity.Informational };
+    private bool _isNeeded = true;
 
     public AccessNotice()
     {
@@ -58,15 +59,29 @@ public sealed partial class AccessNotice : ContentControl
 
     public CapabilityArea Area { get; set; }
 
+    /// <summary>What is turned off, for a page where only some things belong to the area: "changes to labs in Azure".</summary>
+    public string What { get; set; } = "changes";
+
+    /// <summary>False while nothing on the page belongs to the area.</summary>
+    public bool IsNeeded
+    {
+        get => _isNeeded;
+        set
+        {
+            _isNeeded = value;
+            Apply();
+        }
+    }
+
     private void OnChanged(object? sender, AccessLevelChangedEventArgs e) => DispatcherQueue.TryEnqueue(Apply);
 
     private void Apply()
     {
         var level = AppServices.Access.GetLevel(Area);
-        var allowed = level == AccessLevel.Manage;
+        var isShown = IsNeeded && level != AccessLevel.Manage;
 
-        Visibility = Show.IfNot(allowed);
-        _bar.IsOpen = !allowed;
-        _bar.Message = allowed ? "" : $"{AreaCatalog.Get(Area).Title} is set to {level}, so changes are turned off.";
+        Visibility = Show.If(isShown);
+        _bar.IsOpen = isShown;
+        _bar.Message = isShown ? $"{AreaCatalog.Get(Area).Title} is set to {level}, so {What} are turned off." : "";
     }
 }

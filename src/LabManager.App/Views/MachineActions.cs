@@ -1,5 +1,7 @@
 using LabManager.App.Design;
+using LabManager.App.Features;
 using LabManager.App.Services;
+using LabManager.Azure.Inventory;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Graph;
 using LabManager.Core.Inventory;
@@ -11,14 +13,14 @@ using Microsoft.UI.Xaml.Controls;
 namespace LabManager.App.Views;
 
 /// <summary>
-/// What can be done to a machine as a whole, directly in Hyper-V. The same from its row, its pane and the map,
-/// so every confirmation exists once. Results are shown by the window, whatever page is open by then.
+/// What can be done to a machine as a whole, directly in Hyper-V or in Azure. The same from its row, its pane and the
+/// map, so every confirmation exists once. Results are shown by the window, whatever page is open by then.
 ///
 /// Everything here is used on the UI thread.
 /// </summary>
 internal static class MachineActions
 {
-    /// <summary>What is being done to which machine, by Hyper-V id.</summary>
+    /// <summary>What is being done to which machine, by <see cref="MachineOverview.IdentityKey"/>.</summary>
     private static readonly Dictionary<string, string> Work = new(StringComparer.OrdinalIgnoreCase);
 
     private static HyperVOperations Ops => HyperVHost.Operations;
@@ -26,20 +28,23 @@ internal static class MachineActions
     /// <summary>Raised when an operation on a machine starts or ends.</summary>
     public static event Action? WorkChanged;
 
-    public static bool IsBusy(MachineOverview machine) => machine.Host is { } host && Work.ContainsKey(host.Id);
+    public static bool IsBusy(MachineOverview machine) => Work.ContainsKey(machine.IdentityKey);
 
     /// <summary>The state of a machine, or what is being done to it.</summary>
     public static StatusLook LookOf(MachineOverview machine) =>
-        machine.Host is { } host && Work.TryGetValue(host.Id, out var doing)
-            ? new StatusLook(StatusKind.Progress, doing)
-            : Status.Of(machine.State, machine.IsMissing);
+        Work.TryGetValue(machine.IdentityKey, out var doing) ? new StatusLook(StatusKind.Progress, doing)
+        : machine.Azure?.IsBilledWhileOff == true ? new StatusLook(StatusKind.Caution, "Off, still billed")
+        : Status.Of(machine.State, machine.IsMissing);
 
-    public static ResourceActions For(MachineOverview machine, Func<XamlRoot?> root)
+    /// <param name="isInsideLab">True in the list of its lab, where a machine that runs is one to stop. Only for Azure: Hyper-V machines have other actions there.</param>
+    public static ResourceActions For(MachineOverview machine, Func<XamlRoot?> root, bool isInsideLab = false)
     {
-        List<ResourceAction> elsewhere = [ResourceAction.OpenPage("Show on map", "\uE707", "Map", LabGraphBuilder.MachineIdPrefix + machine.IdentityKey)];
+        List<ResourceAction> elsewhere = [ResourceAction.OpenPage("Show on map", "\uE707", "Map", LabGraphBuilder.MachineIdOf(machine))];
         if (machine.LabName.Length > 0) elsewhere.Insert(0, ResourceAction.OpenPage("Open lab", "\uE821", "LabDetail", machine.LabName));
 
-        // Defined by a lab, but not on this host: there is nothing to act on.
+        if (machine.Azure is { } azure) return ForAzure(machine, azure, elsewhere, isInsideLab);
+
+        // Defined by a lab, but not deployed: there is nothing to act on.
         if (machine.Host is not { } host) return new ResourceActions(null, elsewhere);
 
         var name = machine.Name;
@@ -90,6 +95,63 @@ internal static class MachineActions
             ]);
     }
 
+    /// <summary>Turns a machine in Azure on and off. Everything else about it is on its own page.</summary>
+    private static ResourceActions ForAzure(MachineOverview machine, AzureMachine azure, IReadOnlyList<ResourceAction> elsewhere, bool isInsideLab)
+    {
+        var isOff = machine.State == VmState.Off;
+        var isRunning = machine.State == VmState.Running;
+
+        ResourceAction Power(string text, string glyph, bool isEnabled, string doing, string done, Func<Task> run, string hint = "") => new(text, glyph,
+            () => RunInAzureAsync([machine], doing, $"{machine.Name} {done}", $"{machine.Name}: {text.ToLowerInvariant()} failed", run), CapabilityArea.Azure)
+        {
+            IsEnabled = !IsBusy(machine) && isEnabled, Hint = hint,
+        };
+
+        var start = Power("Start", "\uE768", isOff, "Starting", "was started", () => AzureFeature.Machines.StartAsync(azure));
+        var stop = Power("Stop", "\uE71A", isRunning || azure.IsBilledWhileOff, "Stopping", "was stopped", () => AzureFeature.Machines.StopAsync(azure),
+            "Shuts it down and gives its hardware back. Then only its disks are billed.");
+        var open = ResourceAction.OpenPage("Open machine", "\uE977", AzureMap.MachinesPage, azure.Id);
+
+        return new ResourceActions(
+            azure.IsBilledWhileOff || (isInsideLab && isRunning) ? stop : isOff ? start : open,
+            [
+                start,
+                stop,
+                Power("Restart", "\uE72C", isRunning, "Restarting", "was restarted", () => AzureFeature.Machines.RestartAsync(azure)),
+                open with { StartsGroup = true },
+                .. elsewhere,
+            ]);
+    }
+
+    /// <summary>
+    /// Turns machines in Azure on or off: their rows show it until their new state was read, and the window says how it
+    /// went. It takes some minutes. Azure finishes what it has begun, also without the app.
+    /// </summary>
+    internal static async Task RunInAzureAsync(IReadOnlyList<MachineOverview> machines, string doing, string done, string failed, Func<Task> operation)
+    {
+        if (machines.Any(IsBusy)) return;
+
+        foreach (var machine in machines) Work[machine.IdentityKey] = doing;
+        WorkChanged?.Invoke();
+
+        try
+        {
+            await operation();
+            App.Notify(InfoBarSeverity.Success, done, "");
+        }
+        catch (Exception ex)
+        {
+            App.Log($"{failed}: {ex}");
+            App.Notify(InfoBarSeverity.Error, failed, ex.Message);
+        }
+        finally
+        {
+            await App.Host.RefreshAllAsync();
+            foreach (var machine in machines) Work.Remove(machine.IdentityKey);
+            WorkChanged?.Invoke();
+        }
+    }
+
     /// <summary>
     /// Runs one operation on a machine: its rows show it while it runs, and the window says how it went. Null when
     /// another operation on this machine is still running.
@@ -99,7 +161,7 @@ internal static class MachineActions
         Func<HyperVOperationResult, string>? note = null)
     {
         var id = machine.Host!.Id;
-        if (!Work.TryAdd(id, doing)) return null;
+        if (!Work.TryAdd(machine.IdentityKey, doing)) return null;
         WorkChanged?.Invoke();
 
         try
@@ -116,7 +178,7 @@ internal static class MachineActions
         }
         finally
         {
-            Work.Remove(id);
+            Work.Remove(machine.IdentityKey);
             WorkChanged?.Invoke();
         }
     }

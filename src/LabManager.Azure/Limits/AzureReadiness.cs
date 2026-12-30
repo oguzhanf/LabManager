@@ -92,19 +92,6 @@ public static class AzureReadiness
             : CapabilityReport.NeedsSetup($"AutomatedLab needs newer modules for Azure: {string.Join(", ", modules.Where(m => !m.IsReady).Select(m => m.Name))}.", evidence) with { Fixes = [install] };
     }
 
-    /// <param name="allow">Lets AutomatedLab make the settings.</param>
-    public static CapabilityReport Remoting(RemotingFacts facts, CapabilityFix allow)
-    {
-        static CapabilityEvidence Fact(string label, bool isSet) => new(label, isSet ? "Yes" : "No", isSet ? EvidenceOutcome.Pass : EvidenceOutcome.Fail, "Windows registry");
-        CapabilityEvidence[] evidence =
-        [
-            Fact("Connects to computers it cannot identify", facts.TrustsEveryHost), Fact("Passes credentials on (CredSSP)", facts.UsesCredSsp), Fact("Policies allow that", facts.MaySendCredentials),
-        ];
-
-        return facts.IsReady ? CapabilityReport.Ready("AutomatedLab can connect to the machines of a lab.", evidence)
-            : CapabilityReport.NeedsSetup("AutomatedLab cannot connect to lab machines from this computer yet.", evidence) with { Fixes = [allow] };
-    }
-
     public static CapabilityReport Networks(IReadOnlyList<AzureFinding> findings, int networks)
     {
         var evidence = findings.Where(f => f.Severity != FindingSeverity.Suggestion).Take(8).Select(f => new CapabilityEvidence(

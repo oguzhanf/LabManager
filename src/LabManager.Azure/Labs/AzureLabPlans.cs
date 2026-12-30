@@ -5,6 +5,7 @@ using LabManager.Azure.Prices;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Inventory;
 using LabManager.Core.LabStore;
+using LabManager.Core.Models;
 using LabManager.Core.Plans;
 
 namespace LabManager.Azure.Labs;
@@ -26,6 +27,9 @@ public sealed record AzureLabPlanPayload : ArmPlanPayload
 /// <param name="labs">Lab definitions, read in a way that notices files other people could have changed.</param>
 public sealed class AzureLabPlans(IAzureSession session, AzureLimits limits, AzurePrices prices, AzureMachinePlans machines, ILabStore labs)
 {
+    /// <summary>The scope of every job that changes a lab in Azure, to find the one that runs. Null for a lab on this host.</summary>
+    public static string? ScopeOf(Lab lab) => lab.Azure is { } azure ? LabReview.ScopeOf(azure.SubscriptionId, azure.ResourceGroup) : null;
+
     /// <param name="lab">As it was read last. A machine that is not in Azure only leaves the definition.</param>
     /// <param name="resize">The new size of each machine.</param>
     /// <exception cref="InvalidOperationException">

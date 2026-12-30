@@ -96,8 +96,7 @@ public static partial class LabDraftValidator
         }
     }
 
-    private static void CheckSubnets(
-        LabDraft draft, AzureDraft azure, HostCapacity host, bool modify, Action<string, string?> error, Action<string, string?> warn)
+    private static void CheckSubnets(LabDraft draft, AzureDraft azure, bool modify, Action<string, string?> error, Action<string, string?> warn)
     {
         if (draft.Networks.Count == 0) error("The lab needs a subnet for its machines.", "lab");
 
@@ -113,9 +112,6 @@ public static partial class LabDraftValidator
         if (!Ipv4Space.Private.Any(p => p.Contains(space)))
             warn($"{space} is not a private range. Machines in the lab cannot reach the real owners of these addresses.", "lab");
 
-        foreach (var (name, range) in host.VirtualNetworks)
-            if (Ipv4Prefix.TryParse(range, out var other) && other.Overlaps(space))
-                warn($"The virtual network '{name}' uses {range}. The two can never be connected while their ranges overlap.", "lab");
 
         var seen = new Dictionary<string, Ipv4Prefix>(StringComparer.OrdinalIgnoreCase);
         foreach (var subnet in draft.Networks)

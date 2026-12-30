@@ -12,8 +12,8 @@ using Microsoft.UI.Xaml.Navigation;
 namespace LabManager.App.Views;
 
 /// <summary>
-/// Every machine on this host, whether a lab created it or not, and those that a lab only defines. The parameter
-/// is the name of a machine to select.
+/// Every machine on this host, whether a lab created it or not, the machines of labs in Azure, and those that a lab only
+/// defines. The parameter is the name of a machine to select.
 /// </summary>
 public sealed partial class MachinesPage : Page
 {
@@ -25,7 +25,7 @@ public sealed partial class MachinesPage : Page
         new("Running", m => m.State == VmState.Running, "No machine is running"),
         new("In a lab", m => m.IsLabManaged, "No machine belongs to a lab"),
         new("In no lab", m => m.IsUnmanaged, "Every machine belongs to a lab"),
-        new("Not on this host", m => m.IsMissing, "Every machine that a lab defines is on this host"),
+        new("Not deployed", m => m.IsMissing, "Every machine that a lab defines is deployed"),
     ];
 
     private readonly ObservableCollection<MachineItem> _machines = [];
@@ -79,6 +79,7 @@ public sealed partial class MachinesPage : Page
 
         Header.IsBusy = false;
         Header.Summary = $"{Format.Count(all.Count, "machine")}, {all.Count(m => m.State == VmState.Running)} running";
+        AzureNotice.IsNeeded = all.Any(m => m.Platform == LabPlatform.Azure);
 
         if (_wanted is not null)
         {
@@ -146,7 +147,7 @@ public sealed partial class MachinesPage : Page
     private async void OnRefreshClick(object sender, RoutedEventArgs e)
     {
         Header.IsBusy = true;
-        await App.Host.RefreshAsync();
+        await App.Host.RefreshAllAsync();
         Header.IsBusy = false;
     }
 }

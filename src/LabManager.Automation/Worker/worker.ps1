@@ -1423,8 +1423,28 @@ function Invoke-QuickCommand {
     }
 }
 
+function Get-TrustedHosts { (Get-Item -Path Microsoft.WSMan.Management\WSMan::localhost\Client\TrustedHosts -Force).Value }
+
+function Assert-LabRemoting {
+    <#
+    .SYNOPSIS
+        Stops a job when this computer may not connect to lab machines the way AutomatedLab does.
+    .DESCRIPTION
+        Import-Lab tests the same for every lab, and asks whether to change it. A job has nobody to answer, so it would
+        fail there, for a new lab after its definition was saved. It is a decision of the user, so a job never makes it.
+    #>
+    # AutomatedLab's test also accepts a list with more than '*' in it, and Import-Lab then refuses that list.
+    if ((Test-LabHostRemoting) -and (Get-TrustedHosts) -eq '*') { return }
+
+    throw ("PowerShell remoting to lab machines is not set up on this computer. AutomatedLab needs it, and it lets this computer send credentials to any host. " +
+        "If you want that, open Capabilities and set up 'Connecting to lab machines', then try again. Nothing was changed.")
+}
+
 function Invoke-LongCommand {
     param([string]$Command, [hashtable]$Parameters)
+
+    # All others load a lab.
+    if ($Command -notin 'UpdateAutomatedLab', 'RunScript') { Assert-LabRemoting }
 
     switch ($Command) {
         'DeployLab' { Invoke-DeployLabCommand -Parameters $Parameters }

@@ -6,6 +6,17 @@ using LabManager.Core.Features;
 
 namespace LabManager.App.Features;
 
+/// <summary>
+/// Opens Modify lab with a new machine filled in: App.NavigateTo("ModifyLab", request). The user still reviews and
+/// applies it.
+/// </summary>
+/// <param name="Lab">The name of the lab.</param>
+/// <param name="Role">What the machine is for: "Routing".</param>
+/// <param name="Networks">
+/// The networks it is on, one adapter each. The lab has to have them already. Without any, it joins the lab's only one.
+/// </param>
+public sealed record ModifyLabRequest(string Lab, string Role, params IReadOnlyList<string> Networks);
+
 /// <summary>The lab builder. Owned by the Azure labs work.</summary>
 public sealed class BuildFeature : FeatureModule
 {

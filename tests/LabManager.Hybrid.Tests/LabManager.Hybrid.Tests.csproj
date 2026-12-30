@@ -18,9 +18,11 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
-  <!-- The fake Azure session, shared with the Azure tests. -->
+  <!-- The fake Azure session of the Azure tests, the sample host of the network tests, and the price list of the sample data. -->
   <ItemGroup>
+    <Compile Include="..\..\src\LabManager.App\SampleData\SamplePrices.cs" Link="SamplePrices.cs" />
     <Compile Include="..\LabManager.Azure.Tests\FakeAzureSession.cs" Link="FakeAzureSession.cs" />
+    <Compile Include="..\LabManager.Core.Tests\SampleNetwork.cs" Link="SampleNetwork.cs" />
   </ItemGroup>
 
   <ItemGroup>
