@@ -351,6 +351,10 @@ public class LabDraftValidatorTests
         var errors = ErrorsOf(draft).ToList();
         Assert.Contains(errors, e => e.Contains("user name"));
         Assert.Contains(errors, e => e.Contains("VM path"));
+
+        // Nobody can protect a whole drive.
+        draft.VmPath = "D:\\";
+        Assert.Contains(ErrorsOf(draft), e => e.StartsWith("The machines cannot go to 'D:\\'. This is a whole drive."));
     }
 
     [Fact]

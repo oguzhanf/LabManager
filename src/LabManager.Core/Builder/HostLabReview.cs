@@ -12,7 +12,8 @@ public static class HostLabReview
 {
     private const string Here = "This host";
 
-    public static ChangePlan Deploy(LabDraft lab, ValidationResult validation, DateTimeOffset now)
+    /// <param name="machineFolder">Where the machines go. Empty when that is not known.</param>
+    public static ChangePlan Deploy(LabDraft lab, ValidationResult validation, DateTimeOffset now, string machineFolder = "")
     {
         var steps = new List<ChangeStep>();
         foreach (var network in lab.Networks)
@@ -31,7 +32,7 @@ public static class HostLabReview
         AddRoles(steps, lab.Name, lab.Machines);
 
         return ToPlan(lab.Name, $"Deploy '{lab.Name}' to this host",
-            "AutomatedLab creates the machines from the ISO files, joins them to their domain and installs the roles. That takes from ten minutes to some hours, and goes on when you close Lab Manager.",
+            $"AutomatedLab creates the machines from the ISO files{(machineFolder.Length > 0 ? $" in '{machineFolder}'" : "")}, joins them to their domain and installs the roles. That takes from ten minutes to some hours, and goes on when you close Lab Manager.",
             steps, validation.Warnings, validation.Errors, now);
     }
 

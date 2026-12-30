@@ -16,5 +16,4 @@ public sealed record LabSourcesExtras
 {
     public List<string> Tools { get; init; } = [];
     public List<DriveEntry> Drives { get; init; } = [];
-    public string? VmPath { get; init; }
 }

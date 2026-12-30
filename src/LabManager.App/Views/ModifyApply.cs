@@ -40,8 +40,9 @@ internal static class ModifyApply
     {
         var parameters = Parameters(lab.Name, plan);
         var undeployed = lab.Machines.Where(m => !m.IsDeployed).Select(m => m.Name).ToList();
+        var review = HostLabReview.Modify(plan, undeployed, DateTimeOffset.Now);
         return await PlanFlow.ReviewAndApplyAsync(root, $"Change '{lab.Name}'",
-            _ => Task.FromResult(HostLabReview.Modify(plan, undeployed, DateTimeOffset.Now)), _ => App.Automation.StartJobAsync("ModifyLab", parameters));
+            ct => plan.Add.Count > 0 ? LabCapabilities.AddBlockersAsync(review, lab.Definition.VmPath, ct) : Task.FromResult(review), _ => App.Automation.StartJobAsync("ModifyLab", parameters));
     }
 
     /// <summary>

@@ -1,4 +1,5 @@
 using LabManager.App.Design;
+using LabManager.App.Features;
 using LabManager.Automation;
 using LabManager.Azure;
 using LabManager.Azure.Labs;
@@ -22,7 +23,12 @@ internal static class AzureLabJobs
     {
         AzureLabJob? job = null;
         return await PlanFlow.ReviewAndApplyAsync(root, title,
-            async cancellationToken => (job = await build(cancellationToken)).Review,
+            async cancellationToken =>
+            {
+                job = await build(cancellationToken);
+                if (job.Command != "RemoveAzureLab") job = job with { Review = await LabCapabilities.AddBlockersAsync(job.Review, machineFolder: null, cancellationToken) };
+                return job.Review;
+            },
             review => StartAsync(job!, review.Approval, installationPassword));
     }
 

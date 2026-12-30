@@ -1,6 +1,7 @@
 using System.Text.Json;
 using LabManager.Core.Builder;
 using LabManager.Core.Capabilities;
+using LabManager.Core.Folders;
 using LabManager.Core.Plans;
 
 namespace LabManager.HyperV.Readiness;
@@ -23,8 +24,8 @@ public sealed record SetupGoal(
 /// <summary>What a setup plan carries for its executor.</summary>
 public sealed record SetupPayload
 {
-    /// <summary>The drive for a new lab sources folder: "D". Null when the plan creates none.</summary>
-    public string? Drive { get; init; }
+    /// <summary>The new folder for lab sources: "D:\LabSources". Null when the plan creates none.</summary>
+    public string? Folder { get; init; }
 }
 
 /// <summary>Everything the app can set up on this computer, and the plans that do it.</summary>
@@ -104,13 +105,28 @@ public sealed class HostSetup(IHyperVProcessRunner runner)
         "folder:labsources", "Folder", "LabSources", "Download the lab sources folder of AutomatedLab",
         TimeSpan.FromMinutes(5), "Delete the folder.",
         """
-        $isos = "$($P.drive):\LabSources\ISOs"
-        $global:LmResult = @{ applied = (Test-Path -LiteralPath $isos); detail = $isos }
+        $global:LmResult = @{ applied = (Test-Path -LiteralPath $P.folder); detail = $P.folder }
         """,
-        $"""
-        {ImportAutomatedLab}
-        New-LabSourcesFolder -DriveLetter $P.drive -Force
-        """);
+        // AutomatedLab runs programs from this folder as administrator, so it has its rights before anything is in it.
+        // AutomatedLab copies into the folder that is set, when it exists. Otherwise it would only take a drive.
+        $$"""
+        {{ImportAutomatedLab}}
+        $rights = New-Object System.Security.AccessControl.DirectorySecurity
+        $rights.SetSecurityDescriptorSddlForm('{{new FolderRules(LabFolderKind.Sources).NewFolder}}')
+        $null = [System.IO.Directory]::CreateDirectory($P.folder, $rights)
+        try {
+            Set-PSFConfig -Module AutomatedLab -Name LabSourcesLocation -Value $P.folder
+            New-LabSourcesFolder -Force
+        }
+        catch {
+            # So that the next attempt starts again. A folder with something in it stays.
+            try { [System.IO.Directory]::Delete($P.folder) } catch { }
+            throw
+        }
+        """)
+    {
+        Changes = [new("Can change it", null, "Administrators and Windows"), new("Can read it", null, "Every user of this computer")],
+    };
 
     private static readonly SetupItem SshClient = new(
         "capability:openssh-client", "Windows capability", "OpenSSH Client", "Add the OpenSSH client of Windows",
@@ -204,7 +220,8 @@ public sealed class HostSetup(IHyperVProcessRunner runner)
 
     public static SetupGoal CreateLabSources { get; } = new(
         "labsources", "Create the lab sources folder", "Creates the folder where AutomatedLab looks for ISOs, tools and custom roles.",
-        CapabilityArea.Labs, [LabSources], ["This downloads the folder from the AutomatedLab repository on GitHub."]);
+        CapabilityArea.Labs, [LabSources],
+        ["This downloads the folder from the AutomatedLab repository on GitHub.", "To copy an ISO into the folder, Windows asks for administrator rights."]);
 
     public static SetupGoal AddSshClient { get; } = new(
         "openssh-client", "Add the OpenSSH client", "Adds ssh.exe, which Lab Manager uses to connect to guests.",
@@ -230,19 +247,21 @@ public sealed class HostSetup(IHyperVProcessRunner runner)
         Goals.SelectMany(g => g.Items).DistinctBy(i => i.Id).ToDictionary(i => i.Id, StringComparer.Ordinal);
 
     /// <summary>The goal as a fix for a capability.</summary>
-    /// <param name="drive">Where to create the lab sources folder: "D".</param>
-    public CapabilityFix FixFor(SetupGoal goal, string? drive = null) => new()
+    /// <param name="folder">Where to create the folder for lab sources: "D:\LabSources".</param>
+    public CapabilityFix FixFor(SetupGoal goal, string? folder = null) => new()
     {
         Id = $"setup.{goal.Id}",
         Title = goal.Title,
         Description = goal.Summary,
-        BuildPlanAsync = cancellationToken => BuildPlanAsync(goal, drive, cancellationToken),
+        BuildPlanAsync = cancellationToken => BuildPlanAsync(goal, folder, cancellationToken),
     };
 
     /// <summary>Looks at what is already there and plans the rest.</summary>
-    public async Task<ChangePlan> BuildPlanAsync(SetupGoal goal, string? drive = null, CancellationToken cancellationToken = default)
+    public async Task<ChangePlan> BuildPlanAsync(SetupGoal goal, string? folder = null, CancellationToken cancellationToken = default)
     {
-        var payload = PlanJson.ToElement(new SetupPayload { Drive = drive });
+        if (goal.Items.Contains(LabSources) && folder is null) return ToPlan(goal, [], ["No drive has enough room for ISOs. Free 40 GB, or choose a folder in Settings, under Lab folders."], null);
+
+        var payload = PlanJson.ToElement(new SetupPayload { Folder = folder });
         var steps = new List<ChangeStep>();
 
         foreach (var item in goal.Items)
@@ -258,7 +277,7 @@ public sealed class HostSetup(IHyperVProcessRunner runner)
                     Action = ChangeAction.Create,
                     Resource = resource,
                     Title = item.Title,
-                    Changes = item == LabSources ? [new PropertyChange("Folder", null, $@"{drive}:\LabSources")] : item.Changes,
+                    Changes = item == LabSources ? [new PropertyChange("Folder", null, folder), .. item.Changes] : item.Changes,
                     IsDestructive = false,
                     IsReversible = true,
                     ReversalNote = item.ReversalNote,
@@ -266,21 +285,23 @@ public sealed class HostSetup(IHyperVProcessRunner runner)
                 });
         }
 
-        return new ChangePlan
-        {
-            Id = Guid.NewGuid(),
-            Kind = PlanKind,
-            Areas = [goal.Area],
-            Scope = Scope,
-            Title = goal.Title,
-            Summary = goal.Summary,
-            Steps = steps,
-            Warnings = goal.Warnings,
-            Blockers = goal.Items.Contains(LabSources) && drive is null ? ["No drive with enough free space was found."] : [],
-            CreatedAt = DateTimeOffset.UtcNow,
-            Payload = payload,
-        };
+        return ToPlan(goal, steps, [], payload);
     }
+
+    private static ChangePlan ToPlan(SetupGoal goal, IReadOnlyList<ChangeStep> steps, IReadOnlyList<string> blockers, JsonElement? payload) => new()
+    {
+        Id = Guid.NewGuid(),
+        Kind = PlanKind,
+        Areas = [goal.Area],
+        Scope = Scope,
+        Title = goal.Title,
+        Summary = goal.Summary,
+        Steps = steps,
+        Warnings = goal.Warnings,
+        Blockers = blockers,
+        CreatedAt = DateTimeOffset.UtcNow,
+        Payload = payload,
+    };
 
     internal async Task<StepCheck> CheckAsync(SetupItem item, JsonElement payload, CancellationToken cancellationToken)
     {
@@ -298,9 +319,8 @@ public sealed class HostSetup(IHyperVProcessRunner runner)
     private async Task<HyperVOperationResult> RunAsync(
         SetupItem item, string script, JsonElement payload, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        var drive = PlanJson.FromElement<SetupPayload>(payload).Drive;
-        if (drive is not null && !(drive.Length == 1 && char.IsAsciiLetterUpper(drive[0])))
-            throw new InvalidOperationException($"'{drive}' is not a drive letter.");
+        var folder = PlanJson.FromElement<SetupPayload>(payload).Folder;
+        if (folder is not null && LabFolderFinder.FindProblem(folder) is { } problem) throw new InvalidOperationException(problem);
 
         var output = await runner.RunAsync(
             new HyperVInvocation(item.Id, HyperVScripts.ComposeWithoutHyperV(script), payload.GetRawText(), timeout), cancellationToken);

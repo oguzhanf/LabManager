@@ -113,6 +113,8 @@ public partial class App : Application
             Log(StateRootError);
         }
 
+        if (StateRootError is null) FolderBackend.CreateLabStore();
+
         _window = new MainWindow();
         Backend.Open(_window);
         Host.Watch(_window.DispatcherQueue, visible: true);

@@ -131,7 +131,7 @@ internal sealed class LabInspector(DetailPane pane, NewLabViewModel model, Actio
 
     private void ShowHost(LabDraft draft)
     {
-        Text("Folder for the machines", draft.VmPath, v => draft.VmPath = v, model.Host.DefaultVmPath.Length > 0 ? model.Host.DefaultVmPath : @"D:\LabVMs", "Empty means that AutomatedLab chooses one.");
+        Text("Folder for the machines", draft.VmPath, v => draft.VmPath = v, model.Host.DefaultVmPath, "Leave it empty for the folder that is set in Settings.");
         Number("System disk of every machine (GB)", draft.OsDiskGb, 20, 2000, 10, v => draft.OsDiskGb = (int)v);
     }
 

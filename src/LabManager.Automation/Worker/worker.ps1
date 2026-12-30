@@ -219,7 +219,8 @@ $script:LongCommands = @(
     'DeployAzureLab', 'InstallAzureLab', 'ModifyAzureLab', 'RemoveAzureLab'
 )
 
-# Labs in Azure.
+# The folders of the labs, and labs in Azure.
+. (Join-Path $PSScriptRoot 'folders.ps1')
 . (Join-Path $PSScriptRoot 'azure.ps1')
 
 # Values that must never leave this process. AutomatedLab repeats a password in some of its messages.
@@ -481,11 +482,6 @@ function Get-ChildNames {
     @(Get-ChildItem -Path $Path -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
 }
 
-function Get-LabSourcesLocationInternal {
-    try { return Get-LabSourcesLocation -ErrorAction Stop }
-    catch { return $null }
-}
-
 function Get-DriveReport {
     <#
     .SYNOPSIS
@@ -558,7 +554,7 @@ function Invoke-GetModuleInfoCommand {
                             [version]$gallery -gt $installed.Version)
         checkedAt        = $script:GalleryCache.checkedAt
         checkError       = $script:GalleryCache.error
-        labSourcesPath   = (Get-LabSourcesLocationInternal)
+        labSourcesPath   = $script:Folders.labSources
     }
 }
 
@@ -594,11 +590,8 @@ function Invoke-CheckAutomatedLabUpdateCommand {
 }
 
 function Invoke-GetLabSourcesCommand {
-    $root = Get-LabSourcesLocationInternal
-
-    $vmPath = $null
-    try { $vmPath = (Get-VMHost -ErrorAction Stop).VirtualMachinePath } catch { }
-
+    $root = $script:Folders.labSources
+    $vmPath = $script:Folders.machines
     $drives = Get-DriveReport -Holds @{ 'LabSources' = $root; 'VM path' = $vmPath }
 
     if (-not $root -or -not (Test-Path $root)) {
@@ -799,10 +792,12 @@ function Invoke-DeployLabCommand {
     if (-not $password) { throw 'installationPassword is required.' }
     Add-Secret -Value $password
 
-    $existing = Get-OtherPlatform -Directory (Join-Path (Join-Path $env:ProgramData 'AutomatedLab\Labs') $labName)
+    $labFolder = Get-LabStorePath -LabName $labName
+    $existing = Get-OtherPlatform -Directory $labFolder
     if ($existing) {
         throw "A lab named '$labName' already exists on $existing. Deploying over it would replace its definition and leave its machines without a lab."
     }
+    Assert-LabSources
 
     # A copy for the record, so what ran is recoverable. It holds no password.
     $scriptDirectory = Use-StateSubdirectory -Name 'Scripts'
@@ -835,8 +830,10 @@ function Invoke-DeployLabCommand {
         @(Get-LabVirtualNetworkDefinition | ForEach-Object { "$($_.HostType)" })
     $other = $platforms | Where-Object { $_ -and $_ -ne 'HyperV' } | Select-Object -First 1
     if ($other) { throw "The definition script places part of the lab on $other. DeployLab only deploys to Hyper-V." }
+    Assert-MachineFolder -Path "$($definition.Target.Path)"
 
     Send-Progress -Stage 'Export' -Message 'Saving the lab definition' -StageIndex 2 -StageCount 0
+    New-LabFolder -Path $labFolder -Kind 'Definitions'
     $null = Export-LabDefinition -Force -ExportDefaultUnattendedXml
 
     # Import what was just exported, exactly as Install-Lab would, so the lab is
@@ -854,8 +851,12 @@ function Invoke-InstallLabCommand {
     $labName = $Parameters['labName']
     Assert-LabName -Name $labName
     Assert-HyperVLab -LabName $labName -Command 'InstallLab'
+    Assert-LabSources
 
     $null = Import-Lab -Name $labName -NoValidation -NoDisplay -ErrorAction Stop
+    if (@(Get-RequestedPhases -Wanted $Parameters['phases'] | Where-Object { $_.Name -in 'BaseImages', 'VMs' }).Count -gt 0) {
+        Assert-MachineFolder -Path "$((Get-Lab).Target.Path)"
+    }
 
     $run = Invoke-InstallPhases -Wanted $Parameters['phases']
 
@@ -922,9 +923,26 @@ function Assert-HyperVLab {
     #>
     param([string]$LabName, [string]$Command)
 
-    $platform = Get-OtherPlatform -Directory (Join-Path (Join-Path $env:ProgramData 'AutomatedLab\Labs') $LabName)
+    $platform = Get-OtherPlatform -Directory (Get-LabStorePath -LabName $LabName)
     if ($platform) {
         throw "'$LabName' is not a Hyper-V lab: it has parts on $platform. $Command only works on Hyper-V labs, so nothing was changed."
+    }
+}
+
+function Get-OtherLabs {
+    <#
+    .SYNOPSIS
+        The folders of all labs except one. Without those that somebody else can change: everybody may add a lab to the
+        store, and could otherwise stop the removal of a real one by naming its machines.
+    #>
+    param([string]$LabName)
+
+    $store = Split-Path -Path (Get-LabStorePath -LabName $LabName) -Parent
+    if (-not (Test-Path -LiteralPath $store)) { return }
+    foreach ($lab in Get-ChildItem -LiteralPath $store -Directory -Force) {
+        if ($lab.Name -ieq $LabName) { continue }
+        $problem = Find-ProblemInFolder -Path $lab.FullName -Kind 'Definitions' -AlsoOwnUser
+        if ($problem) { Send-Log -Level 'Warning' -Message "The lab '$($lab.Name)' is ignored: $problem" } else { $lab }
     }
 }
 
@@ -974,16 +992,11 @@ function Assert-LabCanBeRemoved {
     #>
     param([string]$LabName)
 
-    $labsRoot = Join-Path $env:ProgramData 'AutomatedLab\Labs'
-    if (-not (Test-Path -LiteralPath $labsRoot)) { return }
-
-    $own = @(Get-MachineNamesFromLabDirectory -Directory (Join-Path $labsRoot $LabName))
+    $own = @(Get-MachineNamesFromLabDirectory -Directory (Get-LabStorePath -LabName $LabName))
     if ($own.Count -eq 0) { return }
 
     $conflicts = @()
-    foreach ($other in Get-ChildItem -LiteralPath $labsRoot -Directory) {
-        if ($other.Name -ieq $LabName) { continue }
-
+    foreach ($other in Get-OtherLabs -LabName $LabName) {
         $shared = @(Get-MachineNamesFromLabDirectory -Directory $other.FullName |
             Where-Object { $own -contains $_ })   # -contains is case-insensitive
 
@@ -996,6 +1009,23 @@ function Assert-LabCanBeRemoved {
         throw ("Refusing to remove '$LabName': its virtual machines are also defined by " +
             ($conflicts -join ', ') +
             ". Removing it would delete those machines. Delete the duplicate lab definition first.")
+    }
+}
+
+function Assert-OwnDiskFolder {
+    <#
+    .SYNOPSIS
+        Refuses to remove a machine when more than the machine would be deleted: AutomatedLab deletes the whole folder that
+        holds its first disk.
+    #>
+    param($Vm, [string]$Name, [string]$ResourceName)
+
+    $disk = @(Get-VMHardDiskDrive -VM $Vm | Select-Object -First 1)
+    if ($disk.Count -eq 0) { return }
+
+    $folder = Split-Path -Path $disk[0].Path -Parent
+    if ((Split-Path -Path $folder -Leaf) -ine $ResourceName) {
+        throw "Refusing to remove '$Name': its disk is in '$folder', which is not a folder named after the VM, so deleting it could delete other files."
     }
 }
 
@@ -1021,7 +1051,12 @@ function Invoke-LabLifecycleCommand {
     Assert-LabName -Name $labName
     Assert-HyperVLab -LabName $labName -Command $Command
 
-    if ($Command -eq 'RemoveLab') { Assert-LabCanBeRemoved -LabName $labName }
+    if ($Command -eq 'RemoveLab') {
+        Assert-LabCanBeRemoved -LabName $labName
+        foreach ($name in Get-MachineNamesFromLabDirectory -Directory (Get-LabStorePath -LabName $labName)) {
+            foreach ($vm in @(Get-VM -Name $name -ErrorAction SilentlyContinue)) { Assert-OwnDiskFolder -Vm $vm -Name $name -ResourceName $name }
+        }
+    }
 
     $null = Import-Lab -Name $labName -NoValidation -NoDisplay -ErrorAction Stop
 
@@ -1146,14 +1181,12 @@ function Assert-ModifiableLab {
     #>
     param([string]$LabName, [string[]]$Remove)
 
-    $labsRoot = Join-Path $env:ProgramData 'AutomatedLab\Labs'
-    $machines = @(Get-HyperVMachinesFromLabDirectory -Directory (Join-Path $labsRoot $LabName))
+    $machines = @(Get-HyperVMachinesFromLabDirectory -Directory (Get-LabStorePath -LabName $LabName))
     $own = @($machines | ForEach-Object { $_.ResourceName })
     if ($own.Count -eq 0) { throw "Lab '$LabName' defines no machines, so there is nothing to modify." }
 
     $sharedWith = @{}
-    foreach ($other in Get-ChildItem -LiteralPath $labsRoot -Directory) {
-        if ($other.Name -ieq $LabName) { continue }
+    foreach ($other in Get-OtherLabs -LabName $LabName) {
         foreach ($name in @(Get-MachineNamesFromLabDirectory -Directory $other.FullName)) {
             if ($own -contains $name) { $sharedWith["$name"] = $other.Name }
         }
@@ -1177,7 +1210,7 @@ function Backup-LabDefinitionFiles {
     #>
     param([string]$LabName)
 
-    $source = Join-Path (Join-Path $env:ProgramData 'AutomatedLab\Labs') $LabName
+    $source = Get-LabStorePath -LabName $LabName
     $root = Use-StateSubdirectory -Name 'LabBackups'
     $target = Join-Path $root ('{0}-{1}' -f $LabName, (Get-Date -Format 'yyyyMMdd-HHmmss'))
     (New-Object System.IO.DirectoryInfo($target)).Create((New-StateSecurity -Directory))
@@ -1258,6 +1291,7 @@ function Invoke-ModifyLabCommand {
 
     Assert-HyperVLab -LabName $labName -Command 'ModifyLab'
     Assert-ModifiableLab -LabName $labName -Remove $remove
+    if ($addScript.Trim()) { Assert-LabSources }
 
     $backup = Backup-LabDefinitionFiles -LabName $labName
     Send-Log -Message "Saved a copy of the lab definition to $backup."
@@ -1273,6 +1307,7 @@ function Invoke-ModifyLabCommand {
     if ($addScript.Trim()) {
         $added = @(Invoke-ModifyAddScript -Text $addScript)
         if ($added.Count -eq 0) { throw 'The add script did not define a machine.' }
+        Assert-MachineFolder -Path "$((Get-LabDefinition).Target.Path)"
     }
 
     foreach ($name in $remove) {
@@ -1298,16 +1333,7 @@ function Invoke-ModifyLabCommand {
             throw "More than one VM is named '$resource'. Rename one in Hyper-V Manager before removing it."
         }
 
-        if ($hvVm.Count -eq 1) {
-            # Remove-LabVM deletes the whole folder that holds the VM's first disk. It must be this VM's own folder.
-            $disk = @(Get-VMHardDiskDrive -VM $hvVm[0] | Select-Object -First 1)
-            if ($disk.Count -gt 0) {
-                $folder = Split-Path -Path $disk[0].Path -Parent
-                if ((Split-Path -Path $folder -Leaf) -ine $resource) {
-                    throw "Refusing to remove '$name': its disk is in '$folder', which is not a folder named after the VM, so deleting it could delete other files."
-                }
-            }
-        }
+        if ($hvVm.Count -eq 1) { Assert-OwnDiskFolder -Vm $hvVm[0] -Name $name -ResourceName $resource }
 
         $doomed += @{ Name = $name; Resource = $resource; HasVm = ($hvVm.Count -eq 1) }
     }
@@ -1494,6 +1520,7 @@ function Invoke-RunScriptCommand {
 function Invoke-QuickCommand {
     param([string]$Command, [hashtable]$Parameters)
 
+    Set-LabFolders -Parameters $Parameters
     switch ($Command) {
         'Ping' { Invoke-PingCommand }
         'GetModuleInfo' { Invoke-GetModuleInfoCommand }
@@ -1526,7 +1553,11 @@ function Invoke-LongCommand {
     param([string]$Command, [hashtable]$Parameters)
 
     # All others load a lab.
-    if ($Command -notin 'UpdateAutomatedLab', 'RunScript') { Assert-LabRemoting }
+    if ($Command -notin 'UpdateAutomatedLab', 'RunScript') {
+        Assert-LabRemoting
+        Assert-TrustedLab -LabName "$($Parameters['labName'])"
+        Set-LabFolders -Parameters $Parameters
+    }
 
     switch ($Command) {
         'DeployLab' { Invoke-DeployLabCommand -Parameters $Parameters }
@@ -1722,6 +1753,7 @@ function Import-JobModules {
     # A script only gets it when it asks.
     if ($Command -ne 'RunScript' -or ($Parameters.ContainsKey('importAutomatedLab') -and [bool]$Parameters['importAutomatedLab'])) {
         Import-AutomatedLab
+        Set-LabFolders -Parameters $Parameters
         return
     }
 

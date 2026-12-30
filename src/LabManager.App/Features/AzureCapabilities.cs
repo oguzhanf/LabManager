@@ -48,7 +48,7 @@ internal static class AzureCapabilities
             Task.FromResult(AzureReadiness.Modules(AzureBackend.FindModules(), HostReadiness.Setup.FixFor(HostSetup.InstallAzureModules)))),
 
         Provider("azure.deploy", "Deploy labs in Azure", 80, "Create a lab in Azure in the builder, change it and remove it.",
-            [SignIn, Permissions, Providers, LabCapabilities.AutomatedLab, LabCapabilities.Remoting, Modules], _ =>
+            [SignIn, Permissions, Providers, LabCapabilities.AutomatedLab, LabCapabilities.Definitions, LabCapabilities.Sources, LabCapabilities.Remoting, Modules], _ =>
             {
                 var state = HostReadiness.StateFolder();
                 return Task.FromResult(state.Outcome == EvidenceOutcome.Fail

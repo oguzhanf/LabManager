@@ -40,6 +40,7 @@ public sealed class WorkerAzureLabTests : IClassFixture<WorkerFunctions>, IDispo
 
         var output = await _worker.RunAsync(_programData, """
             function Assert-LabRemoting { }
+            function Set-PSFConfig { }
             $all = @{
                 labName = 'azlab1'; machineName = 'azlab1-DC1'; checkpointName = 'before'; destinationPath = 'C:\Exports'
                 removeMachines = @('azlab1-WEB1'); script = 'New-LabDefinition'; installationPassword = 'x'
@@ -65,6 +66,8 @@ public sealed class WorkerAzureLabTests : IClassFixture<WorkerFunctions>, IDispo
 
         var output = await _worker.RunAsync(_programData, """
             function Assert-LabRemoting { }
+            function Set-PSFConfig { }
+            Set-Item function:global:Get-VM { } # the machine is not on this host any more
             Set-Item function:global:Start-LabVM { [Console]::WriteLine('CALL Start-LabVM') }
             Set-Item function:global:Remove-Lab { [Console]::WriteLine('CALL Remove-Lab') }
             Invoke-LongCommand -Command 'StartLab' -Parameters @{ labName = 'lab1' }

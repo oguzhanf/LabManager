@@ -431,11 +431,6 @@ function Save-AzureTemplate {
     if (Test-Path -LiteralPath $path) { [System.IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject $Template -Depth 42)) }
 }
 
-function Get-LabStorePath {
-    param([string]$LabName)
-    Join-Path (Join-Path $env:ProgramData 'AutomatedLab\Labs') $LabName
-}
-
 function Assert-MachinesReachable {
     <#
     .SYNOPSIS
@@ -802,6 +797,7 @@ function Invoke-DeployAzureLabCommand {
     if (Test-Path -LiteralPath (Join-Path (Get-LabStorePath -LabName $labName) 'Lab.xml')) {
         throw "A lab named '$labName' already exists on this computer. To finish a deployment that stopped, use Install."
     }
+    Assert-LabSources
 
     try { Install-DefinedAzureLab -Parameters $Parameters }
     catch { Undo-AzureGroup; throw }
@@ -838,6 +834,7 @@ function Install-DefinedAzureLab {
     Assert-AzureMachines -Machines $defined
 
     Invoke-AzureStage -Name 'Export' -Message 'Saving the lab definition' -Body {
+        New-LabFolder -Path (Get-LabStorePath -LabName $labName) -Kind 'Definitions'
         $null = Export-LabDefinition -Force -ExportDefaultUnattendedXml
         Import-AzureLab
     }
@@ -857,6 +854,7 @@ function Invoke-InstallAzureLabCommand {
     #>
     param([hashtable]$Parameters)
 
+    Assert-LabSources
     Start-AzureJob -Parameters $Parameters
     Initialize-AzureGroup
     Invoke-AzureStage -Name 'Load' -Message 'Loading the lab' -Body { Import-AzureLab }
@@ -883,6 +881,7 @@ function Invoke-ModifyAzureLabCommand {
     $addScript = "$($Parameters['addScript'])"
     if (-not $addScript.Trim()) { throw 'addScript is required.' }
     Assert-MachineScript -Text $addScript
+    Assert-LabSources
 
     Start-AzureJob -Parameters $Parameters
     $names = @($script:AzureJob.machines | ForEach-Object { "$($_.name)" })

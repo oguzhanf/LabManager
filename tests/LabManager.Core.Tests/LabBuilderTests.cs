@@ -111,13 +111,14 @@ public class LabBuilderTests
     {
         var draft = Draft();
 
-        var plan = HostLabReview.Deploy(draft, new ValidationResult([new(IssueSeverity.Warning, "It is tight.")], 2, 4, 0), Now);
+        var plan = HostLabReview.Deploy(draft, new ValidationResult([new(IssueSeverity.Warning, "It is tight.")], 2, 4, 0), Now, @"D:\AutomatedLab-VMs");
 
         Assert.Null(PlanGuard.FindDefect(plan));
         Assert.Equal([CapabilityArea.Labs], plan.Areas);
         Assert.Equal(["Create lab net", "NoChange Default Switch", $"Create {draft.Machines[0].Name}", $"Create {draft.Machines[1].Name}", "Update demo"], plan.Steps.Select(s => $"{s.Action} {s.Resource.Name}"));
         Assert.Contains(plan.Steps[2].Changes, c => c is { Name: "Network", After: "lab net, 192.168.90.10/24" });
         Assert.Equal(["It is tight."], plan.Warnings);
+        Assert.Contains(@"in 'D:\AutomatedLab-VMs'", plan.Summary);
         Assert.False(plan.IsDestructive);
     }
 

@@ -1,7 +1,9 @@
+using System.Security.AccessControl;
 using System.Text;
 using System.Text.Json;
 using LabManager.Automation.Tests;
 using LabManager.Core.Capabilities;
+using LabManager.Core.Folders;
 using LabManager.Core.Models;
 using LabManager.Core.Plans;
 using LabManager.Core.PowerShell;
@@ -70,7 +72,6 @@ public class ReadinessTests
         };
 
         Assert.Equal(expected, ComputerCapabilities.Capacity(host).State);
-        Assert.Equal(freeOnDataGb > 40 ? "D" : null, ComputerCapabilities.DriveForLabSources(host.Volumes));
     }
 
     [Theory]
@@ -191,12 +192,51 @@ public class ReadinessTests
     }
 
     [Fact]
-    public async Task ADriveThatIsNotALetter_NeverReachesAScript()
+    public async Task AFolderThatCannotHoldLabSources_NeverReachesAScript()
     {
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            new HostSetup(new SetupRunner()).BuildPlanAsync(HostSetup.CreateLabSources, "D:\\; Remove-Item C:\\"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new HostSetup(new SetupRunner()).BuildPlanAsync(HostSetup.CreateLabSources, "D:\\"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new HostSetup(new SetupRunner()).BuildPlanAsync(HostSetup.CreateLabSources, "LabSources"));
 
-        Assert.NotEmpty((await new HostSetup(new SetupRunner()).BuildPlanAsync(HostSetup.CreateLabSources, drive: null)).Blockers);
+        var noRoom = await new HostSetup(new SetupRunner()).BuildPlanAsync(HostSetup.CreateLabSources, folder: null);
+        Assert.Contains("choose a folder in Settings", Assert.Single(noRoom.Blockers));
+
+        var plan = await new HostSetup(new SetupRunner()).BuildPlanAsync(HostSetup.CreateLabSources, @"D:\Labs\LabSources");
+        Assert.Empty(plan.Blockers);
+        Assert.Contains(new PropertyChange("Folder", null, @"D:\Labs\LabSources"), plan.Steps[0].Changes);
+    }
+
+    /// <summary>AutomatedLab runs programs from there as administrator, so nobody may change one while it is downloaded.</summary>
+    [Theory]
+    [InlineData("Set-Content \"$($P.folder)\\x.txt\" 'x'", true)]
+    [InlineData("throw 'no network'", false)] // the next attempt starts again
+    public async Task TheFolderForLabSources_HasItsRights_BeforeAnythingIsInIt(string download, bool works)
+    {
+        using var folder = new RightsFolder();
+        var setup = Assert.Single(HostSetup.CreateLabSources.Items).ApplyScript;
+        var script = HyperVScripts.ComposeWithoutHyperV($$"""
+            $folder = $P.modules
+            {{FakeModules.Create}}
+            $env:PSModulePath = "$folder;$PSHOME\Modules"
+            function global:Set-PSFConfig { param($Module, $Name, $Value) $global:place = "$Module.$Name = $Value" }
+            function global:New-LabSourcesFolder { param([switch]$Force) $global:rights = (Get-Acl -LiteralPath $P.folder).Sddl; {{download}} }
+            {{setup.Replace(new FolderRules(LabFolderKind.Sources).NewFolder, new FolderRules(LabFolderKind.Sources, RightsFolder.Me).NewFolder)}}
+            $global:LmResult = @{ place = $global:place; rights = $global:rights }
+            """);
+        var output = await new PowerShellProcessRunner().RunAsync(
+            new HyperVInvocation("labsources", script, JsonSerializer.Serialize(new { folder = folder[@"Labs\LabSources"], modules = folder["modules"] }), TimeSpan.FromMinutes(1)), CancellationToken.None);
+
+        var result = HyperVOperationResult.FromOutput("labsources", output);
+        Assert.Equal(works, result.Success);
+        Assert.Equal(works, File.Exists(folder[@"Labs\LabSources\x.txt"]));
+        Assert.Equal(works, Directory.Exists(folder[@"Labs\LabSources"]));
+        if (!works) return;
+
+        var data = result.GetData<Dictionary<string, string>>()!;
+        var rights = new RawSecurityDescriptor(data["rights"]);
+        Assert.Equal($@"AutomatedLab.LabSourcesLocation = {folder[@"Labs\LabSources"]}", data["place"]);
+        Assert.True(rights.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclProtected));
+        Assert.Empty(new FolderRules(LabFolderKind.Sources, RightsFolder.Me).OthersWhoCanChange(rights, isDirectory: true));
+        Assert.True(folder.Inspect(@"Labs\LabSources", LabFolderKind.Sources).IsProtected);
     }
 
     [Fact]

@@ -107,8 +107,9 @@ public sealed class AzureJobTests : IClassFixture<WorkerFunctions>, IDisposable
         ], outcome.Calls.SkipWhile(c => c != "PUT /resourceGroups/azlab1").Skip(1).Where(c => !c.StartsWith("connect", StringComparison.Ordinal)));
 
         // Before that: nothing of the sign-in is kept, nothing asks, and the group carries the proof of whose it is.
-        Assert.Equal("autosave off for Process", outcome.Calls[0]);
-        Assert.Equal("connect admin@contoso.com for Process", outcome.Calls[1]);
+        var signIn = Array.IndexOf(outcome.Calls, "autosave off for Process");
+        Assert.All(outcome.Calls[..signIn], c => Assert.StartsWith("setting ", c));
+        Assert.Equal("connect admin@contoso.com for Process", outcome.Calls[signIn + 1]);
         Assert.Contains("setting DoNotPrompt = True", outcome.Calls);
         Assert.Contains("setting OverridePowerPlan = False", outcome.Calls); // this computer keeps its power plan
 

@@ -1,7 +1,11 @@
 using LabManager.App.Design;
 using LabManager.App.Services;
 using LabManager.Core.Capabilities;
+using LabManager.Core.Cleanup;
+using LabManager.Core.Folders;
 using LabManager.Core.Models;
+using LabManager.Core.Plans;
+using LabManager.HyperV.Folders;
 using LabManager.HyperV.Readiness;
 
 namespace LabManager.App.Features;
@@ -12,6 +16,7 @@ internal static class LabCapabilities
     public const string AutomatedLab = "labs.automatedlab";
     public const string Definitions = "labs.definitions";
     public const string Sources = "labs.sources";
+    public const string MachineFolder = "labs.machinefolder";
     public const string Images = "labs.images";
     public const string Remoting = "labs.remoting";
 
@@ -27,14 +32,20 @@ internal static class LabCapabilities
         new CapabilityProvider(new()
         {
             Id = Definitions, Title = "Lab definitions", Area = CapabilityArea.Labs, Order = 20,
-            Description = "The folder where AutomatedLab keeps what each lab consists of.",
-        }, _ => Task.FromResult(CheckDefinitions())),
+            Description = "The folder where AutomatedLab keeps what each lab consists of. A definition names scripts that run on this computer, so only administrators may change it.",
+        }, cancellationToken => Task.FromResult(CheckDefinitions(cancellationToken))),
 
         new CapabilityProvider(new()
         {
             Id = Sources, Title = "Lab sources", Area = CapabilityArea.Labs, Order = 30, DependsOn = [AutomatedLab],
             Description = "The folder with ISOs, tools and custom roles that new labs are built from.",
         }, CheckSourcesAsync),
+
+        new CapabilityProvider(new()
+        {
+            Id = MachineFolder, Title = "Machine folder", Area = CapabilityArea.Labs, Order = 35,
+            Description = "The folder with the disks of the machines, and with the images that new ones are built on.",
+        }, cancellationToken => Task.FromResult(CheckMachineFolders(cancellationToken))),
 
         new CapabilityProvider(new()
         {
@@ -51,43 +62,61 @@ internal static class LabCapabilities
         new CapabilityProvider(new()
         {
             Id = "labs.deploy", Title = "Build and deploy labs", Area = CapabilityArea.Labs, Order = 60,
-            DependsOn = [MachinesFeature.HyperV, AutomatedLab, Sources, Images, Remoting],
+            DependsOn = [MachinesFeature.HyperV, AutomatedLab, Definitions, Sources, MachineFolder, Images, Remoting],
             Description = "Create a lab in the builder, install it, and change it later.",
         }, _ => Task.FromResult(CheckDeploy())),
     ];
 
-    private static CapabilityReport CheckDefinitions()
+    /// <summary>
+    /// The review of a job that installs something, with what would stop that job. It checks the same when it starts, but by
+    /// then the user has waited for it.
+    /// </summary>
+    /// <param name="machineFolder">Where new machines go. Null for a lab in Azure.</param>
+    public static Task<ChangePlan> AddBlockersAsync(ChangePlan review, string? machineFolder, CancellationToken cancellationToken) => Task.Run(async () =>
     {
-        var folder = Backend.LabStore.StorePath;
+        List<(string Title, CapabilityReport Report)> checks = [("Lab definitions", CheckDefinitions(cancellationToken)), ("Lab sources", await CheckSourcesAsync(cancellationToken))];
+        if (machineFolder is not null)
+            checks.Add(("Machine folder", FolderReadiness.Machines([new(FolderBackend.Inspect(machineFolder, LabFolderKind.Machines, cancellationToken), [])], FolderBackend.Plans)));
+
+        var blockers = checks.Where(c => c.Report.State == ReadinessState.NeedsSetup).Select(c => $"{c.Report.Summary} Open Capabilities, '{c.Title}', to see what can be done.");
+        return review with { Blockers = [.. review.Blockers, .. blockers] };
+    }, cancellationToken);
+
+    private static CapabilityReport CheckDefinitions(CancellationToken cancellationToken)
+    {
         var labs = Backend.LabStore.ReadAllLabs();
-        var unreadable = labs.Where(l => l.ParseError is not null).Select(l => l.Name).ToList();
-
-        var evidence = new List<CapabilityEvidence> { new("Labs", $"{labs.Count}", Source: folder) };
-        if (unreadable.Count > 0)
-            evidence.Add(new("Cannot be read", string.Join(", ", unreadable), EvidenceOutcome.Warning, folder));
-
-        return unreadable.Count > 0
-            ? CapabilityReport.Limited($"{Format.Count(unreadable.Count, "definition")} cannot be read.", [.. evidence])
-                with { ManualAction = "Open the lab to see why, or remove its definition." }
-            : CapabilityReport.Ready(labs.Count == 0 ? "No labs yet." : $"{Format.Count(labs.Count, "lab")} found.", [.. evidence]);
+        return FolderReadiness.Definitions(FolderBackend.Inspect(FolderBackend.LabStore, LabFolderKind.Definitions, cancellationToken),
+            [.. labs.Select(l => l.Name)], [.. labs.Where(l => l.ParseError is not null).Select(l => l.Name)], FolderBackend.Plans);
     }
 
     private static async Task<CapabilityReport> CheckSourcesAsync(CancellationToken cancellationToken)
     {
         var sources = await App.Automation.SendAsync<LabSourcesInfo>("GetLabSources", cancellationToken: cancellationToken);
+        var report = sources is { Exists: true }
+            ? FolderReadiness.Sources(FolderBackend.Inspect(sources.Path, LabFolderKind.Sources, cancellationToken), sources.Isos.Count, sources.CustomRoles.Count, FolderBackend.Plans)
+            : CapabilityReport.NeedsSetup("There is no lab sources folder yet.",
+                    new CapabilityEvidence("Folder", sources?.Path is { Length: > 0 } path ? $"{path} does not exist" : "Not found", EvidenceOutcome.Fail))
+                with { Fixes = [HostReadiness.Setup.FixFor(HostSetup.CreateLabSources, FolderBackend.Folders.Current.NewSources)] };
+        return NameOwn(report, FolderBackend.Folders.Own.Sources, sources?.Path);
+    }
 
-        if (sources is not { Exists: true })
+    /// <summary>Somebody who has set another folder in AutomatedLab itself would wonder why it is not used here.</summary>
+    private static CapabilityReport NameOwn(CapabilityReport report, string? own, string? used) =>
+        own is null || own.Equals(used, StringComparison.OrdinalIgnoreCase) ? report : report with
         {
-            var drive = ComputerCapabilities.DriveForLabSources(Volumes());
-            return CapabilityReport.NeedsSetup("There is no lab sources folder yet.",
-                    new CapabilityEvidence("Folder", sources?.Path is { Length: > 0 } path ? $"{path} does not exist" : "Not found", EvidenceOutcome.Fail, "AutomatedLab"))
-                with { Fixes = [HostReadiness.Setup.FixFor(HostSetup.CreateLabSources, drive)] };
-        }
+            Evidence = [.. report.Evidence, new CapabilityEvidence("Set in AutomatedLab", $"{own}. To use it here, choose it in Settings, under Lab folders", EvidenceOutcome.Warning)],
+        };
 
-        return CapabilityReport.Ready($"{sources.Path}, with {Format.Count(sources.Isos.Count, "ISO")}.",
-            new CapabilityEvidence("Folder", sources.Path, EvidenceOutcome.Pass, "AutomatedLab"),
-            new CapabilityEvidence("ISOs", $"{sources.Isos.Count}"),
-            new CapabilityEvidence("Custom roles", $"{sources.CustomRoles.Count}"));
+    private static CapabilityReport CheckMachineFolders(CancellationToken cancellationToken)
+    {
+        // A lab that somebody else can change could name any folder.
+        var labs = Backend.LabStore.ReadAllLabs().Where(l => l is { Platform: LabPlatform.HyperV, TrustProblem: null } && CleanupRoots.Normalize(l.VmPath) is not null)
+            .ToLookup(l => CleanupRoots.Normalize(l.VmPath)!, l => l.Name, StringComparer.OrdinalIgnoreCase);
+
+        var forNew = FolderBackend.Folders.Current.Machines;
+        var folders = labs.Select(g => g.Key).Prepend(forNew).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(folder => new MachineFolder(FolderBackend.Inspect(folder, LabFolderKind.Machines, cancellationToken), [.. labs[folder]])).ToList();
+        return NameOwn(FolderReadiness.Machines(folders, FolderBackend.Plans), FolderBackend.Folders.Own.Machines, forNew);
     }
 
     private static async Task<CapabilityReport> CheckImagesAsync(CancellationToken cancellationToken)
@@ -121,11 +150,5 @@ internal static class LabCapabilities
         return state.Outcome == EvidenceOutcome.Fail
             ? CapabilityReport.NeedsSetup("Jobs are turned off, because the state folder is not secure.", state)
             : CapabilityReport.Ready("Everything a new lab needs is in place.", state);
-    }
-
-    private static IReadOnlyList<HostVolume> Volumes()
-    {
-        try { return Backend.HyperVInventory.GetHostInfo().Volumes; }
-        catch (Exception) { return []; } // the plan then says that no drive was found
     }
 }
