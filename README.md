@@ -26,7 +26,8 @@ community and is released under the MIT license. Lab Manager is not affiliated w
 - **Map.** All labs, machines and switches on the host in one picture, with lab and network boundaries, IP
   addresses, roles and live power state. Select anything to see its details and manage it.
 - **Operate labs and machines.** Start, stop, checkpoint, restore and export them. Change processors, memory, disks,
-  network adapters, firmware and checkpoints of any machine in one pane, beside the list, the lab or the map.
+  network adapters, firmware and checkpoints of any machine in one pane, beside the list, the lab or the map. Labs in
+  Azure are in the same lists. Before one is completed or removed, you see what is created or deleted and what it costs.
 - **AutomatedLab updates.** The app can install AutomatedLab and keep it up to date. A notice appears in the
   status bar when an update is installed.
 - **Cleanup.** Find stale labs and broken configuration, review the plan, then remove them. Trust checks

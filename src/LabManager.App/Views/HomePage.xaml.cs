@@ -102,12 +102,20 @@ public sealed partial class HomePage : Page
         if (App.Host.Current is not { } host) return;
 
         Header.IsBusy = false;
-        Header.Summary = $"{Format.Count(host.Labs.Count, "lab")} and {Format.Count(host.DistinctMachines.Count, "machine")} on this computer.";
+        Header.Summary = Summarize(host);
         RenderMetrics(host);
 
         LabList.ItemsSource = host.Labs.OrderBy(l => l.Health == LabHealth.Healthy ? 0 : 1).Take(MostLabs).Select(l => new LabTile(l)).ToList();
         NoLabs.Visibility = Show.If(host.Labs.Count == 0);
         RenderAttention(host);
+    }
+
+    private static string Summarize(HostOverview host)
+    {
+        var labs = Format.Count(host.Labs.Count, "lab");
+        var inAzure = host.DistinctMachines.Count(m => m.Platform == LabPlatform.Azure);
+        var here = Format.Count(host.DistinctMachines.Count - inAzure, "machine");
+        return inAzure == 0 ? $"{labs} and {here} on this computer." : $"{labs}, {here} on this computer and {inAzure} in Azure.";
     }
 
     private void RenderMetrics(HostOverview host)
@@ -118,9 +126,10 @@ public sealed partial class HomePage : Page
 
         var machines = host.DistinctMachines;
         var missing = machines.Count(m => m.IsMissing);
+        var inAzure = machines.Count(m => m.Azure is not null);
         MachineCard.Value = host.HostStateKnown ? machines.Count(m => m.State == VmState.Running).ToString() : "–";
         MachineCard.Note = host.HostStateKnown
-            ? $"of {machines.Count - missing} on this host" + (missing > 0 ? $", {missing} only defined" : "")
+            ? $"of {machines.Count(m => m.Host is not null)} on this host" + (inAzure > 0 ? $" and {inAzure} in Azure" : "") + (missing > 0 ? $", {missing} only defined" : "")
             : "Hyper-V does not answer";
 
         if (host.Host is not { } info) return;
@@ -229,7 +238,7 @@ public sealed partial class HomePage : Page
     private async void OnRefreshClick(object sender, RoutedEventArgs e)
     {
         Header.IsBusy = true;
-        await App.Host.RefreshAsync();
+        await App.Host.RefreshAllAsync();
         Header.IsBusy = false;
     }
 

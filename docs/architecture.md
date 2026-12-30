@@ -61,6 +61,11 @@ What can be done to a lab or a machine is defined once, in `LabActions` and `Mac
 one offers the same actions and asks the same questions. Work on a lab runs as a job. A single operation on a machine
 calls Hyper-V directly, and its rows show it while it runs.
 
+Labs in Azure are in the same lists. Their machines are turned on and off with a direct call to Azure. Everything else
+(`AzureLabActions`) is a change plan, and needs Labs and Azure at Manage. A lab with parts on this host and in Azure has
+none of these actions, only those of its single machines: AutomatedLab would work on one of the two parts.
+`Places.WhyNotManaged` has the text that says so.
+
 ## Capabilities and access levels
 
 A capability reports its state on this machine with the evidence for it, names what it depends on, and offers
@@ -77,7 +82,8 @@ dependency does not work is Blocked and names it. A fix only builds a change pla
 | `labs.definitions` | every lab definition can be read | |
 | `labs.sources` | the lab sources folder exists | download the folder |
 | `labs.images` | there are ISOs, and they have been scanned | |
-| `labs.deploy` | jobs can run, and Hyper-V, AutomatedLab, lab sources and images work | |
+| `labs.remoting` | this computer may connect to lab machines the way AutomatedLab does. No job loads a lab before that | let AutomatedLab change the settings |
+| `labs.deploy` | jobs can run, and Hyper-V, AutomatedLab, lab sources, images and remoting work | |
 | `guests.direct` | an account for guests is stored | |
 | `guests.ssh` (optional) | the OpenSSH client is installed | add the client |
 | `hostscripts.run` | jobs can run | |
@@ -160,6 +166,9 @@ A feature adds to the map with an `IGraphContributor`. It uses the kinds that ex
 - While the window can be seen, both also ask the features again once a minute, because Azure does not announce a
   change. A feature answers with what it knows. When that is old, it reads again in the background and raises `Changed`,
   but not when the read failed: being asked again would start the next one.
+
+The page of a lab asks the features as well, and shows what belongs to the lab: what stands in its group, and the
+networks it uses (`GraphComposer.ComposeForLabAsync`).
 
 As soon as anything is in Azure, the map has two halves: this computer and Azure. `lab-layout.js` places everything
 and knows nothing about drawing. `node tools/verify-lab-layout.mjs` checks it. `lab-renderer.js` draws, in the

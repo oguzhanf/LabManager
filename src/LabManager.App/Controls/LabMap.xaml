@@ -27,7 +27,7 @@
                     <design:StatusPill IsQuiet="True" Kind="Success" Text="Running" />
                     <design:StatusPill IsQuiet="True" Kind="Neutral" Text="Off" />
                     <design:StatusPill IsQuiet="True" Kind="Caution" Text="Paused or saved" />
-                    <design:StatusPill IsQuiet="True" Kind="Critical" Text="Not on this host" />
+                    <design:StatusPill IsQuiet="True" Kind="Critical" Text="Not deployed" />
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <Rectangle Width="18" Height="11" RadiusX="3" RadiusY="3" StrokeThickness="1.5" VerticalAlignment="Center"
                                    Stroke="{ThemeResource LmHyperVBrush}" />

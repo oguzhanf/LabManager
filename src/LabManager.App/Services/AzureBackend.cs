@@ -26,8 +26,8 @@ internal static class AzureBackend
     public static ILabStore TrustedLabs { get; } =
         new LabStoreReader(Backend.LabStore.StorePath, LabTrustChecker.CreateOpener(Backend.LabStore.StorePath));
 
-    /// <summary>What this computer has for labs in Azure. Changes nothing.</summary>
-    public static AzureHostFacts ReadHost() => AzureHostFacts.Read();
+    /// <summary>The PowerShell modules this computer has for labs in Azure.</summary>
+    public static IReadOnlyList<AzureModule> FindModules() => AzureModules.Find();
 
     /// <summary>
     /// Tells the labs of this computer from those that others have in the same subscription: it becomes a tag of each

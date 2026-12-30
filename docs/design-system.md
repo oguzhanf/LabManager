@@ -31,7 +31,7 @@ XAML namespace: `xmlns:design="using:LabManager.App.Design"`.
 | `JobProgress` | A job, live. Set `JobId`; it shows progress, plan steps, errors and a cancel button. `Finished` tells the page to refresh. |
 | `PlanFlow.ReviewAndApplyAsync` | Every change that goes through a change plan: builds it, shows it for review, starts the job. |
 | `PlanReview` | The review itself, for a page that shows it without a dialog. |
-| `AccessNotice` | Below the header: explains that the page is read-only, with a link to change the level. No room at Manage. |
+| `AccessNotice` | Below the header: explains that the page is read-only, with a link to change the level. No room at Manage. Where only some things on the page belong to the area, `What` names them, and `IsNeeded` says whether there are any. |
 | `ManageScope` | Around buttons that change something: turns them off below Manage. |
 | `LevelPicker` | The access level of an area, with the confirmation for areas that can cost money. |
 | `LabMap` (in `LabManager.App.Controls`) | A `LabGraph` as a picture. `NodeSelected` says what was clicked, and `Select(id)` marks a node. |
@@ -52,6 +52,7 @@ new ResourceActions(
 ```
 
 - Name the area an action changes. The action is disabled while the area is at View and gone while it is off.
+  `AlsoNeeds` is a second area with the same effect, for a change that the service refuses without both.
 - `OpenPage` leaves the action out where that page is off or already open.
 - `Hint` is the tooltip. Say there why an action is disabled.
 - An ellipsis means that a question or a form comes first.

@@ -63,6 +63,18 @@ public sealed class AzureIntegrationTests : IDisposable
     }
 
     [Fact]
+    public async Task AMachineThatIsStillMissing_StandsInTheNetworkItsLabPlans()
+    {
+        _azure.Remove(InMemoryArm.Id("azlab1", ArmTypes.VirtualMachines, "azlab1-WEB1"));
+        var azure = await ReadAsync();
+        var overview = Overview(azure);
+        var missing = Assert.Single(overview.DistinctMachines, m => m.IsMissing);
+
+        var link = Assert.Single(AzureMap.Build(azure, overview).Edges, e => e.FromId == missing.IdentityKey);
+        Assert.Equal(ArmId.MapNode(LabNetwork), link.ToId);
+    }
+
+    [Fact]
     public async Task AnotherFeature_LearnsWhereItsPartsBelong()
     {
         var azure = await ReadAsync();
@@ -247,7 +259,7 @@ public sealed class AzureIntegrationTests : IDisposable
         foreach (var folder in new[] { Path.Combine(one, "Az.Accounts", "2.10.0"), Path.Combine(two, "Az.Accounts", "5.5.3"), Path.Combine(one, "Az.Compute", "4.30.0"), Path.Combine(one, "Az.Compute", "en-US") })
             Directory.CreateDirectory(folder);
 
-        var modules = AzureHostFacts.FindModules([one, two, Path.Combine(_store.Root, "missing")]).ToDictionary(m => m.Name);
+        var modules = AzureModules.FindIn([one, two, Path.Combine(_store.Root, "missing")]).ToDictionary(m => m.Name);
 
         Assert.Equal((true, new Version(5, 5, 3)), (modules["Az.Accounts"].IsReady, modules["Az.Accounts"].Installed));
         Assert.Equal((false, new Version(4, 30, 0)), (modules["Az.Compute"].IsReady, modules["Az.Compute"].Installed));
@@ -255,29 +267,6 @@ public sealed class AzureIntegrationTests : IDisposable
 
         var fix = new CapabilityFix { Id = "x", Title = "Install", BuildPlanAsync = _ => throw new NotSupportedException() };
         Assert.Contains("Az.Compute, Az.Network", AzureReadiness.Modules([.. modules.Values], fix).Summary);
-    }
-
-    [Theory]
-    [InlineData(null, null, true)]
-    [InlineData("trusted_hosts", "server1, *", true)]
-    [InlineData("trusted_hosts", "server1", false)]
-    [InlineData("auth_credssp", 0, false)]
-    [InlineData("AllowEncryptionOracle", null, false)]
-    [InlineData("AllowSavedCredentials", "*", true)]
-    [InlineData("AllowSavedCredentials", "TERMSRV/server1", false)]
-    public void Remoting_IsReady_WhenAutomatedLabWouldSaySo(string? changed, object? to, bool isReady)
-    {
-        var values = new Dictionary<string, object?>
-        {
-            ["trusted_hosts"] = "*", ["auth_credssp"] = 1, ["AllowEncryptionOracle"] = 2, ["AllowFreshCredentials"] = "WSMAN/*",
-            ["AllowFreshCredentialsWhenNTLMOnly"] = "WSMAN/*", ["AllowSavedCredentials"] = "TERMSRV/*", ["AllowSavedCredentialsWhenNTLMOnly"] = "TERMSRV/*",
-        };
-        if (changed is not null) values[changed] = to;
-
-        // The lists of computers are the first value of a key that has the name of the policy.
-        var facts = AzureHostFacts.FindRemoting((key, name) => values[name == "1" ? Path.GetFileName(key) : name]);
-
-        Assert.Equal(isReady, facts.IsReady);
     }
 
     [Fact]

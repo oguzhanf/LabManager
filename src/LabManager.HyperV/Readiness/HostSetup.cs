@@ -136,14 +136,17 @@ public sealed class HostSetup(IHyperVProcessRunner runner)
     private static readonly SetupItem LabRemoting = new(
         "remoting:labs", "Windows settings", "PowerShell remoting to labs", "Let Windows PowerShell pass credentials on to lab machines",
         TimeSpan.FromMinutes(1), "Run 'Undo-LabHostRemoting -Force' in Windows PowerShell as administrator.",
-        // Test-LabHostRemoting would start the WinRM service, and a check only reads.
+        // The same values as in ComputerProbe.FindRemoting.
         """
         function Read-Key($Path) { Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\$Path" -ErrorAction SilentlyContinue }
         $client = Read-Key 'Microsoft\Windows\CurrentVersion\WSMAN\Client'
+        $policy = Read-Key 'Policies\Microsoft\Windows\WinRM\Client'
+        $hosts = if ($policy.TrustedHosts -eq 1) { $policy.TrustedHostsList } else { $client.trusted_hosts }
+        $credSsp = if ($null -ne $policy.AllowCredSSP) { $policy.AllowCredSSP } else { $client.auth_credssp }
         $lists = [ordered]@{ AllowFreshCredentials = 'WSMAN/*'; AllowFreshCredentialsWhenNTLMOnly = 'WSMAN/*'; AllowSavedCredentials = 'TERMSRV/*'; AllowSavedCredentialsWhenNTLMOnly = 'TERMSRV/*' }
         $missing = @(
-            if (@("$($client.trusted_hosts)" -split ',' | ForEach-Object Trim) -notcontains '*') { 'trusted hosts' }
-            if ($client.auth_credssp -ne 1) { 'CredSSP' }
+            if ($hosts -ne '*') { 'trusted hosts' }
+            if ($credSsp -ne 1) { 'CredSSP' }
             foreach ($name in $lists.Keys) { if (('*', $lists[$name]) -notcontains (Read-Key "Policies\Microsoft\Windows\CredentialsDelegation\$name").'1') { $name } }
             if ((Read-Key 'Microsoft\Windows\CurrentVersion\Policies\System\CredSSP\Parameters').AllowEncryptionOracle -ne 2) { 'AllowEncryptionOracle' })
         $global:LmResult = @{ applied = ($missing.Count -eq 0); detail = $(if ($missing.Count) { "Not set: $($missing -join ', ')." } else { 'Set.' }) }
@@ -151,6 +154,8 @@ public sealed class HostSetup(IHyperVProcessRunner runner)
         """
         Import-Module AutomatedLab
         Enable-LabHostRemoting -Force
+        # It leaves a list with more than '*' in it as it is, and Import-Lab then refuses that list.
+        if ((Get-Item -Path WSMan:\localhost\Client\TrustedHosts).Value -ne '*') { Set-Item -Path WSMan:\localhost\Client\TrustedHosts -Value '*' -Force }
         """)
     {
         Changes =
@@ -198,7 +203,7 @@ public sealed class HostSetup(IHyperVProcessRunner runner)
         ["This downloads software from the PowerShell Gallery. The modules are from Microsoft, under the Apache License 2.0."]);
 
     public static SetupGoal AllowLabRemoting { get; } = new(
-        "lab-remoting", "Let AutomatedLab connect to machines", "AutomatedLab installs roles over PowerShell remoting, and its machines pass the credentials on.",
+        "lab-remoting", "Let AutomatedLab connect to machines", "AutomatedLab sets up machines over PowerShell remoting, and they pass the credentials on. Without it, AutomatedLab loads no lab.",
         CapabilityArea.Labs, [LabRemoting],
         [
             "This makes the computer less secure. Windows PowerShell then connects to computers it cannot identify, and can pass your credentials on to every one of them, also to those that never got the fix for a known hole in CredSSP (CVE-2018-0886).",

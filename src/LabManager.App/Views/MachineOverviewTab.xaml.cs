@@ -23,7 +23,8 @@ public sealed partial class MachineOverviewTab : UserControl, IMachineTab
             NotePanel.Children.Add(new InfoBar
             {
                 Message = note, IsOpen = true, IsClosable = false,
-                Severity = machine.HasAddressDrift || machine.HostNameCollision ? InfoBarSeverity.Warning : InfoBarSeverity.Informational,
+                Severity = machine.HasAddressDrift || machine.HostNameCollision || machine.Azure?.IsBilledWhileOff == true
+                    ? InfoBarSeverity.Warning : InfoBarSeverity.Informational,
             });
         NotePanel.Visibility = Show.If(NotePanel.Children.Count > 0);
 

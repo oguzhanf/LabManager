@@ -39,6 +39,7 @@ public sealed class WorkerAzureLabTests : IClassFixture<WorkerFunctions>, IDispo
         if (!OperatingSystem.IsWindows()) return;
 
         var output = await _worker.RunAsync(_programData, """
+            function Assert-LabRemoting { }
             $all = @{
                 labName = 'azlab1'; machineName = 'azlab1-DC1'; checkpointName = 'before'; destinationPath = 'C:\Exports'
                 removeMachines = @('azlab1-WEB1'); script = 'New-LabDefinition'; installationPassword = 'x'
@@ -63,6 +64,7 @@ public sealed class WorkerAzureLabTests : IClassFixture<WorkerFunctions>, IDispo
         WriteLab("lab1", "<Machine><Name>azlab1-DC1</Name><HostType>HyperV</HostType></Machine>");
 
         var output = await _worker.RunAsync(_programData, """
+            function Assert-LabRemoting { }
             Set-Item function:global:Start-LabVM { [Console]::WriteLine('CALL Start-LabVM') }
             Set-Item function:global:Remove-Lab { [Console]::WriteLine('CALL Remove-Lab') }
             Invoke-LongCommand -Command 'StartLab' -Parameters @{ labName = 'lab1' }
