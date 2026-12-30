@@ -87,6 +87,40 @@ public class FolderRulesTests
         Assert.Contains($"(A;;0x1200a9;;;{Machine})", Text(FolderRules.Grant(disk, id, isOwn: false)));
     }
 
+    /// <summary>The plan takes away the right that the machine has used so far, so this must not count.</summary>
+    [Theory]
+    [InlineData($"D:AI(A;ID;FA;;;{Machine})(A;ID;FA;;;SY)(A;ID;FA;;;BA)")] // it came from the folder that the disk was in before
+    [InlineData("D:NO_ACCESS_CONTROL")] // everybody may do everything
+    [InlineData("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;BU)")] // takes nothing from its folder
+    public void ADisk_CanBeOpenedByItsMachineAfterwards_NoMatterWhyItCouldBefore(string before)
+    {
+        var rules = new FolderRules(LabFolderKind.Machines);
+        var folder = Rights($"O:BAG:BAD:P{Full}");
+        (Guid, bool)[] machine = [(Guid.Parse("090928A5-E592-47E1-A819-85F56654EBCF"), true)];
+
+        var clean = rules.Clean(Rights("O:BAG:BA" + before), folder, isDirectory: false, machine);
+
+        Assert.Contains($"(A;;FA;;;{Machine})", Text(clean));
+        Assert.EndsWith("(A;ID;FA;;;SY)(A;ID;FA;;;BA)", Text(clean));
+        Assert.Null(rules.Clean(clean!, folder, isDirectory: false, machine));
+    }
+
+    /// <summary>Machines that are created later are based on it as well, so it needs more than an entry for those of today.</summary>
+    [Fact]
+    public void ABaseImageThatTookNothingFromItsFolder_CanBeReadByEveryMachineAfterwards()
+    {
+        var rules = new FolderRules(LabFolderKind.Machines);
+        var image = Rights("O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)");
+
+        Assert.EndsWith("(A;ID;0x1200a9;;;S-1-5-83-0)", Text(rules.Clean(image, Rights(rules.NewFolder), isDirectory: false)));
+    }
+
+    /// <summary>Whoever owned the item can have left such an entry, and administrators could not open it any more.</summary>
+    [Fact]
+    public void AnEntryThatRefusesAdministrators_Goes() =>
+        Assert.Equal("O:BAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)", Text(new FolderRules(LabFolderKind.Definitions)
+            .Clean(Rights($"O:{Person}G:BUD:AI(D;;FA;;;WD)(A;;FA;;;{Person})"), Rights($"O:BAG:BAD:P{Full}"), isDirectory: false)));
+
     /// <summary>Hyper-V sets these when it creates a machine, and checkpoints fail without them.</summary>
     [Fact]
     public void WhatHyperVHasSetOnAFolder_StaysWhenItIsProtected()

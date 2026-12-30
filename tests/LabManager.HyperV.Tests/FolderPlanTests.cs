@@ -150,6 +150,22 @@ public sealed class FolderPlanTests : IDisposable
         Assert.True(_folder.Inspect("AutomatedLab", LabFolderKind.Definitions).IsProtected);
     }
 
+    /// <summary>Jobs refuse these labs until then, and use them afterwards, whoever has written them.</summary>
+    [Theory]
+    [InlineData(LabFolderKind.Definitions, "delete the labs that you do not know")]
+    [InlineData(LabFolderKind.Sources, "look at Tools, CustomRoles")]
+    [InlineData(LabFolderKind.Machines, "delete the files that start with BASE_")]
+    public async Task WhatOthersCouldChangeUntilNow_HasToBeLookedAt(LabFolderKind kind, string text)
+    {
+        _folder.Write(@"folder\Labs\lab1\x.txt");
+        _folder.Allow("folder", FileSystemRights.Modify);
+
+        var warnings = (await Plans().ProtectAsync(_folder["folder"], kind, ["lab1"])).Warnings;
+
+        Assert.Contains($"When you do not trust every user of this computer, {text}", warnings[0]);
+        Assert.Contains("restart this computer", warnings[1]); // a file that is open stays open
+    }
+
     /// <summary>Somebody who has a folder of labs from before needs to know what else changes for him.</summary>
     [Theory]
     [InlineData(LabFolderKind.Definitions, "PowerShell without administrator rights can no longer read these labs")]
@@ -158,7 +174,7 @@ public sealed class FolderPlanTests : IDisposable
     public async Task EachFolder_SaysWhatChangesForTheUser(LabFolderKind kind, string text)
     {
         _folder.Write(@"folder\x.txt");
-        Assert.Contains((await Plans().ProtectAsync(_folder["folder"], kind, [])).Warnings, w => w.Contains(text, StringComparison.Ordinal));
+        Assert.Contains(text, Assert.Single((await Plans().ProtectAsync(_folder["folder"], kind, [])).Warnings));
     }
 
     [Fact]

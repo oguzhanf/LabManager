@@ -84,9 +84,21 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
         var foreign = new List<ForeignItem>();
         var items = 0;
 
-        void Look(string folder)
+        // Not one call for each level: whoever may add a folder can make thousands of levels.
+        var folders = new Stack<string>([root.Path]);
+        while (folders.TryPop(out var folder))
         {
-            foreach (var found in Directory.EnumerateFileSystemEntries(folder))
+            string[] content;
+            try { content = Directory.GetFileSystemEntries(folder); }
+            catch (UnauthorizedAccessException) when (folder != root.Path)
+            {
+                var closed = Path.GetRelativePath(root.Path, folder);
+                if (!foreign.Any(f => f.Path == closed)) foreign.Add(new(closed, ""));
+                continue;
+            }
+            catch (DirectoryNotFoundException) when (folder != root.Path) { continue; } // gone since
+
+            foreach (var found in content)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 items++;
@@ -94,7 +106,7 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
                 var name = Path.GetRelativePath(root.Path, found);
                 FolderItem item;
                 try { item = FolderItem.Open(found, toChange: false); }
-                catch (Win32Exception) { foreign.Add(new(name, "")); continue; }
+                catch (Win32Exception ex) { if (!FolderItem.IsGone(ex)) foreign.Add(new(name, "")); continue; }
 
                 using (item)
                 {
@@ -106,15 +118,11 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
                         ?? (changedBy.Count == 0 ? _rules.OthersWhoCanChange(own, item.IsDirectory).FirstOrDefault() : null)
                         ?? (seenBy.Count == 0 ? _rules.OthersWhoCanLook(own).FirstOrDefault() : null);
                     if (who is not null) foreign.Add(new(name, who));
-                    if (!item.IsDirectory) continue;
-
-                    try { Look(item.Path); }
-                    catch (UnauthorizedAccessException) { if (who is null) foreign.Add(new(name, "")); }
+                    if (item.IsDirectory) folders.Push(item.Path);
                 }
             }
         }
 
-        Look(root.Path);
         return report with { Owner = rights.Owner?.Value ?? "", ChangedBy = changedBy, SeenBy = seenBy, Foreign = foreign, Items = items };
     }
 
@@ -122,36 +130,36 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
     /// Lets only administrators and Windows change the folder and what is in it, and gives them what belongs to somebody
     /// else. In the lab store, labs of somebody else stay as they are: they would count as checked otherwise.
     /// </summary>
-    /// <param name="disks">
-    /// The disks of all machines. One that has no entry for its machine gets it first, because the machine may only be able
-    /// to open it through a right that everybody has now.
-    /// </param>
+    /// <param name="disks">The disks of all machines. Each machine can open its own afterwards.</param>
     public void Protect(string path, IEnumerable<MachineDisk> disks, CancellationToken cancellationToken = default)
     {
+        using var privileges = new FilePrivileges();
         using var root = FolderItem.Open(path, toChange: true);
         if (root.IsLink || !root.HasRights) throw new InvalidOperationException($"The rights of '{path}' cannot be set: it is a link, or its drive keeps none.");
 
-        foreach (var disk in disks.Where(d => IsBelow(d.Path, root.Path)))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            // Every machine may read what is directly in the folder. And a machine can name a disk that is gone.
-            if (!disk.IsOwn && string.Equals(Path.GetDirectoryName(disk.Path), root.Path, StringComparison.OrdinalIgnoreCase)) continue;
-            if (!File.Exists(disk.Path)) continue;
-
-            using var item = FolderItem.Open(disk.Path, toChange: true);
-            if (IsBelow(item.Path, root.Path) && FolderRules.Grant(item.Rights, disk.Id, disk.IsOwn) is { } granted) item.Set(granted);
-        }
-
+        var here = DisksIn(root.Path, disks);
         var rights = _rules.Protect(root.Rights);
         root.Set(rights);
-        CleanBelow(root.Path, rights, root.Path, leavesOthersInLabs: _rules.Kind == LabFolderKind.Definitions, cancellationToken);
+        CleanBelow(root.Path, rights, here, leavesOthersInLabs: _rules.Kind == LabFolderKind.Definitions, cancellationToken);
+    }
+
+    /// <summary>
+    /// The disks that are in a folder, by the place where each really is. Hyper-V can know a disk by a path that leads
+    /// through a link, and that path does not start with the one of the folder.
+    /// </summary>
+    internal static ILookup<string, MachineDisk> DisksIn(string folder, IEnumerable<MachineDisk> disks)
+    {
+        var real = FolderItem.FindRealPath(folder) ?? folder;
+        return disks.Select(d => (Disk: d, Path: FolderItem.FindRealPath(d.Path)))
+            .Where(d => d.Path is not null && IsBelow(d.Path, real)) // a machine can name a disk that is gone
+            .ToLookup(d => d.Path!, d => d.Disk, StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>Gives administrators one lab of somebody else, or what somebody else has in a lab.</summary>
     /// <param name="path">The folder of the lab.</param>
     public void TakeOver(string path, CancellationToken cancellationToken = default)
     {
+        using var privileges = new FilePrivileges();
         using var store = FolderItem.Open(Path.GetDirectoryName(path)!, toChange: false);
         using var lab = FolderItem.Open(path, toChange: true);
         if (lab.IsLink || !IsBelow(lab.Path, store.Path)) throw new InvalidOperationException($"'{path}' is a link, so it stays as it is.");
@@ -159,26 +167,51 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
         var now = lab.Rights;
         var next = _rules.Clean(now, store.Rights, isDirectory: true);
         if (next is not null) lab.Set(next);
-        CleanBelow(lab.Path, next ?? now, lab.Path, leavesOthersInLabs: false, cancellationToken);
+        CleanBelow(lab.Path, next ?? now, DisksIn(lab.Path, []), leavesOthersInLabs: false, cancellationToken);
     }
 
     /// <summary>From the top down: nobody can add something to a folder any more when its content is looked at.</summary>
-    private void CleanBelow(string folder, RawSecurityDescriptor rights, string root, bool leavesOthersInLabs, CancellationToken cancellationToken)
+    private void CleanBelow(string root, RawSecurityDescriptor rootRights, ILookup<string, MachineDisk> disks, bool leavesOthersInLabs, CancellationToken cancellationToken)
     {
-        foreach (var found in Directory.EnumerateFileSystemEntries(folder))
+        var folders = new Stack<(string Path, RawSecurityDescriptor Rights)>([(root, rootRights)]);
+        while (folders.TryPop(out var folder))
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            foreach (var found in Directory.GetFileSystemEntries(folder.Path))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
 
-            using var item = FolderItem.Open(found, toChange: true);
-            if (item.IsLink || !IsBelow(item.Path, root)) continue; // the check afterwards says so
+                // It is only looked at first, because an item of somebody else can refuse administrators.
+                var staysWithOther = leavesOthersInLabs && Path.GetRelativePath(root, found).StartsWith(Labs, StringComparison.OrdinalIgnoreCase);
+                if (staysWithOther && IsOfOther(found)) continue;
 
-            var now = item.Rights;
-            if (leavesOthersInLabs && Path.GetRelativePath(root, item.Path).StartsWith(Labs, StringComparison.OrdinalIgnoreCase) && _rules.FindOtherOn(now) is not null) continue;
+                FolderItem item;
+                try { item = FolderItem.Open(found, toChange: true); }
+                catch (Win32Exception ex) when (FolderItem.IsGone(ex)) { continue; }
 
-            var next = _rules.Clean(now, rights, item.IsDirectory);
-            if (next is not null) item.Set(next);
-            if (item.IsDirectory) CleanBelow(item.Path, next ?? now, root, leavesOthersInLabs, cancellationToken);
+                using (item)
+                {
+                    if (item.IsLink || !IsBelow(item.Path, root)) continue; // the check afterwards says so
+
+                    var now = item.Rights;
+                    if (staysWithOther && _rules.FindOtherOn(now) is not null) continue;
+
+                    var next = _rules.Clean(now, folder.Rights, item.IsDirectory, disks[item.Path].Select(d => (d.Id, d.IsOwn)));
+                    if (next is not null) item.Set(next);
+                    if (item.IsDirectory) folders.Push((item.Path, next ?? now));
+                }
+            }
         }
+    }
+
+    /// <summary>Whether something in a lab stays as it is. A link does as well.</summary>
+    private bool IsOfOther(string path)
+    {
+        try
+        {
+            using var item = FolderItem.Open(path, toChange: false);
+            return item.IsLink || _rules.FindOtherOn(item.Rights) is not null;
+        }
+        catch (Win32Exception ex) { return !FolderItem.IsGone(ex); }
     }
 
     /// <summary>
@@ -259,6 +292,20 @@ internal sealed class FolderItem : IDisposable
             handle.Dispose();
             throw;
         }
+    }
+
+    /// <summary>Whether an item could not be opened because it is not there any more.</summary>
+    public static bool IsGone(Win32Exception problem) => problem.NativeErrorCode is 2 or 3; // no such file, no such path
+
+    /// <summary>Where a file or folder really is, behind every link. Null when it is not there.</summary>
+    public static string? FindRealPath(string path)
+    {
+        try
+        {
+            using var handle = CreateFileW(LongPath + path, ReadAttributes, ShareAll, 0, OpenExisting, BackupSemantics, 0);
+            return handle.IsInvalid ? null : new FolderItem(handle, path).Path;
+        }
+        catch (Win32Exception) { return null; }
     }
 
     /// <summary>False on a drive with FAT or exFAT.</summary>

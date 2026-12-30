@@ -225,7 +225,11 @@ it builds machines on base images. So only administrators and Windows may change
   rights before anything is in it.
 - A folder that exists only changes through a plan of `FolderPlans`. It names the folder, its owner, the labs and the
   machines in it. The rights of before are saved in the state folder, and the review has the command that sets them
-  again. A disk that has no entry for its machine gets one first, so that the machine can still open it.
+  again. A disk gets its new rights in one step, with an entry for its machine, so that the machine can still open it.
+- What is in the folder is used after the plan, also when other people could change it until then. So the review says what
+  to look at first, and that a file which somebody has open stays open until the computer restarts.
+- An item can refuse administrators. The plan turns on the privileges for backup and restore, with which they can set its
+  rights all the same.
 - What other people can change stops the jobs that use it. Every job on a lab uses its definition. Only those that
   install something or create machines use the lab sources and the machine folder. What only other programs of the same
   user can change is shown as Limited and stops nothing, because Windows does not keep these programs apart. For the

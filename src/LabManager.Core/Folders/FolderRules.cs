@@ -149,22 +149,30 @@ public sealed class FolderRules(LabFolderKind kind, string administrators = AclT
     /// have, and it gets the rest from the folder. Null when it is like that already.
     /// </summary>
     /// <param name="folder">The rights of the folder it is in.</param>
-    public RawSecurityDescriptor? Clean(RawSecurityDescriptor now, RawSecurityDescriptor folder, bool isDirectory)
+    /// <param name="machines">
+    /// The machines that use this item as their disk, or as one that their disk is based on. Each can open it afterwards, no
+    /// matter how it could until now: through a right that everybody had, or one from the folder that the disk was in before.
+    /// </param>
+    public RawSecurityDescriptor? Clean(
+        RawSecurityDescriptor now, RawSecurityDescriptor folder, bool isDirectory, IEnumerable<(Guid Machine, bool IsOwn)>? machines = null)
     {
-        var own = Entries(now).Where(e => !e.IsInherited && !LetsOtherIn(e)).ToList();
+        // Entries that refuse something go as well. One against administrators would keep them out for good.
+        var own = Entries(now).Where(e => !e.IsInherited && e.AceQualifier == AceQualifier.AccessAllowed && !LetsOtherIn(e)).ToList();
 
-        // An item can refuse what the folder gives. Then it needs entries of its own for Windows and administrators.
+        // An item can take nothing from the folder. Then it needs entries of its own for Windows and administrators. A base
+        // image always takes them, because one of them lets every machine read it.
         var wasAlone = now.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclProtected);
-        var staysAlone = wasAlone && HasFullControl(own, AclTrust.System) && HasFullControl(own, administrators);
+        var staysAlone = wasAlone && kind != LabFolderKind.Machines && HasFullControl(own, AclTrust.System) && HasFullControl(own, administrators);
 
         var list = new RawAcl(GenericAcl.AclRevision, own.Count);
         foreach (var entry in staysAlone ? own : [.. own, .. PassOn(folder, isDirectory)]) list.InsertAce(list.Count, entry);
 
         var owner = now.Owner is { } current && !IsOther(current.Value) ? current : new SecurityIdentifier(administrators);
-        if (owner == now.Owner && staysAlone == wasAlone && now.DiscretionaryAcl is { } before && Bytes(before).SequenceEqual(Bytes(list)))
-            return null;
+        var isClean = owner == now.Owner && staysAlone == wasAlone && now.DiscretionaryAcl is { } before && Bytes(before).SequenceEqual(Bytes(list));
 
-        return new RawSecurityDescriptor(Flags(staysAlone), owner, now.Group, null, list);
+        var result = isClean ? null : new RawSecurityDescriptor(Flags(staysAlone), owner, now.Group, null, list);
+        foreach (var (machine, isOwn) in machines ?? []) result = Grant(result ?? now, machine, isOwn) ?? result;
+        return result;
     }
 
     private static bool HasFullControl(IEnumerable<CommonAce> entries, string sid) => entries.Any(e =>

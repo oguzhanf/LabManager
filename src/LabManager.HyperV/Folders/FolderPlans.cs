@@ -78,7 +78,7 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
             catch (InvalidOperationException ex) { blockers.Add($"Hyper-V did not say which machines have disks in this folder, so they could lose them. {ex.Message}"); }
         }
 
-        var machines = disks.Where(d => FolderTree.IsBelow(d.Path, path)).Select(d => d.Name).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
+        var machines = FolderTree.DisksIn(path, disks).SelectMany(d => d).Select(d => d.Name).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
         var left = kind == LabFolderKind.Definitions ? FolderReadiness.LabsOfOthers(report) : [];
         var taken = report.Foreign.Where(f => !left.Any(l => FolderTree.IsBelow(f.Path, l.Path) || f.Path == l.Path)).ToList();
         if (taken.FirstOrDefault(f => f.IsLink) is { } link)
@@ -95,7 +95,7 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
         {
             Path = path, Kind = kind, Others = [.. OthersIn(report, taken)], Backup = NewBackup(),
         }, $"Protect '{path}'", "Lets only administrators and Windows change this folder and what is in it. Nothing in it is moved or deleted.",
-            changes, [.. Warnings(kind), .. left.Select(l => $"The lab '{l.Name}' stays as it is, and Lab Manager does not use it, because {Accounts.Describe([l.Who])} can change it. You can take it over afterwards.")], blockers);
+            changes, [.. Warnings(kind, [.. OthersIn(report, taken)]), .. left.Select(l => $"The lab '{l.Name}' stays as it is, and Lab Manager does not use it, because {Accounts.Describe([l.Who])} can change it. You can take it over afterwards.")], blockers);
     }
 
     public ChangePlan TakeOver(string path, CancellationToken cancellationToken = default)
@@ -116,6 +116,7 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
             [
                 $"{Capital(Accounts.Describe(others))} decided what is in this lab. A definition can name scripts that AutomatedLab runs on this computer as administrator, and machines that it deletes. Only take it over when you know who made it and what is in it.",
                 "When you do not know it, delete its folder instead.",
+                .. OpenFiles(others),
             ], blockers);
     }
 
@@ -139,7 +140,7 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
                 Changes = changes,
                 IsDestructive = false,
                 IsReversible = true,
-                ReversalNote = $"The rights of before are saved. To set them again, run in a terminal as administrator: icacls {Quote(Path.GetDirectoryName(path)!)} /restore {Quote(payload.Backup)}",
+                ReversalNote = $"The rights of before are saved, and Administrators stay the owner. To set the rights again, run in a terminal as administrator: icacls {Quote(Path.GetDirectoryName(path)!)} /restore {Quote(payload.Backup)}",
                 ExpectedDuration = TimeSpan.FromMinutes(1),
             },
         ],
@@ -149,20 +150,38 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
         Payload = PlanJson.ToElement(payload),
     };
 
-    private static IReadOnlyList<string> Warnings(LabFolderKind kind) => kind switch
+    /// <param name="others">Who could change something until now. What they changed is used afterwards, because nothing is wrong with its rights any more.</param>
+    private static IEnumerable<string> Warnings(LabFolderKind kind, IReadOnlyCollection<string> others)
     {
-        LabFolderKind.Sources =>
-        [
-            "AutomatedLab runs programs and scripts from this folder as administrator. When people that you do not trust could change it until now, look at Tools, CustomRoles, SoftwarePackages and PostInstallationActivities first.",
-            "To copy an ISO into the folder, Windows asks for administrator rights from now on.",
-        ],
-        LabFolderKind.Machines =>
-        [
-            "New machines are built on the base images in this folder. When people that you do not trust could change them until now, delete the files that start with BASE_ after you removed the labs that use them.",
-            "A machine that is refused a disk after this does not start, and says 'General access denied error'. Then set the rights of before again, as the step says.",
-        ],
-        _ => ["PowerShell without administrator rights can no longer read these labs. AutomatedLab then only works as administrator, also for labs in Azure."],
-    };
+        if (FindPeople(others) is { } people)
+        {
+            yield return kind switch
+            {
+                LabFolderKind.Definitions => $"AutomatedLab runs the scripts that a lab names on this computer as administrator, and Lab Manager uses these labs from now on. When you do not trust {people}, delete the labs that you do not know, and look at the others before you use them.",
+                LabFolderKind.Sources => $"AutomatedLab runs programs and scripts from this folder as administrator. When you do not trust {people}, look at Tools, CustomRoles, SoftwarePackages and PostInstallationActivities before you install a lab.",
+                _ => $"New machines are built on the base images in this folder. When you do not trust {people}, delete the files that start with BASE_ after you removed the labs that use them.",
+            };
+        }
+
+        foreach (var warning in OpenFiles(others)) yield return warning;
+
+        yield return kind switch
+        {
+            LabFolderKind.Definitions => "PowerShell without administrator rights can no longer read these labs. AutomatedLab then only works as administrator, also for labs in Azure.",
+            LabFolderKind.Sources => "To copy an ISO into the folder, Windows asks for administrator rights from now on.",
+            _ => "A machine that is refused a disk after this does not start, and says 'General access denied error'. Then set the rights of before again, as the step says.",
+        };
+    }
+
+    /// <summary>Windows checks rights when a file is opened, and not again while it is open.</summary>
+    private static IEnumerable<string> OpenFiles(IReadOnlyCollection<string> others) =>
+        FindPeople(others) is { } people
+            ? [$"Whoever has something in this folder open can change it until he closes it. When you do not trust {people}, restart this computer before you look at the folder and use it."]
+            : [];
+
+    /// <summary>The names of those who are not the user himself. Null when there is nobody else.</summary>
+    private static string? FindPeople(IReadOnlyCollection<string> others) =>
+        others.Where(o => o != Accounts.Own).ToList() is { Count: > 0 } people ? Accounts.Describe(people) : null;
 
     private string NewBackup() => Path.Combine(stateDirectory, "FolderRights", $"{DateTime.Now:yyyyMMdd-HHmmss}.txt");
 
@@ -242,8 +261,8 @@ public sealed class FolderPlanExecutor(IHyperVProcessRunner runner, string admin
     public async Task ApplyAsync(ChangeStep step, StepCheck check, PlanContext context, CancellationToken cancellationToken)
     {
         var plan = context.GetPayload<FolderPayload>();
-        await SaveRightsAsync(plan, cancellationToken);
-        context.Log($"Saved the rights of '{plan.Path}' to '{plan.Backup}'.");
+        var missing = await SaveRightsAsync(plan, cancellationToken);
+        context.Log($"Saved the rights of '{plan.Path}' to '{plan.Backup}'.{(missing.Length > 0 ? $" Not these, because they refuse administrators: {missing}" : "")}");
 
         var tree = new FolderTree(plan.Kind, administrators);
         if (plan.IsOneLab)
@@ -264,9 +283,10 @@ public sealed class FolderPlanExecutor(IHyperVProcessRunner runner, string admin
     }
 
     /// <summary>With the tool of Windows, because that one also sets them again. The first run of a plan has the real ones.</summary>
-    private static async Task SaveRightsAsync(FolderPayload plan, CancellationToken cancellationToken)
+    /// <returns>What the tool said about items that it could not read.</returns>
+    private static async Task<string> SaveRightsAsync(FolderPayload plan, CancellationToken cancellationToken)
     {
-        if (File.Exists(plan.Backup)) return;
+        if (File.Exists(plan.Backup)) return "";
         Directory.CreateDirectory(Path.GetDirectoryName(plan.Backup)!);
 
         var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "icacls.exe"))
@@ -278,7 +298,7 @@ public sealed class FolderPlanExecutor(IHyperVProcessRunner runner, string admin
         var texts = await Task.WhenAll(process.StandardOutput.ReadToEndAsync(cancellationToken), process.StandardError.ReadToEndAsync(cancellationToken));
         await process.WaitForExitAsync(cancellationToken);
 
-        if (process.ExitCode == 0 && File.Exists(plan.Backup)) return;
+        if (process.ExitCode == 0 && File.Exists(plan.Backup)) return string.Join("; ", texts[1].Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
         File.Delete(plan.Backup);
         throw new InvalidOperationException($"The rights of '{plan.Path}' could not be saved, so nothing was changed. {string.Join(" ", texts).Trim()}");
     }

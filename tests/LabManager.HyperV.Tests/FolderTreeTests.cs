@@ -54,6 +54,17 @@ internal sealed class RightsFolder : IDisposable
         Assert.True(Directory.Exists(this[path]));
     }
 
+    /// <summary>Makes an empty folder of a person whom nobody else may look at, and administrators not either.</summary>
+    public void WriteClosed(string path)
+    {
+        var rights = new DirectorySecurity();
+        rights.SetSecurityDescriptorSddlForm("D:P(A;;0x100080;;;OW)(A;;FA;;;S-1-5-21-1-2-3-1001)", AccessControlSections.Access);
+        Directory.CreateDirectory(this[path]).SetAccessControl(rights);
+        _closed.Add(this[path]);
+    }
+
+    private readonly List<string> _closed = [];
+
     /// <summary>The rights of an item that are its own or come from its folder, as text.</summary>
     public string Rights(string path)
     {
@@ -66,6 +77,7 @@ internal sealed class RightsFolder : IDisposable
 
     public void Dispose()
     {
+        foreach (var folder in _closed.Where(Directory.Exists)) Directory.Delete(folder); // the folder above allows that
         foreach (var link in Directory.EnumerateDirectories(Root, "*", SearchOption.AllDirectories).Where(d => new DirectoryInfo(d).LinkTarget is not null).ToList()) Directory.Delete(link);
         Directory.Delete(Root, recursive: true);
     }
@@ -191,6 +203,47 @@ public sealed class FolderTreeTests : IDisposable
         Assert.Equal($"D:AI(A;;FA;;;{FolderRules.AccountOf(Machine)})(A;ID;FA;;;SY)(A;ID;FA;;;ME)", _folder.Rights(@"Machines\lab1-DC1\lab1-DC1.vhdx"));
         Assert.Equal("D:AI(A;ID;FA;;;SY)(A;ID;FA;;;ME)(A;ID;0x1200a9;;;S-1-5-83-0)", _folder.Rights(@"Machines\BASE_Server.vhdx")); // every machine may read it
         Assert.Equal(elsewhere, _folder.Rights(@"other\data.vhdx"));
+    }
+
+    [Fact]
+    public void ADiskThatHyperVKnowsByAPathWithALink_KeepsItsMachineAsWell()
+    {
+        _folder.Write(@"Machines\lab1-DC1.vhdx");
+        _folder.Allow("Machines", FileSystemRights.Modify);
+        _folder.Link("link", "Machines");
+
+        Tree(LabFolderKind.Machines).Protect(_folder["Machines"], [new(Machine, "lab1-DC1", _folder[@"link\lab1-DC1.vhdx"], IsOwn: true)]);
+
+        Assert.Contains($"(A;;FA;;;{FolderRules.AccountOf(Machine)})", _folder.Rights(@"Machines\lab1-DC1.vhdx"));
+    }
+
+    /// <summary>Everybody can add such a lab to a store with the rights of Windows. It must not keep the store from being protected.</summary>
+    [Fact]
+    public void ALabThatRefusesAdministrators_StaysAsItIs_AndTheStoreIsProtected()
+    {
+        _folder.Write(@"AutomatedLab\Labs\lab1\Lab.xml");
+        _folder.Allow("AutomatedLab", FileSystemRights.ReadAndExecute);
+        _folder.WriteClosed(@"AutomatedLab\Labs\closed");
+
+        Tree(LabFolderKind.Definitions).Protect(_folder["AutomatedLab"], []);
+
+        var report = _folder.Inspect("AutomatedLab", LabFolderKind.Definitions);
+        Assert.Empty(report.SeenBy);
+        Assert.Equal("closed", Assert.Single(FolderReadiness.LabsOfOthers(report)).Name);
+        Assert.True(_folder.Inspect(@"AutomatedLab\Labs\lab1", LabFolderKind.Definitions).IsProtected);
+    }
+
+    /// <summary>Administrators may set the rights of everything, but Windows only lets them when they ask for it.</summary>
+    [ElevatedFact]
+    public void AnItemThatRefusesAdministrators_IsProtectedWithTheFolder()
+    {
+        _folder.Write(@"LabSources\Tools\WinSAT.exe");
+        _folder.WriteClosed(@"LabSources\closed");
+        Assert.Equal(new ForeignItem("closed", ""), Assert.Single(_folder.Inspect("LabSources", LabFolderKind.Sources).Foreign));
+
+        Tree(LabFolderKind.Sources).Protect(_folder["LabSources"], []);
+
+        Assert.True(_folder.Inspect("LabSources", LabFolderKind.Sources).IsProtected);
     }
 
     [Fact]
