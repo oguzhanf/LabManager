@@ -39,7 +39,7 @@ internal static class AzureBackend
         };
 
         private readonly ArmClient _client = new(new Credential(), InMemoryArm.Subscription,
-            new ArmClientOptions { Transport = new HttpClientTransport(new HttpClient(SampleAzure.Create())) });
+            new ArmClientOptions { Transport = new HttpClientTransport(new HttpClient(SampleLinkAzure.AddTo(SampleAzure.Create()))) });
 
         public SampleSession()
         {
