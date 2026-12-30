@@ -160,24 +160,15 @@ internal sealed class NewLabViewModel
     /// <param name="keepsAll">Keeps removals and sizes too. For when more is known about the lab and nothing was applied yet.</param>
     public void LoadModification(LabOverview lab, bool keepsAll = false)
     {
-        static MachineDraft? Find(LabDraft draft, MachineDraft machine) =>
-            draft.Machines.FirstOrDefault(m => m.IsExisting && m.ExistingName.Equals(machine.ExistingName, StringComparison.OrdinalIgnoreCase));
+        var before = Baseline;
+        var selected = SelectedMachines.Where(m => m.IsExisting).Select(m => m.ExistingName).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        var (before, edited) = (Baseline, Draft);
         (Lab, _context) = (lab, ModifyContext.From(lab));
         Baseline = LabDraftFromDefinition.Create(lab);
-        Draft = LabDraftFromDefinition.Create(lab);
-        if (before is null) return;
+        Draft = before is null ? LabDraftFromDefinition.Create(lab) : LabDraftFromDefinition.Refresh(lab, Draft, keepsAll ? before : null);
 
-        foreach (var was in keepsAll ? before.Machines : [])
-        {
-            if (Find(Draft, was) is not { } now) continue;
-            if (Find(edited, was) is not { } wanted) Draft.Machines.Remove(now);
-            else if ((was.AzureSize, was.Processors, was.MemoryMb) != (wanted.AzureSize, wanted.Processors, wanted.MemoryMb))
-                (now.AzureSize, now.Processors, now.MemoryMb) = (wanted.AzureSize, wanted.Processors, wanted.MemoryMb);
-        }
-
-        Draft.Machines.AddRange(edited.Machines.Where(m => !m.IsExisting && Draft.Machines.All(e => !e.Name.Equals(m.Name, StringComparison.OrdinalIgnoreCase))));
+        // What was selected is the same machine for the user, and another object here.
+        _selection.UnionWith(Draft.Machines.Where(m => m.IsExisting && selected.Contains(m.ExistingName)).Select(m => m.Id));
     }
 
     public void ResetModification()

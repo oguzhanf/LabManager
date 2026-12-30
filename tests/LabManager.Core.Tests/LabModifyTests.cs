@@ -174,6 +174,40 @@ public class LabModifyTests
     }
 
     [Fact]
+    public void Every_change_survives_when_more_becomes_known_about_the_lab()
+    {
+        var (before, draft, _) = Open();
+        draft.RemoveMachines(draft.Machines.Where(m => m.Name == "CL01").ToList());
+        draft.Machines.Single(m => m.Name == "DC01").MemoryMb = 8192;
+        var sql = AddNew(draft, "SQL01", "SQLServer2022");
+        var iso = draft.Media["SQLServer2022"] = new MediaFile("D:\\LabSources\\ISOs\\sql.iso", 1);
+
+        var again = LabDraftFromDefinition.Refresh(Lab(), draft, before);
+
+        Assert.Equal([("DC01", 8192), ("SRV01", 2048), ("SQL01", sql.MemoryMb)], again.Machines.Select(m => (m.Name, m.MemoryMb)));
+        Assert.Same(sql, again.Machines[^1]);
+        Assert.Equal(iso, again.Media["SQLServer2022"]);
+    }
+
+    [Fact]
+    public void After_a_job_only_the_new_machines_stay_that_the_lab_still_lacks()
+    {
+        var (_, draft, _) = Open();
+        draft.RemoveMachines(draft.Machines.Where(m => m.Name == "CL01").ToList());
+        draft.Machines.Single(m => m.Name == "DC01").MemoryMb = 8192;
+        AddNew(draft, "WEB01");
+        AddNew(draft, "WEB02");
+
+        // The job made one of them, and failed after that.
+        var lab = Lab();
+        var again = LabDraftFromDefinition.Refresh(
+            lab with { Machines = [.. lab.Machines, Machine("WEB01", "corp.local", [], "192.168.90.7", VmState.Running)] }, draft);
+
+        Assert.Equal([("DC01", true), ("SRV01", true), ("CL01", true), ("WEB01", true), ("WEB02", false)], again.Machines.Select(m => (m.Name, m.IsExisting)));
+        Assert.Equal(2048, again.Machines[0].MemoryMb);
+    }
+
+    [Fact]
     public void An_unchanged_draft_has_nothing_to_do()
     {
         var (baseline, draft, context) = Open();

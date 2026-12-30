@@ -306,6 +306,23 @@ public class AzureLabDefinitionTests
     }
 
     [Fact]
+    public void WhenAzureAnswersLate_ChangesStay_AndNothingElseIsPlanned()
+    {
+        var unread = Existing();
+        var (before, draft) = (LabDraftFromDefinition.Create(unread), LabDraftFromDefinition.Create(unread));
+        draft.Machines.Single(m => m.Name == "azlab1-WEB1").AzureSize = "Standard_B4ms";
+
+        // The builder fills in what a size has. This is the size of the definition, and the machine really has another one.
+        var dc = draft.Machines.Single(m => m.Name == "azlab1-DC1");
+        (dc.Processors, dc.MemoryMb) = (4, 16384);
+
+        var lab = Existing(Deployed);
+        var plan = LabModifyPlanner.Plan(LabDraftFromDefinition.Create(lab), LabDraftFromDefinition.Refresh(lab, draft, before), new HostCapacity(), ModifyContext.From(lab));
+
+        Assert.Equal(["Resize azlab1-WEB1: Standard_B2ms to Standard_B4ms"], LabModifyPlanner.Describe(plan));
+    }
+
+    [Fact]
     public void EveryMachineOfAChangeNeedsASize()
     {
         var lab = Existing(Deployed);
