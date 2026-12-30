@@ -41,6 +41,7 @@
                     <StackPanel x:Name="SignInPanel" Spacing="12" Visibility="Collapsed">
                         <StackPanel Spacing="4">
                             <TextBlock x:Name="SignInTitle" Style="{StaticResource LmSectionTitleStyle}" />
+                            <TextBlock x:Name="SignInReason" TextWrapping="Wrap" MaxWidth="720" HorizontalAlignment="Left" />
                             <TextBlock Style="{StaticResource LmSecondaryStyle}" TextWrapping="Wrap" MaxWidth="720" HorizontalAlignment="Left"
                                        Text="Microsoft's sign-in page opens in your browser. Lab Manager keeps the sign-in on this computer until you sign out, where only administrators can reach it." />
                         </StackPanel>
@@ -163,7 +164,8 @@
                         </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:AzureCostItem">
-                                <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="{x:Bind IsOpen, Mode=TwoWay}">
+                                <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="{x:Bind IsOpen, Mode=TwoWay}"
+                                          AutomationProperties.Name="{x:Bind Title, Mode=OneWay}">
                                     <Expander.Header>
                                         <Grid ColumnSpacing="12" Padding="0,10,0,10">
                                             <Grid.ColumnDefinitions>
@@ -177,7 +179,28 @@
                                             <TextBlock Grid.Column="1" Text="{x:Bind Amount, Mode=OneWay}" VerticalAlignment="Center" />
                                         </Grid>
                                     </Expander.Header>
-                                    <design:FactList Facts="{x:Bind Lines, Mode=OneWay}" />
+
+                                    <!-- The margin puts the amounts below the one in the header, which leaves room for the arrow. -->
+                                    <ItemsControl ItemsSource="{x:Bind Lines, Mode=OneWay}" IsTabStop="False" Margin="0,0,44,0">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <StackPanel Spacing="8" />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="design:Fact">
+                                                <Grid ColumnSpacing="16">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Text="{x:Bind Label}" Style="{StaticResource LmSecondaryStyle}" TextWrapping="NoWrap"
+                                                               TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Label}" />
+                                                    <TextBlock Grid.Column="1" Text="{x:Bind Value}" />
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
                                 </Expander>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>

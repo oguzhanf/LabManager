@@ -31,13 +31,13 @@ public sealed partial class LabMachineCard : UserControl
         KindIcon.Glyph = DraftPlatform.IsClient(machine.Os) ? "\uE7F8" : "\uE977";
         NameText.Text = machine.Name.Length > 0 ? machine.Name : "No name";
         SystemText.Text = machine.Os.Length > 0 ? DraftPlatform.Split(machine.Os).Title : "No operating system";
-        SizeText.Text = DescribeSize(machine, model.IsAzure);
+        SizeText.Text = DescribeSize(machine, model);
         Details.Visibility = Show.IfNot(isCompact);
 
         // The state of what exists, or that something is wrong with it. What is new has no state yet.
         var look = issues.Any(i => i.Severity == IssueSeverity.Error) ? new StatusLook(StatusKind.Critical, "")
             : issues.Count > 0 ? new StatusLook(StatusKind.Caution, "")
-            : isLocked ? Status.Of(machine.HostState, !machine.IsDeployed) with { Text = "" } : null;
+            : isLocked ? Status.Of(machine.HostState, model.IsMissing(machine)) with { Text = "" } : null;
         IssuePill.Look = look;
         IssuePill.Visibility = Show.IfAny(look);
         if (issues.Count > 0) ToolTipService.SetToolTip(this, string.Join(Environment.NewLine, issues.Select(i => i.Message)));
@@ -75,11 +75,16 @@ public sealed partial class LabMachineCard : UserControl
         Child = new TextBlock { Text = text, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis },
     };
 
-    private static string DescribeSize(MachineDraft machine, bool isAzure)
+    private static string DescribeSize(MachineDraft machine, NewLabViewModel model)
     {
         var parts = new List<string>();
-        if (isAzure) parts.Add(machine.AzureSize.Length > 0 ? machine.AzureSize.Replace("Standard_", "") : "No size yet");
-        if (!isAzure || machine.AzureSize.Length > 0) parts.Add($"{machine.Processors} CPU · {machine.MemoryMb / 1024.0:0.##} GB");
+        if (!model.IsAzure) parts.Add($"{machine.Processors} CPU · {machine.MemoryMb / 1024.0:0.##} GB");
+        else
+        {
+            parts.Add(machine.AzureSize.Length > 0 ? machine.AzureSize.Replace("Standard_", "") : "No size yet");
+            if (model.SizeOf(machine) is { } size) parts.Add($"{size.Cpus} CPU · {size.MemoryGb:0.##} GB");
+        }
+
         if (machine.DiskGb > 0) parts.Add($"+{machine.DiskGb} GB");
         return string.Join(" · ", parts);
     }

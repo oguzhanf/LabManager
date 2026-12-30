@@ -31,6 +31,12 @@ public sealed partial class LabCanvas : UserControl
     private PointerDragController? _drag;
     private Action<Action> _run = action => action();
 
+    /// <summary>What was selected when the picture was last drawn.</summary>
+    private HashSet<object> _selected = [];
+
+    /// <summary>Whether the user is selecting something here, where it is in view already.</summary>
+    private bool _isSelecting;
+
     public LabCanvas()
     {
         InitializeComponent();
@@ -98,15 +104,39 @@ public sealed partial class LabCanvas : UserControl
 
         foreach (var card in _cards) card.IsSelected = model.IsSelected(card.Machine);
         foreach (var (box, network) in _boxes)
-            box.Style = (Style)Resources[network.Name.Equals(model.SelectedNetwork, StringComparison.OrdinalIgnoreCase) ? "SelectedBoxStyle" : "BoxStyle"];
+            box.Style = (Style)Resources[IsSelected(network) ? "SelectedBoxStyle" : "BoxStyle"];
 
         var machines = model.SelectedMachines;
         CopyButton.IsEnabled = machines.Any(m => !model.IsLocked(m));
         RemoveButton.IsEnabled = machines.Count > 0 || (model.SelectedNetwork is not null && !model.IsModify);
         ResetButton.Visibility = Show.If(model.IsModify);
         ResetButton.IsEnabled = model.Plan?.HasChanges == true;
+
+        HashSet<object> selected = [.. machines, .. _boxes.Where(b => IsSelected(b.Network)).Select(b => b.Network)];
+        if (selected.Count > 0 && FindSelected() is null) return; // Just added. Its card comes when the whole picture is drawn.
+        if (selected.Count > 0 && !_isSelecting && !selected.SetEquals(_selected)) Reveal();
+        _selected = selected;
     }
 
+    private bool IsSelected(NetworkDraft network) => network.Name.Equals(_model!.SelectedNetwork, StringComparison.OrdinalIgnoreCase);
+
+    private FrameworkElement? FindSelected() =>
+        (FrameworkElement?)_cards.FirstOrDefault(c => _model!.IsSelected(c.Machine)) ?? _boxes.FirstOrDefault(b => IsSelected(b.Network)).Box;
+
+    /// <summary>Scrolls to what is selected as soon as the picture is laid out. It can be drawn once more until then.</summary>
+    private void Reveal() => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => _run(() =>
+    {
+        if (FindSelected() is { IsLoaded: true } part) part.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+    }));
+
+    /// <summary>Selects a machine that is under the pointer or has the focus.</summary>
+    private void SelectHere(MachineDraft machine, bool toggles = false)
+    {
+        _isSelecting = true;
+        if (toggles) _model!.Toggle(machine);
+        else _model!.Select(machine);
+        _isSelecting = false;
+    }
 
     // ---- Networks ----
 
@@ -129,7 +159,9 @@ public sealed partial class LabCanvas : UserControl
             box.Tapped += (_, e) =>
             {
                 e.Handled = true;
+                _isSelecting = true;
                 _run(() => model.SelectNetwork(network.Name));
+                _isSelecting = false;
             };
         }
 
@@ -175,13 +207,13 @@ public sealed partial class LabCanvas : UserControl
         card.Chosen += () => _run(() => Choose(machine));
         card.RemoveRequested += () => _run(() => model.Edit(() =>
         {
-            if (!model.IsSelected(machine)) model.Select(machine);
+            if (!model.IsSelected(machine)) SelectHere(machine);
             model.RemoveSelected();
         }));
         card.ContextRequested += (_, e) =>
         {
             e.Handled = true;
-            if (!model.IsSelected(machine)) model.Select(machine);
+            if (!model.IsSelected(machine)) SelectHere(machine);
             var menu = new ResourceActions(null,
             [
                 .. model.IsLocked(machine) ? [] : new[] { ResourceAction.Open("Copy", "\uE8C8", () => _run(() => model.Edit(() => model.Copy(1)))) },
@@ -197,18 +229,15 @@ public sealed partial class LabCanvas : UserControl
         card.Site = new DropSite(p => p is PalettePart { Kind: PartKind.Role }, p => ((PalettePart)p).Give(machine));
         _drag?.Attach(card, () =>
         {
-            if (!model.IsSelected(machine)) model.Select(machine);
+            if (!model.IsSelected(machine)) SelectHere(machine);
             var moved = model.SelectedMachines.Where(m => !model.IsLocked(m)).ToList();
             return (moved, moved is [var one] ? one.Name : Format.Count(moved.Count, "machine"));
         });
         return card;
     }
 
-    private void Choose(MachineDraft machine)
-    {
-        if (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down)) _model!.Toggle(machine);
-        else _model!.Select(machine);
-    }
+    private void Choose(MachineDraft machine) =>
+        SelectHere(machine, toggles: InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down));
 
     // ---- Dropping ----
 

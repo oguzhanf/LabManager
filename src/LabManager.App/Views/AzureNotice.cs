@@ -65,14 +65,10 @@ public sealed partial class AzureNotice : ContentControl
         var session = AzureFeature.Session.Current;
         var azure = AzureFeature.Inventory.Current;
 
-        var (severity, title) = session.State switch
-        {
-            AzureSessionState.SignedOut => (InfoBarSeverity.Informational, "Nobody is signed in to Azure"),
-            AzureSessionState.NoSubscription => (InfoBarSeverity.Informational, "No subscription is chosen"),
-            AzureSessionState.Expired => (InfoBarSeverity.Warning, "The Azure sign-in has expired"),
-            _ => (InfoBarSeverity.Informational, ""),
-        };
-        Set(_signIn, ShowsSignIn && title.Length > 0, severity, title, azure is null ? session.Detail ?? "" : $"This is what was read {Format.When(azure.ReadAt)}.");
+        // While somebody signs in, the page of the sign-in has more to say.
+        var gap = session.State == AzureSessionState.SigningIn ? null : AzureMonitor.DescribeGap(session);
+        Set(_signIn, ShowsSignIn && gap is not null, session.State == AzureSessionState.Expired ? InfoBarSeverity.Warning : InfoBarSeverity.Informational,
+            gap ?? "", azure is null ? AzureMonitor.DescribeReason(session) : $"This is what was read {Format.When(azure.ReadAt)}.");
         if (_signIn.ActionButton is null && ShowsSignIn)
         {
             var open = new Button { Content = "Open sign-in" };

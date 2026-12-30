@@ -14,7 +14,7 @@
         </Grid.RowDefinitions>
 
         <design:PageHeader x:Name="Header" Title="Azure machines" IsBusy="True">
-            <Button Style="{StaticResource LmIconButtonStyle}" Click="OnRefreshClick"
+            <Button x:Name="RefreshButton" Style="{StaticResource LmIconButtonStyle}" Click="OnRefreshClick"
                     AutomationProperties.Name="Refresh" ToolTipService.ToolTip="Refresh">
                 <FontIcon Glyph="&#xE72C;" FontSize="14" />
             </Button>

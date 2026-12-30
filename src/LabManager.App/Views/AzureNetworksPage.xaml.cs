@@ -36,7 +36,8 @@ public sealed partial class AzureNetworksPage : AzureContentPage
     {
         var azure = AzureFeature.Inventory.Current;
 
-        Header.IsBusy = azure is null && AzureFeature.Session.Current.IsSignedIn && AzureFeature.Inventory.Error is null;
+        RefreshButton.IsEnabled = AzureFeature.Session.Current.IsSignedIn;
+        Header.IsBusy = azure is null && RefreshButton.IsEnabled && AzureFeature.Inventory.Error is null;
         Header.Summary = azure is null ? "" : $"{Format.Count(azure.Networks.Count, "virtual network")} in {AzureFeature.Session.Current.Subscription?.DisplayName}, read {Format.When(azure.ReadAt)}";
         NewActions.Actions = azure is null ? null : _actions.New();
         ShowHealth();

@@ -67,9 +67,9 @@ public sealed partial class LabCheck : UserControl
         var free = host.FreeBytesByVolume.FirstOrDefault(v => volume is null || v.Key.Equals(volume, StringComparison.OrdinalIgnoreCase));
         NeedList.ItemsSource = new List<LabNeed?>
         {
-            host.AvailableMemoryBytes is { } memory ? new("Memory", $"{Format.Bytes(need.TotalStartupMemoryBytes)} of {Format.Bytes(memory)} free", Share(need.TotalStartupMemoryBytes, memory)) : null,
-            host.LogicalProcessors is { } cpus ? new("Processors", $"{need.TotalProcessors} for {cpus} logical ones", Share(need.TotalProcessors, cpus)) : null,
-            free.Key is { } drive ? new("Disk, roughly", $"{Format.Bytes(need.DiskBytes)} of {Format.Bytes(free.Value)} free on {drive}", Share(need.DiskBytes, free.Value)) : null,
+            host.AvailableMemoryBytes is { } memory ? Need("Memory", need.TotalStartupMemoryBytes, Format.Bytes(need.TotalStartupMemoryBytes), memory, $"{Format.Bytes(memory)} free") : null,
+            host.LogicalProcessors is { } cpus ? Need("Processors", need.TotalProcessors, $"{need.TotalProcessors} virtual", cpus, $"{cpus} logical") : null,
+            free.Key is { } drive ? Need("Disk, roughly", need.DiskBytes, Format.Bytes(need.DiskBytes), free.Value, $"{Format.Bytes(free.Value)} free on {drive}") : null,
         }.OfType<LabNeed>().ToList();
     }
 
@@ -78,17 +78,19 @@ public sealed partial class LabCheck : UserControl
         static string Money(decimal amount) => $"{amount:N0} {AzurePrices.Currency}";
 
         NeedsTitle.Text = model.Cost is not { } cost ? "Costs" : $"About {Money(cost.Running.MonthlyTotal)} a month while it runs";
-        NeedsNote.Text = model.Cost is not { } known ? model.Offer is null ? "Known when a region is chosen." : "Looking up the prices"
+        NeedsNote.Text = model.Cost is not { } known ? model.Host.AzureGap is { } gap ? $"{gap}." : model.Offer is null ? "Known when a region is chosen." : "Looking up the prices"
             : $"{Money(known.WhileOff)} while it is off{(known.Running.IsComplete ? "" : ", and what has no known price")}. {(model.IsModify ? "The whole lab, with your changes." : "The review shows each item.")}";
 
         // Without a machine that runs, a lab still has disks and an address. An empty one costs nothing yet.
         if (model.Draft.Machines.Count == 0) (NeedsTitle.Text, NeedsNote.Text) = ("Costs", "Add a machine to see what the lab costs.");
 
-        var used = model.Draft.Machines.Where(m => !m.IsDeployed).Sum(m => m.Processors);
-        NeedList.ItemsSource = model.Offer?.AllCpus is { } all ? new List<LabNeed> { new("Processors", $"{used} of {all.Free} free in {model.RegionTitle}", Share(used, all.Free)) } : [];
+        var used = model.Draft.Machines.Where(m => !model.IsLocked(m) || model.IsMissing(m)).Sum(m => m.Processors);
+        NeedList.ItemsSource = model.Offer?.AllCpus is { } all ? new List<LabNeed> { Need("Processors", used, $"{used}", all.Free, $"{all.Free} free in {model.RegionTitle}") } : [];
     }
 
-    private static double Share(double need, double free) => free > 0 ? need / free : need > 0 ? 2 : 0;
+    /// <param name="has">What there is, which is all to say while nothing is needed.</param>
+    private static LabNeed Need(string title, double amount, string needs, double free, string has) =>
+        new(title, amount > 0 ? $"needs {needs}, {has}" : has, free > 0 ? amount / free : amount > 0 ? 2 : 0);
 
     private void OnIssueClick(object sender, ItemClickEventArgs e)
     {

@@ -76,6 +76,8 @@ public sealed partial class AzurePage : AzureContentPage
         AccountPanel.Visibility = Show.If(isSetUp && !isWaiting && hasAccount);
         SignInPanel.Visibility = Show.If(isSetUp && !isWaiting && !hasAccount);
         SignInTitle.Text = session.State == AzureSessionState.Expired ? $"The sign-in of {session.Account?.UserName} has expired" : "Sign in to Azure";
+        SignInReason.Text = AzureMonitor.DescribeReason(session);
+        SignInReason.Visibility = Show.IfText(SignInReason.Text);
         WaitingText.Text = _link is null ? "Connecting to Azure" : "Finish signing in in your browser";
         CopyButton.Visibility = Show.IfAny(_link);
         if (hasAccount) ShowAccount(session);
@@ -270,7 +272,7 @@ public sealed partial class AzurePage : AzureContentPage
 
         var groups = azure.Groups.Where(g => bill.Groups.ContainsKey(g.Id)).OrderByDescending(g => bill.Groups[g.Id].MonthlyTotal).ToList();
         _costs.Sync(groups, (item, g) => ArmId.Same(item.Id, g.Id), g => new AzureCostItem(g, bill.Groups[g.Id]), (item, g) => item.Update(g, bill.Groups[g.Id]));
-        CostBasis.Text = $"{bill.Total.Basis} Not included: {string.Join(", ", bill.Total.NotIncluded.Select(n => char.ToLowerInvariant(n[0]) + n[1..]))}.";
+        CostBasis.Text = $"For a full month in which nothing is turned on or off. {bill.Total.Basis} Not included: {string.Join(", ", bill.Total.NotIncluded.Select(n => char.ToLowerInvariant(n[0]) + n[1..]))}.";
     }
 
     private void OnNewLabClick(object sender, RoutedEventArgs e) => App.NavigateTo("NewLab", NewLabPage.InAzure);

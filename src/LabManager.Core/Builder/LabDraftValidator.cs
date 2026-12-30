@@ -42,6 +42,12 @@ public sealed record HostCapacity
 
     /// <summary>For a lab in Azure: names of the resource groups its subscription has. Empty when unknown.</summary>
     public IReadOnlyCollection<string> ResourceGroups { get; init; } = [];
+
+    /// <summary>
+    /// For a lab in Azure: why it is not known what Azure has, as the beginning of a sentence: "Nobody is signed in to
+    /// Azure". Null when it is known.
+    /// </summary>
+    public string? AzureGap { get; init; }
 }
 
 public sealed record ValidationResult(IReadOnlyList<ValidationIssue> Issues, int MachineCount, int TotalProcessors, long TotalStartupMemoryBytes)
@@ -111,7 +117,11 @@ public static partial class LabDraftValidator
         void Warn(string message, string? subject = null) => issues.Add(new(IssueSeverity.Warning, message, subject));
 
         CheckLab(draft, host, installationPassword, modify is not null, Error, Warn);
-        if (draft.Azure is { } azure) CheckSubnets(draft, azure, modify is not null, Error, Warn);
+        if (draft.Azure is { } azure)
+        {
+            CheckAzureChoices(draft, azure, host, modify is not null, Error);
+            CheckSubnets(draft, azure, modify is not null, Error, Warn);
+        }
         else CheckNetworks(draft, host, modify is not null, Error);
         CheckOtherNetworks(draft, modify is not null, Error, Warn);
         if (modify is null) CheckDomains(draft, Error, Warn);
@@ -125,7 +135,7 @@ public static partial class LabDraftValidator
 
         foreach (var machine in draft.Machines)
         {
-            var subject = machine.Name.Length > 0 ? machine.Name : "(unnamed machine)";
+            var subject = SubjectOf(machine);
 
             if (modify is not null && machine.IsExisting)
                 CheckExistingMachine(machine, subject, names, Error);
@@ -152,6 +162,8 @@ public static partial class LabDraftValidator
 
         return new ValidationResult(issues, draft.Machines.Count, processors, memory) { DiskBytes = disk };
     }
+
+    private static string SubjectOf(MachineDraft machine) => machine.Name.Length > 0 ? machine.Name : "(unnamed machine)";
 
     /// <summary>
     /// What an existing machine can be wrong about in modify mode: only its sizing (the rest is

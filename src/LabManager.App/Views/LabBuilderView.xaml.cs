@@ -4,6 +4,7 @@ using LabManager.App.Services;
 using LabManager.App.ViewModels;
 using LabManager.Automation;
 using LabManager.Azure.Arm;
+using LabManager.Azure.Inventory;
 using LabManager.Azure.Labs;
 using LabManager.Core.Builder;
 using LabManager.Core.Capabilities;
@@ -39,6 +40,10 @@ public sealed partial class LabBuilderView : UserControl
     private CancellationTokenSource _open = new();
     private string? _modifyName;
     private LabSourcesInfo? _sources;
+
+    /// <summary>The reading of Azure that says which machines of the lab exist.</summary>
+    private AzureInventory? _azureOfLab;
+
     private int _asked;
     private bool _isFilling;
     private bool _isNarrow;
@@ -151,8 +156,10 @@ public sealed partial class LabBuilderView : UserControl
     }
 
     /// <summary>Reads the definition of the lab and what exists of it.</summary>
-    private async Task<bool> ReadLabAsync(CancellationToken cancellationToken)
+    /// <param name="keepsAll">Keeps every edit, because nothing was applied since the last time.</param>
+    private async Task<bool> ReadLabAsync(CancellationToken cancellationToken, bool keepsAll = false)
     {
+        _azureOfLab = AzureFeature.Inventory.Current;
         var inventory = await App.Inventory.LoadAsync(cancellationToken);
         var overview = await App.Inventory.AttachGuestAddressesAsync(inventory.Overview, cancellationToken);
         if (overview.Labs.FirstOrDefault(l => l.Name.Equals(_modifyName, StringComparison.OrdinalIgnoreCase)) is not { } lab)
@@ -164,7 +171,7 @@ public sealed partial class LabBuilderView : UserControl
         _model.Edit(() =>
         {
             _model.SetHost(inventory with { Overview = overview }, _sources);
-            _model.LoadModification(lab);
+            _model.LoadModification(lab, keepsAll);
         });
         return true;
     }
@@ -210,11 +217,24 @@ public sealed partial class LabBuilderView : UserControl
         if (!_model.IsAzure) return;
 
         var question = ++_asked;
-        var known = await BuilderSources.ReadAzureAsync(_model.Draft.Azure!.Region, cancellationToken);
-        if (known.Session.IsSignedIn) _inspector.OwnAddress ??= await AzureFeature.FindOwnAddressAsync(cancellationToken);
-        if (question != _asked || !_model.IsAzure) return;
+        void Answer(Action news)
+        {
+            if (question == _asked && _model.IsAzure) Learn(news);
+        }
 
-        Learn(() => _model.SetAzure(known));
+        Answer(() => _model.SetAzureGap("Azure is still being read"));
+        try
+        {
+            var known = await BuilderSources.ReadAzureAsync(_model.Draft.Azure!.Region, cancellationToken);
+            if (known.Session.IsSignedIn) _inspector.OwnAddress ??= await AzureFeature.FindOwnAddressAsync(cancellationToken);
+            Answer(() => _model.SetAzure(known));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Answer(() => _model.SetAzureGap("Azure could not be read"));
+            throw;
+        }
+
         ShowBasics();
     }
 
@@ -231,15 +251,23 @@ public sealed partial class LabBuilderView : UserControl
     {
         if (_isFilling || RegionBox.SelectedIndex < 0 || _model.Draft.Azure is not { } azure) return;
 
-        _model.Edit(() => azure.Region = _model.Regions[RegionBox.SelectedIndex].Name);
+        var region = _model.Regions[RegionBox.SelectedIndex];
+        _model.Edit(() => (azure.Region, azure.RegionTitle) = (region.Name, region.Title));
         Start(ReadAzureAsync);
     }
 
     /// <summary>Somebody has signed in, or something in Azure is new.</summary>
     private void OnAzureChanged() => DispatcherQueue.TryEnqueue(() =>
     {
-        var signedIn = AzureFeature.Session.Current.IsSignedIn;
-        if (_model.IsAzure && signedIn != (_model.Regions.Count > 0)) Start(ReadAzureAsync);
+        if (!_model.IsAzure) return;
+
+        // A lab that was opened before Azure had answered.
+        if (_model.IsModify && _model.IsStateUnknown && AzureFeature.Inventory.Current is { } azure && !ReferenceEquals(azure, _azureOfLab))
+            Start(async cancellationToken =>
+            {
+                if (await ReadLabAsync(cancellationToken, keepsAll: true)) await ReadAzureAsync(cancellationToken);
+            });
+        else if (AzureFeature.Session.Current.IsSignedIn != (_model.Regions.Count > 0)) Start(ReadAzureAsync);
     });
 
     /// <summary>Prices need a question to Azure's price list for each size, so they come a moment after a change.</summary>

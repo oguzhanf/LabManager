@@ -23,6 +23,9 @@ public sealed record ArmType(string Type, string Name, string ApiVersion)
 
     /// <summary>How long Azure usually takes to create one, for types where that is worth saying.</summary>
     public TimeSpan? CreationTime { get; init; }
+
+    /// <summary>True when a deleted one cannot be made again: it held data, or a value that only Azure can choose.</summary>
+    public bool IsLostForGood { get; init; }
 }
 
 /// <summary>The resource types the app works with.</summary>
@@ -60,7 +63,7 @@ public static class ArmTypes
 
     private static readonly Dictionary<string, ArmType> ByType = new ArmType[]
     {
-        new(ResourceGroups, "Resource group", "2022-09-01") { UpdatesWithPatch = true },
+        new(ResourceGroups, "Resource group", "2022-09-01") { UpdatesWithPatch = true, IsLostForGood = true },
         new(Providers, "Resource provider", "2022-09-01"),
 
         // Without "subnets", Azure keeps every subnet (since version 2023-09-01). With it, a subnet that is not in
@@ -76,13 +79,13 @@ public static class ArmTypes
         new(RouteTables, "Route table", Network) { LeftOut = ["subnets"] },
         new(Routes, "Route", Network) { LeftOut = ["hasBgpOverride"] },
         new(NatGateways, "NAT gateway", Network) { LeftOut = ["subnets"] },
-        new(PublicAddresses, "Public IP address", Network) { LeftOut = ["ipConfiguration"] },
+        new(PublicAddresses, "Public IP address", Network) { LeftOut = ["ipConfiguration"], IsLostForGood = true },
         new(BastionHosts, "Bastion host", Network) { CreationTime = TimeSpan.FromMinutes(10) },
         new(LoadBalancers, "Load balancer", Network),
         new(InboundRules, "Port rule", Network) { LeftOut = ["backendIPConfiguration"] },
         new(NetworkInterfaces, "Network adapter", Network) { LeftOut = ["virtualMachine"] },
         new(VpnGateways, "VPN gateway", Network) { CreationTime = TimeSpan.FromMinutes(35) },
-        new(PrivateZones, "Private DNS zone", PrivateDns),
+        new(PrivateZones, "Private DNS zone", PrivateDns) { IsLostForGood = true },
         new(PrivateZoneLinks, "DNS zone link", PrivateDns),
         new(PrivateZones + "/A", "DNS record", PrivateDns),
         new(PrivateZones + "/AAAA", "DNS record", PrivateDns),
@@ -91,18 +94,21 @@ public static class ArmTypes
         new(PrivateZones + "/PTR", "DNS record", PrivateDns),
         new(PrivateZones + "/SRV", "DNS record", PrivateDns),
         new(PrivateZones + "/TXT", "DNS record", PrivateDns),
-        new(VirtualMachines, "Virtual machine", Compute) { UpdatesWithPatch = true },
+        new(VirtualMachines, "Virtual machine", Compute) { UpdatesWithPatch = true, IsLostForGood = true },
         new(MachineExtensions, "Machine extension", Compute),
-        new(ManagedDisks, "Disk", Disks) { UpdatesWithPatch = true },
-        new(Snapshots, "Snapshot", Disks) { UpdatesWithPatch = true },
+        new(ManagedDisks, "Disk", Disks) { UpdatesWithPatch = true, IsLostForGood = true },
+        new(Snapshots, "Snapshot", Disks) { UpdatesWithPatch = true, IsLostForGood = true },
         new(Schedules, "Shutdown schedule", "2018-09-15"),
-        new(StorageAccounts, "Storage account", "2023-05-01") { UpdatesWithPatch = true },
+        new(StorageAccounts, "Storage account", "2023-05-01") { UpdatesWithPatch = true, IsLostForGood = true },
     }.ToDictionary(t => t.Type, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The type of a resource, or null for one the app does not work with.</summary>
     public static ArmType? Find(string resourceId) => ByType.GetValueOrDefault(new ResourceIdentifier(resourceId).ResourceType.ToString());
 
     public static ArmType Get(string type) => ByType[type];
+
+    /// <summary>Whether a deleted resource cannot be made again. That is assumed of a type the app does not know.</summary>
+    public static bool IsLostForGood(string resourceId) => Find(resourceId) is not { IsLostForGood: false };
 
     /// <summary>What to call a resource of this type. An unknown type is called what Azure calls it.</summary>
     public static string NameOf(string type) => ByType.TryGetValue(type, out var known) ? known.Name : type;

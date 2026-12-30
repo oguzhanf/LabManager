@@ -283,7 +283,7 @@ internal sealed class LabInspector(DetailPane pane, NewLabViewModel model, Actio
     {
         Title(machine.Name, "In the lab already");
         Facts(
-            new Fact("State", machine.IsDeployed ? Status.Of(machine.HostState).Text : "Not deployed"), new Fact("System", machine.Os), new Fact("Domain", machine.DomainName),
+            new Fact("State", Status.Of(machine.HostState, model.IsMissing(machine)).Text), new Fact("System", machine.Os), new Fact("Domain", machine.DomainName),
             new Fact("Roles", string.Join(", ", machine.Roles.Select(r => RoleDefaults.TitleOf(r.Name)))),
             new Fact("Network", string.Join(", ", machine.Nics.Select(n => n.Ipv4.Length > 0 ? $"{n.Network} ({n.Ipv4.Split('/')[0]})" : n.Network))));
 
@@ -300,7 +300,7 @@ internal sealed class LabInspector(DetailPane pane, NewLabViewModel model, Actio
             if (machine.IsDeployed && machine.HostState != Core.Models.VmState.Off) Note("It is not off, so its size cannot change now. Stop it first.");
         }
 
-        if (!machine.IsDeployed) Note("It is not deployed, so only the definition of the lab changes.");
+        if (model.IsMissing(machine)) Note("It is not deployed, so only the definition of the lab changes.");
         Button("Remove from the lab", () =>
         {
             model.Select(machine);
@@ -314,7 +314,8 @@ internal sealed class LabInspector(DetailPane pane, NewLabViewModel model, Actio
         var first = machines[0];
         if (model.Offer is not { } offer)
         {
-            Text("Size", first.AzureSize, v => { foreach (var machine in machines) model.ChooseSize(machine, v); }, "Standard_B2ms", "Choose a region first, then the sizes are listed here.");
+            Text("Size", first.AzureSize, v => { foreach (var machine in machines) model.ChooseSize(machine, v); }, "Standard_B2ms",
+                model.Host.AzureGap is { } gap ? $"{gap}, so the sizes are not listed here." : "Choose a region first, then the sizes are listed here.");
             return;
         }
 

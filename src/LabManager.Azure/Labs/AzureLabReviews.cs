@@ -183,11 +183,11 @@ public sealed class AzureLabReviews(
             Delete(machine.Id, "Virtual machine", machine.Name, "The machine and everything on it are lost.", [.. parts.Select(p => new PropertyChange(ArmTypes.NameOf(p.Type), p.Name, null))]);
         }
 
-        foreach (var resource in content.Resources.Where(r => !shown.Contains(r.Id))) Delete(resource.Id, ArmTypes.NameOf(resource.Type), resource.Name, "It is lost.", []);
-        review.Add(ChangeAction.Delete, place, $"Delete the resource group '{content.Group}'", note: "Nothing is in it any more by then.", isLoss: true);
+        foreach (var resource in content.Resources.Where(r => !shown.Contains(r.Id))) Delete(resource.Id, ArmTypes.NameOf(resource.Type), resource.Name, "It goes with the lab.", []);
+        review.Add(ChangeAction.Delete, place, $"Delete the resource group '{content.Group}'", note: "Nothing is in it any more by then.", isLoss: true, isReversible: true);
 
         void Delete(string id, string kind, string name, string lost, IReadOnlyList<PropertyChange> parts) => review.Add(
-            ChangeAction.Delete, new PlanResource(kind, name, id, $"{content.Group}, {review.Region}"), $"Delete {ArmPlanBuilder.Mention(id)}", parts, lost, isLoss: true);
+            ChangeAction.Delete, new PlanResource(kind, name, id, $"{content.Group}, {review.Region}"), $"Delete {ArmPlanBuilder.Mention(id)}", parts, lost, isLoss: true, isReversible: !ArmTypes.IsLostForGood(id));
     }
 
     // ---- Shared by everything that creates ----

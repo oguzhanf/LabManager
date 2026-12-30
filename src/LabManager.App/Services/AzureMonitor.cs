@@ -59,6 +59,19 @@ internal static class AzureMonitor
         return AzureFeature.Session.Current;
     }
 
+    /// <summary>Why nothing can be read from Azure, as the beginning of a sentence. Null when somebody is signed in.</summary>
+    public static string? DescribeGap(AzureSessionInfo session) => session.State switch
+    {
+        AzureSessionState.SignedIn => null,
+        AzureSessionState.NoSubscription => "No Azure subscription is chosen",
+        AzureSessionState.Expired => "The Azure sign-in has expired",
+        _ => "Nobody is signed in to Azure",
+    };
+
+    /// <summary>What the state does not say already, for example that the stored sign-in was damaged. Empty when there is nothing to add.</summary>
+    public static string DescribeReason(AzureSessionInfo session) =>
+        session.State == AzureSessionState.Expired && session.Detail?.Contains("has expired", StringComparison.Ordinal) == true ? "" : session.Detail ?? "";
+
     /// <summary>What is in Azure now, for a check or the assistant.</summary>
     /// <exception cref="InvalidOperationException">Nobody is signed in, or Azure did not answer.</exception>
     public static Task<AzureInventory> GetAsync(CancellationToken cancellationToken) => GetAsync(FreshEnough, cancellationToken);

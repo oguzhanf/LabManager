@@ -33,7 +33,8 @@
                     <ItemsControl x:Name="Groups" IsTabStop="False">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:PaletteGroup">
-                                <Expander IsExpanded="{x:Bind IsOpen, Mode=TwoWay}" Padding="0,0,0,6" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                <Expander IsExpanded="{x:Bind IsOpen, Mode=TwoWay}" Padding="0,0,0,6" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                  AutomationProperties.Name="{x:Bind Title}">
                                     <Expander.Header>
                                         <TextBlock Text="{x:Bind Title}" Style="{StaticResource LmStrongStyle}" />
                                     </Expander.Header>

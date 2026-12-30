@@ -20,7 +20,8 @@ public sealed partial class AzureLeftoversPage : AzureContentPage
         var leftovers = AzureMonitor.Leftovers;
         var cost = leftovers.Where(l => l.CanBeRemoved).Sum(l => l.Cost?.MonthlyTotal ?? 0);
 
-        Header.IsBusy = azure is null && AzureFeature.Session.Current.IsSignedIn && AzureFeature.Inventory.Error is null;
+        RefreshButton.IsEnabled = AzureFeature.Session.Current.IsSignedIn;
+        Header.IsBusy = azure is null && RefreshButton.IsEnabled && AzureFeature.Inventory.Error is null;
         Header.Summary = azure is null ? "" : cost > 0 ? $"Removing what can go saves about {Format.Money(cost, LabManager.Azure.Prices.AzurePrices.Currency)} a month." : "Resources that a lab made and nobody uses any more.";
 
         if (azure is null)

@@ -48,6 +48,10 @@ internal sealed class NewLabViewModel
     public LabOverview? Lab { get; private set; }
 
     public bool IsModify => Baseline is not null;
+
+    /// <summary>Whether it is still open which machines of an existing lab there are.</summary>
+    public bool IsStateUnknown => _context.IsStateUnknown;
+
     public bool IsAzure => Draft.Azure is not null;
 
     /// <summary>What a change adds up to. Null for a new lab.</summary>
@@ -78,7 +82,8 @@ internal sealed class NewLabViewModel
     /// <summary>What the region of the lab has. Null until Azure has answered.</summary>
     public RegionOffer? Offer { get; private set; }
 
-    public string RegionTitle => Draft.Azure is { } azure ? Regions.FirstOrDefault(r => ArmId.Same(r.Name, azure.Region))?.Title ?? azure.RegionTitle : "";
+    public string RegionTitle => Draft.Azure is not { Region.Length: > 0 } azure ? ""
+        : Regions.FirstOrDefault(r => ArmId.Same(r.Name, azure.Region))?.Title ?? (azure.RegionTitle.Length > 0 ? azure.RegionTitle : AzureMonitor.TitleOf(azure.Region));
 
     /// <summary>The networks a new one must stay clear of.</summary>
     public AddressPlan? Addresses { get; private set; }
@@ -152,14 +157,27 @@ internal sealed class NewLabViewModel
     /// Begins to change an existing lab. New machines that are already in the draft stay in it: the lab is read again after a
     /// first part of the change was applied.
     /// </summary>
-    public void LoadModification(LabOverview lab)
+    /// <param name="keepsAll">Keeps removals and sizes too. For when more is known about the lab and nothing was applied yet.</param>
+    public void LoadModification(LabOverview lab, bool keepsAll = false)
     {
-        var added = IsModify ? Draft.Machines.Where(m => !m.IsExisting).ToList() : [];
+        static MachineDraft? Find(LabDraft draft, MachineDraft machine) =>
+            draft.Machines.FirstOrDefault(m => m.IsExisting && m.ExistingName.Equals(machine.ExistingName, StringComparison.OrdinalIgnoreCase));
 
+        var (before, edited) = (Baseline, Draft);
         (Lab, _context) = (lab, ModifyContext.From(lab));
         Baseline = LabDraftFromDefinition.Create(lab);
         Draft = LabDraftFromDefinition.Create(lab);
-        Draft.Machines.AddRange(added.Where(m => Draft.Machines.All(e => !e.Name.Equals(m.Name, StringComparison.OrdinalIgnoreCase))));
+        if (before is null) return;
+
+        foreach (var was in keepsAll ? before.Machines : [])
+        {
+            if (Find(Draft, was) is not { } now) continue;
+            if (Find(edited, was) is not { } wanted) Draft.Machines.Remove(now);
+            else if ((was.AzureSize, was.Processors, was.MemoryMb) != (wanted.AzureSize, wanted.Processors, wanted.MemoryMb))
+                (now.AzureSize, now.Processors, now.MemoryMb) = (wanted.AzureSize, wanted.Processors, wanted.MemoryMb);
+        }
+
+        Draft.Machines.AddRange(edited.Machines.Where(m => !m.IsExisting && Draft.Machines.All(e => !e.Name.Equals(m.Name, StringComparison.OrdinalIgnoreCase))));
     }
 
     public void ResetModification()
@@ -237,10 +255,13 @@ internal sealed class NewLabViewModel
         if (!IsModify) Draft.UseAddresses(addresses);
     }
 
+    /// <param name="gap">Why Azure has not answered, as the beginning of a sentence.</param>
+    public void SetAzureGap(string gap) => Host = Host with { AzureGap = gap };
+
     public void SetAzure(AzureKnowledge known)
     {
         (Regions, Offer) = (known.Regions, known.Offer);
-        Host = Host with { ResourceGroups = known.Groups };
+        Host = Host with { ResourceGroups = known.Groups, AzureGap = AzureMonitor.DescribeGap(known.Session) };
         if (Draft.Azure is not { } azure) return;
 
         // An existing lab stays in its subscription, whichever is selected.
@@ -274,6 +295,9 @@ internal sealed class NewLabViewModel
 
     /// <summary>A machine the lab already has. Only its size can change, and it can go.</summary>
     public bool IsLocked(MachineDraft machine) => IsModify && machine.IsExisting;
+
+    /// <summary>A machine of the lab that does not exist. False as long as nobody knows.</summary>
+    public bool IsMissing(MachineDraft machine) => IsLocked(machine) && !machine.IsDeployed && !IsStateUnknown;
 
     // ---- Names ----
 
@@ -421,6 +445,9 @@ internal sealed class NewLabViewModel
 
     /// <summary>What the region of the lab has. Null also while the answer for another region is still the last one.</summary>
     private RegionOffer? CurrentOffer => Draft.Azure is { } azure && Offer is { } offer && ArmId.Same(offer.Region, azure.Region) ? offer : null;
+
+    /// <summary>What the size of a machine means. Null when Azure has not said it.</summary>
+    public AzureMachineSize? SizeOf(MachineDraft machine) => CurrentOffer?.Find(machine.AzureSize);
 
     public void ChooseSize(MachineDraft machine, string size)
     {

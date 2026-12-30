@@ -137,24 +137,27 @@ internal sealed partial class AzureMachineActions(Func<XamlRoot?> root)
 
     private async Task ResizeAsync(AzureMachine machine)
     {
-        IReadOnlyList<AzureMachineSize> sizes = [];
+        var region = AzureMonitor.TitleOf(machine.Location);
+        RegionOffer offer = null!;
+        AzureMachineSize? now = null;
+
+        string? FindObstacle(AzureMachineSize size) =>
+            size == now ? $"'{machine.Name}' has this size already."
+            : (now is null ? null : AzureMachinePlans.FindConflict(machine, now, size)) ?? (size.IsUsable ? null : offer.Check(region, [(machine.Name, size.Name)]).FirstOrDefault() ?? $"{size.Name} is not for lab machines.");
+
         var form = new AzureForm();
         var wanted = await form.AskAsync<string>(root()!, $"Change the size of '{machine.Name}'", async cancellationToken =>
         {
-            var offer = await RegionOffer.ReadAsync(AzureFeature.Limits, AzureFeature.Prices, machine.Location, machine.IsWindows, cancellationToken);
-            var now = offer.Find(machine.Size);
-            sizes =
-            [
-                .. offer.Sizes.Where(s => s != now && s.IsUsable && (now is null || AzureMachinePlans.FindConflict(machine, now, s) is null))
-                    .OrderBy(s => s.Family != now?.Family).ThenBy(s => offer.HourlyPrices.GetValueOrDefault(s.Name, decimal.MaxValue)),
-            ];
+            offer = await RegionOffer.ReadAsync(AzureFeature.Limits, AzureFeature.Prices, machine.Location, machine.IsWindows, cancellationToken);
+            now = offer.Find(machine.Size);
+            var sizes = offer.Sizes.Where(s => FindObstacle(s) is null).OrderBy(s => s.Family != now?.Family).ThenBy(s => offer.HourlyPrices.GetValueOrDefault(s.Name, decimal.MaxValue));
 
             var box = form.Suggest("New size", [.. sizes.Select(s => DescribeSize(s, offer))], hint: "Standard_D4s_v5",
-                help: $"Now {(now is null ? machine.Size : DescribeSize(now, offer))}. Type a part of a name, or \"16 GB\". The list has what this machine can become in {AzureMonitor.TitleOf(machine.Location)}.");
+                help: $"Now {(now is null ? machine.Size : DescribeSize(now, offer))}. Type a part of a name, or \"16 GB\". The list has what this machine can become in {region}.");
             return () => ReadSize(box.Text);
-        }, s => sizes.Any(o => ArmId.Same(o.Name, s)) ? [] : [s.Length == 0 ? "Choose a size." : $"'{s}' is not a size this machine can have."], isNew: true);
+        }, s => s.Length == 0 ? ["Choose a size."] : offer.Find(s) is not { } size ? [$"{region} has no size named '{s}'."] : FindObstacle(size) is { } obstacle ? [obstacle] : [], isNew: true);
 
-        if (wanted is not null) await PlanFlow.ReviewAndApplyAsync(root()!, $"Change the size of '{machine.Name}'", ct => AzureChanges.ResizeAsync(machine, sizes.First(s => ArmId.Same(s.Name, wanted)).Name, ct));
+        if (wanted is not null) await PlanFlow.ReviewAndApplyAsync(root()!, $"Change the size of '{machine.Name}'", ct => AzureChanges.ResizeAsync(machine, offer.Find(wanted)!.Name, ct));
     }
 
     private sealed record Shutdown(TimeOnly? Time, string ZoneId, bool IsForAll);
