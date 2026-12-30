@@ -29,6 +29,7 @@ public sealed partial class AzureMachinesPage : AzureContentPage
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         AzureMachineActions.WorkChanged += Render;
+        MachineActions.WorkChanged += Render;
         base.OnNavigatedTo(e);
     }
 
@@ -36,6 +37,7 @@ public sealed partial class AzureMachinesPage : AzureContentPage
     {
         base.OnNavigatedFrom(e);
         AzureMachineActions.WorkChanged -= Render;
+        MachineActions.WorkChanged -= Render;
     }
 
     protected override void Render()

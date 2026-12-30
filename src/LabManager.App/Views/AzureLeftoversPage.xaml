@@ -22,6 +22,7 @@
 
         <StackPanel Grid.Row="1" Spacing="8">
             <design:AccessNotice Area="Azure" />
+            <design:AccessNotice Area="Cleanup" What="removals" />
             <views:AzureNotice />
         </StackPanel>
 

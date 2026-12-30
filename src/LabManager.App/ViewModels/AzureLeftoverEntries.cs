@@ -42,5 +42,5 @@ internal static class AzureLeftoverEntries
     /// <summary>It belongs to two areas: what is deleted is in Azure, and finding it is part of the cleanup.</summary>
     private static ResourceAction Remove(AzureLeftover leftover, string name, Func<XamlRoot?> root) =>
         AzureNetworkActions.Change("Remove…", "\uE74D", () => PlanFlow.ReviewAndApplyAsync(root()!, $"Remove what is left of '{name}'", ct => AzureFeature.Leftovers.RemoveAsync(leftover.GroupId, ct)),
-            AppServices.Access.CanManage(CapabilityArea.Cleanup) ? null : "Cleanup is not at Manage", "Shows everything that is deleted first");
+            hint: "Shows everything that is deleted first") with { AlsoNeeds = CapabilityArea.Cleanup };
 }

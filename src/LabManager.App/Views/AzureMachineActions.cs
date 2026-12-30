@@ -6,6 +6,8 @@ using LabManager.Azure.Arm;
 using LabManager.Azure.Inventory;
 using LabManager.Azure.Limits;
 using LabManager.Azure.Machines;
+using LabManager.Core.Capabilities;
+using LabManager.Core.Inventory;
 using LabManager.Core.Models;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -21,7 +23,7 @@ namespace LabManager.App.Views;
 /// <param name="root">Where the dialogs go.</param>
 internal sealed partial class AzureMachineActions(Func<XamlRoot?> root)
 {
-    /// <summary>What is being done to which machine, by its id.</summary>
+    /// <summary>What is being done to which machine, by its id. <see cref="MachineActions"/> knows it for the machines of labs.</summary>
     private static readonly Dictionary<string, string> Work = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Raised when an operation on a machine starts or ends.</summary>
@@ -30,18 +32,26 @@ internal sealed partial class AzureMachineActions(Func<XamlRoot?> root)
     [GeneratedRegex("^[A-Za-z0-9_][A-Za-z0-9._-]*$")]
     private static partial Regex PlainUserName();
 
+    /// <summary>The machine as the pages of labs know it. Null when no lab defines it.</summary>
+    private static MachineOverview? InLab(AzureMachine machine) =>
+        AzureChanges.FindLab(machine) is { } found ? found.Lab.Machines.FirstOrDefault(m => m.Name == found.Machine) : null;
+
     /// <summary>The state of a machine, or what is being done to it.</summary>
     public static StatusLook LookOf(AzureMachine machine) =>
-        Work.TryGetValue(machine.Id, out var doing) ? new StatusLook(StatusKind.Progress, doing)
+        InLab(machine) is { } known && MachineActions.IsBusy(known) ? MachineActions.LookOf(known)
+        : Work.TryGetValue(machine.Id, out var doing) ? new StatusLook(StatusKind.Progress, doing)
         : machine.IsBilledWhileOff ? new StatusLook(StatusKind.Caution, "Off, still billed")
         : Status.Of(machine.State);
 
     public ResourceActions For(AzureMachine machine, AzureInventory azure)
     {
-        var busy = Work.ContainsKey(machine.Id) ? "Something is being done to it" : null;
+        var busy = Work.ContainsKey(machine.Id) || (InLab(machine) is { } known && MachineActions.IsBusy(known)) ? "Something is being done to it" : null;
         var isRunning = machine.State == VmState.Running;
         var isOff = machine.State == VmState.Off;
         var lab = AzureChanges.FindLab(machine)?.Lab;
+
+        // A new size and a removal also change the definition of the lab.
+        CapabilityArea? alsoNeeds = lab is null ? null : CapabilityArea.Labs;
 
         var start = Power(machine, "Start", "\uE768", "Starting", "runs", AzureFeature.Machines.StartAsync, busy ?? (isOff ? null : "It is not off"));
         var connect = AzureConnections.Find(machine, azure, azure.TenantId).FirstOrDefault(c => !c.IsClosed) is { } best ? Connect(machine, best) with { Text = "Connect" }
@@ -54,12 +64,12 @@ internal sealed partial class AzureMachineActions(Func<XamlRoot?> root)
             Power(machine, "Stop", "\uE7E8", "Stopping", "is off and costs nothing but its disks", AzureFeature.Machines.StopAsync,
                 busy ?? (isRunning || machine.IsBilledWhileOff ? null : "It is off"), "Shuts it down and gives its hardware back, so only its disks are billed"),
             Power(machine, "Restart", "\uE72C", "Restarting", "was restarted", AzureFeature.Machines.RestartAsync, busy ?? (isRunning ? null : "It does not run")),
-            AzureNetworkActions.Change("Change the size…", "\uE950", () => ResizeAsync(machine), busy) with { StartsGroup = true },
+            AzureNetworkActions.Change("Change the size…", "\uE950", () => ResizeAsync(machine), busy) with { StartsGroup = true, AlsoNeeds = alsoNeeds },
             AzureNetworkActions.Change("Automatic shutdown…", "\uE823", () => ChangeShutdownAsync(machine, azure, lab?.Name), busy),
             .. lab is null ? [] : new[] { ResourceAction.OpenPage("Open lab", "\uE821", "LabDetail", lab.Name) with { StartsGroup = true } },
             ResourceAction.OpenPage("Show on map", "\uE707", "Map", ArmId.MapNode(machine.Id)) with { StartsGroup = lab is null },
             AzureNetworkActions.OpenInPortal(machine.Id),
-            AzureNetworkActions.Change("Delete…", "\uE74D", () => PlanFlow.ReviewAndApplyAsync(root()!, $"Delete '{machine.Name}'", ct => AzureChanges.DeleteAsync(machine, ct)), busy) with { StartsGroup = true },
+            AzureNetworkActions.Change("Delete…", "\uE74D", () => PlanFlow.ReviewAndApplyAsync(root()!, $"Delete '{machine.Name}'", ct => AzureChanges.DeleteAsync(machine, ct)), busy) with { StartsGroup = true, AlsoNeeds = alsoNeeds },
         ]);
     }
 
@@ -92,6 +102,12 @@ internal sealed partial class AzureMachineActions(Func<XamlRoot?> root)
     private static ResourceAction Power(AzureMachine machine, string text, string glyph, string doing, string done,
         Func<AzureMachine, CancellationToken, Action<string, double?>?, Task> run, string? obstacle, string hint = "") => AzureNetworkActions.Change(text, glyph, async () =>
     {
+        if (InLab(machine) is { } known)
+        {
+            await MachineActions.RunInAzureAsync([known], doing, $"{machine.Name} {done}", $"{machine.Name}: {text.ToLowerInvariant()} failed", () => run(machine, CancellationToken.None, null));
+            return;
+        }
+
         if (!Work.TryAdd(machine.Id, doing)) return;
         WorkChanged?.Invoke();
 

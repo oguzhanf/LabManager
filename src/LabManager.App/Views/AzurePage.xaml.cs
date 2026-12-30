@@ -8,6 +8,7 @@ using LabManager.Azure.Arm;
 using LabManager.Azure.Inventory;
 using LabManager.Azure.Limits;
 using LabManager.Azure.Prices;
+using LabManager.Core.Capabilities;
 using LabManager.Core.Models;
 using LabManager.Core.Networking;
 using Microsoft.UI.Xaml;
@@ -68,6 +69,7 @@ public sealed partial class AzurePage : AzureContentPage
         Header.IsBusy = session.IsSignedIn && azure is null && AzureFeature.Inventory.Error is null;
         Header.Summary = azure is null ? "Labs, networks and machines in Microsoft Azure." : $"{session.Subscription?.DisplayName}, read {Format.When(azure.ReadAt)}";
         RefreshButton.IsEnabled = session.IsSignedIn;
+        NewLabButton.Visibility = Show.If(session.IsSignedIn && AppServices.Access.CanView(CapabilityArea.Labs));
 
         NotSetUp.Visibility = Show.If(!isSetUp);
         WaitingPanel.Visibility = Show.If(isSetUp && isWaiting);
@@ -270,6 +272,8 @@ public sealed partial class AzurePage : AzureContentPage
         _costs.Sync(groups, (item, g) => ArmId.Same(item.Id, g.Id), g => new AzureCostItem(g, bill.Groups[g.Id]), (item, g) => item.Update(g, bill.Groups[g.Id]));
         CostBasis.Text = $"{bill.Total.Basis} Not included: {string.Join(", ", bill.Total.NotIncluded.Select(n => char.ToLowerInvariant(n[0]) + n[1..]))}.";
     }
+
+    private void OnNewLabClick(object sender, RoutedEventArgs e) => App.NavigateTo("NewLab", NewLabPage.InAzure);
 
     private void OnCostClick(object sender, RoutedEventArgs e) => CostSection.StartBringIntoView();
 
