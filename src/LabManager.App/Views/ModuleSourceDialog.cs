@@ -8,8 +8,6 @@ namespace LabManager.App.Views;
 /// <summary>Asks the user where PowerShell modules come from.</summary>
 internal static class ModuleSourceDialog
 {
-    public static string NameOf(ModuleSource source) => source == ModuleSource.Gallery ? "PowerShell Gallery" : source.Name;
-
     /// <returns>The source that the user chose, or null.</returns>
     public static async Task<ModuleSource?> AskAsync(XamlRoot root, ModuleSources sources)
     {
@@ -21,9 +19,9 @@ internal static class ModuleSourceDialog
         {
             var choice = new RadioButton
             {
-                Content = new StackPanel { Children = { new TextBlock { Text = NameOf(source) }, Text(source.Address, "LmCaptionStyle") } },
+                Content = new StackPanel { Children = { new TextBlock { Text = source.Title }, Text(source.Address, "LmCaptionStyle") } },
             };
-            AutomationProperties.SetName(choice, $"{NameOf(source)}, {source.Address}");
+            AutomationProperties.SetName(choice, $"{source}");
             list.Items.Add(choice);
         }
 

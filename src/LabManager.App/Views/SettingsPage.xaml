@@ -75,7 +75,7 @@
                             <TextBlock Text="Where modules come from" Style="{StaticResource LmStrongStyle}" />
                             <TextBlock x:Name="SourceText" Style="{StaticResource LmSecondaryStyle}" IsTextSelectionEnabled="True" />
                         </StackPanel>
-                        <design:ManageScope Grid.Row="2" Grid.Column="1" Area="Labs" VerticalAlignment="Center">
+                        <design:ManageScope Grid.Row="2" Grid.Column="1" Area="Labs" HorizontalAlignment="Right" VerticalAlignment="Center">
                             <Button x:Name="SourceButton" Click="OnSourceClick" />
                         </design:ManageScope>
                     </Grid>

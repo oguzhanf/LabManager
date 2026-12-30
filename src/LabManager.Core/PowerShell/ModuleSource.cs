@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
@@ -10,6 +11,9 @@ public sealed partial record ModuleSource(string Name, string Address)
 {
     /// <summary>The PowerShell Gallery. PowerShell accepts its address only under this name.</summary>
     public static ModuleSource Gallery { get; } = new("PSGallery", "https://www.powershellgallery.com/api/v2");
+
+    /// <summary>The name for the user.</summary>
+    [JsonIgnore] public string Title => this == Gallery ? "PowerShell Gallery" : Name;
 
     /// <summary>The source, or null when modules must not come from there.</summary>
     public static ModuleSource? From(string? name, string? address)
@@ -29,7 +33,7 @@ public sealed partial record ModuleSource(string Name, string Address)
         return name.Equals(Gallery.Name, StringComparison.OrdinalIgnoreCase) ? null : source;
     }
 
-    public override string ToString() => this == Gallery ? $"the PowerShell Gallery, {Address}" : $"{Name}, {Address}";
+    public override string ToString() => $"{Title}, {Address}";
 
     [GeneratedRegex(@"^[\w .-]{1,60}$")]
     private static partial Regex UsableName();

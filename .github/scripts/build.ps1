@@ -157,7 +157,8 @@ switch ($PSCmdlet.ParameterSetName) {
 
         # Windows does not make a window larger than the screen, and that of the runner is small.
         Set-DisplayResolution -Width 1920 -Height 1080 -Force
-        tools/sample-screenshots.ps1 -Pages $pages -Levels $levels -OutDir pictures -NoBuild
+        # The first start of a page with a map takes longest here.
+        tools/sample-screenshots.ps1 -Pages $pages -Levels $levels -OutDir pictures -NoBuild -SettleSeconds 8
         Write-Annotation notice "$(@(Get-ChildItem pictures -Filter *.png).Count) pictures of $(($pages + $levels) -join ', '). To get them: gh run download $env:GITHUB_RUN_ID -n pictures -D artifacts/pictures"
     }
 }

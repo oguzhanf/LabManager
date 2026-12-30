@@ -93,8 +93,8 @@ public sealed class ModuleSetupTests
         var plan = await new HostSetup(runner).BuildUpdateAsync("5.60.0", "5.61.0");
 
         Assert.True(plan.RunsAlone);
-        Assert.Equal(ChangeAction.Update, plan.Steps[^1].Action);
-        Assert.Contains(new PropertyChange("Version", "5.60.0", "5.61.0"), plan.Steps[^1].Changes);
+        Assert.Contains("5.61.0 beside 5.60.0", plan.Summary);
+        Assert.Contains(new PropertyChange("Version", null, "5.61.0"), plan.Steps[^1].Changes);
 
         await ApplyAsync(plan, runner);
         Assert.Contains("\"version\":\"5.61.0\"", runner.Installations[^1].ParametersJson);

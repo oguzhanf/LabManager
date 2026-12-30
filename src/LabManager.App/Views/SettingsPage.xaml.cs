@@ -155,7 +155,7 @@ public sealed partial class SettingsPage : Page
 
         var (source, whyChoose) = AppServices.ModuleSources.Current;
         LabUpdateScope.Visibility = Show.If(isNewer && whyChoose is null);
-        SourceText.Text = whyChoose is null ? $"{ModuleSourceDialog.NameOf(source)}, {source.Address}" : "Not chosen yet";
+        SourceText.Text = whyChoose is null ? $"{source}" : "Not chosen yet";
         SourceButton.Content = whyChoose is null ? "Change…" : "Choose…";
         SourceBar.Visibility = Show.If(whyChoose is not null);
         if (whyChoose is not null) SourceBar.Message(InfoBarSeverity.Warning, "Choose where modules come from", $"{whyChoose} Until you have chosen, Lab Manager installs no modules and only tells you about new versions.");

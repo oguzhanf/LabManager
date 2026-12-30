@@ -25,7 +25,11 @@ public sealed record SetupItem(
 
 /// <summary>What a fix achieves: the items it needs, in order.</summary>
 public sealed record SetupGoal(
-    string Id, string Title, string Summary, CapabilityArea Area, IReadOnlyList<SetupItem> Items, IReadOnlyList<string> Warnings);
+    string Id, string Title, string Summary, CapabilityArea Area, IReadOnlyList<SetupItem> Items, IReadOnlyList<string> Warnings)
+{
+    /// <summary>See <see cref="ChangePlan.RunsAlone"/>.</summary>
+    public bool RunsAlone { get; init; }
+}
 
 /// <summary>What a setup plan carries for its executor.</summary>
 public sealed record SetupPayload
@@ -275,20 +279,20 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
 
     /// <summary>Looks at what is already there and plans the rest.</summary>
     public Task<ChangePlan> BuildPlanAsync(SetupGoal goal, string? drive = null, CancellationToken cancellationToken = default) =>
-        PlanAsync(goal, new SetupPayload { Drive = drive }, null, cancellationToken);
+        PlanAsync(goal, new SetupPayload { Drive = drive }, cancellationToken);
 
     /// <summary>Plans a newer version of AutomatedLab.</summary>
-    /// <param name="from">The version that is installed.</param>
+    /// <param name="from">The version that is installed. It stays.</param>
     public Task<ChangePlan> BuildUpdateAsync(string from, string to, CancellationToken cancellationToken = default) => PlanAsync(
         InstallAutomatedLab with
         {
             Title = $"Update AutomatedLab to {to}",
-            Summary = "Installs the new version beside the old one, for all users of this computer. No other job can run at the same time.",
+            Summary = $"Installs version {to} beside {from}, for all users of this computer. No other job can run at the same time.",
+            RunsAlone = true,
         },
-        new SetupPayload { Version = to }, from, cancellationToken);
+        new SetupPayload { Version = to }, cancellationToken);
 
-    /// <param name="replaces">The version of AutomatedLab that is replaced, or null when the plan does not do that.</param>
-    private async Task<ChangePlan> PlanAsync(SetupGoal goal, SetupPayload wanted, string? replaces, CancellationToken cancellationToken)
+    private async Task<ChangePlan> PlanAsync(SetupGoal goal, SetupPayload wanted, CancellationToken cancellationToken)
     {
         var source = goal.Items.Any(i => i.From is not null) ? Modules : null;
         wanted = wanted with { Source = source?.Source };
@@ -306,10 +310,10 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
                 : new ChangeStep
                 {
                     Id = item.Id,
-                    Action = replaces is not null && item == AutomatedLab ? ChangeAction.Update : ChangeAction.Create,
+                    Action = ChangeAction.Create,
                     Resource = resource,
                     Title = item.Title,
-                    Changes = [.. ChangesOf(item, wanted, replaces)],
+                    Changes = [.. ChangesOf(item, wanted)],
                     IsDestructive = false,
                     IsReversible = true,
                     ReversalNote = item.ReversalNote,
@@ -333,18 +337,18 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
             Warnings = source is null ? goal.Warnings
                 : [$"This downloads software from {source.Source.Address} and runs it with administrator rights.", .. goal.Warnings],
             Blockers = blockers,
-            RunsAlone = replaces is not null,
+            RunsAlone = goal.RunsAlone,
             CreatedAt = DateTimeOffset.UtcNow,
             Payload = payload,
         };
     }
 
-    private static IEnumerable<PropertyChange> ChangesOf(SetupItem item, SetupPayload wanted, string? replaces)
+    private static IEnumerable<PropertyChange> ChangesOf(SetupItem item, SetupPayload wanted)
     {
         foreach (var change in item.Changes) yield return change;
 
         if (item == LabSources) yield return new PropertyChange("Folder", null, $@"{wanted.Drive}:\LabSources");
-        if (item == AutomatedLab && wanted.Version is { } version) yield return new PropertyChange("Version", replaces, version);
+        if (item == AutomatedLab && wanted.Version is { } version) yield return new PropertyChange("Version", null, version);
         if (AddressOf(item, wanted) is { } address) yield return new PropertyChange("From", null, address);
     }
 

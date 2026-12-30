@@ -134,7 +134,7 @@ public static class ComputerCapabilities
     public static CapabilityReport AutomatedLab(ComputerFacts facts, string? newestVersion, HostSetup setup)
     {
         var (source, whyChoose) = setup.Modules;
-        var from = whyChoose is null ? new CapabilityEvidence("Modules come from", source.Name, Source: source.Address)
+        var from = whyChoose is null ? new CapabilityEvidence("Modules come from", source.Title, Source: source.Address)
             : new CapabilityEvidence("Modules come from", "Not chosen yet", EvidenceOutcome.Warning, "Settings");
 
         // Nothing is installed from a source that the user would not expect.
