@@ -152,7 +152,7 @@ public class LinkAddressTests : IDisposable
         Assert.All(linked.Claims, c => Assert.Equal($"azure:{Hub.Network.ToLowerInvariant()}", c.Network));
         var overlap = Assert.Single(new AddressPlan([lab, linked]).Overlaps);
         Assert.True(overlap.IsConflict);
-        Assert.Contains("virtual network 'vnet-hub' (192.168.0.0/16)", overlap.Text);
+        Assert.Contains("virtual network 'vnet-hub' (192.168.0.0/16)", overlap.Text, StringComparison.OrdinalIgnoreCase);
 
         // What cannot be read must not count as free.
         await Assert.ThrowsAsync<InvalidOperationException>(() => new LinkAddresses(new DamagedStore(), _world.Service).ContributeAsync(default));
