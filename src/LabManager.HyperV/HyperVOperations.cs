@@ -36,11 +36,11 @@ public sealed class HyperVOperations
     /// </summary>
     private static readonly HashSet<string> Reading =
     [
-        "GetRemovalPlan", "GetVmDetails", "ListCheckpoints", "ListVhds", "InspectVhd", "ListIntegrationServices", "ListHostAdapters",
+        "GetRemovalPlan", "GetVmDetails", "ListCheckpoints", "ListVhds", "InspectVhd", "ListIntegrationServices",
     ];
 
     /// <summary>The operations on the host's switches. Every other one is about a machine.</summary>
-    private static readonly HashSet<string> OnNetwork = ["ListHostAdapters", "CreateSwitch", "ModifySwitch", "RemoveSwitch"];
+    private static readonly HashSet<string> OnNetwork = ["CreateSwitch", "ModifySwitch", "RemoveSwitch"];
 
     private readonly IAccessPolicy _access;
     private readonly IHyperVProcessRunner _runner;
@@ -352,10 +352,6 @@ public sealed class HyperVOperations
     public static void OpenConsole(string vmName) => Process.Start(BuildConsoleStartInfo(vmName));
 
     // --- switches ---------------------------------------------------------------------
-
-    /// <summary>Physical adapters an external switch could bind to, and whether a switch already uses each.</summary>
-    public Task<HyperVOperationResult> ListHostAdaptersAsync(CancellationToken ct = default) =>
-        RunAsync("ListHostAdapters", HyperVScripts.ListHostAdapters, Params(), Quick, ct);
 
     /// <param name="switchType">External, Internal or Private.</param>
     /// <param name="adapterDescription">The physical adapter's InterfaceDescription. Required for external.</param>
