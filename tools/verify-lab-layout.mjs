@@ -199,6 +199,26 @@ for (const { nodeIndex, members } of twins.networks) {
     `the network of ${rg} reaches out of its lab`);
 }
 
+// ---- Networks with nothing in common -----------------------------------------------
+
+// Two networks are joined by a machine in both. The others and a machine without a network stand beside them.
+const apartNodes = [
+  { id: 'lab', label: 'lab', kind: 'lab', cluster: 'lab' }, ...['a', 'b', 'c', 'd'].map(id => ({ id, label: id, kind: 'switch', subnets: [] })),
+  machine('a1', 'lab', ['a']), machine('b1', 'lab', ['b']), machine('c1', 'lab', ['c']), machine('d1', 'lab', ['d']), machine('none', 'lab', []),
+  machine('a2', 'lab', ['a']), machine('ab', 'lab', ['a', 'b']), machine('c2', 'lab', ['c']), machine('b2', 'lab', ['b']),
+];
+const apart = computeLayout(graph(apartNodes), LayoutEngine);
+const areas = apart.networks.map(({ name, members }) => {
+  const outline = boundaryHull(members, apart.wx, apart.wy, CARD, NETWORK_PAD);
+  const [xs, ys] = [outline.map(p => p.x), outline.map(p => p.y)];
+  return { name, x: Math.min(...xs), y: Math.min(...ys) - NAME_H, w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) + NAME_H };
+});
+for (const a of areas) for (const b of areas) {
+  check(a.name >= b.name || a.name + b.name === 'ab' || !intersects(a, b), `the networks ${a.name} and ${b.name} have nothing in common, but overlap`);
+}
+const filled = 9 * CARD.w * CARD.h / (apart.groups[0].w * apart.groups[0].h);
+check(filled > 0.05, `the machines fill only ${Math.round(100 * filled)} % of their lab`);
+
 // ---- Lines -----------------------------------------------------------------------
 
 /// What is wrong with a way. It must not run behind a machine, a card outside the groups or the name of a network, not
@@ -246,7 +266,7 @@ const wayNodes = [
   ]),
   machine('agent', '(unmanaged)', ['default'], []), machine('router', '(unmanaged)', ['external'], []),
   // A network of so many labs that its boundary reaches into another row, over labs that are not part of it.
-  ...['lab0', 'lab1', 'lab3', 'lab7', 'lab8'].map(lab => machine(`${lab}-shared`, lab, ['shared-net'])), loose('shared-net', 'switch'),
+  ...['lab0', 'lab1', 'lab3', 'lab4', 'lab6', 'lab7', 'lab8'].map(lab => machine(`${lab}-shared`, lab, ['shared-net'])), loose('shared-net', 'switch'),
   ...['outside', 'external', 'default', 'isolated1', 'isolated2', 'isolated3'].map(id => loose(id, 'switch')),
   ...['nat', 'windows-nat'].map(id => loose(id, 'gateway')),
   ...['vnet1', 'vnet2', 'vnet3'].map(id => loose(id, 'switch', 'azure')),

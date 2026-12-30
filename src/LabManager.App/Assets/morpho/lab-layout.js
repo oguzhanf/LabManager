@@ -45,6 +45,9 @@ const LABEL_STEP = LABEL_H + 10;
 /// How far lines side by side are from each other.
 const LANE = 14;
 
+/// Between two networks of a lab that have nothing in common.
+const PART_GAP = 24;
+
 /// Places items left to right in the order given, starting a new shelf when the next
 /// would pass maxWidth. Returns [{id, x, y, w, h}] in the same order.
 export function shelfPack(items, maxWidth, gap) {
@@ -130,7 +133,7 @@ const cornersOf = ({ x0, y0, x1, y1 }) => [{ x: x0, y: y0 }, { x: x1, y: y0 }, {
 /// Where the name of a network begins: above the left end of its upper edge.
 export function nameSpot(hull) {
   const top = hull.reduce((best, p) => p.y < best.y || (p.y === best.y && p.x < best.x) ? p : best);
-  return { x: top.x + 14, y: top.y - 22 };
+  return { x: top.x + 14, y: top.y - NAME_H - 2 };
 }
 
 /// Pushes cards apart until none overlap. morpho lays out points, not rectangles.
@@ -232,9 +235,64 @@ export function makeEngineGraph(data) {
 const UNMANAGED = '(unmanaged)';
 const UNGROUPED_AZURE = '(azure)';
 
-/// Lays one lab's machines out with morpho. Returns centre coordinates relative to
-/// the group's own origin, plus the group size.
+/// Lays one lab's machines out. Returns centre coordinates relative to the group's own origin, plus the group size.
+///
+/// Networks that have no machine in common, also not through others, are laid out one by one and packed on shelves.
+/// In one simulation they push each other into opposite corners, and most of the lab is empty.
 function layOutGroup(machines, nodes, LayoutEngine) {
+  if (machines.length === 0) return { local: [], w: CARD.w + 2 * LAB_PAD, h: TAB_H + 2 * LAB_PAD };
+
+  // Around the cards of each part is the boundary of its networks, and above it the name of one.
+  const name = NAME_H + 2;
+  const parts = connectedParts(machines, nodes).map((members, id) => {
+    const { xs, ys } = relax(members, nodes, LayoutEngine);
+    const [left, top] = [Math.min(...xs), Math.min(...ys)];
+    return {
+      id, members, xs: xs.map(x => x - left), ys: ys.map(y => y - top),
+      w: Math.max(...xs) - left + CARD.w + 2 * NETWORK_PAD, h: Math.max(...ys) - top + CARD.h + 2 * NETWORK_PAD + name,
+    };
+  });
+
+  const slots = packWide(parts);
+  const at = new Map();
+  parts.forEach(({ members, xs, ys }, p) => members.forEach((machine, i) => at.set(machine, {
+    x: LAB_PAD + slots[p].x + xs[i] + CARD.w / 2,
+    y: TAB_H + LAB_PAD + slots[p].y + ys[i] + CARD.h / 2,
+  })));
+
+  return {
+    local: machines.map(m => at.get(m)),
+    w: Math.max(...slots.map(s => s.x + s.w)) + 2 * (LAB_PAD - NETWORK_PAD),
+    h: Math.max(...slots.map(s => s.y + s.h)) + TAB_H + 2 * (LAB_PAD - NETWORK_PAD) - name,
+  };
+}
+
+/// Shelves that are about twice as wide as high together, so that two parts stand side by side.
+function packWide(parts) {
+  const widest = Math.max(...parts.map(p => p.w));
+  const wide = slots => Math.max(...slots.map(s => s.x + s.w), 2 * Math.max(...slots.map(s => s.y + s.h)));
+  let width = -PART_GAP;
+  return parts.map(p => shelfPack(parts, Math.max(widest, width += p.w + PART_GAP), PART_GAP)).reduce((best, slots) => wide(slots) < wide(best) ? slots : best);
+}
+
+/// The machines that are in the same networks, directly or through others. The largest part first.
+function connectedParts(machines, nodes) {
+  const partOf = new Map();
+  let parts = [];
+
+  for (const machine of machines) {
+    const networks = nodes[machine].networks ?? [];
+    const joined = [...new Set(networks.map(n => partOf.get(n)).filter(part => part))];
+    const part = { members: [...joined.flatMap(p => p.members), machine], networks: [...joined.flatMap(p => p.networks), ...networks] };
+    parts = [...parts.filter(p => !joined.includes(p)), part];
+    part.networks.forEach(n => partOf.set(n, part));
+  }
+
+  return parts.map(p => p.members.sort((a, b) => a - b)).sort((a, b) => b.length - a.length || a[0] - b[0]);
+}
+
+/// Lets morpho place machines, without any overlapping.
+function relax(machines, nodes, LayoutEngine) {
   const count = machines.length;
   const xs = new Array(count).fill(0);
   const ys = new Array(count).fill(0);
@@ -302,22 +360,7 @@ function layOutGroup(machines, nodes, LayoutEngine) {
     separateCards(xs, ys, CARD);
   }
 
-  let minX = 0, maxX = 0, minY = 0, maxY = 0;
-  if (count > 0) {
-    minX = Math.min(...xs); maxX = Math.max(...xs);
-    minY = Math.min(...ys); maxY = Math.max(...ys);
-  }
-
-  const local = machines.map((_, i) => ({
-    x: LAB_PAD + CARD.w / 2 + (xs[i] - minX),
-    y: TAB_H + LAB_PAD + CARD.h / 2 + (ys[i] - minY),
-  }));
-
-  return {
-    local,
-    w: count === 0 ? CARD.w + 2 * LAB_PAD : (maxX - minX) + CARD.w + 2 * LAB_PAD,
-    h: count === 0 ? TAB_H + 2 * LAB_PAD : (maxY - minY) + CARD.h + 2 * LAB_PAD + TAB_H,
-  };
+  return { xs, ys };
 }
 
 const isAzure = node => node.platform === 'azure';
