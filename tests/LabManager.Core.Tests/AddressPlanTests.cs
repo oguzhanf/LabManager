@@ -267,7 +267,9 @@ public class AddressPlanTests
     private sealed class Contributor(CapabilityArea area, Func<Task<AddressContribution>> answer) : IAddressPlanContributor
     {
         public CapabilityArea Area => area;
+        public event Action? Changed;
         public Task<AddressContribution> ContributeAsync(CancellationToken cancellationToken) => answer();
+        public void HasNews() => Changed?.Invoke();
     }
 
     private sealed class Access(params CapabilityArea[] off) : IAccessPolicy
@@ -287,11 +289,80 @@ public class AddressPlanTests
                 new Access(off), TimeSpan.FromMilliseconds(200)).BuildAsync(overview);
 
         Assert.Contains("Not signed in.", Assert.Single((await Build(() => throw new InvalidOperationException("Not signed in."))).Problems));
-        Assert.Contains("too long", Assert.Single((await Build(() => new TaskCompletionSource<AddressContribution>().Task)).Problems));
+        Assert.Contains("no answer yet", Assert.Single((await Build(() => new TaskCompletionSource<AddressContribution>().Task)).Problems));
         Assert.Contains("the area is off", Assert.Single((await Build(() => throw new InvalidOperationException("Asked."), CapabilityArea.Azure)).Problems));
 
         // The rest of the plan is there all the same.
         Assert.Contains((await Build(() => throw new InvalidOperationException())).Claims, c => c.Network == "azure:a");
+    }
+
+    private static readonly NetworkOverview OneLab = new(Lab1, new HostOverview());
+
+    private static AddressContribution InAzure(string range) => new() { Claims = [new AddressClaim { Network = "azure:a", Zone = "azure:a", Range = P(range), Owner = "a" }] };
+
+    private static string? AzureIn(AddressPlan plan) => plan.Claims.SingleOrDefault(c => c.Network == "azure:a")?.Range.ToString();
+
+    [Fact]
+    public async Task ASlowFeature_DoesNotHoldUpAPage_AndItsAnswerIsAddedLater()
+    {
+        var questions = Enumerable.Range(0, 3).Select(_ => new TaskCompletionSource<AddressContribution>()).ToList();
+        var asked = 0;
+        var answered = new SemaphoreSlim(0);
+
+        var planner = new AddressPlanner([new Contributor(CapabilityArea.Azure, () => questions[Interlocked.Increment(ref asked) - 1].Task)], new Access());
+        planner.Answered += () => answered.Release();
+
+        async Task<AddressPlan> Ask()
+        {
+            var before = Volatile.Read(ref asked);
+            var plan = await planner.BuildAsync(OneLab, patience: TimeSpan.FromMilliseconds(20));
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref asked) > before, TimeSpan.FromSeconds(30)));
+            return plan;
+        }
+
+        async Task Answer(int question, string range)
+        {
+            questions[question].SetResult(InAzure(range));
+            Assert.True(await answered.WaitAsync(TimeSpan.FromSeconds(30)));
+        }
+
+        var first = await Ask();
+        Assert.True(first.IsWaiting);
+        Assert.Contains("no answer yet", Assert.Single(first.Problems));
+
+        await Answer(0, "10.10.0.0/16");
+        Assert.False(planner.Build(OneLab).IsWaiting);
+        Assert.Equal("10.10.0.0/16", AzureIn(planner.Build(OneLab)));
+
+        // Busy again. What it said last still counts, so nothing is missing.
+        var second = await Ask();
+        Assert.True(second.IsWaiting);
+        Assert.Equal("10.10.0.0/16", AzureIn(second));
+        Assert.Empty(second.Problems);
+
+        // The answer to an earlier question comes last, and is older.
+        await Ask();
+        await Answer(2, "10.30.0.0/16");
+        await Answer(1, "10.20.0.0/16");
+        Assert.Equal("10.30.0.0/16", AzureIn(planner.Build(OneLab)));
+    }
+
+    [Fact]
+    public async Task AFeatureThatHasNews_IsAskedAgain()
+    {
+        var range = "10.10.0.0/16";
+        var azure = new Contributor(CapabilityArea.Azure, () => Task.FromResult(InAzure(range)));
+        var planner = new AddressPlanner([azure], new Access());
+        var answered = new TaskCompletionSource();
+        planner.Answered += answered.SetResult;
+
+        Assert.Equal("10.10.0.0/16", AzureIn(await planner.BuildAsync(OneLab)));
+
+        range = "10.20.0.0/16";
+        azure.HasNews();
+        await answered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal("10.20.0.0/16", AzureIn(planner.Build(OneLab)));
     }
 
     [Fact]

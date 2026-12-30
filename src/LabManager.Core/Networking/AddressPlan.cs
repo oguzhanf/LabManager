@@ -130,6 +130,9 @@ public sealed class AddressPlan
     /// <summary>What the plan does not know. Then a range it calls free can still be in use there.</summary>
     public IReadOnlyList<string> Problems { get; }
 
+    /// <summary>True when a feature was still busy. The plan then has what that one said before, or names it as missing.</summary>
+    public bool IsWaiting { get; init; }
+
     /// <summary>What a network would collide with that is not in the plan yet.</summary>
     public IReadOnlyList<AddressOverlap> Check(AddressClaim planned) => Summarize(Claims.Select(c => Compare(planned, c)));
 

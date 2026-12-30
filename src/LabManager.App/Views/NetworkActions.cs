@@ -31,12 +31,15 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
         PlanFlow.ReviewAndApplyAsync(root()!, title, ct => NetworkMonitor.Shared.PlanAsync(title, request, confirm, ct));
 
     private Task ReviewAsync(string title, Func<NetworkOverview, NetworkPlanPart> request, string? confirm = null) =>
-        ReviewAsync(title, (view, _) => request(view), confirm);
+        PlanFlow.ReviewAndApplyAsync(root()!, title, ct => NetworkMonitor.Shared.PlanAsync(title, request, confirm, ct));
 
     /// <param name="isNew">True for a form that starts empty. It says what is missing only when the user has begun.</param>
     private async Task AskAsync(NetworkForm form, string title, Func<NetworkRequest> read, bool isNew)
     {
-        if (await form.AskAsync(root()!, title, read, isNew) is { } request) await ReviewAsync(request.Title, request.Plan);
+        if (await form.AskAsync(root()!, title, read, isNew) is not { } request) return;
+
+        if (request.NeedsAddresses) await ReviewAsync(request.Title, request.Plan);
+        else await ReviewAsync(request.Title, view => request.Plan(view, State.Addresses));
     }
 
     // ---- repairs ----
@@ -217,7 +220,7 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
             {
                 Name = name.Text.Trim(), Range = Ipv4Prefix.Parse(range.Text), HostAddress = NetworkForm.ReadOptional(address.Text), UseNat = nat.IsChecked == true,
             };
-            return new NetworkRequest($"Create the network '{wanted.Name}'", (v, a) => HostNetworkPlanner.CreateNetwork(v, wanted, a));
+            return new NetworkRequest($"Create the network '{wanted.Name}'", (v, a) => HostNetworkPlanner.CreateNetwork(v, wanted, a)) { NeedsAddresses = true };
         }, isNew: true);
     }
 

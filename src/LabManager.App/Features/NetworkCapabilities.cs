@@ -31,7 +31,7 @@ internal static class NetworkCapabilities
             DependsOn = [MachinesFeature.HyperV], IsOptional = true,
         }, async cancellationToken =>
         {
-            var state = await NetworkMonitor.Shared.GetAsync(cancellationToken);
+            var state = await NetworkMonitor.Shared.CheckAsync(cancellationToken);
             return check(new NetworkReadiness(state.Overview, ToFix), state);
         });
 

@@ -57,6 +57,8 @@ and it follows the host from its first use on.
 - `Updated` is for pages: on the UI thread, after every reading. `Changed` is for everything else: on any thread, and
   only after a reading that succeeded.
 - `PlanAsync` makes a plan on a new reading, which also tests the connection of this host.
+- `GetAsync` has everything the other features know, and waits for them. A page or a check does not: how fast Azure
+  answers must not decide when someone sees the switches of this host.
 
 ## What is left alone
 
@@ -115,9 +117,12 @@ internal sealed class AzureAddresses : IAddressPlanContributor
 
 A feature that connects networks returns `Links`: `new AddressLink("azure:" + networkId, AddressClaim.HostZone)`.
 
-- The plan is built again with every reading of this host, which happens whenever a machine or a job changed
-  something. Answer with what the feature knows already, and refresh that in the background. The pages wait for the
-  answer, and after 15 seconds they go on without it.
+- The plan asks with every reading of this host, which happens whenever a machine or a job changed something, and once
+  a minute while Home or the map is open. Answer with what the feature knows already, and refresh that in the
+  background.
+- Raise `Changed` when there is something new, for example after a sign-in. The plan then asks again.
+- A page waits one second for the answer. Until it comes, the plan has what the feature said last, or says that there is
+  no answer yet. A new network waits up to 15 seconds, because its addresses have to be right.
 - Throw when the networks are not known. The plan then names what is missing, and the page says so next to the free
   network. An empty answer means that there are none, and then their addresses count as free.
 

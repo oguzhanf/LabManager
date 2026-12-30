@@ -13,9 +13,15 @@ public interface IAddressPlanContributor
     CapabilityArea Area { get; }
 
     /// <summary>
-    /// The networks as the feature knows them. It is asked with every reading of this host, and the pages wait for the
-    /// answer, so refresh what you know in the background. Throw when nothing is known: an empty answer means that
-    /// there are none, and then their addresses count as free.
+    /// Raise it, from any thread, when there is something new, for example after a sign-in. The plan then asks again. It
+    /// also asks with every reading of this host.
+    /// </summary>
+    event Action? Changed { add { } remove { } }
+
+    /// <summary>
+    /// The networks as the feature knows them. A page waits only a moment for the answer and shows the last one until
+    /// it comes. Throw when nothing is known: an empty answer means that there are none, and then their addresses count
+    /// as free.
     /// </summary>
     Task<AddressContribution> ContributeAsync(CancellationToken cancellationToken);
 }
@@ -24,44 +30,106 @@ public interface IAddressPlanContributor
 /// Builds the address plan from the networks of this host and those of other features. A contributor that fails or
 /// is slow costs only its own part, and the plan names it.
 /// </summary>
-public sealed class AddressPlanner(
-    IReadOnlyList<IAddressPlanContributor> contributors, IAccessPolicy access, TimeSpan? contributorTimeout = null)
+public sealed class AddressPlanner
 {
-    private readonly TimeSpan _timeout = contributorTimeout ?? TimeSpan.FromSeconds(15);
+    private readonly IAccessPolicy _access;
+    private readonly TimeSpan _timeout;
+    private readonly List<Source> _sources;
 
-    public async Task<AddressPlan> BuildAsync(NetworkOverview overview, CancellationToken cancellationToken = default)
+    public AddressPlanner(IReadOnlyList<IAddressPlanContributor> contributors, IAccessPolicy access, TimeSpan? contributorTimeout = null)
     {
-        var answers = await Task.WhenAll(contributors.Select(c => AskAsync(c, cancellationToken)));
+        _access = access;
+        _timeout = contributorTimeout ?? TimeSpan.FromSeconds(15);
+        _sources = contributors.Select(c => new Source(c)).ToList();
 
+        // One that is busy with a question is about to say the new thing anyway.
+        foreach (var source in _sources)
+            source.Contributor.Changed += () =>
+            {
+                if (_access.CanView(source.Contributor.Area) && !source.IsBusy) _ = AnnounceAsync(source.AskAsync());
+            };
+    }
+
+    /// <summary>Raised on any thread when a feature has answered after a plan was built. <see cref="Build"/> has the answer.</summary>
+    public event Action? Answered;
+
+    /// <summary>Asks the other features and builds the plan.</summary>
+    /// <param name="patience">
+    /// How long to wait for them, or null for as long as it takes within reason. The plan has what a feature said last
+    /// when it is still busy. Its answer is announced by <see cref="Answered"/>.
+    /// </param>
+    public async Task<AddressPlan> BuildAsync(NetworkOverview overview, TimeSpan? patience = null, CancellationToken cancellationToken = default)
+    {
+        await Task.WhenAll(_sources.Where(s => _access.CanView(s.Contributor.Area)).Select(async source =>
+        {
+            var asking = source.AskAsync();
+            try { await asking.WaitAsync(patience ?? _timeout, cancellationToken); }
+            catch (TimeoutException) { _ = AnnounceAsync(asking); }
+        }));
+
+        return Build(overview);
+    }
+
+    /// <summary>Builds the plan with what the other features said last, without a new question.</summary>
+    public AddressPlan Build(NetworkOverview overview)
+    {
         const HostNetworkParts needed =
             HostNetworkParts.Adapters | HostNetworkParts.Switches | HostNetworkParts.Routes | HostNetworkParts.Nat | HostNetworkParts.SystemNetworks;
+
+        var answers = _sources.Select(s => _access.CanView(s.Contributor.Area) ? s.Last : Answer.Missing("the area is off.")).ToList();
 
         var problems = overview.Network.Problems.Where(p => (p.Part & needed) != 0).Select(p => $"A part of this host is missing: {p.Message}")
             .Concat(overview.LabProblem is { } labs ? [labs] : Array.Empty<string>())
             .Concat(overview.Host.Labs.Where(l => l.Definition.ParseError is not null).Select(l => $"The networks of lab '{l.Name}' are missing: {l.Definition.ParseError}"))
-            .Concat(answers.Select(a => a.Problem).OfType<string>());
+            .Concat(_sources.Zip(answers).Where(x => x.Second.Problem is not null)
+                .Select(x => $"The networks of {AreaCatalog.Get(x.First.Contributor.Area).Title} are missing: {x.Second.Problem}"));
 
-        return new AddressPlan([HostAddresses.From(overview), .. answers.Select(a => a.Contribution)], problems.ToList());
+        return new AddressPlan([HostAddresses.From(overview), .. answers.Select(a => a.Networks)], problems.ToList())
+        {
+            IsWaiting = _sources.Any(s => s.IsBusy && _access.CanView(s.Contributor.Area)),
+        };
     }
 
-    private async Task<(AddressContribution Contribution, string? Problem)> AskAsync(IAddressPlanContributor contributor, CancellationToken cancellationToken)
+    private async Task AnnounceAsync(Task asking)
     {
-        var nothing = new AddressContribution();
-        var title = AreaCatalog.Get(contributor.Area).Title;
+        await asking;
+        Answered?.Invoke();
+    }
 
-        if (!access.CanView(contributor.Area)) return (nothing, $"The networks of {title} are missing, because the area is off.");
+    /// <summary>The networks of a feature, or why they are missing.</summary>
+    private sealed record Answer(AddressContribution Networks, string? Problem)
+    {
+        public static Answer Missing(string why) => new(new AddressContribution(), why);
+    }
 
-        try
+    /// <summary>A feature and what it said last.</summary>
+    private sealed class Source(IAddressPlanContributor contributor)
+    {
+        private readonly Lock _gate = new();
+        private Answer _last = Answer.Missing("there is no answer yet.");
+        private long _asked;
+        private long _answered;
+
+        public IAddressPlanContributor Contributor => contributor;
+
+        public Answer Last { get { lock (_gate) return _last; } }
+
+        /// <summary>True until the last question is answered.</summary>
+        public bool IsBusy { get { lock (_gate) return _answered < _asked; } }
+
+        /// <summary>Never fails: a feature that does has answered too.</summary>
+        public async Task AskAsync()
         {
-            return (await Task.Run(() => contributor.ContributeAsync(cancellationToken), cancellationToken).WaitAsync(_timeout, cancellationToken), null);
-        }
-        catch (TimeoutException)
-        {
-            return (nothing, $"The networks of {title} are missing: it took too long to answer.");
-        }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-        {
-            return (nothing, $"The networks of {title} are missing: {ex.Message}");
+            long question;
+            lock (_gate) question = ++_asked;
+
+            Answer answer;
+            try { answer = new Answer(await Task.Run(() => contributor.ContributeAsync(CancellationToken.None)), null); }
+            catch (Exception ex) { answer = Answer.Missing(ex.Message); }
+
+            // The answer to an earlier question can come after the one to a later question.
+            lock (_gate)
+                if (question > _answered) (_answered, _last) = (question, answer);
         }
     }
 }
