@@ -195,6 +195,13 @@ public static class LabGraphBuilder
     private static readonly string[] DomainControllerRoles = ["RootDC", "FirstChildDC", "DC"];
 
     /// <summary>
+    /// The id of a machine's node. In Azure it is made from the resource id alone, because other features connect to it,
+    /// see <see cref="MachineOverview.IdentityKey"/>.
+    /// </summary>
+    public static string MachineIdOf(MachineOverview machine) =>
+        machine.Platform == LabPlatform.Azure ? machine.IdentityKey : MachineIdPrefix + machine.IdentityKey;
+
+    /// <summary>
     /// The graph of one lab: its machines, the switches they attach to, and the relationships
     /// between machines. The overview graph leaves out the domain edges added here.
     ///
@@ -202,10 +209,21 @@ public static class LabGraphBuilder
     /// overview picks one primary lab; here the lab being looked at is the primary one).
     /// Unmanaged VMs and switches no machine of this lab uses are left out.
     /// </summary>
-    public static LabGraph BuildForLab(HostOverview overview, string labName)
+    public static LabGraph BuildForLab(HostOverview overview, string labName) =>
+        OnlyLab(overview, labName) is { } scoped ? BuildLab(scoped) : new LabGraph();
+
+    /// <param name="scoped">From <see cref="OnlyLab"/>.</param>
+    internal static LabGraph BuildLab(HostOverview scoped)
+    {
+        var graph = Build(scoped);
+        return graph with { Edges = [.. graph.Edges, .. DomainEdges(graph.Nodes)] };
+    }
+
+    /// <summary>The host with one lab, its machines and the switches they use, and nothing else. Null when there is no such lab.</summary>
+    internal static HostOverview? OnlyLab(HostOverview overview, string labName)
     {
         var lab = overview.Labs.FirstOrDefault(l => l.Name.Equals(labName, StringComparison.OrdinalIgnoreCase));
-        if (lab is null) return new LabGraph();
+        if (lab is null) return null;
 
         var machines = lab.Machines
             .Select(m => m with { LabName = lab.Name, SharedWithLabs = [] })
@@ -213,7 +231,7 @@ public static class LabGraphBuilder
 
         var used = machines.SelectMany(m => m.SwitchNames).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        var scoped = new HostOverview
+        return new HostOverview
         {
             Labs = [new LabOverview
             {
@@ -226,9 +244,6 @@ public static class LabGraphBuilder
             Host = overview.Host,
             HostStateKnown = overview.HostStateKnown,
         };
-
-        var graph = Build(scoped);
-        return graph with { Edges = [.. graph.Edges, .. DomainEdges(graph.Nodes)] };
     }
 
     /// <summary>
@@ -321,8 +336,7 @@ public static class LabGraphBuilder
 
         foreach (var machine in overview.DistinctMachines)
         {
-            // Other features connect to Azure resources by this id, see MachineOverview.IdentityKey.
-            var id = machine.Platform == LabPlatform.Azure ? machine.IdentityKey : MachineIdPrefix + machine.IdentityKey;
+            var id = MachineIdOf(machine);
 
             nodes.Add(new GraphNode
             {

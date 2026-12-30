@@ -109,12 +109,28 @@ public sealed class AzureLabProtectionTests : IDisposable
     }
 
     [Fact]
+    public void ALabThatIsNotInOnePlace_HasAReasonWhyItIsNotManaged()
+    {
+        WriteLab("mixed", "<Lab><DefaultVirtualizationEngine>HyperV</DefaultVirtualizationEngine></Lab>",
+            "<Machines><Machine><Name>m1</Name></Machine><Machine><Name>m2</Name><HostType>Azure</HostType></Machine></Machines>");
+        WriteLab("nowhere", "<Lab><DefaultVirtualizationEngine>Azure</DefaultVirtualizationEngine></Lab>", "<Machines><Machine><Name>m1</Name></Machine></Machines>");
+        WriteLab("other", "<Lab><DefaultVirtualizationEngine>VMWare</DefaultVirtualizationEngine></Lab>", "<Machines><Machine><Name>m1</Name></Machine></Machines>");
+
+        Assert.Null(Places.WhyNotManaged(Read("azlab1")));
+        Assert.Null(Places.WhyNotManaged(HyperVLab("lab1", "lab1-DC1")));
+        Assert.Contains("both this host and Azure", Places.WhyNotManaged(Read("mixed")));
+        Assert.Contains("where in Azure", Places.WhyNotManaged(Read("nowhere")));
+        Assert.Contains("this platform", Places.WhyNotManaged(Read("other")));
+    }
+
+    [Fact]
     public void ADamagedDefinition_IsReported_NotReadAsALabWithoutMachines()
     {
         File.WriteAllText(Path.Combine(_store, "azlab1", "Lab.xml"), "<Lab><Name>azlab1</Na");
 
         var lab = Read("azlab1");
 
+        Assert.Null(Places.WhyNotManaged(lab)); // that it cannot be read is reason enough
         Assert.Contains("Lab.xml", lab.ParseError);
         Assert.Equal(2, lab.Machines.Count);
         Assert.DoesNotContain(CleanupPlanner.Plan(Inventory([lab])).SelectMany(f => f.Actions), _ => true);

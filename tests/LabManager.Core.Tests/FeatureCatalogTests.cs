@@ -123,6 +123,43 @@ public class GraphComposerTests
         Assert.Contains("signed out", map.Problems[0]);
     }
 
+    [Fact]
+    public async Task TheMapOfALab_HasOfTheFeatures_OnlyWhatBelongsToTheLab()
+    {
+        static Lab Lab(string name) => new()
+        {
+            Name = name, DirectoryPath = name, DefaultVirtualizationEngine = "Azure", Azure = new AzureLabSettings { SubscriptionId = "s", ResourceGroup = name },
+            Machines = [new LabMachine { Name = name + "-DC1", Platform = LabPlatform.Azure }, new LabMachine { Name = name + "-WEB1", Platform = LabPlatform.Azure }],
+        };
+        var overview = LabInventoryBuilder.Build([Lab("azlab1"), Lab("azlab2")], []);
+        string IdOf(string machine) => LabGraphBuilder.MachineIdOf(overview.DistinctMachines.Single(m => m.Name == machine));
+        static GraphEdge Edge(string from, string to, GraphEdgeKind kind = GraphEdgeKind.Link) => new() { FromId = from, ToId = to, Kind = kind };
+
+        // Both networks have the same name, and are connected with each other. One gateway is in the group of the lab, one in none.
+        var azure = new GraphContribution
+        {
+            Nodes =
+            [
+                Node("net1", GraphNodeKind.Switch) with { Label = "vnet" }, Node("net2", GraphNodeKind.Switch) with { Label = "vnet" },
+                Node("nat1", GraphNodeKind.Gateway, "azlab1"), Node("vpn", GraphNodeKind.Gateway), Node("stranger", GraphNodeKind.Machine, "rg"),
+            ],
+            Edges =
+            [
+                Edge(IdOf("azlab1-DC1"), "net1"), Edge("net1", "nat1"), Edge("net1", "vpn"), Edge("stranger", "net1"), Edge("net1", "net2", GraphEdgeKind.Tunnel),
+            ],
+        };
+        var composer = new GraphComposer([new Contributor(CapabilityArea.Azure, () => azure)], MemoryAccessStore.Policy());
+
+        var map = await composer.ComposeForLabAsync(overview, "AZLAB1");
+
+        Assert.Empty(map.Problems);
+        Assert.Equal(["lab:azlab1", IdOf("azlab1-DC1"), IdOf("azlab1-WEB1"), "net1", "nat1"], map.Graph.Nodes.Select(n => n.Id));
+        Assert.Equal(["net1"], map.Graph.FindNetworks()[IdOf("azlab1-DC1")]);
+        Assert.DoesNotContain(map.Graph.Edges, e => e.Kind == GraphEdgeKind.Tunnel);
+
+        Assert.Empty((await composer.ComposeForLabAsync(overview, "gone")).Graph.Nodes);
+    }
+
     private sealed class ReadingContributor : IGraphContributor
     {
         public CapabilityArea Area => CapabilityArea.Azure;

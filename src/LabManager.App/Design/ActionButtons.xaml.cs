@@ -9,6 +9,9 @@ namespace LabManager.App.Design;
 /// <param name="Area">Disabled while this area is at View, and gone while it is off. Null for what changes nothing.</param>
 public sealed record ResourceAction(string Text, string Glyph, Func<Task> Run, CapabilityArea? Area = null)
 {
+    /// <summary>A second area it needs in the same way: installing a lab in Azure changes Labs and Azure.</summary>
+    public CapabilityArea? AlsoNeeds { get; init; }
+
     /// <summary>False when the state of the resource does not allow it now.</summary>
     public bool IsEnabled { get; init; } = true;
 
@@ -22,7 +25,7 @@ public sealed record ResourceAction(string Text, string Glyph, Func<Task> Run, C
     public string? PageTag { get; init; }
 
     public bool IsShown =>
-        (PageTag is null || App.CanOpen(PageTag)) && (Area is not { } area || AppServices.Access.CanView(area));
+        (PageTag is null || App.CanOpen(PageTag)) && AppServices.Access.CanView(Area) && AppServices.Access.CanView(AlsoNeeds);
 
     /// <summary>An action that only opens something.</summary>
     public static ResourceAction Open(string text, string glyph, Action open) => new(text, glyph, () =>
@@ -36,7 +39,7 @@ public sealed record ResourceAction(string Text, string Glyph, Func<Task> Run, C
         Open(text, glyph, () => App.NavigateTo(tag, parameter)) with { PageTag = tag };
 
     /// <summary>Whether it can run now, with the access level taken into account.</summary>
-    public bool CanRun => IsEnabled && (Area is not { } area || AppServices.Access.CanManage(area));
+    public bool CanRun => IsEnabled && AppServices.Access.CanManage(Area) && AppServices.Access.CanManage(AlsoNeeds);
 
     /// <summary>Runs it. A failure it did not report itself is shown to the user.</summary>
     public async void Start()

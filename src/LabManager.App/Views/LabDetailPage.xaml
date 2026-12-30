@@ -27,6 +27,7 @@
 
         <StackPanel Grid.Row="1" Spacing="8">
             <design:AccessNotice Area="Labs" />
+            <design:AccessNotice x:Name="AzureNotice" Area="Azure" What="changes to this lab" IsNeeded="False" />
             <views:HostNotice />
             <InfoBar x:Name="HealthBar" IsClosable="False" />
             <Border x:Name="JobCard" Style="{StaticResource LmCardStyle}" Visibility="Collapsed">

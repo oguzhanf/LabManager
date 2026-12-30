@@ -295,7 +295,48 @@ internal sealed class SampleLabs(string storePath) : ILabStore
         Define("lab2", "192.168.110.0/24"),
         Define("lab3", "192.168.120.0/24"),
         Define("lab1-backup", "192.168.100.0/24", copyOf: "lab1"),
+        DefineInAzure(),
     ];
+
+    /// <summary>The definition of the lab that <see cref="SampleAzure"/> has.</summary>
+    private Lab DefineInAzure()
+    {
+        const string name = "azlab1";
+
+        LabMachine Machine(string machine, string size, string address, string system, params string[] roles) => new()
+        {
+            Name = $"{name}-{machine}",
+            Platform = LabPlatform.Azure,
+            DomainName = "tailspin.com",
+            IsDomainJoined = true,
+            InstallationUserName = "Administrator",
+            InstallationPassword = "sample-only",
+            OperatingSystem = new OperatingSystemInfo { OperatingSystemName = system },
+            AzureProperties = new Dictionary<string, string> { ["RoleSize"] = size },
+            Roles = roles.Select(r => new MachineRole { Name = r }).ToList(),
+            NetworkAdapters = [new LabNetworkAdapter { SwitchName = name, Ipv4Address = address, Ipv4PrefixLength = 24, Ipv4DnsServers = ["10.20.1.10"] }],
+        };
+
+        return new Lab
+        {
+            Name = name,
+            DirectoryPath = Path.Combine(StorePath, name),
+            DefaultVirtualizationEngine = "Azure",
+            LabManagerId = SampleAzure.LabId,
+            Azure = new AzureLabSettings
+            {
+                SubscriptionId = InMemoryArm.Subscription, SubscriptionName = "Contoso labs", TenantId = InMemoryArm.Tenant,
+                Location = SampleAzure.Region, ResourceGroup = name, ResourceGroups = [new AzureLabResourceGroup(name, SampleAzure.Region, name)],
+            },
+            Networks = [new VirtualNetworkDefinition { Name = name, HostType = "Azure", Platform = LabPlatform.Azure, Subnets = ["10.20.0.0/16"], AddressSpace = "10.20.0.0/16" }],
+            Machines =
+            [
+                Machine("DC1", "Standard_D2s_v5", "10.20.1.10", SampleWorld.Server, "RootDC"),
+                Machine("WEB1", "Standard_B2ms", "10.20.1.20", SampleWorld.Server, "WebServer"),
+                Machine("CL1", "Standard_D2s_v5", "10.20.2.10", SampleWorld.Client),
+            ],
+        };
+    }
 
     private Lab Define(string name, string subnet, string? copyOf = null)
     {

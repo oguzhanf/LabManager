@@ -56,13 +56,14 @@ public sealed partial class LabsPage : Page
             ? $"{Format.Count(host.Labs.Count, "lab")}, all healthy"
             : $"{Format.Count(host.Labs.Count, "lab")}, {host.Labs.Count - others} healthy";
         NoLabs.Visibility = Show.If(host.Labs.Count == 0);
+        AzureNotice.IsNeeded = host.Labs.Any(l => !l.Definition.IsHyperVOnly);
     }
 
     /// <summary>Only when a job of a lab starts or ends. While it runs, its progress shows itself.</summary>
     private void OnJobsUpdated()
     {
         foreach (var lab in _labs)
-            if (App.Jobs.RunningOnLab(lab.Name)?.JobId != lab.JobId) lab.Refresh();
+            if (App.Jobs.RunningOnLab(lab.Source)?.JobId != lab.JobId) lab.Refresh();
     }
 
     private void RefreshRows()
@@ -77,7 +78,7 @@ public sealed partial class LabsPage : Page
     private async void OnRefreshClick(object sender, RoutedEventArgs e)
     {
         Header.IsBusy = true;
-        await App.Host.RefreshAsync();
+        await App.Host.RefreshAllAsync();
         Header.IsBusy = false;
     }
 
