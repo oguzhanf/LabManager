@@ -92,6 +92,22 @@ public class JobHostTests : IDisposable
         Assert.Equal(JobStatus.Succeeded, _jobs.GetSnapshot(jobId).Status);
     }
 
+    /// <summary>The app reads the log again and again while it starts a job. A locked one looked like a job that did not start.</summary>
+    [ElevatedFact]
+    public async Task TheLogOfAJob_CanBeReadAtAnyTime()
+    {
+        using var finished = new CancellationTokenSource();
+        var reading = Task.Run(() =>
+        {
+            while (!finished.IsCancellationRequested)
+                foreach (var jobId in _host.GetKnownJobIds()) new JobLogReader(_host.GetJobLogPath(jobId)).ReadAll();
+        });
+
+        await FollowAllAsync(_jobs.FollowAsync(await _jobs.StartJobAsync("RunScript", Script("'x'"), Allowed)));
+        await finished.CancelAsync();
+        await reading;
+    }
+
     [ElevatedFact]
     public async Task TheFirstRecord_CarriesPidProcessStartAndOnlyTheDescriptionAndScript()
     {
@@ -155,7 +171,7 @@ public class JobHostTests : IDisposable
     {
         const string secret = "S3cret-Pa55-word!";
 
-        // An invalid lab name makes the job fail at once, after logging its start.
+        // The job logs its start and then ends at the name of the lab, or before that where AutomatedLab is not installed.
         var jobId = await _jobs.StartJobAsync("StartLab", new Dictionary<string, object?>
         {
             ["labName"] = "not a valid name!",
@@ -168,7 +184,7 @@ public class JobHostTests : IDisposable
         Assert.DoesNotContain(secret, log);
         Assert.False(records[0].Parameters!.Value.TryGetProperty("installationPassword", out _));
         Assert.Equal(WorkerRecordType.Error, records[^1].Type);
-        Assert.True(records[^1].Message.Contains("not a valid lab name"), records[^1].Message + records[^1].Details);
+        Assert.Matches("not a valid lab name|AutomatedLab is not installed", records[^1].Message);
     }
 
     [ElevatedFact]

@@ -131,11 +131,11 @@ function New-StateFileStream {
     .SYNOPSIS
         Creates a new file (CreateNew) owned by Administrators and returns its write stream.
     #>
-    param([string]$Path)
+    param([string]$Path, [System.IO.FileShare]$Share = 'None')
 
     New-Object System.IO.FileStream($Path, [System.IO.FileMode]::CreateNew,
         [System.Security.AccessControl.FileSystemRights]'WriteData, AppendData',
-        [System.IO.FileShare]::None, 4096, [System.IO.FileOptions]::None, (New-StateSecurity))
+        $Share, 4096, [System.IO.FileOptions]::None, (New-StateSecurity))
 }
 
 function Assert-TrustedPath {
@@ -271,7 +271,8 @@ function Write-JobLog {
 
     $path = Join-Path $script:JobDirectory "$JobId.ndjson"
     if (Test-Path -LiteralPath $path) { Assert-TrustedPath -Path $path }
-    else { (New-StateFileStream -Path $path).Dispose() }
+    # Readable from the first moment: the app looks for this file all the time while it starts the job.
+    else { (New-StateFileStream -Path $path -Share ReadWrite).Dispose() }
     # UTF8 without BOM, append, readable by the app while we hold it open.
     $stream = [System.IO.File]::Open($path, 'Append', 'Write', 'ReadWrite')
     try {
