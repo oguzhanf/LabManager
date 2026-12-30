@@ -138,7 +138,7 @@ function Find-FolderProblem {
         $key = "$Kind $isDirectory $sddl"
         if (-not $script:Judged.ContainsKey($key)) { $script:Judged[$key] = Get-OthersWhoCanChange -Sddl $sddl -Kind $Kind -Directory:$isDirectory }
     }
-    catch { return Get-UnreadableText -Problem $_ }
+    catch { return Get-UnreadableText -Problem $_ -Item $Item }
 
     $own = if ($AlsoOwnUser) { '' } else { [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
     $other = @($script:Judged[$key] | Where-Object { $_ -ne $own }) | Select-Object -First 1
@@ -162,9 +162,12 @@ function Get-Sddl {
 function Get-UnreadableText {
     <#
     .SYNOPSIS
-        Says that something could not be checked. Whoever owns it can keep administrators from looking at it.
+        Says that something could not be checked: whoever owns it can keep administrators from looking at it. Returns $null
+        for something that is gone since, which is what a file of another job can be.
     #>
-    param([System.Management.Automation.ErrorRecord]$Problem)
+    param([System.Management.Automation.ErrorRecord]$Problem, [System.IO.FileSystemInfo]$Item)
+
+    if (-not (Test-Path -LiteralPath $Item.FullName)) { return $null }
     "cannot be checked ($($Problem.Exception.GetBaseException().Message.Trim().TrimEnd('.')))"
 }
 
@@ -188,7 +191,7 @@ function Find-ProblemInFolder {
         $folder = $folders.Pop()
         $problem = Find-FolderProblem -Item $folder -Kind $Kind -AlsoOwnUser:$AlsoOwnUser
         $items = @()
-        if (-not $problem) { try { $items = $folder.GetFileSystemInfos() } catch { $problem = Get-UnreadableText -Problem $_ } }
+        if (-not $problem) { try { $items = $folder.GetFileSystemInfos() } catch { $problem = Get-UnreadableText -Problem $_ -Item $folder } }
         if ($problem) { return "'$($folder.FullName)' $problem." }
 
         foreach ($item in $items) {
@@ -220,13 +223,13 @@ function Find-ProblemAt {
     for ($above = [System.IO.Path]::GetDirectoryName($Path); $above; $above = [System.IO.Path]::GetDirectoryName($above)) {
         if (-not (Test-Path -LiteralPath $above)) { continue }
 
+        $item = Get-Item -LiteralPath $above -Force
         try {
-            $item = Get-Item -LiteralPath $above -Force
             if (Test-IsLink -Item $item) { return "'$above' is a link to another place." }
             $other = Get-OthersWhoCanReplace -Sddl (Get-Sddl -Item $item) -Kind $Kind -Drive:($null -eq $item.Parent) -Missing:(-not $isThere) |
                 Where-Object { $_ -ne $own } | Select-Object -First 1
         }
-        catch { return "'$above' $(Get-UnreadableText -Problem $_)." }
+        catch { return "'$above' $(Get-UnreadableText -Problem $_ -Item $item)." }
 
         if ($other -and $isThere) { return "'$above' can be renamed by $(Get-AccountText -Sid $other), and another folder put in its place." }
         if ($other) { return "'$Path' does not exist, and can be created by $(Get-AccountText -Sid $other)." }
@@ -287,7 +290,7 @@ function Assert-TrustedLab {
     foreach ($node in $definition.SelectNodes('/Lab/LabFilePath | /Lab/MachineDefinitionFiles/*/@Path | /Lab/DiskDefinitionFiles/*/@Path | /Lab/Sources/UnattendedXml/@Path')) {
         $named = Get-NodeText -Node $node
         if ($named -and -not (Test-IsIn -Path $named -Folder $lab)) {
-            throw "The lab '$LabName' is not used, because its definition names '$named', which is not in its own folder. So it is a copy of another lab, or its folder was renamed, and AutomatedLab would work with that file.$unchanged"
+            throw "The lab '$LabName' is not used, because its definition names '$named', which is not in its own folder. So it is a copy of another lab, or its folder was renamed, and AutomatedLab would work with that file. Use the lab that the file belongs to. If you do not need the copy, choose 'Delete definition only' in its menu.$unchanged"
         }
     }
 }

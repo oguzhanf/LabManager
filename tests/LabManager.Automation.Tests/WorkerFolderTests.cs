@@ -454,6 +454,20 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
         finally { closed.Delete(); } // Dispose could not look into it
     }
 
+    [Fact]
+    public async Task AFileThatIsGoneSince_IsNoProblem()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        Write(@"LabSources\download.tmp");
+        var output = await RunAsync("""
+            $file = Get-Item "$env:ProgramData\LabSources\download.tmp"; Remove-Item $file.FullName
+            "problem: $(Find-FolderProblem -Item $file -Kind 'Sources')"
+            """);
+
+        Assert.Equal("problem:", Assert.Single(output));
+    }
+
     /// <summary>AutomatedLab deletes the whole folder that holds the first disk of a machine.</summary>
     [Fact]
     public async Task AMachineWithoutAFolderOfItsOwn_StopsTheRemovalOfItsLab()

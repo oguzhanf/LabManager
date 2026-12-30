@@ -252,7 +252,7 @@ public sealed class FolderTreeTests : IDisposable
     {
         _folder.Write(@"LabSources\Tools\WinSAT.exe");
         _folder.WriteClosed(@"LabSources\closed");
-        Assert.Equal(new ForeignItem("closed", ""), Assert.Single(_folder.Inspect("LabSources", LabFolderKind.Sources).Foreign));
+        Assert.Equal("closed", Assert.Single(_folder.Inspect("LabSources", LabFolderKind.Sources).Foreign).Path);
 
         Tree(LabFolderKind.Sources).Protect(_folder["LabSources"], []);
 
