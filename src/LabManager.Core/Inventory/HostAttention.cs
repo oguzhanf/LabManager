@@ -55,7 +55,7 @@ public static class HostAttention
             _ => "AutomatedLab finds machines by name, so it may work on the wrong one. Rename one of them.",
             count => $"{count} machine names are used more than once"));
 
-        var leftovers = overview.Labs.Where(l => l.Health is LabHealth.NotDeployed or LabHealth.DuplicateOfAnotherLab).ToList();
+        var leftovers = overview.Labs.Where(l => l.Health is LabHealth.NotDeployed or LabHealth.DuplicateOfAnotherLab && l.Definition.IsHyperVOnly).ToList();
         if (leftovers.Count > 0)
             found.Add(new AttentionItem(AttentionLevel.Hint,
                 leftovers.Count == 1 ? $"{leftovers[0].Name} may be a leftover" : $"{leftovers.Count} labs may be leftovers",
@@ -78,7 +78,8 @@ public static class HostAttention
     private static string Missing(LabOverview lab)
     {
         var missing = lab.Machines.Where(m => m.IsMissing).Select(m => m.Name).ToList();
-        return $"{missing.Count} of {lab.Machines.Count} machines {(missing.Count == 1 ? "is" : "are")} not on this host: {string.Join(", ", missing)}.";
+        var place = lab.Definition.IsHyperVOnly ? "on this host" : lab.Definition.IsAzureOnly ? "in Azure" : "there";
+        return $"{missing.Count} of {lab.Machines.Count} machines {(missing.Count == 1 ? "is" : "are")} not {place}: {string.Join(", ", missing)}.";
     }
 
     private static NicAddressComparison Drifted(MachineOverview machine) =>

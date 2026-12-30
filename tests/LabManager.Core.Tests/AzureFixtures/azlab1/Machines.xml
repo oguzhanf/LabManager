@@ -1,0 +1,376 @@
+<?xml version="1.0"?>
+<ListXmlStoreOfMachine>
+  <Timestamp>
+    <dateTime>0001-01-01T00:00:00</dateTime>
+  </Timestamp>
+  <ID>
+    <guid>00000000-0000-0000-0000-000000000000</guid>
+  </ID>
+  <Metadata>
+    <ArrayOfString />
+  </Metadata>
+  <Machine>
+    <VmGeneration>2</VmGeneration>
+    <LoadBalancerRdpPort>0</LoadBalancerRdpPort>
+    <LoadBalancerWinRmHttpPort>0</LoadBalancerWinRmHttpPort>
+    <LoadBalancerWinrmHttpsPort>0</LoadBalancerWinrmHttpsPort>
+    <LoadBalancerSshPort>0</LoadBalancerSshPort>
+    <LinuxPackageGroup />
+    <Processors>2</Processors>
+    <Name>azlab1-DC1</Name>
+    <Memory>8589934592</Memory>
+    <PreInstallationActivity />
+    <MinMemory>0</MinMemory>
+    <MaxMemory>0</MaxMemory>
+    <DiskSize>0</DiskSize>
+    <NetworkAdapters>
+      <NetworkAdapter>
+        <VirtualSwitch Name="azlab1" SwitchType="Internal" LocationName="westeurope" HostType="Azure" EnableManagementAdapter="true">
+          <UseNat>false</UseNat>
+          <Subnets>
+            <AzureSubnet>
+              <Name>servers</Name>
+              <AddressSpace SerializationNetworkAddress="169083136" SerializationAddressFamily="InterNetwork" SerializationCidr="24">
+                <IpAddress AddressAsString="10.20.1.0" />
+              </AddressSpace>
+            </AzureSubnet>
+            <AzureSubnet>
+              <Name>clients</Name>
+              <AddressSpace SerializationNetworkAddress="169083392" SerializationAddressFamily="InterNetwork" SerializationCidr="24">
+                <IpAddress AddressAsString="10.20.2.0" />
+              </AddressSpace>
+            </AzureSubnet>
+          </Subnets>
+          <AddressSpace SerializationNetworkAddress="169082880" SerializationAddressFamily="InterNetwork" SerializationCidr="16">
+            <IpAddress AddressAsString="10.20.0.0" />
+          </AddressSpace>
+          <ConnectToVnets />
+          <DnsServers>
+            <IPAddress AddressAsString="10.20.1.10" />
+          </DnsServers>
+          <IssuedIpAddresses />
+          <ManagementAdapter>
+            <Ipv4Address />
+            <Ipv4Gateway />
+            <Ipv4DnsServers />
+            <Ipv6Address />
+            <Ipv6Gateway />
+            <Ipv6DnsServers />
+            <AppendParentSuffixes>false</AppendParentSuffixes>
+            <AppendDNSSuffixes />
+            <RegisterInDNS>false</RegisterInDNS>
+            <DnsSuffixInDnsRegistration>false</DnsSuffixInDnsRegistration>
+            <NetBIOSOptions>Default</NetBIOSOptions>
+            <EnableLMHostsLookup>false</EnableLMHostsLookup>
+            <UseDhcp>false</UseDhcp>
+            <AccessVLANID>0</AccessVLANID>
+            <Default>false</Default>
+          </ManagementAdapter>
+        </VirtualSwitch>
+        <Ipv4Address>
+          <IPNetwork SerializationNetworkAddress="169083146" SerializationAddressFamily="InterNetwork" SerializationCidr="24">
+            <IpAddress AddressAsString="10.20.1.10" />
+          </IPNetwork>
+        </Ipv4Address>
+        <Ipv4Gateway />
+        <Ipv4DnsServers />
+        <Ipv6Address />
+        <Ipv6Gateway />
+        <Ipv6DnsServers />
+        <AppendParentSuffixes>false</AppendParentSuffixes>
+        <AppendDNSSuffixes />
+        <RegisterInDNS>false</RegisterInDNS>
+        <DnsSuffixInDnsRegistration>false</DnsSuffixInDnsRegistration>
+        <NetBIOSOptions>Default</NetBIOSOptions>
+        <EnableLMHostsLookup>false</EnableLMHostsLookup>
+        <UseDhcp>false</UseDhcp>
+        <AccessVLANID>0</AccessVLANID>
+        <Default>false</Default>
+      </NetworkAdapter>
+    </NetworkAdapters>
+    <Roles>
+      <Role Name="RootDC">
+        <Properties>
+          <Timestamp>
+            <dateTime>0001-01-01T00:00:00</dateTime>
+          </Timestamp>
+          <ID>
+            <guid>00000000-0000-0000-0000-000000000000</guid>
+          </ID>
+          <Metadata>
+            <ArrayOfString />
+          </Metadata>
+        </Properties>
+      </Role>
+    </Roles>
+    <DomainName>contoso.com</DomainName>
+    <IsDomainJoined>true</IsDomainJoined>
+    <HasDomainJoined>false</HasDomainJoined>
+    <InstallationUser>
+      <UserName>labadmin</UserName>
+      <Password>ExamplePassw0rd</Password>
+    </InstallationUser>
+    <HostType>Azure</HostType>
+    <OperatingSystem>
+      <Architecture>x64</Architecture>
+      <OperatingSystemName>Windows Server 2022 Datacenter (Desktop Experience)</OperatingSystemName>
+      <Version>
+        <Major>10</Major>
+        <Minor>0</Minor>
+        <Build>20348</Build>
+        <Revision>0</Revision>
+      </Version>
+      <PublishedDate>0001-01-01T00:00:00</PublishedDate>
+      <Size>0</Size>
+      <Edition>ServerDatacenter</Edition>
+      <Installation>Server</Installation>
+      <LinuxPackageGroup />
+      <OperatingSystemImageName>Windows Server 2022 Datacenter (Desktop Experience)</OperatingSystemImageName>
+      <ImageIndex>0</ImageIndex>
+    </OperatingSystem>
+    <EnableWindowsFirewall>false</EnableWindowsFirewall>
+    <AzureProperties>
+      <Timestamp>
+        <dateTime>0001-01-01T00:00:00</dateTime>
+      </Timestamp>
+      <ID>
+        <guid>00000000-0000-0000-0000-000000000000</guid>
+      </ID>
+      <Metadata>
+        <ArrayOfString />
+      </Metadata>
+      <item>
+        <key>
+          <string>RoleSize</string>
+        </key>
+        <value>
+          <string>Standard_D2s_v5</string>
+        </value>
+      </item>
+      <item>
+        <key>
+          <string>LoadBalancerAllowedIp</string>
+        </key>
+        <value>
+          <string>203.0.113.10</string>
+        </value>
+      </item>
+    </AzureProperties>
+    <HypervProperties>
+      <Timestamp>
+        <dateTime>0001-01-01T00:00:00</dateTime>
+      </Timestamp>
+      <ID>
+        <guid>00000000-0000-0000-0000-000000000000</guid>
+      </ID>
+      <Metadata>
+        <ArrayOfString />
+      </Metadata>
+    </HypervProperties>
+    <Notes>
+      <Timestamp>
+        <dateTime>0001-01-01T00:00:00</dateTime>
+      </Timestamp>
+      <ID>
+        <guid>00000000-0000-0000-0000-000000000000</guid>
+      </ID>
+      <Metadata>
+        <ArrayOfString />
+      </Metadata>
+    </Notes>
+    <InternalNotes>
+      <Timestamp>
+        <dateTime>0001-01-01T00:00:00</dateTime>
+      </Timestamp>
+      <ID>
+        <guid>00000000-0000-0000-0000-000000000000</guid>
+      </ID>
+      <Metadata>
+        <ArrayOfString />
+      </Metadata>
+    </InternalNotes>
+    <SkipDeployment>false</SkipDeployment>
+  </Machine>
+  <Machine>
+    <VmGeneration>2</VmGeneration>
+    <LoadBalancerRdpPort>0</LoadBalancerRdpPort>
+    <LoadBalancerWinRmHttpPort>0</LoadBalancerWinRmHttpPort>
+    <LoadBalancerWinrmHttpsPort>0</LoadBalancerWinrmHttpsPort>
+    <LoadBalancerSshPort>0</LoadBalancerSshPort>
+    <LinuxPackageGroup />
+    <Processors>2</Processors>
+    <Name>azlab1-WEB1</Name>
+    <Memory>8589934592</Memory>
+    <PreInstallationActivity />
+    <MinMemory>0</MinMemory>
+    <MaxMemory>0</MaxMemory>
+    <DiskSize>0</DiskSize>
+    <NetworkAdapters>
+      <NetworkAdapter>
+        <VirtualSwitch Name="azlab1" SwitchType="Internal" LocationName="westeurope" HostType="Azure" EnableManagementAdapter="true">
+          <UseNat>false</UseNat>
+          <Subnets>
+            <AzureSubnet>
+              <Name>servers</Name>
+              <AddressSpace SerializationNetworkAddress="169083136" SerializationAddressFamily="InterNetwork" SerializationCidr="24">
+                <IpAddress AddressAsString="10.20.1.0" />
+              </AddressSpace>
+            </AzureSubnet>
+            <AzureSubnet>
+              <Name>clients</Name>
+              <AddressSpace SerializationNetworkAddress="169083392" SerializationAddressFamily="InterNetwork" SerializationCidr="24">
+                <IpAddress AddressAsString="10.20.2.0" />
+              </AddressSpace>
+            </AzureSubnet>
+          </Subnets>
+          <AddressSpace SerializationNetworkAddress="169082880" SerializationAddressFamily="InterNetwork" SerializationCidr="16">
+            <IpAddress AddressAsString="10.20.0.0" />
+          </AddressSpace>
+          <ConnectToVnets />
+          <DnsServers>
+            <IPAddress AddressAsString="10.20.1.10" />
+          </DnsServers>
+          <IssuedIpAddresses />
+          <ManagementAdapter>
+            <Ipv4Address />
+            <Ipv4Gateway />
+            <Ipv4DnsServers />
+            <Ipv6Address />
+            <Ipv6Gateway />
+            <Ipv6DnsServers />
+            <AppendParentSuffixes>false</AppendParentSuffixes>
+            <AppendDNSSuffixes />
+            <RegisterInDNS>false</RegisterInDNS>
+            <DnsSuffixInDnsRegistration>false</DnsSuffixInDnsRegistration>
+            <NetBIOSOptions>Default</NetBIOSOptions>
+            <EnableLMHostsLookup>false</EnableLMHostsLookup>
+            <UseDhcp>false</UseDhcp>
+            <AccessVLANID>0</AccessVLANID>
+            <Default>false</Default>
+          </ManagementAdapter>
+        </VirtualSwitch>
+        <Ipv4Address>
+          <IPNetwork SerializationNetworkAddress="169083156" SerializationAddressFamily="InterNetwork" SerializationCidr="24">
+            <IpAddress AddressAsString="10.20.1.20" />
+          </IPNetwork>
+        </Ipv4Address>
+        <Ipv4Gateway />
+        <Ipv4DnsServers />
+        <Ipv6Address />
+        <Ipv6Gateway />
+        <Ipv6DnsServers />
+        <AppendParentSuffixes>false</AppendParentSuffixes>
+        <AppendDNSSuffixes />
+        <RegisterInDNS>false</RegisterInDNS>
+        <DnsSuffixInDnsRegistration>false</DnsSuffixInDnsRegistration>
+        <NetBIOSOptions>Default</NetBIOSOptions>
+        <EnableLMHostsLookup>false</EnableLMHostsLookup>
+        <UseDhcp>false</UseDhcp>
+        <AccessVLANID>0</AccessVLANID>
+        <Default>false</Default>
+      </NetworkAdapter>
+    </NetworkAdapters>
+    <Roles>
+      <Role Name="WebServer">
+        <Properties>
+          <Timestamp>
+            <dateTime>0001-01-01T00:00:00</dateTime>
+          </Timestamp>
+          <ID>
+            <guid>00000000-0000-0000-0000-000000000000</guid>
+          </ID>
+          <Metadata>
+            <ArrayOfString />
+          </Metadata>
+        </Properties>
+      </Role>
+    </Roles>
+    <DomainName>contoso.com</DomainName>
+    <IsDomainJoined>true</IsDomainJoined>
+    <HasDomainJoined>false</HasDomainJoined>
+    <InstallationUser>
+      <UserName>labadmin</UserName>
+      <Password>ExamplePassw0rd</Password>
+    </InstallationUser>
+    <HostType>Azure</HostType>
+    <OperatingSystem>
+      <Architecture>x64</Architecture>
+      <OperatingSystemName>Windows Server 2022 Datacenter (Desktop Experience)</OperatingSystemName>
+      <Version>
+        <Major>10</Major>
+        <Minor>0</Minor>
+        <Build>20348</Build>
+        <Revision>0</Revision>
+      </Version>
+      <PublishedDate>0001-01-01T00:00:00</PublishedDate>
+      <Size>0</Size>
+      <Edition>ServerDatacenter</Edition>
+      <Installation>Server</Installation>
+      <LinuxPackageGroup />
+      <OperatingSystemImageName>Windows Server 2022 Datacenter (Desktop Experience)</OperatingSystemImageName>
+      <ImageIndex>0</ImageIndex>
+    </OperatingSystem>
+    <EnableWindowsFirewall>false</EnableWindowsFirewall>
+    <AzureProperties>
+      <Timestamp>
+        <dateTime>0001-01-01T00:00:00</dateTime>
+      </Timestamp>
+      <ID>
+        <guid>00000000-0000-0000-0000-000000000000</guid>
+      </ID>
+      <Metadata>
+        <ArrayOfString />
+      </Metadata>
+      <item>
+        <key>
+          <string>RoleSize</string>
+        </key>
+        <value>
+          <string>Standard_B2ms</string>
+        </value>
+      </item>
+      <item>
+        <key>
+          <string>LoadBalancerAllowedIp</string>
+        </key>
+        <value>
+          <string>203.0.113.10</string>
+        </value>
+      </item>
+    </AzureProperties>
+    <HypervProperties>
+      <Timestamp>
+        <dateTime>0001-01-01T00:00:00</dateTime>
+      </Timestamp>
+      <ID>
+        <guid>00000000-0000-0000-0000-000000000000</guid>
+      </ID>
+      <Metadata>
+        <ArrayOfString />
+      </Metadata>
+    </HypervProperties>
+    <Notes>
+      <Timestamp>
+        <dateTime>0001-01-01T00:00:00</dateTime>
+      </Timestamp>
+      <ID>
+        <guid>00000000-0000-0000-0000-000000000000</guid>
+      </ID>
+      <Metadata>
+        <ArrayOfString />
+      </Metadata>
+    </Notes>
+    <InternalNotes>
+      <Timestamp>
+        <dateTime>0001-01-01T00:00:00</dateTime>
+      </Timestamp>
+      <ID>
+        <guid>00000000-0000-0000-0000-000000000000</guid>
+      </ID>
+      <Metadata>
+        <ArrayOfString />
+      </Metadata>
+    </InternalNotes>
+    <SkipDeployment>false</SkipDeployment>
+  </Machine>
+</ListXmlStoreOfMachine>

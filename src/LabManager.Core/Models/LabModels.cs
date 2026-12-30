@@ -24,8 +24,43 @@ public enum LabHealth
     /// </summary>
     DuplicateOfAnotherLab,
 
-    /// <summary>Hyper-V could not be queried, so deployment state cannot be judged.</summary>
+    /// <summary>
+    /// Deployment state cannot be judged: Hyper-V could not be queried, or the lab has machines in Azure and
+    /// Azure has not been read.
+    /// </summary>
     Unknown,
+}
+
+/// <summary>Where a lab, a machine or a network lives.</summary>
+public enum LabPlatform
+{
+    /// <summary>Hyper-V on this host. The default, because a definition can leave the platform out.</summary>
+    HyperV,
+
+    Azure,
+
+    /// <summary>A platform Lab Manager does not manage. Never treated as Hyper-V.</summary>
+    Other,
+}
+
+/// <summary>Reads AutomatedLab's platform names.</summary>
+public static class LabPlatforms
+{
+    /// <param name="fallback">Used when the definition names no platform: a machine takes its lab's.</param>
+    public static LabPlatform Parse(string? hostType, LabPlatform fallback = LabPlatform.HyperV)
+    {
+        var name = hostType?.Trim() ?? "";
+        if (name.Length == 0) return fallback;
+        if (name.Equals("HyperV", StringComparison.OrdinalIgnoreCase)) return LabPlatform.HyperV;
+        return name.Equals("Azure", StringComparison.OrdinalIgnoreCase) ? LabPlatform.Azure : LabPlatform.Other;
+    }
+}
+
+/// <summary>Names of the notes Lab Manager adds to a lab definition. AutomatedLab keeps them and does not use them.</summary>
+public static class LabNotes
+{
+    /// <summary>See <see cref="Lab.LabManagerId"/>.</summary>
+    public const string LabId = "LabManagerLabId";
 }
 
 /// <summary>A lab as described by its on-disk AutomatedLab definition.</summary>
@@ -33,6 +68,46 @@ public sealed class Lab
 {
     public required string Name { get; init; }
     public required string DirectoryPath { get; init; }
+
+    /// <summary>The lab's own platform. Single machines and networks can differ: see <see cref="IsHyperVOnly"/>.</summary>
+    public LabPlatform Platform => LabPlatforms.Parse(DefaultVirtualizationEngine);
+
+    /// <summary>The Azure subscription, region and resource groups. Null for a lab without Azure settings.</summary>
+    public AzureLabSettings? Azure { get; init; }
+
+    /// <summary>
+    /// True when nothing in the definition points away from this host. Only such a lab may be judged, cleaned up
+    /// or deleted by what Hyper-V has. Any other lab can have machines this host does not see.
+    /// </summary>
+    public bool IsHyperVOnly =>
+        Platform == LabPlatform.HyperV && Azure is null
+        && Machines.All(m => m.Platform == LabPlatform.HyperV)
+        && Networks.All(n => n.Platform == LabPlatform.HyperV);
+
+    /// <summary>True when every part of the lab is in one resource group in Azure.</summary>
+    public bool IsAzureOnly =>
+        Platform == LabPlatform.Azure && Azure is { SubscriptionId.Length: > 0, ResourceGroup.Length: > 0 }
+        && Machines.All(m => m.Platform == LabPlatform.Azure)
+        && Networks.All(n => n.Platform == LabPlatform.Azure);
+
+    /// <summary>
+    /// The ID Lab Manager gave the lab when it created it in Azure. The lab's resource groups carry it as a tag.
+    /// Empty for a Hyper-V lab and for one made outside Lab Manager.
+    /// </summary>
+    public string LabManagerId { get; init; } = "";
+
+    /// <summary>
+    /// What makes a machine's name unique: nothing for Hyper-V, where all labs share this host; the subscription
+    /// and resource group for Azure. Definitions mean the same machine only when this and the
+    /// <see cref="LabMachine.ResourceName"/> both match.
+    /// </summary>
+    public string ScopeOf(LabMachine machine) => machine.Platform switch
+    {
+        LabPlatform.HyperV => "",
+        // AutomatedLab takes a ResourceGroupName for a machine and ignores it: everything goes into the lab's group.
+        LabPlatform.Azure => $"/subscriptions/{Azure?.SubscriptionId}/resourceGroups/{Azure?.ResourceGroup}".ToLowerInvariant(),
+        _ => $"other:{Name}".ToLowerInvariant(),
+    };
 
     public IReadOnlyList<LabMachine> Machines { get; init; } = [];
     public IReadOnlyList<VirtualNetworkDefinition> Networks { get; init; } = [];
@@ -67,16 +142,54 @@ public sealed class Lab
                 .Distinct(StringComparer.OrdinalIgnoreCase);
 }
 
+/// <summary>
+/// The Azure part of a lab definition. AutomatedLab also keeps storage account keys there; they are never read.
+/// </summary>
+public sealed record AzureLabSettings
+{
+    public string SubscriptionId { get; init; } = "";
+    public string SubscriptionName { get; init; } = "";
+    public string TenantId { get; init; } = "";
+
+    /// <summary>The region's short name, for example "westeurope".</summary>
+    public string Location { get; init; } = "";
+
+    /// <summary>The resource group for everything the definition does not place elsewhere.</summary>
+    public string ResourceGroup { get; init; } = "";
+
+    /// <summary>
+    /// The subscription's resource groups when the definition was written. AutomatedLab's Remove-Lab picks what it
+    /// deletes from this list.
+    /// </summary>
+    public IReadOnlyList<AzureLabResourceGroup> ResourceGroups { get; init; } = [];
+}
+
+/// <param name="LabTag">The value of the group's AutomatedLab tag: the name of the lab that owns it. Empty without the tag.</param>
+public sealed record AzureLabResourceGroup(string Name, string Location, string LabTag);
+
 /// <summary>A machine belonging to a lab, as defined in Machines.xml.</summary>
 public sealed class LabMachine
 {
     public required string Name { get; init; }
     public string FriendlyName { get; init; } = "";
+
+    public LabPlatform Platform { get; init; } = LabPlatform.HyperV;
+
+    /// <summary>What AutomatedLab calls the virtual machine it creates.</summary>
+    public string ResourceName => string.IsNullOrWhiteSpace(FriendlyName) ? Name : FriendlyName;
+
+    /// <summary>AutomatedLab's Azure options for this machine, such as RoleSize and SubnetName.</summary>
+    public IReadOnlyDictionary<string, string> AzureProperties { get; init; } =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
     public string DomainName { get; init; } = "";
     public bool IsDomainJoined { get; init; }
 
     public IReadOnlyList<MachineRole> Roles { get; init; } = [];
     public IReadOnlyList<LabNetworkAdapter> NetworkAdapters { get; init; } = [];
+
+    /// <summary>Its data disks. The system disk is not in the definition.</summary>
+    public IReadOnlyList<LabDisk> Disks { get; init; } = [];
 
     /// <summary>Startup memory in bytes.</summary>
     public long MemoryBytes { get; init; }
@@ -108,6 +221,8 @@ public sealed class LabMachine
     public IEnumerable<string> RoleNames => Roles.Select(r => r.Name);
 }
 
+public sealed record LabDisk(string Name, int SizeGb);
+
 /// <summary>A role assigned to a machine, with the properties AutomatedLab recorded for it.</summary>
 public sealed class MachineRole
 {
@@ -133,19 +248,29 @@ public sealed class LabNetworkAdapter
         string.IsNullOrWhiteSpace(Ipv4Address) ? "" : $"{Ipv4Address}/{Ipv4PrefixLength}";
 }
 
-/// <summary>A lab's virtual network, which maps onto a Hyper-V virtual switch.</summary>
+/// <summary>A lab's virtual network: a Hyper-V virtual switch, or an Azure virtual network of that name.</summary>
 public sealed class VirtualNetworkDefinition
 {
     public required string Name { get; init; }
     public string SwitchType { get; init; } = "";
     public string AdapterName { get; init; } = "";
     public string HostType { get; init; } = "";
+    public LabPlatform Platform { get; init; } = LabPlatform.HyperV;
     public bool UseNat { get; init; }
     public IReadOnlyList<string> Subnets { get; init; } = [];
+
+    /// <summary>An Azure network's subnets with their names. Empty for Hyper-V.</summary>
+    public IReadOnlyList<AzureSubnetDefinition> AzureSubnets { get; init; } = [];
+
+    /// <summary>The DNS servers an Azure network hands to its machines. Empty means Azure's own.</summary>
+    public IReadOnlyList<string> DnsServers { get; init; } = [];
 
     /// <summary>The network's address space in CIDR form (for example 192.168.90.0/24). Empty when the definition has none.</summary>
     public string AddressSpace { get; init; } = "";
 }
+
+/// <param name="AddressSpace">In CIDR form, for example "10.20.1.0/24".</param>
+public sealed record AzureSubnetDefinition(string Name, string AddressSpace);
 
 /// <summary>
 /// A record that AutomatedLab created a virtual switch for a lab, taken from the

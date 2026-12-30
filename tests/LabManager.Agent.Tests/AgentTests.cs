@@ -4,6 +4,7 @@ using LabManager.Agent.Loop;
 using LabManager.Agent.Storage;
 using LabManager.Agent.Tools;
 using LabManager.Core.Capabilities;
+using LabManager.Core.Models;
 using static LabManager.Agent.Tests.FakeChatClient;
 
 namespace LabManager.Agent.Tests;
@@ -432,6 +433,38 @@ public class AgentLoopTests
         await Run(loop, conv, events);
 
         Assert.Equal("RemoveLab", Assert.Single(host.Started).Command);
+    }
+
+    [Theory]
+    [InlineData("lab_action", """{"labName":"CloudLab","action":"stop"}""")]
+    [InlineData("install_lab", """{"labName":"CloudLab"}""")]
+    [InlineData("remove_lab", """{"labName":"CloudLab"}""")]
+    public async Task Hyper_v_lab_tools_refuse_an_azure_lab_before_asking(string tool, string arguments)
+    {
+        var host = new FakeHost
+        {
+            // Its machine has the name of a local VM, which must not make it look deployed.
+            OtherLabs =
+            [
+                new Lab
+                {
+                    Name = "CloudLab", DirectoryPath = "x", DefaultVirtualizationEngine = "Azure",
+                    Machines = [new LabMachine { Name = "SRV01", Platform = LabPlatform.Azure }],
+                },
+            ],
+        };
+        var approvals = new ScriptedApprovals(_ => new ApprovalDecision(true, "CloudLab"));
+        var chat = new FakeChatClient(Call(tool, arguments, "a"), Call("get_lab", """{"name":"CloudLab"}""", "b"), Say("ok"));
+        var loop = new AgentLoop(chat, TestTools.CreateRegistry(host), TestAccess.All, approvals, _ => Task.FromResult("SYSTEM"));
+        var events = new List<AgentEvent>();
+
+        await Run(loop, new Conversation(), events);
+
+        var finished = events.OfType<AgentEvent.ToolCallFinished>().ToList();
+        Assert.Contains("not a Hyper-V lab", finished[0].Result.Content);
+        Assert.Contains("\"state\":\"Unknown\"", finished[1].Result.Content);
+        Assert.Empty(approvals.Requests);
+        Assert.Empty(host.Started);
     }
 
     [Fact]

@@ -27,4 +27,9 @@
     <None Include="Fixtures\**\*" CopyToOutputDirectory="PreserveNewest" LinkBase="Fixtures" />
   </ItemGroup>
 
+  <!-- A made-up Azure lab, written by AutomatedLab's own class library. -->
+  <ItemGroup>
+    <None Include="AzureFixtures\**\*" CopyToOutputDirectory="PreserveNewest" LinkBase="AzureFixtures" />
+  </ItemGroup>
+
 </Project>

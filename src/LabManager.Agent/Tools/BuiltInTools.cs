@@ -84,6 +84,7 @@ public static class BuiltInTools
                 return ToolResult.Ok(o.Labs.Select(l => new
                 {
                     name = l.Name,
+                    platform = l.Definition.Platform.ToString(),
                     health = l.Health.ToString(),
                     detail = l.HealthDetail.Length > 0 ? l.HealthDetail : null,
                     defined = l.DefinedCount,
@@ -103,6 +104,7 @@ public static class BuiltInTools
                 return ToolResult.Ok(new
                 {
                     name = lab.Name,
+                    platform = lab.Definition.Platform.ToString(),
                     health = lab.Health.ToString(),
                     detail = lab.HealthDetail.Length > 0 ? lab.HealthDetail : null,
                     directory = lab.Definition.DirectoryPath,
@@ -149,10 +151,14 @@ public static class BuiltInTools
                 }));
             }) { Area = CapabilityArea.Labs });
 
+        // The jobs behind these tools act on Hyper-V and refuse any other lab. Say so before asking for approval.
         async Task<string?> RequireLab(ToolArgs a, CancellationToken ct) =>
-            FindLab((await host.GetInventoryAsync(ct)).Overview, a.GetString("labName")) is null
-                ? $"No lab named '{a.GetString("labName")}'. Use list_labs."
-                : null;
+            FindLab((await host.GetInventoryAsync(ct)).Overview, a.GetString("labName")) switch
+            {
+                null => $"No lab named '{a.GetString("labName")}'. Use list_labs.",
+                { Definition.IsHyperVOnly: false } lab => $"'{lab.Name}' is not a Hyper-V lab, and this tool only works on those.",
+                _ => null,
+            };
 
         async Task<string> Canonical(ToolArgs a, CancellationToken ct) =>
             FindLab((await host.GetInventoryAsync(ct)).Overview, a.GetString("labName"))?.Name ?? a.GetString("labName");
@@ -465,11 +471,15 @@ public static class BuiltInTools
     private static LabOverview? FindLab(HostOverview o, string name) =>
         o.Labs.FirstOrDefault(l => string.Equals(l.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
 
+    private static string StateOf(MachineOverview m) =>
+        m.IsDeployed ? m.State.ToString() : m.IsMissing ? "NotDeployed" : "Unknown";
+
     private static object MachineBrief(MachineOverview m) => new
     {
         m.Name,
         lab = m.LabName.Length > 0 ? m.LabName : null,
-        state = m.IsDeployed ? m.State.ToString() : "NotDeployed",
+        platform = m.Platform.ToString(),
+        state = StateOf(m),
         roles = m.RoleNames.Count > 0 ? m.RoleNames : null,
         ip = m.DisplayIpAddress,
         os = m.Definition?.OperatingSystem?.OperatingSystemName ?? m.Host?.GuestOperatingSystem,
@@ -480,7 +490,8 @@ public static class BuiltInTools
     {
         m.Name,
         lab = m.LabName.Length > 0 ? m.LabName : null,
-        state = m.IsDeployed ? m.State.ToString() : "NotDeployed",
+        platform = m.Platform.ToString(),
+        state = StateOf(m),
         labManaged = m.IsLabManaged,
         sharedWithLabs = m.SharedWithLabs.Count > 0 ? m.SharedWithLabs : null,
         roles = m.RoleNames,

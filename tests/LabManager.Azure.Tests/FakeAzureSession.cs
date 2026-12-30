@@ -27,13 +27,16 @@ internal sealed class FakeAzureSession : IAzureSession
 
     private readonly Lazy<ArmClient> _client;
 
-    public FakeAzureSession(AzureSessionInfo? current = null)
+    public FakeAzureSession(AzureSessionInfo? current = null) : this(null, current) { }
+
+    /// <param name="azure">Answers instead of <see cref="Responses"/>, for a test that needs an Azure with state.</param>
+    public FakeAzureSession(HttpMessageHandler? azure, AzureSessionInfo? current = null)
     {
         Current = current ?? SignedInInfo;
         _client = new Lazy<ArmClient>(() => new ArmClient(new FakeCredential(), SubscriptionId,
             new ArmClientOptions
             {
-                Transport = new HttpClientTransport(new HttpClient(Responses)),
+                Transport = new HttpClientTransport(new HttpClient(azure ?? Responses)),
                 Retry = { MaxRetries = 0 },
             }));
     }

@@ -4,6 +4,7 @@ using System.Security.Principal;
 using System.Text.Json;
 using LabManager.Automation.Protocol;
 using LabManager.Core.Capabilities;
+using LabManager.Core.Plans;
 
 namespace LabManager.Automation.Tests;
 
@@ -253,6 +254,72 @@ public class JobHostTests : IDisposable
         }
 
         Assert.Empty(_jobs.ListSnapshots());
+    }
+
+    /// <summary>What the user saw before an Azure job: two resources, one of which costs money.</summary>
+    private static ChangePlan Review(params string[] blockers) => new()
+    {
+        Id = Guid.NewGuid(), Kind = "azure.lab", Areas = [CapabilityArea.Azure, CapabilityArea.Labs], Scope = "azure-lab:azlab1", Title = "Deploy 'azlab1'",
+        Steps =
+        [
+            new ChangeStep
+            {
+                Id = "create:azlab1", Action = ChangeAction.Create, Resource = new("Resource group", "azlab1"), Title = "Create the resource group",
+                IsDestructive = false, IsReversible = true,
+            },
+        ],
+        Blockers = blockers, CreatedAt = DateTimeOffset.UtcNow,
+    };
+
+    [Theory]
+    [InlineData("DeployAzureLab")]
+    [InlineData("InstallAzureLab")]
+    [InlineData("ModifyAzureLab")]
+    [InlineData("RemoveAzureLab")]
+    public async Task AnAzureLabJob_NeedsManageOnAzureToo_AndTheReviewedPlan(string command)
+    {
+        var onlyLabs = new FixedAccess(AccessLevel.Manage, (CapabilityArea.Azure, AccessLevel.View));
+        var nothing = new Dictionary<string, object?>();
+        var review = Review();
+
+        foreach (var start in new[]
+                 {
+                     () => _jobs.StartJobAsync(command, nothing, onlyLabs),
+                     () => _jobs.StartReviewedJobAsync(command, nothing, review, new PlanApproval(review.Id), onlyLabs),
+                 })
+            Assert.Equal(CapabilityArea.Azure, (await Assert.ThrowsAsync<AccessDeniedException>(start)).Area);
+
+        var blocked = Review("The region has no quota.");
+        var refusals = new[]
+        {
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => _jobs.StartJobAsync(command, nothing, Allowed))).Message,
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => _jobs.StartReviewedJobAsync(command, nothing, review, new PlanApproval(Guid.NewGuid()), Allowed))).Message,
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => _jobs.StartReviewedJobAsync(command, nothing, blocked, new PlanApproval(blocked.Id), Allowed))).Message,
+        };
+
+        Assert.Contains("only starts after a review", refusals[0]);
+        Assert.Contains("changed after it was reviewed", refusals[1]);
+        Assert.Contains("The region has no quota.", refusals[2]);
+        Assert.Empty(_jobs.ListSnapshots());
+    }
+
+    [Theory]
+    [InlineData("DeployAzureLab", "Deploy azlab1")]
+    [InlineData("InstallAzureLab", "Install azlab1")]
+    [InlineData("ModifyAzureLab", "Add machines to azlab1")]
+    [InlineData("RemoveAzureLab", "Remove azlab1")]
+    public async Task OneJobAtATime_ChangesAnAzureLab(string running, string title)
+    {
+        var jobs = new JobHost(_host, (_, _) => true);
+        Directory.CreateDirectory(_host.JobDirectory);
+        File.WriteAllText(_host.GetJobLogPath(Guid.NewGuid().ToString()),
+            $$$"""{"type":"jobStarted","command":"{{{running}}}","pid":4242,"parameters":{"labName":"azlab1","scope":"azure-lab:azlab1"}}""" + "\n");
+
+        var review = Review();
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => jobs.StartReviewedJobAsync("RemoveAzureLab", new Dictionary<string, object?>(), review, new PlanApproval(review.Id), Allowed));
+
+        Assert.Contains($"'{title}' is still running", refused.Message);
     }
 
     [Fact]

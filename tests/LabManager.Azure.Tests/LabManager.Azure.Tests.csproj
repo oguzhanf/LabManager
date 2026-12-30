@@ -14,12 +14,31 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
   </ItemGroup>
 
+  <!-- Microsoft's typed models, for checking the JSON of the network plans. They use the same API versions as ArmTypes. -->
+  <ItemGroup>
+    <PackageReference Include="Azure.ResourceManager.Network" Version="1.11.0" />
+    <PackageReference Include="Azure.ResourceManager.PrivateDns" Version="1.2.1" />
+  </ItemGroup>
+
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\LabManager.Azure\LabManager.Azure.csproj" />
+  </ItemGroup>
+
+  <!-- The in-memory subscription of the sample-data build. The tests run against the same one. -->
+  <ItemGroup>
+    <Compile Include="..\..\src\LabManager.App\SampleData\InMemoryArm.cs" Link="InMemoryArm.cs" />
+    <Compile Include="..\..\src\LabManager.App\SampleData\SampleAzure.cs" Link="SampleAzure.cs" />
+    <Compile Include="..\..\src\LabManager.App\SampleData\SampleAzureLimits.cs" Link="SampleAzureLimits.cs" />
+    <Compile Include="..\..\src\LabManager.App\SampleData\SamplePrices.cs" Link="SamplePrices.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\LabManager.Core.Tests\AzureFixtures\**\*" CopyToOutputDirectory="PreserveNewest" LinkBase="AzureFixtures" />
+    <None Include="..\..\src\LabManager.Automation\Worker\azure.ps1" CopyToOutputDirectory="PreserveNewest" Link="azure.ps1" />
   </ItemGroup>
 
 </Project>
