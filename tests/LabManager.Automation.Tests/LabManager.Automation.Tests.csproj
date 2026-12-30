@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -24,6 +24,11 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\LabManager.Automation\LabManager.Automation.csproj" />
     <ProjectReference Include="..\..\src\LabManager.Core\LabManager.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\LabManager.Core.Tests\AzureFixtures\**\*" CopyToOutputDirectory="PreserveNewest" LinkBase="AzureFixtures" />
+    <None Include="StandIns\*.ps1" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

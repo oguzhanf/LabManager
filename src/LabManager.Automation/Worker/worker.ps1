@@ -199,17 +199,49 @@ $script:GalleryCache = @{ version = $null; error = $null; checkedAt = $null }
 $script:LongCommands = @(
     'DeployLab', 'InstallLab', 'StartLab', 'StopLab', 'StartLabVM', 'StopLabVM', 'RemoveLab',
     'CheckpointLab', 'RestoreLabCheckpoint', 'RemoveLabCheckpoint', 'ExportLab',
-    'UpdateAutomatedLab', 'RunScript', 'ModifyLab'
+    'UpdateAutomatedLab', 'RunScript', 'ModifyLab',
+    'DeployAzureLab', 'InstallAzureLab', 'ModifyAzureLab', 'RemoveAzureLab'
 )
 
+# Labs in Azure.
+. (Join-Path $PSScriptRoot 'azure.ps1')
+
+# Values that must never leave this process. AutomatedLab repeats a password in some of its messages.
+$script:Secrets = New-Object System.Collections.ArrayList
+
 # --- record emission ---------------------------------------------------------
+
+function Add-Secret {
+    <#
+    .SYNOPSIS
+        From here on, every record shows "(hidden)" instead of this value.
+    #>
+    param([string]$Value)
+
+    # A very short value would hide parts of ordinary words.
+    if ($Value.Length -ge 6 -and -not $script:Secrets.Contains($Value)) { $null = $script:Secrets.Add($Value) }
+}
+
+function Hide-Secrets {
+    <#
+    .SYNOPSIS
+        Replaces secrets in a line of JSON, where some characters are written in another way.
+    #>
+    param([string]$Json)
+
+    foreach ($secret in $script:Secrets) {
+        $quoted = ConvertTo-Json -InputObject $secret -Compress
+        $Json = $Json.Replace($quoted.Substring(1, $quoted.Length - 2), '(hidden)').Replace($secret, '(hidden)')
+    }
+    $Json
+}
 
 function ConvertTo-Record {
     param([hashtable]$Record)
 
     $Record['timestamp'] = (Get-Date).ToUniversalTime().ToString('o')
     # Depth matters: AutomatedLab objects nest several levels deep.
-    ConvertTo-Json -InputObject $Record -Depth 12 -Compress
+    Hide-Secrets -Json (ConvertTo-Json -InputObject $Record -Depth 12 -Compress)
 }
 
 function Write-JobLog {
@@ -704,6 +736,12 @@ function Invoke-DeployLabCommand {
     Assert-LabName -Name $labName
     if (-not $scriptText) { throw 'script is required.' }
     if (-not $password) { throw 'installationPassword is required.' }
+    Add-Secret -Value $password
+
+    $existing = Get-OtherPlatform -Directory (Join-Path (Join-Path $env:ProgramData 'AutomatedLab\Labs') $labName)
+    if ($existing) {
+        throw "A lab named '$labName' already exists on $existing. Deploying over it would replace its definition and leave its machines without a lab."
+    }
 
     # A copy for the record, so what ran is recoverable. It holds no password.
     $scriptDirectory = Use-StateSubdirectory -Name 'Scripts'
@@ -731,6 +769,12 @@ function Invoke-DeployLabCommand {
         throw "The definition script created lab '$($definition.Name)', not '$labName'."
     }
 
+    $platforms = @("$($definition.DefaultVirtualizationEngine)") +
+        @(Get-LabMachineDefinition -All | ForEach-Object { "$($_.HostType)" }) +
+        @(Get-LabVirtualNetworkDefinition | ForEach-Object { "$($_.HostType)" })
+    $other = $platforms | Where-Object { $_ -and $_ -ne 'HyperV' } | Select-Object -First 1
+    if ($other) { throw "The definition script places part of the lab on $other. DeployLab only deploys to Hyper-V." }
+
     Send-Progress -Stage 'Export' -Message 'Saving the lab definition' -StageIndex 2 -StageCount 0
     $null = Export-LabDefinition -Force -ExportDefaultUnattendedXml
 
@@ -748,6 +792,7 @@ function Invoke-InstallLabCommand {
 
     $labName = $Parameters['labName']
     Assert-LabName -Name $labName
+    Assert-HyperVLab -LabName $labName -Command 'InstallLab'
 
     $null = Import-Lab -Name $labName -NoValidation -NoDisplay -ErrorAction Stop
 
@@ -756,10 +801,53 @@ function Invoke-InstallLabCommand {
     Set-CommandResult @{ labName = $labName; phasesRun = @($run) }
 }
 
-function Get-MachineNamesFromLabDirectory {
+function Get-OtherPlatform {
     <#
     .SYNOPSIS
-        Hyper-V VM names defined by a lab directory's Machines.xml.
+        Names the platform a lab directory uses besides Hyper-V, or returns $null.
+    .DESCRIPTION
+        AutomatedLab keeps Azure labs in the same store. A missing platform means Hyper-V. A definition file that
+        cannot be read throws, so a command never runs on a lab it knows nothing about.
+    #>
+    param([string]$Directory)
+
+    foreach ($file in 'Lab.xml', 'Machines.xml') {
+        $path = Join-Path $Directory $file
+        if (-not (Test-Path -LiteralPath $path)) { continue }
+
+        $xml = New-Object System.Xml.XmlDocument
+        $xml.Load($path)
+
+        foreach ($node in $xml.SelectNodes('/Lab/DefaultVirtualizationEngine | /Lab/VirtualNetworks/VirtualNetwork/@HostType | /*/Machine/HostType')) {
+            $name = "$($node.InnerText)".Trim()
+            if ($name -and $name -ne 'HyperV') { return $name }
+        }
+        if ($xml.SelectSingleNode('/Lab/AzureSettings')) { return 'Azure' }
+    }
+
+    $null
+}
+
+function Assert-HyperVLab {
+    <#
+    .SYNOPSIS
+        Refuses a lab with parts outside Hyper-V.
+    .DESCRIPTION
+        For such a lab AutomatedLab's commands would contact Azure, where this job has no sign-in, and commands
+        that look up VMs by name would act on a VM here that only shares the name.
+    #>
+    param([string]$LabName, [string]$Command)
+
+    $platform = Get-OtherPlatform -Directory (Join-Path (Join-Path $env:ProgramData 'AutomatedLab\Labs') $LabName)
+    if ($platform) {
+        throw "'$LabName' is not a Hyper-V lab: it has parts on $platform. $Command only works on Hyper-V labs, so nothing was changed."
+    }
+}
+
+function Get-HyperVMachinesFromLabDirectory {
+    <#
+    .SYNOPSIS
+        Machines a lab directory's Machines.xml places on Hyper-V, with the names of their VMs.
     #>
     param([string]$Directory)
 
@@ -770,11 +858,27 @@ function Get-MachineNamesFromLabDirectory {
     $xml.Load($file)
 
     @($xml.DocumentElement.SelectNodes('Machine') | ForEach-Object {
-        $resource = $_.SelectSingleNode('ResourceName')
+        $platform = $_.SelectSingleNode('HostType')
+        if ($platform -and $platform.InnerText.Trim() -and $platform.InnerText.Trim() -ne 'HyperV') { return }
+
         $name = $_.SelectSingleNode('Name')
-        if ($resource -and $resource.InnerText) { $resource.InnerText }
-        elseif ($name -and $name.InnerText) { $name.InnerText }
+        if (-not $name -or -not $name.InnerText) { return }
+
+        # AutomatedLab names the VM after FriendlyName when there is one.
+        $friendly = $_.SelectSingleNode('FriendlyName')
+        $resource = if ($friendly -and $friendly.InnerText.Trim()) { $friendly.InnerText } else { $name.InnerText }
+        @{ Name = $name.InnerText; ResourceName = $resource }
     })
+}
+
+function Get-MachineNamesFromLabDirectory {
+    <#
+    .SYNOPSIS
+        Hyper-V VM names defined by a lab directory's Machines.xml.
+    #>
+    param([string]$Directory)
+
+    @(Get-HyperVMachinesFromLabDirectory -Directory $Directory | ForEach-Object { $_.ResourceName })
 }
 
 function Assert-LabCanBeRemoved {
@@ -833,6 +937,7 @@ function Invoke-LabLifecycleCommand {
 
     $labName = $Parameters['labName']
     Assert-LabName -Name $labName
+    Assert-HyperVLab -LabName $labName -Command $Command
 
     if ($Command -eq 'RemoveLab') { Assert-LabCanBeRemoved -LabName $labName }
 
@@ -882,6 +987,7 @@ function Invoke-ExportLabCommand {
     if (-not $destination -or -not [System.IO.Path]::IsPathRooted($destination)) {
         throw 'destinationPath must be an absolute path.'
     }
+    Assert-HyperVLab -LabName $labName -Command 'ExportLab'
 
     $null = Import-Lab -Name $labName -NoValidation -NoDisplay -ErrorAction Stop
 
@@ -959,7 +1065,8 @@ function Assert-ModifiableLab {
     param([string]$LabName, [string[]]$Remove)
 
     $labsRoot = Join-Path $env:ProgramData 'AutomatedLab\Labs'
-    $own = @(Get-MachineNamesFromLabDirectory -Directory (Join-Path $labsRoot $LabName))
+    $machines = @(Get-HyperVMachinesFromLabDirectory -Directory (Join-Path $labsRoot $LabName))
+    $own = @($machines | ForEach-Object { $_.ResourceName })
     if ($own.Count -eq 0) { throw "Lab '$LabName' defines no machines, so there is nothing to modify." }
 
     $sharedWith = @{}
@@ -974,9 +1081,9 @@ function Assert-ModifiableLab {
         throw "Refusing to modify '$LabName': every machine in it is also defined by another lab, so it is a copy. Modify the original lab."
     }
 
-    foreach ($name in $Remove) {
-        if ($sharedWith.ContainsKey($name)) {
-            throw "Refusing to remove '$name': lab '$($sharedWith[$name])' also defines it, so its VM would be deleted from under that lab."
+    foreach ($machine in $machines) {
+        if ($Remove -contains $machine.Name -and $sharedWith.ContainsKey($machine.ResourceName)) {
+            throw "Refusing to remove '$($machine.Name)': lab '$($sharedWith[$machine.ResourceName])' also defines it, so its VM would be deleted from under that lab."
         }
     }
 }
@@ -1067,6 +1174,7 @@ function Invoke-ModifyLabCommand {
         throw 'addScript may only add machine definitions.'
     }
 
+    Assert-HyperVLab -LabName $labName -Command 'ModifyLab'
     Assert-ModifiableLab -LabName $labName -Remove $remove
 
     $backup = Backup-LabDefinitionFiles -LabName $labName
@@ -1323,6 +1431,10 @@ function Invoke-LongCommand {
         'InstallLab' { Invoke-InstallLabCommand -Parameters $Parameters }
         'ExportLab' { Invoke-ExportLabCommand -Parameters $Parameters }
         'ModifyLab' { Invoke-ModifyLabCommand -Parameters $Parameters }
+        'DeployAzureLab' { Invoke-DeployAzureLabCommand -Parameters $Parameters }
+        'InstallAzureLab' { Invoke-InstallAzureLabCommand -Parameters $Parameters }
+        'ModifyAzureLab' { Invoke-ModifyAzureLabCommand -Parameters $Parameters }
+        'RemoveAzureLab' { Invoke-RemoveAzureLabCommand -Parameters $Parameters }
         'UpdateAutomatedLab' { Invoke-UpdateAutomatedLabCommand }
         'RunScript' { Invoke-RunScriptCommand -Parameters $Parameters }
         { $_ -in 'StartLab', 'StopLab', 'StartLabVM', 'StopLabVM', 'RemoveLab',

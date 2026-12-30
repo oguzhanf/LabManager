@@ -121,9 +121,6 @@ public sealed class NewLabViewModel
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var media = sources is null
-            ? null
-            : sources.Isos.Select(i => i.Name).Concat(sources.SoftwarePackages).ToList();
 
         Host = new HostCapacity
         {
@@ -141,13 +138,15 @@ public sealed class NewLabViewModel
             ExistingLabNames = overview.Labs.Select(l => l.Name).ToList(),
             ExistingSwitchNames = HostSwitches.Select(s => s.Name).ToList(),
             OperatingSystems = OperatingSystems.Select(o => o.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
-            LabSourcesMedia = media,
+            LabSourcesMedia = sources?.Isos.Select(i => new MediaFile(i.Path, i.SizeBytes)).ToList(),
         };
     }
 
     /// <summary>Re-runs validation and regenerates the preview. Call after every edit.</summary>
     public void Recompute()
     {
+        if (Host.LabSourcesMedia is { } media) Draft.ChooseMedia(media);
+
         if (Baseline is not null && _modifyContext is not null)
         {
             Plan = LabModifyPlanner.Plan(Baseline, Draft, Host, _modifyContext);
@@ -157,7 +156,7 @@ public sealed class NewLabViewModel
             try
             {
                 ScriptPreview = Plan.Add.Count > 0
-                    ? LabScriptGenerator.GenerateAdd(Plan.Add)
+                    ? LabScriptGenerator.GenerateAdd(Plan.Add, Plan.Lab, Plan.Media)
                     : lines.Count > 0 ? string.Join(Environment.NewLine, lines) : "No changes yet. Add or remove a machine, or change a machine's processors or memory.";
             }
             catch (ArgumentException ex)

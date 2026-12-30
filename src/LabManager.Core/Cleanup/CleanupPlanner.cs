@@ -11,7 +11,8 @@ namespace LabManager.Core.Cleanup;
 ///  - a VM that any readable lab definition claims is never offered for removal;
 ///  - no action targets a path outside <see cref="CleanupRoots"/>;
 ///  - lab definitions are never deleted on the strength of VMs alone: backups are
-///    only removed when a single other lab defines every one of their machines.
+///    only removed when a single other lab defines every one of their machines;
+///  - the definition of a lab that is not wholly on Hyper-V is never offered for deletion.
 /// </summary>
 public static class CleanupPlanner
 {
@@ -42,7 +43,10 @@ public static class CleanupPlanner
         var hostNames = inv.HostVms.Select(v => v.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var claims = ClaimsByMachine(labs);
 
-        var deleted = PlanLabFolders(inv, labs, hostNames, findings);
+        // What Hyper-V has says nothing about a lab with machines elsewhere, so its folder is never offered:
+        // it can be the only record of machines that run, and cost money, in Azure.
+        var hyperVLabs = labs.Where(l => l.IsHyperVOnly).ToList();
+        var deleted = PlanLabFolders(inv, hyperVLabs, hostNames, findings);
         PlanPartiallyMissing(inv, labs, hostNames, deleted, findings);
 
         if (inv.HostDataAvailable)
@@ -143,7 +147,7 @@ public static class CleanupPlanner
             foreach (var lab in withMachines.Where(l => !deleted.Contains(l.Name)))
             {
                 if (!inv.Roots.IsLabFolder(lab.DirectoryPath)) continue;
-                if (!lab.Machines.All(m => !hostNames.Contains(m.Name))) continue;
+                if (!lab.Machines.All(m => !hostNames.Contains(m.ResourceName))) continue;
 
                 deleted.Add(lab.Name);
                 findings.Add(new CleanupFinding
@@ -168,9 +172,9 @@ public static class CleanupPlanner
     {
         if (!inv.HostDataAvailable) return;
 
-        foreach (var lab in labs.Where(l => l.Machines.Count > 0 && !deleted.Contains(l.Name)))
+        foreach (var lab in labs.Where(l => !deleted.Contains(l.Name)))
         {
-            var missing = lab.Machines.Where(m => !hostNames.Contains(m.Name))
+            var missing = OnHyperV(lab).Where(m => !hostNames.Contains(m.ResourceName))
                 .Select(m => m.Name).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
             if (missing.Count == 0) continue;
 
@@ -196,17 +200,27 @@ public static class CleanupPlanner
     };
 
     private static HashSet<string> MachineNames(Lab lab) =>
-        lab.Machines.Select(m => m.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        lab.Machines.Select(m => m.ResourceName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The machines that are VMs on this host. Only these can claim, or miss, something in Hyper-V.</summary>
+    private static IEnumerable<LabMachine> OnHyperV(Lab lab) =>
+        lab.Machines.Where(m => m.Platform == LabPlatform.HyperV);
 
     /// <summary>Which lab to keep when two cover each other: not a backup, then shorter, then alphabetical.</summary>
     private static string Rank(Lab lab) =>
         $"{(lab.Name.Contains("backup", StringComparison.OrdinalIgnoreCase) ? 1 : 0)}" +
         $"{lab.Name.Length:D4}{lab.Name.ToUpperInvariant()}";
 
+    /// <summary>
+    /// Hyper-V machines by every name a lab knows them by. The VM carries the resource name; the machine name is
+    /// claimed too, so that a VM or disk with either name is never taken for an orphan.
+    /// </summary>
     private static Dictionary<string, List<(Lab Lab, LabMachine Machine)>> ClaimsByMachine(List<Lab> labs) =>
-        labs.SelectMany(l => l.Machines.Select(m => (Lab: l, Machine: m)))
-            .GroupBy(x => x.Machine.Name, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+        labs.SelectMany(l => OnHyperV(l).Select(m => (Lab: l, Machine: m)))
+            .SelectMany(x => new[] { x.Machine.ResourceName, x.Machine.Name }
+                .Distinct(StringComparer.OrdinalIgnoreCase).Select(name => (Name: name, Claim: x)))
+            .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Select(x => x.Claim).ToList(), StringComparer.OrdinalIgnoreCase);
 
     // --- orphan VMs --------------------------------------------------------
 
@@ -225,7 +239,9 @@ public static class CleanupPlanner
             if (inv.Roots.IsUnderVmFolder(vm.Path)) why.Add($"its folder {vm.Path} is in the AutomatedLab VM folder");
             foreach (var d in vm.DiskPaths.Where(inv.Roots.IsUnderVmFolder))
                 why.Add($"disk {d} is in the AutomatedLab VM folder");
-            var prefixLab = labs.FirstOrDefault(l => vm.Name.StartsWith(l.Name + "-", StringComparison.OrdinalIgnoreCase));
+            // A VM here cannot come from a lab that deploys elsewhere, whatever it is called.
+            var prefixLab = labs.FirstOrDefault(l => l.Platform == LabPlatform.HyperV
+                && vm.Name.StartsWith(l.Name + "-", StringComparison.OrdinalIgnoreCase));
             if (prefixLab is not null) why.Add($"its name starts with lab name '{prefixLab.Name}-'");
             if (why.Count == 0) continue;
 
@@ -369,9 +385,9 @@ public static class CleanupPlanner
     {
         var remaining = labs.Where(l => !deleted.Contains(l.Name)).ToList();
         var inUseByLabs = remaining
-            .SelectMany(l => l.Networks.Select(n => n.Name)
+            .SelectMany(l => l.Networks.Where(n => n.Platform == LabPlatform.HyperV).Select(n => n.Name)
                 .Concat(l.CreatedSwitches.Select(s => s.SwitchName))
-                .Concat(l.Machines.SelectMany(m => m.NetworkAdapters.Select(a => a.SwitchName))))
+                .Concat(OnHyperV(l).SelectMany(m => m.NetworkAdapters.Select(a => a.SwitchName))))
             .Where(n => n.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var boundNames = inv.HostVms.SelectMany(v => v.NetworkAdapters)
@@ -426,7 +442,9 @@ public static class CleanupPlanner
 
         foreach (var vm in inv.HostVms)
         {
-            if (!claims.TryGetValue(vm.Name, out var owners)) continue;
+            if (!claims.TryGetValue(vm.Name, out var claimed)) continue;
+            var owners = claimed.Where(o => o.Machine.ResourceName.Equals(vm.Name, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (owners.Count == 0) continue;
 
             var actions = new List<CleanupAction>();
             var evidence = new List<string>();

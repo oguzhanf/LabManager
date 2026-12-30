@@ -3,7 +3,7 @@ namespace LabManager.Core.Builder;
 /// <summary>A machine preset offered in the builder's template palette.</summary>
 public sealed record MachineTemplate(string Key, string DisplayName, string Description, string? Role, bool IsClient);
 
-/// <summary>Per-role sizing, role property hints and installation media needs.</summary>
+/// <summary>Per-role sizing and role property hints.</summary>
 public static class RoleDefaults
 {
     public static IReadOnlyList<MachineTemplate> Templates { get; } =
@@ -69,39 +69,4 @@ public static class RoleDefaults
     /// </summary>
     public static bool IsSecretProperty(string name) =>
         name.Contains("Password", StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// Keywords (all required; '|' separates alternatives) that installation media for the
-    /// role must match in LabSources, or null when the role needs no extra media.
-    /// </summary>
-    public static string[]? MediaKeywords(string role)
-    {
-        string Year() => role.Length >= 4 && int.TryParse(role[^4..], out _) ? role[^4..] : "";
-        string[] WithYear(params string[] words) => Year().Length > 0 ? [.. words, Year()] : words;
-
-        return role switch
-        {
-            _ when role.StartsWith("SQLServer", StringComparison.OrdinalIgnoreCase) => WithYear("sql"),
-            _ when role.StartsWith("SharePoint", StringComparison.OrdinalIgnoreCase) => WithYear("sharepoint"),
-            _ when role.StartsWith("Scom", StringComparison.OrdinalIgnoreCase) => ["scom|operations"],
-            _ when role.StartsWith("Scvmm", StringComparison.OrdinalIgnoreCase) => ["vmm|virtual machine manager"],
-            _ when role.StartsWith("Dynamics", StringComparison.OrdinalIgnoreCase) => ["dynamics|crm"],
-            "ConfigurationManager" => ["configmgr|configuration manager|sccm|mecm"],
-            "Orchestrator2012" => ["orchestrator"],
-            _ when role.StartsWith("VisualStudio", StringComparison.OrdinalIgnoreCase) => WithYear("visual|vs"),
-            _ when role.StartsWith("Office", StringComparison.OrdinalIgnoreCase) => WithYear("office"),
-            _ when role.StartsWith("Tfs", StringComparison.OrdinalIgnoreCase) || role == "AzDevOps" => ["tfs|devops|team foundation"],
-            _ => null,
-        };
-    }
-
-    /// <summary>True when any LabSources media name satisfies the role's keywords.</summary>
-    public static bool HasMedia(string role, IEnumerable<string> mediaNames)
-    {
-        var keywords = MediaKeywords(role);
-        if (keywords is null) return true;
-
-        return mediaNames.Any(media =>
-            keywords.All(k => k.Split('|').Any(alt => media.Contains(alt, StringComparison.OrdinalIgnoreCase))));
-    }
 }

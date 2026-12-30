@@ -1,3 +1,5 @@
+using System.Text.Json;
+using LabManager.App.Features;
 using LabManager.Core.Inventory;
 using LabManager.Core.LabStore;
 using LabManager.Core.Models;
@@ -26,6 +28,7 @@ public sealed record InventoryResult
 /// Live state comes from Hyper-V WMI in about 1.2 seconds. Guest addresses cost
 /// another 3 seconds, so they are fetched separately and merged in afterwards —
 /// the UI shows machines and their state without waiting for addresses.
+/// Machines in Azure are added as <see cref="AzureFeature.Inventory"/> last read them.
 ///
 /// Failures degrade rather than block: if Hyper-V is unreachable the lab
 /// structure still renders, with live state simply unknown.
@@ -44,6 +47,8 @@ public sealed class InventoryService(ILabStore labStore, IHyperVInventory hyperV
     private Timer? _poll;
     private Timer? _debounce;
     private string? _stateSignature;
+    private string? _azureSeen;
+    private volatile bool _hasAzureLabs;
     private int _polling;
 
     /// <summary>What the guests last reported, so a new load does not lose the addresses until they are read again.</summary>
@@ -53,8 +58,9 @@ public sealed class InventoryService(ILabStore labStore, IHyperVInventory hyperV
     public string LabStorePath => _labStore.StorePath;
 
     /// <summary>
-    /// Raised, on a thread-pool thread, when the lab store changed on disk or the
-    /// Hyper-V power state of any VM changed. Subscribers marshal to the UI thread
+    /// Raised, on a thread-pool thread, when the lab store changed on disk, the
+    /// Hyper-V power state of any VM changed, or Azure was read and has other
+    /// machines than before. Subscribers marshal to the UI thread
     /// and refresh. Watching starts with the first subscriber and stops with the
     /// last, so a page that is not showing costs nothing.
     /// </summary>
@@ -84,12 +90,14 @@ public sealed class InventoryService(ILabStore labStore, IHyperVInventory hyperV
 
         _poll = new Timer(_ => _ = PollAsync(), null, PollInterval, PollInterval);
         _debounce = new Timer(_ => RaiseChanged(), null, Timeout.Infinite, Timeout.Infinite);
+        AzureFeature.Inventory.Updated += OnAzureRead;
 
         TryAttachWatcher();
     }
 
     private void StopWatching()
     {
+        AzureFeature.Inventory.Updated -= OnAzureRead;
         _poll?.Dispose();
         _poll = null;
         _debounce?.Dispose();
@@ -132,6 +140,21 @@ public sealed class InventoryService(ILabStore labStore, IHyperVInventory hyperV
 
     private void OnStoreChanged(object sender, FileSystemEventArgs e) => ScheduleChange();
 
+    private void OnAzureRead()
+    {
+        var now = Describe(AzureFeature.Inventory.Current?.ToMachineView());
+        lock (_watchLock)
+        {
+            if (now == _azureSeen) return;
+            _azureSeen = now;
+        }
+
+        ScheduleChange();
+    }
+
+    /// <summary>As text, because records that hold lists are never equal.</summary>
+    private static string Describe(AzureMachineView? azure) => JsonSerializer.Serialize(azure);
+
     /// <summary>One AutomatedLab operation rewrites many files; wait for the burst to end.</summary>
     private void ScheduleChange()
     {
@@ -165,6 +188,7 @@ public sealed class InventoryService(ILabStore labStore, IHyperVInventory hyperV
         try
         {
             TryAttachWatcher();
+            if (_hasAzureLabs) AzureMonitor.Watch();
 
             var signature = await Task.Run(() =>
             {
@@ -245,13 +269,21 @@ public sealed class InventoryService(ILabStore labStore, IHyperVInventory hyperV
                 hyperVError = ex.Message;
             }
 
+            _hasAzureLabs = labs.Any(l => !l.IsHyperVOnly);
+            if (_hasAzureLabs) AzureMonitor.Watch();
+            var azure = AzureFeature.Inventory.Current?.ToMachineView();
+
             // Remember what this load saw, so the poll only reports later differences.
             lock (_watchLock)
+            {
                 _stateSignature = machinesKnown ? StateSignature(machines) : "unavailable";
+                _azureSeen = Describe(azure);
+            }
 
             // Without the VM list nothing can be called missing: the build marks
-            // every machine's state unknown instead of "not on this host".
-            var overview = LabInventoryBuilder.Build(labs, machines, switches, hostInfo, machinesKnown);
+            // every machine's state unknown instead of "not on this host". The same
+            // goes for a machine in Azure while Azure has not been read.
+            var overview = LabInventoryBuilder.Build(labs, machines, switches, hostInfo, machinesKnown, azure);
             var running = machines.Where(m => m.State == VmState.Running).Select(m => m.Id).ToHashSet();
 
             return new InventoryResult

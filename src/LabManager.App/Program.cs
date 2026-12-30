@@ -1,5 +1,7 @@
+using LabManager.App.Features;
 using LabManager.App.Services;
 using LabManager.Automation;
+using LabManager.Azure;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 
@@ -8,8 +10,8 @@ namespace LabManager.App;
 public static class Program
 {
     /// <summary>
-    /// Runs a plan job when the command line asks for one, and the app otherwise. A plan job has no window: it
-    /// must finish before any XAML is started.
+    /// Runs a plan job or answers a lab job's question for an Azure token when the command line asks for it, and the
+    /// app otherwise. The first two have no window: they must finish before any XAML is started.
     /// </summary>
     [STAThread]
     private static int Main(string[] args)
@@ -18,6 +20,12 @@ public static class Program
         {
             if (PlanJobArguments.TryParse(args, out var job))
                 return PlanJobRunner.RunAsync(job, AppServices.PlanExecutors).GetAwaiter().GetResult();
+
+            if (AzureTokenCommand.TryParse(args, out var token))
+            {
+                Console.Out.WriteLine(token.RunAsync(AzureFeature.SignIn, AppServices.Access).GetAwaiter().GetResult());
+                return 0;
+            }
         }
         catch (ArgumentException ex)
         {

@@ -39,7 +39,8 @@ public sealed class CleanupInventoryLoader(
                 continue;
             }
 
-            if (!string.IsNullOrWhiteSpace(lab.VmPath))
+            // The VM path of a lab that deploys elsewhere says nothing about this host's disks.
+            if (lab.Platform == LabPlatform.HyperV && !string.IsNullOrWhiteSpace(lab.VmPath))
                 vmFolders.Add((lab.VmPath, $"lab '{lab.Name}' (permissions verified)"));
         }
 

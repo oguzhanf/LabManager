@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using LabManager.Core.Capabilities;
+using LabManager.Core.LabStore;
 
 namespace LabManager.Core.Cleanup;
 
@@ -163,6 +164,9 @@ public sealed class CleanupExecutor(
             var link = Directory.EnumerateFileSystemEntries(full, "*", SearchOption.AllDirectories)
                 .FirstOrDefault(IsReparsePoint);
             if (link is not null) return $"Refused: {link} inside the folder is a link.";
+
+            // The plan never offers an Azure lab. The definition can have changed since.
+            if (AzureDefinitionCheck.Find(full) is { } azure) return $"Refused: {azure}";
         }
 
         return null;
