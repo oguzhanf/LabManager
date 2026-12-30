@@ -3,9 +3,8 @@ using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Azure.Core;
-using Azure.Core.Pipeline;
-using Azure.ResourceManager;
+using LabManager.App.Features;
+using LabManager.App.SampleData;
 using LabManager.Azure;
 using LabManager.Core.Models;
 using LabManager.Core.Networking;
@@ -23,19 +22,18 @@ namespace LabManager.App.Services;
 /// machines answer from text in this file, so the pages show what the real reader, diagnosis and planner make of it.
 /// Every change is refused.
 ///
-/// 'lab1 to vnet-hub' works. 'lab2 to vnet-branch' is down, because this host has no address in lab2 any more, which
-/// the sample network has as well. Connect-Lab left a link of lab3 behind, and an office uses the gateway of vnet-hub.
+/// 'lab1 to hub' works, and also reaches the lab 'azlab1', which shares the gateway. 'lab2 to vnet-branch' is down, because
+/// this host has no address in lab2 any more, which the sample network has as well. Connect-Lab made a link from another
+/// computer, and an office uses the gateway of the hub.
 /// </summary>
 internal static class HybridBackend
 {
     private static readonly SampleLinkScripts Guests = new();
-    private static readonly SampleLinkSession Azure = new();
-
     public static ILinkStore Store { get; } = new SampleLinks();
 
     public static LinkSources Sources { get; } = new()
     {
-        Azure = Azure,
+        Azure = AzureFeature.Session,
         Access = AppServices.Access,
         Labs = Backend.LabStore,
         Machines = Backend.HyperVInventory,
@@ -47,13 +45,8 @@ internal static class HybridBackend
 
     public static LinkPlanServices PlanServices { get; } = new()
     {
-        Azure = Azure, Links = Store, Guests = Guests, HostNetwork = NetworkBackend.StepServices,
+        Azure = AzureFeature.Session, Links = Store, Guests = Guests, HostNetwork = NetworkBackend.StepServices,
     };
-
-    internal const string PublicAddress = "198.51.100.7";
-
-    internal static string Id(string type, string name) =>
-        $"/subscriptions/{SampleLinkSession.Subscription}/resourceGroups/{(name.StartsWith("s2s") || name.Contains("azlab") || name == "onpremgw" ? "azlab" : "rg-network")}/providers/Microsoft.{(type == "virtualMachines" ? "Compute" : "Network")}/{type}/{name}";
 
     internal static MachineRef Machine(string name)
     {
@@ -80,7 +73,7 @@ internal static class HybridBackend
         public override Task<IReadOnlyList<string>> ResolveAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<string>>(["192.0.2.1"]);
 
         public override Task<PublicAddressFacts?> AskFromHostAsync(CancellationToken ct) =>
-            Task.FromResult<PublicAddressFacts?>(new PublicAddressFacts { Addresses = [Ipv4Address.Parse(PublicAddress)], Source = PublicAddressSource.Host });
+            Task.FromResult<PublicAddressFacts?>(new PublicAddressFacts { Addresses = [Ipv4Address.Parse(SampleLinkAzure.PublicAddress)], Source = PublicAddressSource.Host });
 
         protected override bool IsTrusted(IReadOnlyList<string> certificates) => true;
     }
@@ -88,25 +81,27 @@ internal static class HybridBackend
 
 internal sealed class SampleLinks : ILinkStore
 {
+    /// <param name="group">The resource group of the virtual network.</param>
+    /// <param name="ranges">What the lab reaches over the link, the virtual network first.</param>
     private static LinkRecord Record(
-        string name, string lab, string gateway, string network, string size, string labRange, string azureRange, NameResolution names, params string[] machinesWithRoute)
+        string name, string lab, string gateway, string labRange, string group, string network, string azureGateway, string publicIp, string size,
+        string[] ranges, NameResolution names, params string[] machinesWithRoute)
     {
-        string Id(string type, string name) => HybridBackend.Id(type, name);
+        string Id(string type, string name) => SampleLinkAzure.Id(group, type, name);
         var machine = HybridBackend.Machine(gateway);
-        var suffix = network["vnet-".Length..];
         var link = new LinkDefinition
         {
             Id = Guid.Parse(SampleWorld.GuidFor("link-" + name)), Name = name, Labs = [lab], Names = names, Encryption = size == GatewaySizes.Basic ? null : EncryptionSettings.Strong,
             HyperV = new HyperVEnd
             {
                 Gateway = machine, InterfaceName = $"Azure-{network}", Networks = [Ipv4Prefix.Parse(labRange)],
-                PublicEndpoint = new PublicEndpoint { Address = Ipv4Address.Parse(HybridBackend.PublicAddress), Source = PublicAddressSource.Machine },
+                PublicEndpoint = new PublicEndpoint { Address = Ipv4Address.Parse(SampleLinkAzure.PublicAddress), Source = PublicAddressSource.Machine },
             },
             Azure = new AzureEnd
             {
-                VirtualNetworkId = Id("virtualNetworks", network), Location = "westeurope", GatewaySize = size, GatewayId = Id("virtualNetworkGateways", $"vpngw-{suffix}"),
-                PublicIpId = Id("publicIPAddresses", $"pip-vpngw-{suffix}"), LocalGatewayId = Id("localNetworkGateways", $"lgw-{lab}"), ConnectionId = Id("connections", $"cn-{lab}-to-{network}"),
-                Networks = [Ipv4Prefix.Parse(azureRange)],
+                VirtualNetworkId = Id("virtualNetworks", network), Location = SampleAzure.Region, GatewaySize = size, GatewayId = Id("virtualNetworkGateways", azureGateway),
+                PublicIpId = Id("publicIPAddresses", publicIp), LocalGatewayId = Id("localNetworkGateways", $"lgw-{lab}"), ConnectionId = Id("connections", $"cn-{lab}-to-{network}"),
+                Networks = [Ipv4Prefix.Parse(ranges[0])],
             },
         };
         var hop = SampleWorld.Machines.First(m => m.Name == gateway).Ip;
@@ -116,9 +111,9 @@ internal sealed class SampleLinks : ILinkStore
             Link = link, CreatedAt = DateTimeOffset.Now.AddDays(-12), ChangedAt = DateTimeOffset.Now.AddDays(-12),
             Owned =
             [
-                new(OwnedKind.AzureSubnet, $"{link.Azure.VirtualNetworkId}/subnets/GatewaySubnet", Value: azureRange.Replace(".0.0/16", ".255.0/27")), new(OwnedKind.AzureResource, link.Azure.PublicIpId), new(OwnedKind.AzureResource, link.Azure.GatewayId),
+                new(OwnedKind.AzureSubnet, $"{link.Azure.VirtualNetworkId}/subnets/GatewaySubnet", Value: ranges[0].Replace(".0.0/16", ".255.0/27")), new(OwnedKind.AzureResource, link.Azure.PublicIpId), new(OwnedKind.AzureResource, link.Azure.GatewayId),
                 new(OwnedKind.AzureResource, link.Azure.LocalGatewayId), new(OwnedKind.AzureResource, link.Azure.ConnectionId), new(OwnedKind.VpnInterface, link.HyperV.InterfaceName, machine),
-                .. machinesWithRoute.Select(m => new OwnedItem(OwnedKind.MachineRoute, azureRange, HybridBackend.Machine(m), hop)),
+                .. from routed in machinesWithRoute from range in ranges select new OwnedItem(OwnedKind.MachineRoute, range, HybridBackend.Machine(routed), hop),
                 .. names.Lab.Select(f => new OwnedItem(OwnedKind.LabForwarder, f.Zone, f.Server, Set: string.Join(",", f.Servers))),
             ],
         };
@@ -126,11 +121,12 @@ internal sealed class SampleLinks : ILinkStore
 
     private readonly List<LinkRecord> _records =
     [
-        Record("lab1 to vnet-hub", "lab1", "lab1-RT1", "vnet-hub", GatewaySizes.VpnGw1AZ, "192.168.100.0/24", "10.40.0.0/16",
-            new NameResolution { Lab = [new LabForwarder(HybridBackend.Machine("lab1-DC1"), "azure.contoso.com", [Ipv4Address.Parse("10.40.1.4")])] }, "lab1-DC1", "lab1-CA1", "lab1-SQL1", "lab1-WEB1"),
-        Record("lab2 to vnet-branch", "lab2", "lab2-DC1", "vnet-branch", GatewaySizes.Basic, "192.168.110.0/24", "10.50.0.0/16", new NameResolution()),
+        Record("lab1 to hub", "lab1", "lab1-RT1", "192.168.100.0/24", SampleLinkAzure.HubGroup, "hub", "vpngw-hub", "pip-vpn", GatewaySizes.VpnGw1AZ, SampleLinkAzure.HubRanges,
+            new NameResolution { Lab = [new LabForwarder(HybridBackend.Machine("lab1-DC1"), SampleLinkAzure.Zone, [Ipv4Address.Parse(SampleLinkAzure.DnsServer)])] },
+            "lab1-DC1", "lab1-CA1", "lab1-SQL1", "lab1-WEB1"),
+        Record("lab2 to vnet-branch", "lab2", "lab2-DC1", "192.168.110.0/24", SampleLinkAzure.BranchGroup, "vnet-branch", "vpngw-branch", "pip-vpngw-branch", GatewaySizes.Basic,
+            [SampleLinkAzure.BranchRange], new NameResolution()),
     ];
-
     public StoredLinks Load() => new(_records, []);
     public void Save(LinkRecord record) => throw new InvalidOperationException("This build shows sample data, so nothing was changed.");
     public void Delete(Guid linkId) => throw new InvalidOperationException("This build shows sample data, so nothing was changed.");
@@ -149,7 +145,7 @@ internal sealed class SampleLinkScripts : IGuestRunner
             _ when parameters.ContainsKey("remote") => Gateway(known),
             _ when parameters.Count == 0 => LabMachine(known),
             _ when parameters.ContainsKey("service") => known.Lab == "lab1"
-                ? new { answers = new[] { new { address = HybridBackend.PublicAddress, certificates = new[] { "sample" } } }, problem = (string?)null }
+                ? new { answers = new[] { new { address = SampleLinkAzure.PublicAddress, certificates = new[] { "sample" } } }, problem = (string?)null }
                 : new { answers = Array.Empty<object>(), problem = "No answer." },
             _ => throw new GuestException(GuestErrorCode.ScriptFailed, "This build shows sample data, so nothing was changed."),
         };
@@ -172,8 +168,8 @@ internal sealed class SampleLinkScripts : IGuestRunner
             {
                 new
                 {
-                    name = isUp ? "Azure-vnet-hub" : "Azure-vnet-branch", destinations = new[] { isUp ? "203.0.113.10" : "203.0.113.24" }, enabled = true, state = isUp ? "Connected" : "Disconnected", lastError = isUp ? 0 : 809,
-                    routes = new[] { isUp ? "10.40.0.0/16:100" : "10.50.0.0/16:100" }, protocol = "IKEv2", authentication = "PSKOnly", stays = true, custom = true,
+                    name = isUp ? "Azure-hub" : "Azure-vnet-branch", destinations = new[] { isUp ? SampleLinkAzure.HubGateway : SampleLinkAzure.BranchGateway }, enabled = true, state = isUp ? "Connected" : "Disconnected", lastError = isUp ? 0 : 809,
+                    routes = (isUp ? SampleLinkAzure.HubRanges : [SampleLinkAzure.BranchRange]).Select(r => $"{r}:100").ToArray(), protocol = "IKEv2", authentication = "PSKOnly", stays = true, custom = true,
                     encryptionMethod = windows.EncryptionMethod, integrityCheckMethod = windows.IntegrityCheckMethod, dhGroup = windows.DHGroup, cipherTransformConstants = windows.CipherTransformConstants,
                     authenticationTransformConstants = windows.AuthenticationTransformConstants, pfsGroup = windows.PfsGroup, lifetimeSeconds = 27000, lifetimeKilobytes = 102400000L,
                     bytesIn = isUp ? 1_842_000_000L : 0L, bytesOut = isUp ? 412_000_000L : 0L,
@@ -189,160 +185,158 @@ internal sealed class SampleLinkScripts : IGuestRunner
         return new
         {
             addresses = new[] { $"{address}/24" }, gateway = address[..(address.LastIndexOf('.') + 1)] + "1",
-            routes = new[] { m.Lab == "lab1" ? new { prefix = "10.40.0.0/16", nextHop = "192.168.100.4", persistent = true, metric = 271 } : new { prefix = "10.50.0.0/16", nextHop = "192.168.110.10", persistent = true, metric = 271 } },
+            routes = (m.Lab == "lab1" ? SampleLinkAzure.HubRanges : [SampleLinkAzure.BranchRange]).Select(r => new { prefix = r, nextHop = m.Lab == "lab1" ? "192.168.100.4" : "192.168.110.10", persistent = true, metric = 271 }).ToArray(),
             dnsServer = m.Roles.Any(r => r is "RootDC" or "DC"),
-            forwarders = m.Name == "lab1-DC1" ? new[] { new { zone = "azure.contoso.com", servers = new[] { "10.40.1.4" } } } : [],
+            forwarders = m.Name == "lab1-DC1" ? new[] { new { zone = SampleLinkAzure.Zone, servers = new[] { SampleLinkAzure.DnsServer } } } : [],
         };
     }
 }
 
-/// <summary>A session that is signed in, with a client that talks to <see cref="SampleLinkAzure"/>.</summary>
-internal sealed class SampleLinkSession : IAzureSession
+/// <summary>
+/// The Azure ends of the sample links, in the subscription that the Azure pages show. The in-memory Azure of those pages
+/// keeps and answers them, and this adds the few requests that only links make.
+/// </summary>
+internal sealed class SampleLinkAzure : DelegatingHandler
 {
-    public const string Subscription = "00000000-0000-0000-0000-000000000001";
+    public const string HubGroup = "rg-hub", BranchGroup = "rg-network";
 
-    private readonly ArmClient _client = new(new SampleCredential(), Subscription, new ArmClientOptions { Transport = new HttpClientTransport(new SampleLinkAzure()) });
+    /// <summary>The address at which Azure sees this computer.</summary>
+    public const string PublicAddress = "203.0.113.10";
 
-    public AzureSessionInfo Current { get; } = new()
+    public const string HubGateway = "198.51.100.32", BranchGateway = "198.51.100.50";
+
+    /// <summary>The hub, and the network of the lab 'azlab1', which shares its gateway.</summary>
+    public static readonly string[] HubRanges = ["10.10.0.0/16", "10.20.0.0/16"];
+    public const string BranchRange = "10.50.0.0/16";
+
+    /// <summary>The names of the machines in Azure, and the server that knows them.</summary>
+    public const string Zone = "cloud.contoso.com", DnsServer = "10.10.1.4";
+
+    private const string LabGroup = "azlab";
+
+    private readonly InMemoryArm _azure;
+
+    private SampleLinkAzure(InMemoryArm azure) : base(azure) => _azure = azure;
+
+    /// <summary>The same Azure with the links in it.</summary>
+    public static HttpMessageHandler AddTo(InMemoryArm azure)
     {
-        State = AzureSessionState.SignedIn,
-        Account = new AzureAccount("admin@contoso.com", "Lab admin", "00000000-0000-0000-0000-000000000003"),
-        Tenant = new AzureTenant("00000000-0000-0000-0000-000000000002", "Contoso", "contoso.onmicrosoft.com"),
-        Subscription = new AzureSubscription(Subscription, "Contoso labs"),
-    };
-
-    public event EventHandler? Changed { add { } remove { } }
-    public ArmClient GetArmClient() => _client;
-    public Task<bool> TryRestoreAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
-
-    private sealed class SampleCredential : TokenCredential
-    {
-        private static readonly AccessToken Token = new("sample", DateTimeOffset.MaxValue);
-        public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) => Token;
-        public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken) => new(Token);
-    }
-}
-
-/// <summary>Answers the reading requests to Azure Resource Manager and refuses the rest. Nothing leaves this computer.</summary>
-internal sealed class SampleLinkAzure : HttpMessageHandler
-{
-    private readonly Dictionary<string, JsonObject> _resources = new(StringComparer.OrdinalIgnoreCase);
-
-    public SampleLinkAzure()
-    {
-        AddNetwork("vnet-hub", "10.40.0.0/16", "vpngw-hub", dnsServer: "10.40.1.4");
-        AddNetwork("vnet-branch", "10.50.0.0/16", "vpngw-branch");
-        AddNetwork("vnet-test", "10.60.0.0/16", null);
-        AddNetwork("azlab", "10.70.0.0/16", "s2sgw");
-
-        AddGateway("vpngw-hub", "vnet-hub", "pip-vpngw-hub", "VpnGw1AZ", "203.0.113.10", "Standard", tag: "lab1 to vnet-hub");
-        AddGateway("vpngw-branch", "vnet-branch", "pip-vpngw-branch", "Basic", "203.0.113.24", "Standard", tag: "lab2 to vnet-branch");
-        AddGateway("s2sgw", "azlab", "s2sip", "VpnGw1", "203.0.113.50", "Basic");
-
-        AddConnection("cn-lab1-to-vnet-hub", "vpngw-hub", "lgw-lab1", HybridBackend.PublicAddress, "192.168.100.0/24", "Connected", 1_842_000_000, 412_000_000, tag: "lab1 to vnet-hub", hasPolicy: true);
-        AddConnection("cn-lab2-to-vnet-branch", "vpngw-branch", "lgw-lab2", HybridBackend.PublicAddress, "192.168.110.0/24", "NotConnected", 0, 0, tag: "lab2 to vnet-branch");
-        AddConnection("s2sconnection", "s2sgw", "onpremgw", HybridBackend.PublicAddress, "192.168.120.0/24", "NotConnected", 0, 0);
-        AddConnection("cn-office", "vpngw-hub", "lgw-office", "192.0.2.77", "172.20.0.0/16", "Connected", 96_000_000_000, 51_000_000_000);
+        var links = new SampleLinkAzure(azure);
+        links.AddLinks();
+        return links;
     }
 
-    private static string Id(string type, string name) => HybridBackend.Id(type, name);
+    public static string Id(string group, string type, string name) => InMemoryArm.Id(group, $"Microsoft.Network/{type}", name);
 
-    private void Add(string type, string name, string properties, string? tag = null, string extra = "")
+    private void AddLinks()
     {
-        var resource = JsonNode.Parse($$"""{ "location": "westeurope"{{extra}}, "properties": {{properties}} }""")!.AsObject();
-        resource["id"] = Id(type, name);
-        resource["name"] = name;
-        resource["type"] = $"Microsoft.{(type == "virtualMachines" ? "Compute" : "Network")}/{type}";
-        resource["etag"] = "W/\"1\"";
-        resource["properties"]!["provisioningState"] = "Succeeded";
-        if (tag is not null) resource["tags"] = new JsonObject { [LinkTags.Name] = tag };
-        _resources[(string)resource["id"]!] = resource;
+        // Azure tells the ranges of a peered network with each peering, and a link needs those of the lab.
+        var hub = _azure.Get(Id(HubGroup, "virtualNetworks", "hub"))!;
+        hub["properties"]!["virtualNetworkPeerings"]![0]!["properties"]!["remoteAddressSpace"] = new JsonObject { ["addressPrefixes"] = new JsonArray(HubRanges[1]) };
+        _azure.Add((string)hub["id"]!, hub.ToJsonString());
+
+        AddMachine(HubGroup, "hub-dns1", "hub", "shared", DnsServer);
+        AddGateway(HubGroup, "vpngw-hub", "hub", "pip-vpn", GatewaySizes.VpnGw1AZ, HubGateway, "Standard", "lab1 to hub");
+        AddConnection(HubGroup, "cn-lab1-to-hub", "vpngw-hub", "lgw-lab1", PublicAddress, "192.168.100.0/24", "Connected", 1_842_000_000, 412_000_000, "lab1 to hub", hasPolicy: true);
+        AddConnection(HubGroup, "cn-office", "vpngw-hub", "lgw-office", "192.0.2.77", "172.20.0.0/16", "Connected", 96_000_000_000, 51_000_000_000);
+
+        _azure.AddGroup(BranchGroup);
+        AddNetwork(BranchGroup, "vnet-branch", BranchRange, "vpngw-branch");
+        AddGateway(BranchGroup, "vpngw-branch", "vnet-branch", "pip-vpngw-branch", GatewaySizes.Basic, BranchGateway, "Standard", "lab2 to vnet-branch");
+        AddConnection(BranchGroup, "cn-lab2-to-vnet-branch", "vpngw-branch", "lgw-lab2", PublicAddress, "192.168.110.0/24", "NotConnected", 0, 0, "lab2 to vnet-branch");
+        AddNetwork(BranchGroup, "vnet-test", "10.60.0.0/16", gateway: null);
+        AddMachine(BranchGroup, "test-dns1", "vnet-test", "machines", "10.60.1.4");
+        AddMachine(BranchGroup, "test-web1", "vnet-test", "machines", "10.60.1.5");
+
+        // Somebody deployed this lab from another computer, and linked it with a lab there.
+        _azure.AddGroup(LabGroup, SampleAzure.Region, (AzureTags.AutomatedLab, "azlab"), ("CreationTime", "2026-10-02 08:31:12"));
+        AddNetwork(LabGroup, "azlab", "10.70.0.0/16", "s2sgw");
+        AddMachine(LabGroup, "azlab-DC1", "azlab", "machines", "10.70.1.10");
+        AddGateway(LabGroup, "s2sgw", "azlab", "s2sip", "VpnGw1", "198.51.100.60", "Basic");
+        AddConnection(LabGroup, "s2sconnection", "s2sgw", "onpremgw", "203.0.113.90", "192.168.120.0/24", "NotConnected", 0, 0);
     }
 
-    private void AddNetwork(string name, string range, string? gateway, string? dnsServer = null)
+    private void Add(string id, string properties, string? tag = null, string extra = "") =>
+        _azure.Add(id, $$"""{ "location": "{{SampleAzure.Region}}"{{(tag is null ? "" : $$""", "tags": { "{{LinkTags.Name}}": "{{tag}}" }""")}}{{extra}}, "properties": {{properties}} }""");
+
+    private void AddNetwork(string group, string name, string range, string? gateway)
     {
         var start = range[..range.IndexOf(".0.0/", StringComparison.Ordinal)];
-        var id = Id("virtualNetworks", name);
         var gatewaySubnet = gateway is null ? "" : $$"""
-            , { "id": "{{id}}/subnets/GatewaySubnet", "name": "GatewaySubnet", "properties": { "addressPrefix": "{{start}}.255.0/27", "ipConfigurations": [ { "id": "{{Id("virtualNetworkGateways", gateway)}}/ipConfigurations/default" } ] } }
+            , { "name": "GatewaySubnet", "properties": { "addressPrefix": "{{start}}.255.0/27", "ipConfigurations": [ { "id": "{{Id(group, "virtualNetworkGateways", gateway)}}/ipConfigurations/default" } ] } }
             """;
-        Add("virtualNetworks", name, $$"""
-            { "addressSpace": { "addressPrefixes": ["{{range}}"] }, "subnets": [ { "id": "{{id}}/subnets/machines", "name": "machines", "properties": { "addressPrefix": "{{start}}.1.0/24" } }{{gatewaySubnet}} ] }
+        Add(Id(group, "virtualNetworks", name), $$"""
+            { "addressSpace": { "addressPrefixes": ["{{range}}"] }, "subnets": [ { "name": "machines", "properties": { "addressPrefix": "{{start}}.1.0/24" } }{{gatewaySubnet}} ] }
             """);
-
-        foreach (var (machine, address) in new[] { ("dns1", dnsServer ?? $"{start}.1.4"), ("web1", $"{start}.1.5") })
-        {
-            var full = $"{name.Replace("vnet-", "")}-{machine}";
-            Add("networkInterfaces", $"nic-{full}", $$"""
-                { "virtualMachine": { "id": "{{Id("virtualMachines", full)}}" }, "ipConfigurations": [ { "name": "ipconfig1", "properties": { "privateIPAddress": "{{address}}", "subnet": { "id": "{{id}}/subnets/machines" } } } ] }
-                """);
-            Add("virtualMachines", full, "{ }");
-        }
     }
 
-    private void AddGateway(string name, string network, string publicIp, string size, string address, string publicIpSize, string? tag = null)
+    private void AddMachine(string group, string name, string network, string subnet, string address)
     {
-        Add("publicIPAddresses", publicIp, $$"""{ "ipAddress": "{{address}}", "publicIPAllocationMethod": "Static", "ipConfiguration": { "id": "{{Id("virtualNetworkGateways", name)}}/ipConfigurations/default" } }""",
-            tag, $$""", "sku": { "name": "{{publicIpSize}}", "tier": "Regional" }""");
-        Add("virtualNetworkGateways", name, $$"""
-            { "gatewayType": "Vpn", "vpnType": "RouteBased", "activeActive": false, "sku": { "name": "{{size}}", "tier": "{{size}}" }, "ipConfigurations": [ { "id": "{{Id("virtualNetworkGateways", name)}}/ipConfigurations/default", "name": "default",
-              "properties": { "subnet": { "id": "{{Id("virtualNetworks", network)}}/subnets/GatewaySubnet" }, "publicIPAddress": { "id": "{{Id("publicIPAddresses", publicIp)}}" } } } ] }
+        var id = InMemoryArm.Id(group, "Microsoft.Compute/virtualMachines", name);
+        var disk = InMemoryArm.Id(group, "Microsoft.Compute/disks", $"{name}-os");
+        Add(disk, $$"""{ "diskSizeGB": 127, "osType": "Windows", "diskState": "Attached" }""", extra: $$""", "sku": { "name": "StandardSSD_LRS" }, "managedBy": "{{id}}" """);
+        Add(Id(group, "networkInterfaces", $"nic-{name}"), $$"""
+            { "virtualMachine": { "id": "{{id}}" }, "ipConfigurations": [ { "name": "ipconfig1", "properties": { "primary": true, "privateIPAddress": "{{address}}", "privateIPAllocationMethod": "Static",
+              "subnet": { "id": "{{Id(group, "virtualNetworks", network)}}/subnets/{{subnet}}" } } } ] }
+            """);
+        _azure.Add(id, $$"""
+            { "location": "{{SampleAzure.Region}}", "properties": { "vmId": "{{SampleWorld.GuidFor("vm-" + name)}}", "timeCreated": "2026-11-05T10:12:00Z", "hardwareProfile": { "vmSize": "Standard_B2ms" },
+              "storageProfile": { "dataDisks": [], "imageReference": { "publisher": "MicrosoftWindowsServer", "offer": "WindowsServer", "sku": "2022-datacenter-g2", "version": "latest" },
+                "osDisk": { "osType": "Windows", "name": "{{name}}-os", "createOption": "FromImage", "managedDisk": { "id": "{{disk}}", "storageAccountType": "StandardSSD_LRS" } } },
+              "osProfile": { "computerName": "{{name}}", "adminUsername": "labadmin" },
+              "networkProfile": { "networkInterfaces": [ { "id": "{{Id(group, "networkInterfaces", $"nic-{name}")}}", "properties": { "primary": true } } ] } } }
+            """, "running");
+    }
+
+    private void AddGateway(string group, string name, string network, string publicIp, string size, string address, string publicIpSize, string? tag = null)
+    {
+        Add(Id(group, "publicIPAddresses", publicIp), $$"""{ "ipAddress": "{{address}}", "publicIPAllocationMethod": "Static" }""", tag, $$""", "sku": { "name": "{{publicIpSize}}", "tier": "Regional" }""");
+        Add(Id(group, "virtualNetworkGateways", name), $$"""
+            { "gatewayType": "Vpn", "vpnType": "RouteBased", "activeActive": false, "sku": { "name": "{{size}}", "tier": "{{size}}" }, "ipConfigurations": [ { "id": "{{Id(group, "virtualNetworkGateways", name)}}/ipConfigurations/default", "name": "default",
+              "properties": { "subnet": { "id": "{{Id(group, "virtualNetworks", network)}}/subnets/GatewaySubnet" }, "publicIPAddress": { "id": "{{Id(group, "publicIPAddresses", publicIp)}}" } } } ] }
             """, tag);
     }
 
-    private void AddConnection(string name, string gateway, string localGateway, string address, string range, string status, long fromAzure, long toAzure, string? tag = null, bool hasPolicy = false)
+    private void AddConnection(string group, string name, string gateway, string localGateway, string address, string range, string status, long fromAzure, long toAzure, string? tag = null, bool hasPolicy = false)
     {
-        Add("localNetworkGateways", localGateway, $$"""{ "gatewayIpAddress": "{{address}}", "localNetworkAddressSpace": { "addressPrefixes": ["{{range}}"] } }""", tag);
+        Add(Id(group, "localNetworkGateways", localGateway), $$"""{ "gatewayIpAddress": "{{address}}", "localNetworkAddressSpace": { "addressPrefixes": ["{{range}}"] } }""", tag);
 
         var s = EncryptionSettings.Strong;
         var policy = !hasPolicy ? "" : $$"""
             , "ipsecPolicies": [ { "saLifeTimeSeconds": {{s.LifetimeSeconds}}, "saDataSizeKilobytes": {{s.LifetimeKilobytes}}, "ipsecEncryption": "{{s.IpsecEncryption}}", "ipsecIntegrity": "{{s.IpsecIntegrity}}",
               "ikeEncryption": "{{s.IkeEncryption}}", "ikeIntegrity": "{{s.IkeIntegrity}}", "dhGroup": "{{s.DhGroup}}", "pfsGroup": "{{s.PfsGroup}}" } ]
             """;
-        Add("connections", name, $$"""
+        Add(Id(group, "connections", name), $$"""
             { "connectionType": "IPsec", "connectionProtocol": "IKEv2", "connectionMode": "Default", "connectionStatus": "{{status}}", "egressBytesTransferred": {{fromAzure}}, "ingressBytesTransferred": {{toAzure}},
-              "virtualNetworkGateway1": { "id": "{{Id("virtualNetworkGateways", gateway)}}" }, "localNetworkGateway2": { "id": "{{Id("localNetworkGateways", localGateway)}}" }{{policy}} }
+              "virtualNetworkGateway1": { "id": "{{Id(group, "virtualNetworkGateways", gateway)}}" }, "localNetworkGateway2": { "id": "{{Id(group, "localNetworkGateways", localGateway)}}" }{{policy}} }
             """, tag);
     }
 
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => Task.FromResult(Send(request, cancellationToken));
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        Answer(request) is { } response ? Task.FromResult(response) : base.SendAsync(request, cancellationToken);
 
-    protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
-    {
-        var response = Answer(request);
-        response.RequestMessage = request;
-        return response;
-    }
+    protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken) => Answer(request) ?? base.Send(request, cancellationToken);
 
-    private HttpResponseMessage Answer(HttpRequestMessage request)
+    /// <summary>All resources of a type, the connections of a gateway, and the key of a connection. Null for any other request.</summary>
+    private HttpResponseMessage? Answer(HttpRequestMessage request)
     {
+        if (request.Method != HttpMethod.Get) return null;
+
         var path = Uri.UnescapeDataString(request.RequestUri!.AbsolutePath).TrimEnd('/');
-        var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        if (request.Method != HttpMethod.Get) return Error(HttpStatusCode.Forbidden, "SampleData", "This build shows sample data, so nothing was changed.");
+        var query = Uri.UnescapeDataString(request.RequestUri.Query);
+        var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries).Select(p => p.ToLowerInvariant()).ToArray();
+        var parent = path[..Math.Max(0, path.LastIndexOf('/'))];
 
-        if (path.EndsWith("/permissions", StringComparison.OrdinalIgnoreCase)) return List([new JsonObject { ["actions"] = new JsonArray("*"), ["notActions"] = new JsonArray() }]);
-        if (_resources.TryGetValue(path, out var resource)) return Json(resource);
+        JsonObject List(Func<JsonObject, bool> which) =>
+            new() { ["value"] = new JsonArray([.. _azure.Children($"/subscriptions/{InMemoryArm.Subscription}/resourceGroups").Where(which)]) };
 
-        // The general list of resources with a filter, or the list of one type.
-        if (parts is [_, _, "resources"]) return List(_resources.Values.Where(r => Uri.UnescapeDataString(request.RequestUri.Query).Contains($"'{r["type"]}'", StringComparison.OrdinalIgnoreCase)));
-        if (parts is [_, _, "providers", var provider, var type]) return List(_resources.Values.Where(r => string.Equals((string)r["type"]!, $"{provider}/{type}", StringComparison.OrdinalIgnoreCase)));
-
-        if (parts.Length < 9 || !_resources.TryGetValue("/" + string.Join('/', parts.Take(8)), out var owner)) return Error(HttpStatusCode.NotFound, "ResourceNotFound", $"The resource '{path}' was not found.");
-
-        return parts[8].ToLowerInvariant() switch
+        var body = parts switch
         {
-            "sharedkey" => Json(new JsonObject { ["value"] = (string)owner["name"]! == "s2sconnection" ? "Somepass1" : "a-made-up-key-for-sample-data" }),
-            "connections" => List(_resources.Values.Where(r => string.Equals((string?)r["properties"]!["virtualNetworkGateway1"]?["id"], (string)owner["id"]!, StringComparison.OrdinalIgnoreCase))),
-            "instanceview" => Json(new JsonObject { ["statuses"] = new JsonArray(new JsonObject { ["code"] = "PowerState/running", ["displayStatus"] = "VM running" }) }),
-            _ => Error(HttpStatusCode.NotFound, "ResourceNotFound", $"The resource '{path}' was not found."),
+            [_, _, "resources"] when query.Contains("resourceType eq") => List(r => query.Contains($"'{r["type"]}'", StringComparison.OrdinalIgnoreCase)),
+            [.., "virtualnetworkgateways", _, "connections"] => List(r => ResourceIds.Same((string?)r["properties"]?["virtualNetworkGateway1"]?["id"], parent)),
+            [.., "connections", var name, "sharedkey"] => new JsonObject { ["value"] = name == "s2sconnection" ? "Somepass1" : "a-made-up-key-for-sample-data" },
+            _ => null,
         };
+        return body is null ? null : new HttpResponseMessage(HttpStatusCode.OK) { RequestMessage = request, Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json") };
     }
-
-    private static HttpResponseMessage List(IEnumerable<JsonObject> items) => Json(new JsonObject { ["value"] = new JsonArray([.. items.Select(i => i.DeepClone())]) });
-
-    private static HttpResponseMessage Error(HttpStatusCode status, string code, string message) =>
-        Json(new JsonObject { ["error"] = new JsonObject { ["code"] = code, ["message"] = message } }, status);
-
-    private static HttpResponseMessage Json(JsonObject body, HttpStatusCode status = HttpStatusCode.OK) =>
-        new(status) { Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json") };
 }

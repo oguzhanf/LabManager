@@ -174,7 +174,7 @@ internal static class LinkFactLists
             new("Virtual network", end.VirtualNetworkId.Length > 0 ? ResourceIds.NameOf(end.VirtualNetworkId) : "Not known"),
         ];
         if ((network?.AddressSpace ?? end.Networks) is { Count: > 0 } ranges) facts.Add(new("Networks", List(ranges), IsCode: true));
-        if (network?.SharesGatewayWith.Select(p => $"{ResourceIds.NameOf(p.RemoteNetworkId)} ({List(p.RemoteAddressSpace)})").ToList() is { Count: > 0 } peers)
+        if (network?.SharesGatewayWith.Where(p => p.RemoteAddressSpace.Count > 0).Select(p => $"{ResourceIds.NameOf(p.RemoteNetworkId)} ({List(p.RemoteAddressSpace)})").ToList() is { Count: > 0 } peers)
             facts.Add(new("Also reaches", string.Join(Environment.NewLine, peers)));
         facts.Add(new("Gateway size", entry.Gateway?.Size ?? end.GatewaySize));
         facts.Add(new("Public address", entry.Gateway?.PublicAddress ?? "None yet", IsCode: true));
