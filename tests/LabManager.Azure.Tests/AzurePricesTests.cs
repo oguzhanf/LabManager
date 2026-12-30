@@ -1,5 +1,8 @@
 using LabManager.App.SampleData;
+using LabManager.Azure.Arm;
+using LabManager.Azure.Inventory;
 using LabManager.Azure.Prices;
+using LabManager.Core.Models;
 using static LabManager.App.SampleData.SamplePrices;
 
 namespace LabManager.Azure.Tests;
@@ -73,6 +76,24 @@ public class AzurePricesTests
         Assert.False(estimate.IsComplete);
         Assert.Equal(32.85m, estimate.MonthlyTotal);
         Assert.Contains("Data the NAT gateway processes", estimate.NotIncluded);
+    }
+
+    [Fact]
+    public async Task ABill_AddsUpTheGroups_AndPricesAMachineThatIsOffWithoutCountingIt()
+    {
+        var session = new FakeAzureSession(SampleAzure.Create());
+        var azure = await AzureReader.ReadAsync(new ArmApi(session.GetArmClient()), session.Current);
+
+        var bill = await new AzureCosts(new AzurePrices(new SamplePrices())).BillAsync(azure);
+
+        Assert.True(bill.Total.IsComplete);
+        Assert.Equal(bill.Total.MonthlyTotal, bill.Groups.Values.Sum(g => g.MonthlyTotal));
+        Assert.DoesNotContain(InMemoryArm.Group("AutomatedLabSources"), bill.Groups.Keys); // nothing in it has a price here
+        Assert.Contains("Gateways", bill.Total.NotIncluded); // hybrid links knows what theirs cost
+
+        var off = Assert.Single(azure.Machines, m => m.State == VmState.Off);
+        Assert.True(bill.Resources[off.Id.ToUpperInvariant()] > 0);
+        Assert.DoesNotContain(bill.Total.Lines, l => l.Item.Contains($"machine '{off.Name}'"));
     }
 
     [Fact]

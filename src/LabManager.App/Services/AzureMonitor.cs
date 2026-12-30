@@ -4,6 +4,7 @@ using LabManager.Azure;
 using LabManager.Azure.Inventory;
 using LabManager.Azure.Labs;
 using LabManager.Azure.Networking;
+using LabManager.Azure.Prices;
 using LabManager.Core.Capabilities;
 
 namespace LabManager.App.Services;
@@ -27,6 +28,14 @@ internal static class AzureMonitor
 
     /// <summary>What labs left behind, as of the last reading.</summary>
     public static IReadOnlyList<AzureLeftover> Leftovers { get; private set; } = [];
+
+    /// <summary>What everything costs, as of the last reading. Null until the price list has answered.</summary>
+    public static AzureBill? Bill { get; private set; }
+
+    private static IReadOnlyDictionary<string, string> _regions = new Dictionary<string, string>();
+
+    /// <summary>"West Europe" for "westeurope".</summary>
+    public static string TitleOf(string region) => _regions.GetValueOrDefault(region, region);
 
     /// <summary>Raised on any thread when a page has something new to show: the sign-in, the inventory, the findings or the leftovers.</summary>
     public static event Action? Changed;
@@ -94,12 +103,14 @@ internal static class AzureMonitor
             var azure = AzureFeature.Inventory.Current;
             var findings = azure is null ? [] : AzureNetworkDiagnosis.Run(azure);
             var leftovers = azure is null ? [] : await AzureFeature.Leftovers.FindAsync(azure);
+            var bill = azure is null ? null : await new AzureCosts(AzureFeature.Prices).BillAsync(azure);
+            if (azure is not null && _regions.Count == 0) await ReadRegionsAsync();
 
             // Something newer was read in the meantime, and has a turn of its own.
             if (!ReferenceEquals(azure, AzureFeature.Inventory.Current)) return;
 
             var isNew = !findings.Select(f => f.Id).SequenceEqual(Findings.Select(f => f.Id));
-            (Findings, Leftovers) = (findings, leftovers);
+            (Findings, Leftovers, Bill) = (findings, leftovers, bill);
             if (isNew) _ = CheckAsync(AzureCapabilities.Networks);
         }
         catch (Exception ex)
@@ -108,6 +119,12 @@ internal static class AzureMonitor
         }
 
         Changed?.Invoke();
+    }
+
+    private static async Task ReadRegionsAsync()
+    {
+        try { _regions = (await AzureFeature.Limits.GetRegionsAsync()).ToDictionary(r => r.Name, r => r.Title, StringComparer.OrdinalIgnoreCase); }
+        catch (InvalidOperationException ex) { App.Log($"The names of the Azure regions could not be read: {ex.Message}"); }
     }
 
     private static void OnJobFinished(JobSnapshot job)

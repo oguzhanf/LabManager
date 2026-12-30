@@ -19,6 +19,7 @@ public sealed class ShellBrowser : IBrowserLauncher
     private const int NeedDispatch = 1;         // SWFO_NEEDDISPATCH
     private const uint BackgroundItem = 0;      // SVGIO_BACKGROUND
     private const int ShowNormal = 1;
+    private const string NoDesktop = "The desktop is not available, so nothing can be opened on it.";
 
     private static readonly Guid TopLevelBrowser = new("4C96BE40-915C-11CF-99D3-00AA004AE837");
     private static readonly Guid Dispatch = new("00020400-0000-0000-C000-000000000046");
@@ -33,9 +34,23 @@ public sealed class ShellBrowser : IBrowserLauncher
             return;
         }
 
+        Execute(address.AbsoluteUri, Type.Missing);
+    }
+
+    /// <summary>Starts a program with the rights of the desktop, for the same reason.</summary>
+    /// <param name="program">The full path.</param>
+    public static void Start(string program, string arguments)
+    {
+        if (!Path.IsPathFullyQualified(program)) throw new ArgumentException("Name the program with its folder.", nameof(program));
+
+        if (Environment.IsPrivilegedProcess) Execute(program, arguments);
+        else Process.Start(new ProcessStartInfo(program, arguments) { UseShellExecute = true })?.Dispose();
+    }
+
+    private static void Execute(string file, object arguments)
+    {
         var shell = FindDesktopShell();
-        shell.GetType().InvokeMember("ShellExecute", BindingFlags.InvokeMethod, null, shell,
-            [address.AbsoluteUri, Type.Missing, Type.Missing, Type.Missing, ShowNormal]);
+        shell.GetType().InvokeMember("ShellExecute", BindingFlags.InvokeMethod, null, shell, [file, arguments, Type.Missing, Type.Missing, ShowNormal]);
     }
 
     /// <summary>The Application object of the shell that runs the desktop. It lives in that process, not in this one.</summary>
@@ -44,7 +59,7 @@ public sealed class ShellBrowser : IBrowserLauncher
         var windows = (IShellWindows)new ShellWindows();
         object location = 0, root = Type.Missing;
         if (windows.FindWindowSW(ref location, ref root, DesktopWindow, out _, NeedDispatch, out var desktop) != 0 || desktop is null)
-            throw new InvalidOperationException("The desktop is not available, so the browser cannot be opened.");
+            throw new InvalidOperationException(NoDesktop);
 
         var service = TopLevelBrowser;
         var browserId = typeof(IShellBrowser).GUID;
@@ -55,7 +70,7 @@ public sealed class ShellBrowser : IBrowserLauncher
         view.GetItemObject(BackgroundItem, ref dispatch, out var folderView);
 
         return folderView.GetType().InvokeMember("Application", BindingFlags.GetProperty, null, folderView, null)
-            ?? throw new InvalidOperationException("The desktop is not available, so the browser cannot be opened.");
+            ?? throw new InvalidOperationException(NoDesktop);
     }
 
     [ComImport, Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39")]

@@ -1,3 +1,4 @@
+using System.Buffers.Text;
 using Azure.Core;
 using Azure.Core.Pipeline;
 using Azure.ResourceManager;
@@ -23,6 +24,10 @@ internal static class AzureBackend
         [.. AzureLabModules.Needed.Select(m => new AzureModule(m.Name, Version.Parse(m.Version), Version.Parse(m.Version)))];
 
     public static Task<string> GetInstallationIdAsync() => Task.FromResult(SampleAzure.HostId);
+
+    public static void Open(Uri page) => throw new InvalidOperationException(Backend.Refusal);
+
+    public static void StartProgram(string program, string arguments) => throw new InvalidOperationException(Backend.Refusal);
 
     /// <summary>
     /// Signed in from the start. <c>--azure out</c>, <c>--azure expired</c> and <c>--azure none</c> show what the pages look like
@@ -82,8 +87,10 @@ internal static class AzureBackend
         public Task<IReadOnlyList<AzureSubscription>> GetSubscriptionsAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<AzureSubscription>>([SignedIn.Subscription!, new("66666666-6666-6666-6666-666666666666", "Contoso production")]);
 
-        public Task<AzureAccessToken> GetAccessTokenAsync(TimeSpan minimumLifetime, CancellationToken cancellationToken = default) =>
-            throw new InvalidOperationException(Backend.Refusal);
+        /// <summary>No token: only what a token says about the address of this computer.</summary>
+        public Task<AzureAccessToken> GetAccessTokenAsync(TimeSpan minimumLifetime, CancellationToken cancellationToken = default) => Current.IsSignedIn
+            ? Task.FromResult(new AzureAccessToken($".{Base64Url.EncodeToString("""{"ipaddr":"203.0.113.10"}"""u8)}.", DateTimeOffset.MaxValue, Current))
+            : throw new AzureNotSignedInException(Current);
 
         private Task Show(AzureSessionInfo info)
         {

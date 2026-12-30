@@ -23,6 +23,10 @@ internal static class AzureChanges
         return null;
     }
 
+    /// <summary>The lab that has a resource group of the subscription for itself. Null for any other group.</summary>
+    public static LabOverview? FindLab(string group) => (App.Host.Current?.Labs ?? []).FirstOrDefault(l => l.Definition.Azure is { } azure
+        && ArmId.Same(azure.ResourceGroup, group) && ArmId.Same(azure.SubscriptionId, AzureFeature.Session.Current.Subscription?.SubscriptionId));
+
     public static Task<ChangePlan> ResizeAsync(AzureMachine machine, string size, CancellationToken cancellationToken) => FindLab(machine) is { } found
         ? AzureFeature.LabPlans.ChangeAsync(found.Lab, [], [(found.Machine, size)], cancellationToken)
         : AzureFeature.MachinePlans.ResizeAsync(machine, size, cancellationToken);
