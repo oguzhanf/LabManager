@@ -175,7 +175,7 @@ public class AddressPlanTests
     }
 
     [Theory]
-    [InlineData("192.168.10.0/24", "192.168.11.0/24")] // where AutomatedLab starts. A range up to 192.168.64.0/24 would cover the network of this host
+    [InlineData("192.168.11.0/24", "192.168.10.0/24")] // the first one AutomatedLab picks. A range up to 192.168.64.0/24 would cover the network of this host
     [InlineData("172.20.0.0/24", "172.20.1.0/24")] // nothing outside this block can share the range
     public void TheNextNetwork_IsOneThatTheNatNetworkOfThisHostCanTakeIn(string lab, string next)
     {

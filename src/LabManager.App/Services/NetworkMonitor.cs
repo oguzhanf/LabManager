@@ -192,7 +192,7 @@ public sealed class NetworkMonitor
         Publish(null);
         Changed?.Invoke();
 
-        // Home and the Capabilities page follow the checks, not this monitor.
+        // The Capabilities page follows the checks, not this monitor.
         if (!(before?.Findings ?? []).Select(f => f.Id).SequenceEqual(now.Findings.Select(f => f.Id)))
             _ = AppServices.Capabilities.CheckAsync(NetworkCapabilities.Health);
 
@@ -216,6 +216,7 @@ public sealed class NetworkMonitor
         Error = error;
         _queue?.TryEnqueue(() => Updated?.Invoke());
     }
+
     /// <summary>
     /// The labs and machines as they are now. Not through <see cref="InventoryService"/>: its watch reports what has
     /// changed since the last read there, so a read for this monitor would hide a change from all other pages.
