@@ -230,6 +230,11 @@ it builds machines on base images. So only administrators and Windows may change
   install something or create machines use the lab sources and the machine folder. What only other programs of the same
   user can change is shown as Limited and stops nothing, because Windows does not keep these programs apart. For the
   definition of a lab it counts as well.
+- A definition keeps full paths, also of the day it was made. A job that installs something checks what it names outside
+  the lab sources in the same way, with the folders above it. Whoever can rename one of these can put something else in
+  its place. A lab whose own files are in another folder is not used. It is a copy, and AutomatedLab would work with the
+  original.
+- A job checks the definition again after it has written it, because by default everybody may add files to the lab store.
 - A lab that somebody else can change is shown and not used. A plan that protects the folder leaves it as it is, because
   it would count as checked otherwise. It has a plan of its own, which says who could change it.
 - The settings that are stored for AutomatedLab are not loaded, because other programs can change them. Every command to

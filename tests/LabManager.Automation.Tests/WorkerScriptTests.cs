@@ -191,7 +191,8 @@ public class WorkerScriptTests(WorkerFunctions worker) : IClassFixture<WorkerFun
         Assert.True(At("Invoke-ModifyAddScript -Text $addScript") < remove);
 
         Assert.True(secondDefinition < At("Export-LabDefinition -Force"));
-        Assert.True(At("Export-LabDefinition -Force") < At("Import-Lab -Path"));
+        Assert.True(At("Export-LabDefinition -Force") < At("Assert-TrustedLab -LabName $labName -Again"));
+        Assert.True(At("Assert-TrustedLab -LabName $labName -Again") < At("Import-Lab -Path"));
         Assert.True(At("Import-Lab -Path") < At("Invoke-InstallPhases"));
     }
 
@@ -216,7 +217,8 @@ public class WorkerScriptTests(WorkerFunctions worker) : IClassFixture<WorkerFun
         Assert.Contains("Assert-ModifiableLab", body);
         Assert.Contains("is a copy", script);
         Assert.Contains("also defines it", script);
-        Assert.Contains("not a folder named after the VM", body);
+        Assert.Contains("Assert-OwnDiskFolder", body);
+        Assert.Contains("not a folder named after the VM", script);
         Assert.Contains("More than one VM is named", body);
     }
 

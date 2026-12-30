@@ -18,7 +18,7 @@ public sealed class WorkerAzureLabTests : IClassFixture<WorkerFunctions>, IDispo
         _worker = worker;
         var target = Folder("azlab1");
         foreach (var file in Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "AzureFixtures", "azlab1")))
-            File.Copy(file, Path.Combine(target, Path.GetFileName(file)));
+            File.WriteAllText(Path.Combine(target, Path.GetFileName(file)), File.ReadAllText(file).Replace(@"C:\ProgramData", _programData, StringComparison.Ordinal));
     }
 
     public void Dispose() => Directory.Delete(_programData, recursive: true);
@@ -55,6 +55,20 @@ public sealed class WorkerAzureLabTests : IClassFixture<WorkerFunctions>, IDispo
         Assert.Equal(12, output.Length);
         Assert.All(output[..11], line => Assert.Contains("'azlab1' is not a Hyper-V lab: it has parts on Azure", line));
         Assert.Contains("'azlab1' already exists on Azure", output[11]);
+    }
+
+    [Fact]
+    public async Task ALabWithOnlyANetworkInAzure_IsRefusedAsWell()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        WriteLab("lab1", "<Machine><Name>lab1-DC1</Name></Machine>");
+        File.WriteAllText(Path.Combine(Folder("lab1"), "Lab.xml"),
+            """<Lab><DefaultVirtualizationEngine>HyperV</DefaultVirtualizationEngine><VirtualNetworks><VirtualNetwork Name="lab1" HostType="HyperV" /><VirtualNetwork Name="hub" HostType="Azure" /></VirtualNetworks></Lab>""");
+
+        var output = await _worker.RunAsync(_programData, "try { Assert-HyperVLab -LabName 'lab1' -Command 'RemoveLab' } catch { \"$_\" }");
+
+        Assert.Contains("it has parts on Azure", Assert.Single(output));
     }
 
     [Fact]

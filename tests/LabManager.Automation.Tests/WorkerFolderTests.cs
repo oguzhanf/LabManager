@@ -55,11 +55,12 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
     private void WriteLab(string name, string machine) =>
         Write($@"AutomatedLab\Labs\{name}\Machines.xml", $"<Machines><Machine><Name>{machine}</Name></Machine></Machines>");
 
+    /// <summary>Gives every user rights on a file, or on a folder and what is in it.</summary>
     [SupportedOSPlatform("windows")]
-    private void Allow(string path, FileSystemRights rights)
+    private void Allow(string path, FileSystemRights rights, bool onlyHere = false)
     {
         var full = Path.Combine(_programData, path);
-        FileSystemAccessRule Rule(InheritanceFlags passedOn) => new(new SecurityIdentifier(Users), rights, passedOn, PropagationFlags.None, AccessControlType.Allow);
+        FileSystemAccessRule Rule(InheritanceFlags passedOn) => new(new SecurityIdentifier(Users), rights, onlyHere ? InheritanceFlags.None : passedOn, PropagationFlags.None, AccessControlType.Allow);
 
         if (File.Exists(full))
         {
@@ -103,6 +104,7 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
                 "$kind $($script:FolderRights[$kind])"
                 foreach ($item in {{string.Join(", ", rights.Select(r => $"'{r}'"))}}) {
                     foreach ($directory in $true, $false) { "$kind $directory $item $((Get-OthersWhoCanChange -Sddl $item -Kind $kind -Directory:$directory) -join ' ')" }
+                    foreach ($drive in $true, $false) { "$kind above $drive $item $((Get-OthersWhoCanReplace -Sddl $item -Kind $kind -Drive:$drive) -join ' ')" }
                 }
             }
             """);
@@ -113,8 +115,12 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
             var rules = new FolderRules(kind, account);
             expected.Add($"{kind} {rules.NewFolder}");
             foreach (var item in rights)
+            {
                 foreach (var directory in new[] { true, false })
                     expected.Add($"{kind} {directory} {item} {string.Join(' ', rules.OthersWhoCanChange(new RawSecurityDescriptor(item), directory))}".Trim());
+                foreach (var drive in new[] { true, false })
+                    expected.Add($"{kind} above {drive} {item} {string.Join(' ', rules.OthersWhoCanReplace(new RawSecurityDescriptor(item), drive))}".Trim());
+            }
         }
 
         Assert.Equal(expected, answers);
@@ -172,6 +178,106 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
         Assert.False(Directory.Exists(Path.Combine(_programData, "AutomatedLab", "Labs", "lab1")));
     }
 
+    /// <summary>AutomatedLab puts the disks of a machine into this folder when it is there, and they get its rights.</summary>
+    [Fact]
+    public async Task AFolderThatIsThereForANewMachine_StopsTheLab_WhenEverybodyCanChangeIt()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        Write(@"LabSources\Tools\WinSAT.exe");
+        Directory.CreateDirectory(Path.Combine(_programData, "Machines", "lab1-DC1"));
+        Allow(@"Machines\lab1-DC1", FileSystemRights.Modify);
+
+        var output = await RunAsync(Deploy + """
+            function global:Get-VM { }
+            Invoke-Job 'DeployLab' $deploy
+            function global:Get-VM { [CmdletBinding()] param($Name) [pscustomobject]@{ Name = $Name } }
+            Assert-MachineFolder -Path $folders.machines -Machines 'lab1-DC1'; 'the machine exists, so its folder is not used'
+            """);
+
+        Assert.StartsWith("FAILED The folder for the new machine 'lab1-DC1' is there already.", Assert.Single(output, l => l.StartsWith("FAILED ", StringComparison.Ordinal)));
+        Assert.DoesNotContain(output, l => l.StartsWith("CALL Install-Lab", StringComparison.Ordinal));
+        Assert.Contains("the machine exists, so its folder is not used", output);
+    }
+
+    /// <summary>With the rights of Windows, everybody may add something to the lab store, also while a job runs.</summary>
+    [Theory]
+    [InlineData("$deploy.script += \"`nOpen-Lab\"", false)] // the folder, before AutomatedLab writes passwords into it
+    [InlineData("$export = ${function:Export-LabDefinition}; function global:Export-LabDefinition { param([switch]$Force, [switch]$ExportDefaultUnattendedXml) & $export; Open-Lab }", true)]
+    public async Task WhatSomebodyPutsInPlaceDuringADeployment_IsNotUsed(string meanwhile, bool isExported)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        Write(@"LabSources\Tools\WinSAT.exe");
+        var output = await RunAsync(Deploy + $$"""
+            function global:Open-Lab {
+                $lab = New-Item -ItemType Directory -Force "$env:ProgramData\AutomatedLab\Labs\lab1"
+                $rights = $lab.GetAccessControl()
+                $rights.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier '{{Users}}'), 'Modify', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+                $lab.SetAccessControl($rights)
+            }
+            {{meanwhile}}
+            Invoke-Job 'DeployLab' $deploy
+            """);
+
+        var end = Assert.Single(output, l => l.StartsWith("FAILED ", StringComparison.Ordinal));
+        Assert.StartsWith("FAILED The lab 'lab1' is not used, because somebody besides administrators can change what it does.", end);
+        Assert.DoesNotContain("Nothing was changed", end);
+        Assert.Equal(isExported, output.Contains("CALL Export-LabDefinition"));
+        Assert.DoesNotContain(output, l => l.StartsWith("CALL Install-Lab", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A definition keeps full paths. So a lab can use another LabSources folder than the one in Settings, and AutomatedLab
+    /// runs the scripts of custom roles from there on this computer.
+    /// </summary>
+    [Theory]
+    [InlineData(@"Other\LabSources\CustomRoles\Demo\HostStart.ps1", FileSystemRights.Write, "can be changed by every user")]
+    [InlineData(@"Other\LabSources\ISOs\server.iso", FileSystemRights.Write, "can be changed by every user")]
+    [InlineData("Other", FileSystemRights.Delete, "can be renamed by every user")]
+    [InlineData(@"Other\LabSources\CustomRoles", FileSystemRights.CreateDirectories, "Demo' does not exist, and can be created by every user", @"Other\LabSources\CustomRoles\Demo")]
+    public async Task ALabWithScriptsFromAnotherFolder_IsOnlyInstalled_WhenNobodyElseCanChangeThem(string open, FileSystemRights rights, string because, string? gone = null)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        Write(@"LabSources\Tools\WinSAT.exe");
+        Write(@"Other\LabSources\CustomRoles\Demo\HostStart.ps1");
+        Write(@"Other\LabSources\ISOs\server.iso");
+        var other = Path.Combine(_programData, "Other", "LabSources");
+        Write(@"AutomatedLab\Labs\lab1\Lab.xml", $@"<Lab><Sources><ISOs><IsoImage><Path>{other}\ISOs\old.iso</Path></IsoImage></ISOs></Sources></Lab>"); // an ISO that is gone stops nothing
+        Write(@"AutomatedLab\Labs\lab1\Machines.xml", $"""
+            <Machines><Machine>
+              <Name>lab1-WEB1</Name>
+              <OperatingSystem><IsoPath>{other}\ISOs\server.iso</IsoPath></OperatingSystem>
+              <PostInstallation><DependencyFolder Path="{other}/CustomRoles/Demo" /><IsCustomRole>true</IsCustomRole></PostInstallation>
+            </Machine></Machines>
+            """);
+
+        const string request = """
+            $request = @{
+                labName = 'lab1'; phases = @('PostInstallations'); addScript = "Add-LabMachineDefinition -Name 'lab1-WEB2'"
+                folders = [pscustomobject]@{ labSources = "$env:ProgramData\LabSources"; machines = "$env:ProgramData\Machines" }
+            }
+
+            """;
+        var output = await RunAsync(request + "Invoke-Job 'InstallLab' $request");
+        Assert.Contains(output, l => l.StartsWith("DONE ", StringComparison.Ordinal));
+        Assert.Contains("CALL Install-Lab PostInstallations", output);
+
+        if (gone is not null) Directory.Delete(Path.Combine(_programData, gone), recursive: true);
+        Allow(open, rights, onlyHere: true);
+
+        output = await RunAsync(request + "foreach ($command in 'InstallLab', 'ModifyLab', 'InstallAzureLab', 'ModifyAzureLab') { Invoke-Job $command $request }");
+        var ends = output.Where(l => l.StartsWith("FAILED ", StringComparison.Ordinal)).ToList();
+        Assert.Equal(4, ends.Count);
+        Assert.All(ends, end =>
+        {
+            Assert.StartsWith("FAILED The lab 'lab1' uses '", end);
+            Assert.Contains(because, end);
+        });
+        Assert.DoesNotContain(output, l => l.StartsWith("CALL Install-Lab", StringComparison.Ordinal) || l.StartsWith("CALL connect", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task WithoutLabSources_NothingIsDeployed_AndAutomatedLabDownloadsNothing()
     {
@@ -205,6 +311,23 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
             Assert.StartsWith("FAILED The lab 'lab1' is not used", line);
             Assert.Contains($@"\lab1\{file}' can be changed by every user of this computer", line);
         });
+    }
+
+    /// <summary>AutomatedLab would work with the machines of the original, and the app shows those of the copy.</summary>
+    [Fact]
+    public async Task ACopyOfALab_IsNotUsed_BecauseItNamesTheFilesOfTheOriginal()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        WriteLab("lab1", "lab1-DC1");
+        foreach (var name in new[] { "lab1", "copy" })
+            Write($@"AutomatedLab\Labs\{name}\Lab.xml", $"""<Lab><MachineDefinitionFiles><MachineDefinitionFile Path="{_programData}/AutomatedLab/Labs/lab1/Machines.xml" /></MachineDefinitionFiles></Lab>""");
+
+        var output = await RunAsync("Invoke-Job 'StartLab' @{ labName = 'copy' }; Invoke-Job 'StartLab' @{ labName = 'lab1' }");
+
+        Assert.StartsWith("FAILED The lab 'copy' is not used, because its definition names '", output[0]);
+        Assert.Contains("which is not in its own folder", output[0]);
+        Assert.Contains(output, l => l.StartsWith("DONE ", StringComparison.Ordinal) && l.Contains("lab1", StringComparison.Ordinal));
     }
 
     /// <summary>These are the rights that a lab store gets from Windows. Nobody can change a lab with them.</summary>
@@ -283,6 +406,29 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
         var output = await RunAsync(script);
         Assert.Equal("can be removed", output[^1]);
         Assert.Contains("is ignored", output[0]); // the log says why
+    }
+
+    /// <summary>Everybody can add such a folder to a lab store with the rights of Windows.</summary>
+    [Fact]
+    public async Task ALabThatNobodyMayLookAt_DoesNotStopTheRemovalOfAnother()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        WriteLab("lab1", "lab1-DC1");
+        var closed = Directory.CreateDirectory(Path.Combine(_programData, "AutomatedLab", "Labs", "closed"));
+        var rights = new DirectorySecurity();
+        rights.SetSecurityDescriptorSddlForm("D:P(A;;0x100080;;;OW)", AccessControlSections.Access); // not even its owner may read the rights
+        closed.SetAccessControl(rights);
+
+        try
+        {
+            var output = await RunAsync("Assert-LabCanBeRemoved -LabName 'lab1'; 'can be removed'; Find-ProblemInFolder -Path (Get-LabStorePath 'closed') -Kind 'Definitions'");
+
+            Assert.Contains("is ignored", output[0]);
+            Assert.Equal("can be removed", output[1]);
+            Assert.Contains(@"\closed' cannot be checked (", output[2]);
+        }
+        finally { closed.Delete(); } // Dispose could not look into it
     }
 
     /// <summary>AutomatedLab deletes the whole folder that holds the first disk of a machine.</summary>

@@ -49,11 +49,23 @@ function Get-LabStorePath {
     Join-Path (Join-Path $env:ProgramData 'AutomatedLab\Labs') $LabName
 }
 
+function Test-IsIn {
+    <#
+    .SYNOPSIS
+        Whether a path is a folder or something in it. A definition can have "/" in its paths.
+    #>
+    param([string]$Path, [string]$Folder)
+
+    if (-not $Folder) { return $false }
+    $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    $top = [System.IO.Path]::GetFullPath($Folder).TrimEnd('\')
+    $full -eq $top -or $full.StartsWith("$top\", [System.StringComparison]::OrdinalIgnoreCase)
+}
+
 function Get-OthersWhoCanChange {
     <#
     .SYNOPSIS
-        Who can change a file or folder, besides administrators and Windows, as SIDs. The owner counts, because he can give
-        himself every right.
+        Who can change a file or folder, besides administrators and Windows, as SIDs.
     .PARAMETER Kind
         Definitions, Sources or Machines, as in FolderRules.cs.
     #>
@@ -61,7 +73,32 @@ function Get-OthersWhoCanChange {
 
     # Write, append, attributes, delete, delete what is in it, change rights and take ownership. By default everybody may add
     # something to a folder of the lab store. That changes no lab, so it does not count there.
-    $change = if ($Kind -eq 'Definitions' -and $Directory) { 0x500D0040 } else { 0x500D0156 }
+    Get-OthersWith -Sddl $Sddl -Kind $Kind -Rights $(if ($Kind -eq 'Definitions' -and $Directory) { 0x500D0040 } else { 0x500D0156 })
+}
+
+function Get-OthersWhoCanReplace {
+    <#
+    .SYNOPSIS
+        Who can put something else in the place of what is in a folder, besides administrators and Windows, as SIDs.
+    .PARAMETER Drive
+        A drive cannot be renamed, but what is directly on it can.
+    .PARAMETER Missing
+        What should be in the folder is not there, so whoever may add something can create it.
+    #>
+    param([string]$Sddl, [string]$Kind, [switch]$Drive, [switch]$Missing)
+
+    $rights = if ($Drive) { 0x100C0040 } else { 0x500D0040 }
+    if ($Missing) { $rights = $rights -bor 0x40000006 }
+    Get-OthersWith -Sddl $Sddl -Kind $Kind -Rights $rights
+}
+
+function Get-OthersWith {
+    <#
+    .SYNOPSIS
+        Who has one of these rights, besides administrators and Windows, as SIDs. The owner counts, because he can give
+        himself every right.
+    #>
+    param([string]$Sddl, [string]$Kind, [int]$Rights)
 
     $item = New-Object System.Security.AccessControl.RawSecurityDescriptor($Sddl)
     $found = @(
@@ -69,7 +106,7 @@ function Get-OthersWhoCanChange {
         if ($null -eq $item.DiscretionaryAcl) { 'S-1-1-0' }   # without a list, everybody may do everything
         else {
             foreach ($entry in $item.DiscretionaryAcl) {
-                if ($entry -is [System.Security.AccessControl.CommonAce] -and "$($entry.AceQualifier)" -eq 'AccessAllowed' -and ($entry.AccessMask -band $change)) {
+                if ($entry -is [System.Security.AccessControl.CommonAce] -and "$($entry.AceQualifier)" -eq 'AccessAllowed' -and ($entry.AccessMask -band $Rights)) {
                     $entry.SecurityIdentifier.Value
                 }
             }
@@ -93,21 +130,42 @@ function Find-FolderProblem {
     #>
     param([System.IO.FileSystemInfo]$Item, [string]$Kind, [switch]$AlsoOwnUser)
 
-    # Files that Windows compresses or stores only once have this attribute as well, and are no links.
-    if (($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and (Get-Item -LiteralPath $Item.FullName -Force).LinkType -in 'SymbolicLink', 'Junction') {
-        return 'is a link to another place'
+    try {
+        if (Test-IsLink -Item $Item) { return 'is a link to another place' }
+
+        $sddl = Get-Sddl -Item $Item
+        $isDirectory = $Item -is [System.IO.DirectoryInfo]
+        $key = "$Kind $isDirectory $sddl"
+        if (-not $script:Judged.ContainsKey($key)) { $script:Judged[$key] = Get-OthersWhoCanChange -Sddl $sddl -Kind $Kind -Directory:$isDirectory }
     }
-
-    $parts = [System.Security.AccessControl.AccessControlSections]'Owner, Access'
-    $sddl = $Item.GetAccessControl($parts).GetSecurityDescriptorSddlForm($parts)
-    $isDirectory = $Item -is [System.IO.DirectoryInfo]
-
-    $key = "$Kind $isDirectory $sddl"
-    if (-not $script:Judged.ContainsKey($key)) { $script:Judged[$key] = Get-OthersWhoCanChange -Sddl $sddl -Kind $Kind -Directory:$isDirectory }
+    catch { return Get-UnreadableText -Problem $_ }
 
     $own = if ($AlsoOwnUser) { '' } else { [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
     $other = @($script:Judged[$key] | Where-Object { $_ -ne $own }) | Select-Object -First 1
     if ($other) { "can be changed by $(Get-AccountText -Sid $other)" } else { $null }
+}
+
+function Test-IsLink {
+    param([System.IO.FileSystemInfo]$Item)
+
+    # Files that Windows compresses or stores only once have this attribute as well, and are no links.
+    [bool](($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and (Get-Item -LiteralPath $Item.FullName -Force).LinkType -in 'SymbolicLink', 'Junction')
+}
+
+function Get-Sddl {
+    param([System.IO.FileSystemInfo]$Item)
+
+    $parts = [System.Security.AccessControl.AccessControlSections]'Owner, Access'
+    $Item.GetAccessControl($parts).GetSecurityDescriptorSddlForm($parts)
+}
+
+function Get-UnreadableText {
+    <#
+    .SYNOPSIS
+        Says that something could not be checked. Whoever owns it can keep administrators from looking at it.
+    #>
+    param([System.Management.Automation.ErrorRecord]$Problem)
+    "cannot be checked ($($Problem.Exception.GetBaseException().Message.Trim().TrimEnd('.')))"
 }
 
 function Get-AccountText {
@@ -129,13 +187,50 @@ function Find-ProblemInFolder {
     while ($folders.Count -gt 0) {
         $folder = $folders.Pop()
         $problem = Find-FolderProblem -Item $folder -Kind $Kind -AlsoOwnUser:$AlsoOwnUser
+        $items = @()
+        if (-not $problem) { try { $items = $folder.GetFileSystemInfos() } catch { $problem = Get-UnreadableText -Problem $_ } }
         if ($problem) { return "'$($folder.FullName)' $problem." }
 
-        foreach ($item in $folder.GetFileSystemInfos()) {
+        foreach ($item in $items) {
             if ($item -is [System.IO.DirectoryInfo]) { $folders.Push($item); continue }
             $problem = Find-FolderProblem -Item $item -Kind $Kind -AlsoOwnUser:$AlsoOwnUser
             if ($problem) { return "'$($item.FullName)' $problem." }
         }
+    }
+    $null
+}
+
+function Find-ProblemAt {
+    <#
+    .SYNOPSIS
+        Who can change a file or folder, or put something else in its place, as a sentence, or $null. For something that is
+        not in one of the folders that Lab Manager looks after.
+    #>
+    param([string]$Path, [string]$Kind)
+
+    $isThere = Test-Path -LiteralPath $Path
+    if ($isThere) {
+        $item = Get-Item -LiteralPath $Path -Force
+        if ($item -is [System.IO.DirectoryInfo]) { $problem = Find-ProblemInFolder -Path $Path -Kind $Kind }
+        else { $problem = Find-FolderProblem -Item $item -Kind $Kind; if ($problem) { $problem = "'$Path' $problem." } }
+        if ($problem) { return $problem }
+    }
+
+    $own = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    for ($above = [System.IO.Path]::GetDirectoryName($Path); $above; $above = [System.IO.Path]::GetDirectoryName($above)) {
+        if (-not (Test-Path -LiteralPath $above)) { continue }
+
+        try {
+            $item = Get-Item -LiteralPath $above -Force
+            if (Test-IsLink -Item $item) { return "'$above' is a link to another place." }
+            $other = Get-OthersWhoCanReplace -Sddl (Get-Sddl -Item $item) -Kind $Kind -Drive:($null -eq $item.Parent) -Missing:(-not $isThere) |
+                Where-Object { $_ -ne $own } | Select-Object -First 1
+        }
+        catch { return "'$above' $(Get-UnreadableText -Problem $_)." }
+
+        if ($other -and $isThere) { return "'$above' can be renamed by $(Get-AccountText -Sid $other), and another folder put in its place." }
+        if ($other) { return "'$Path' does not exist, and can be created by $(Get-AccountText -Sid $other)." }
+        $isThere = $true
     }
     $null
 }
@@ -159,11 +254,14 @@ function Assert-TrustedLab {
     .DESCRIPTION
         A lab that does not exist yet is fine. Everything in its folder counts, because AutomatedLab also reads files there
         that the definition does not name.
+    .PARAMETER Again
+        The job has changed something since it checked the first time.
     #>
-    param([string]$LabName)
+    param([string]$LabName, [switch]$Again)
 
     Assert-LabName -Name $LabName
-    $what = "Open Capabilities, 'Lab definitions', to see what can be done. Nothing was changed."
+    $unchanged = if ($Again) { '' } else { ' Nothing was changed.' }
+    $what = "Open Capabilities, 'Lab definitions', to see what can be done.$unchanged"
 
     $store = Split-Path -Path (Get-LabStorePath -LabName $LabName) -Parent
     foreach ($folder in (Split-Path -Path $store -Parent), $store) {
@@ -179,8 +277,72 @@ function Assert-TrustedLab {
     if ($problem) { throw "The lab '$LabName' is not used, because somebody besides administrators can change what it does. $problem $what" }
 
     $file = Join-Path $lab 'Lab.xml'
-    if ((Test-Path -LiteralPath $file) -and (Read-LabFile -Path $file).SelectSingleNode('/Lab/VMWareSettings')) {
+    if (-not (Test-Path -LiteralPath $file)) { return }
+    $definition = Read-LabFile -Path $file
+    if ($definition.SelectSingleNode('/Lab/VMWareSettings')) {
         throw "The lab '$LabName' has a part on VMware. Lab Manager only works with labs on Hyper-V and in Azure, so nothing was changed."
+    }
+
+    # AutomatedLab reads and writes the files that Lab.xml names, wherever they are.
+    foreach ($node in $definition.SelectNodes('/Lab/LabFilePath | /Lab/MachineDefinitionFiles/*/@Path | /Lab/DiskDefinitionFiles/*/@Path | /Lab/Sources/UnattendedXml/@Path')) {
+        $named = Get-NodeText -Node $node
+        if ($named -and -not (Test-IsIn -Path $named -Folder $lab)) {
+            throw "The lab '$LabName' is not used, because its definition names '$named', which is not in its own folder. So it is a copy of another lab, or its folder was renamed, and AutomatedLab would work with that file.$unchanged"
+        }
+    }
+}
+
+function Save-NewLab {
+    <#
+    .SYNOPSIS
+        Saves the definition of a new lab, and makes sure that AutomatedLab reads back what it wrote.
+    .DESCRIPTION
+        By default everybody may add something to the lab store. So since the job started, somebody could have made the
+        folder of the lab, or a file in it at the moment when AutomatedLab replaces it.
+    #>
+    param([string]$LabName)
+
+    New-LabFolder -Path (Get-LabStorePath -LabName $LabName) -Kind 'Definitions'
+    Assert-TrustedLab -LabName $LabName -Again
+    $null = Export-LabDefinition -Force -ExportDefaultUnattendedXml
+    Assert-TrustedLab -LabName $LabName -Again
+    Assert-NamedSources -LabName $LabName
+}
+
+function Assert-NamedSources {
+    <#
+    .SYNOPSIS
+        Stops a job that installs something when somebody else can change what the definition names outside LabSources.
+    .DESCRIPTION
+        A definition keeps full paths. So a lab can use another LabSources folder than the one that Lab Manager uses now, and
+        AutomatedLab runs the scripts of custom roles from there on this computer, as administrator.
+    #>
+    param([string]$LabName)
+
+    $seen = @{}
+    foreach ($file in 'Lab.xml', 'Machines.xml') {
+        $definition = Join-Path (Get-LabStorePath -LabName $LabName) $file
+        if (-not (Test-Path -LiteralPath $definition)) { continue }
+
+        foreach ($node in (Read-LabFile -Path $definition).SelectNodes('//DependencyFolder/@Path | //ScriptFilePath | //ToolsPath/@Path | //IsoPath | //IsoImage/Path | //InitialDscConfigurationMofPath | //InitialDscLcmConfigurationMofPath | //ReferenceDiskPath')) {
+            $path = Get-NodeText -Node $node
+            if (-not $path -or $seen.ContainsKey($path)) { continue }
+            $seen[$path] = $true
+
+            # A lab in Azure can have them in a storage account of the user.
+            if ($path -match '^\\\\[^\\]+\.file\.core\.' -or (Test-IsIn -Path $path -Folder $script:Folders.labSources)) { continue }
+
+            # A definition names every ISO that was there, also those that no machine uses, and one can be gone since.
+            if ($path -like '*.iso' -and -not (Test-Path -LiteralPath $path)) { continue }
+
+            $problem = if ($path.StartsWith('\\')) { "'$path' is on another computer, so Lab Manager cannot tell who can change it." }
+                       else { Find-ProblemAt -Path ([System.IO.Path]::GetFullPath($path)) -Kind $(if ($path -match '\.a?vhdx?$') { 'Machines' } else { 'Sources' }) }
+            if ($problem) {
+                throw ("The lab '$LabName' uses '$path', which is not in the LabSources folder of Lab Manager. $problem " +
+                    'AutomatedLab runs scripts as administrator and installs machines from what a definition names, so nothing was installed. ' +
+                    'Let only administrators change it. For a LabSources folder, choose it in Settings, under Lab folders, and protect it under Capabilities.')
+            }
+        }
     }
 }
 
@@ -190,7 +352,11 @@ function Assert-LabSources {
         Stops a job that installs something when there is no LabSources folder, or somebody else can change it.
     .DESCRIPTION
         Without the folder, AutomatedLab would download it in the middle of the job, to a place where everybody can change it.
+    .PARAMETER LabName
+        A lab that exists already. What its definition names counts as well.
     #>
+    param([string]$LabName)
+
     $path = $script:Folders.labSources
     if (-not $path -or -not (Test-Path -LiteralPath $path)) {
         throw "There is no LabSources folder$(if ($path) { " at '$path'" }), and AutomatedLab needs one. Open Capabilities, 'Lab sources', to create it, then try again. Nothing was changed."
@@ -200,25 +366,35 @@ function Assert-LabSources {
     if ($problem) {
         throw "$problem AutomatedLab runs programs and scripts from LabSources as administrator. Open Capabilities, 'Lab sources', to protect the folder, then try again. Nothing was changed."
     }
+    if ($LabName) { Assert-NamedSources -LabName $LabName }
 }
 
 function Assert-MachineFolder {
     <#
     .SYNOPSIS
-        Stops a job that creates machines when somebody else can change the folder they go to, or the base images in it.
-        Creates the folder when it is missing.
+        Stops a job that creates machines when somebody else can change the folder they go to, the base images in it, or a
+        folder that is there already for one of the machines. Creates the folder when it is missing.
+    .PARAMETER Machines
+        The machines of the lab, by the names that they have in Hyper-V.
     #>
-    param([string]$Path)
+    param([string]$Path, [string[]]$Machines)
 
     if (-not $Path) { throw 'The lab does not say which folder its machines go to. Nothing was changed.' }
     if (-not (Test-Path -LiteralPath $Path)) { New-LabFolder -Path $Path -Kind 'Machines' }
+    $what = "Open Capabilities, 'Machine folder', to protect the folder, then try again. Nothing was changed."
 
-    # Machines in folders of their own are not used for new ones.
+    # The base images, and the folder for additional disks.
     $folder = Get-Item -LiteralPath $Path -Force
-    foreach ($item in @($folder) + @($folder.GetFiles())) {
+    foreach ($item in @($folder) + @($folder.GetFiles()) + @($folder.GetDirectories('Disks'))) {
         $problem = Find-FolderProblem -Item $item -Kind 'Machines'
-        if ($problem) {
-            throw "'$($item.FullName)' $problem, and with it the machines that are built on it. Open Capabilities, 'Machine folder', to protect the folder, then try again. Nothing was changed."
-        }
+        if ($problem) { throw "'$($item.FullName)' $problem, and with it the machines that are built on it. $what" }
+    }
+
+    # The folders of machines that exist are not used for new ones.
+    foreach ($name in $Machines | Where-Object { $_ }) {
+        $own = Join-Path $Path $name
+        if (-not (Test-Path -LiteralPath $own) -or (Get-VM -Name $name -ErrorAction SilentlyContinue)) { continue }
+        $problem = Find-ProblemInFolder -Path $own -Kind 'Machines'
+        if ($problem) { throw "The folder for the new machine '$name' is there already. $problem $what" }
     }
 }

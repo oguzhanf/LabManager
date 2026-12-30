@@ -834,8 +834,7 @@ function Install-DefinedAzureLab {
     Assert-AzureMachines -Machines $defined
 
     Invoke-AzureStage -Name 'Export' -Message 'Saving the lab definition' -Body {
-        New-LabFolder -Path (Get-LabStorePath -LabName $labName) -Kind 'Definitions'
-        $null = Export-LabDefinition -Force -ExportDefaultUnattendedXml
+        Save-NewLab -LabName $labName
         Import-AzureLab
     }
     Assert-LabLoaded
@@ -854,7 +853,7 @@ function Invoke-InstallAzureLabCommand {
     #>
     param([hashtable]$Parameters)
 
-    Assert-LabSources
+    Assert-LabSources -LabName "$($Parameters['labName'])"
     Start-AzureJob -Parameters $Parameters
     Initialize-AzureGroup
     Invoke-AzureStage -Name 'Load' -Message 'Loading the lab' -Body { Import-AzureLab }
@@ -881,7 +880,7 @@ function Invoke-ModifyAzureLabCommand {
     $addScript = "$($Parameters['addScript'])"
     if (-not $addScript.Trim()) { throw 'addScript is required.' }
     Assert-MachineScript -Text $addScript
-    Assert-LabSources
+    Assert-LabSources -LabName $labName
 
     Start-AzureJob -Parameters $Parameters
     $names = @($script:AzureJob.machines | ForEach-Object { "$($_.name)" })
@@ -902,6 +901,7 @@ function Invoke-ModifyAzureLabCommand {
 
     Invoke-AzureStage -Name 'Export' -Message 'Saving the lab definition' -Body {
         $null = Export-LabDefinition -Force
+        Assert-TrustedLab -LabName $labName -Again   # by default everybody may add a file while AutomatedLab replaces one
         Import-AzureLab
     }
     Assert-LabLoaded

@@ -792,8 +792,7 @@ function Invoke-DeployLabCommand {
     if (-not $password) { throw 'installationPassword is required.' }
     Add-Secret -Value $password
 
-    $labFolder = Get-LabStorePath -LabName $labName
-    $existing = Get-OtherPlatform -Directory $labFolder
+    $existing = Get-OtherPlatform -Directory (Get-LabStorePath -LabName $labName)
     if ($existing) {
         throw "A lab named '$labName' already exists on $existing. Deploying over it would replace its definition and leave its machines without a lab."
     }
@@ -830,11 +829,10 @@ function Invoke-DeployLabCommand {
         @(Get-LabVirtualNetworkDefinition | ForEach-Object { "$($_.HostType)" })
     $other = $platforms | Where-Object { $_ -and $_ -ne 'HyperV' } | Select-Object -First 1
     if ($other) { throw "The definition script places part of the lab on $other. DeployLab only deploys to Hyper-V." }
-    Assert-MachineFolder -Path "$($definition.Target.Path)"
+    Assert-MachineFolder -Path "$($definition.Target.Path)" -Machines @(Get-LabMachineDefinition -All | ForEach-Object { $_.ResourceName })
 
     Send-Progress -Stage 'Export' -Message 'Saving the lab definition' -StageIndex 2 -StageCount 0
-    New-LabFolder -Path $labFolder -Kind 'Definitions'
-    $null = Export-LabDefinition -Force -ExportDefaultUnattendedXml
+    Save-NewLab -LabName $labName
 
     # Import what was just exported, exactly as Install-Lab would, so the lab is
     # registered before the stages are chosen from its machines.
@@ -851,11 +849,11 @@ function Invoke-InstallLabCommand {
     $labName = $Parameters['labName']
     Assert-LabName -Name $labName
     Assert-HyperVLab -LabName $labName -Command 'InstallLab'
-    Assert-LabSources
+    Assert-LabSources -LabName $labName
 
     $null = Import-Lab -Name $labName -NoValidation -NoDisplay -ErrorAction Stop
     if (@(Get-RequestedPhases -Wanted $Parameters['phases'] | Where-Object { $_.Name -in 'BaseImages', 'VMs' }).Count -gt 0) {
-        Assert-MachineFolder -Path "$((Get-Lab).Target.Path)"
+        Assert-MachineFolder -Path "$((Get-Lab).Target.Path)" -Machines @(Get-LabVM -All | ForEach-Object { $_.ResourceName })
     }
 
     $run = Invoke-InstallPhases -Wanted $Parameters['phases']
@@ -888,6 +886,15 @@ function Read-LabFile {
     , $xml
 }
 
+function Get-NodeText {
+    <#
+    .SYNOPSIS
+        The text of an element or an attribute. PowerShell cannot read InnerText of an attribute.
+    #>
+    param([System.Xml.XmlNode]$Node)
+    "$(if ($Node -is [System.Xml.XmlAttribute]) { $Node.Value } else { $Node.InnerText })".Trim()
+}
+
 function Get-OtherPlatform {
     <#
     .SYNOPSIS
@@ -904,7 +911,7 @@ function Get-OtherPlatform {
 
         $xml = Read-LabFile -Path $path
         foreach ($node in $xml.SelectNodes('/Lab/DefaultVirtualizationEngine | /Lab/VirtualNetworks/VirtualNetwork/@HostType | /*/Machine/HostType')) {
-            $name = "$($node.InnerText)".Trim()
+            $name = Get-NodeText -Node $node
             if ($name -and $name -ne 'HyperV') { return $name }
         }
         if ($xml.SelectSingleNode('/Lab/AzureSettings')) { return 'Azure' }
@@ -1291,7 +1298,7 @@ function Invoke-ModifyLabCommand {
 
     Assert-HyperVLab -LabName $labName -Command 'ModifyLab'
     Assert-ModifiableLab -LabName $labName -Remove $remove
-    if ($addScript.Trim()) { Assert-LabSources }
+    if ($addScript.Trim()) { Assert-LabSources -LabName $labName }
 
     $backup = Backup-LabDefinitionFiles -LabName $labName
     Send-Log -Message "Saved a copy of the lab definition to $backup."
@@ -1307,7 +1314,7 @@ function Invoke-ModifyLabCommand {
     if ($addScript.Trim()) {
         $added = @(Invoke-ModifyAddScript -Text $addScript)
         if ($added.Count -eq 0) { throw 'The add script did not define a machine.' }
-        Assert-MachineFolder -Path "$((Get-LabDefinition).Target.Path)"
+        Assert-MachineFolder -Path "$((Get-LabDefinition).Target.Path)" -Machines @(Get-LabMachineDefinition -All | ForEach-Object { $_.ResourceName })
     }
 
     foreach ($name in $remove) {
@@ -1422,6 +1429,7 @@ function Invoke-ModifyLabCommand {
     # ---- D: install what the new machines need ----
     # Note: the VMs phase also creates any OTHER machine the lab defines but has not deployed.
     if ($problems.Count -eq 0 -and $added.Count -gt 0) {
+        Assert-TrustedLab -LabName $labName -Again   # by default everybody may add a file while AutomatedLab replaces one
         $null = Import-Lab -Path (Get-LabDefinition).LabFilePath -NoValidation -NoDisplay -ErrorAction Stop
 
         $wanted = Get-ModifyPhaseNames -AddedNames $added
