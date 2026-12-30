@@ -24,10 +24,13 @@ public sealed record RemotingFacts
     /// <summary>CredSSP is on, which passes credentials on to the other computer.</summary>
     public bool UsesCredSsp { get; init; }
 
-    /// <summary>Policies let CredSSP send new and saved credentials.</summary>
+    /// <summary>Policies let CredSSP send new and saved credentials to every computer.</summary>
     public bool MaySendCredentials { get; init; }
 
-    public bool IsReady => TrustsEveryHost && UsesCredSsp && MaySendCredentials;
+    /// <summary>CredSSP also talks to computers that never got the fix for CVE-2018-0886.</summary>
+    public bool AcceptsUnpatched { get; init; }
+
+    public bool IsReady => TrustsEveryHost && UsesCredSsp && MaySendCredentials && AcceptsUnpatched;
 }
 
 /// <summary>What this computer has for labs in Azure. Reading it changes nothing.</summary>
@@ -37,7 +40,15 @@ public sealed record AzureHostFacts
     public RemotingFacts Remoting { get; init; } = new();
 
     [SupportedOSPlatform("windows")]
-    public static AzureHostFacts Read() => new() { Modules = FindModules(ModuleFolders()), Remoting = ReadRemoting() };
+    public static AzureHostFacts Read() => new()
+    {
+        Modules = FindModules(ModuleFolders()),
+        Remoting = FindRemoting((key, name) =>
+        {
+            using var opened = Registry.LocalMachine.OpenSubKey(key);
+            return opened?.GetValue(name);
+        }),
+    };
 
     /// <summary>Every folder where Windows PowerShell looks for modules when this user starts it.</summary>
     private static IEnumerable<string> ModuleFolders()
@@ -59,26 +70,24 @@ public sealed record AzureHostFacts
     }
 
     /// <summary>
-    /// AutomatedLab's own test starts the WinRM service, which a check must not do. These are the values behind it.
+    /// The values that Test-LabHostRemoting of AutomatedLab 5.60 looks at. That test starts the WinRM service, which a
+    /// check must not do.
     /// </summary>
-    [SupportedOSPlatform("windows")]
-    private static RemotingFacts ReadRemoting()
+    /// <param name="value">Reads a value below HKEY_LOCAL_MACHINE, from its key and name.</param>
+    internal static RemotingFacts FindRemoting(Func<string, string, object?> value)
     {
         const string winRm = @"SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN\Client";
         const string delegation = @"SOFTWARE\Policies\Microsoft\Windows\CredentialsDelegation";
+        const string credSsp = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\CredSSP\Parameters";
 
-        static object? Value(string key, string name)
-        {
-            using var opened = Registry.LocalMachine.OpenSubKey(key);
-            return opened?.GetValue(name);
-        }
-
-        string[] policies = ["AllowFreshCredentials", "AllowFreshCredentialsWhenNTLMOnly", "AllowSavedCredentials", "AllowSavedCredentialsWhenNTLMOnly"];
+        bool MaySend(string policy, string all) => value($@"{delegation}\{policy}", "1") is string first && (first == "*" || first.Equals(all, StringComparison.OrdinalIgnoreCase));
         return new RemotingFacts
         {
-            TrustsEveryHost = (Value(winRm, "trusted_hosts") as string)?.Split(',').Any(h => h.Trim() == "*") == true,
-            UsesCredSsp = Value(winRm, "auth_credssp") is 1,
-            MaySendCredentials = policies.All(p => Value(delegation, p) is 1),
+            TrustsEveryHost = (value(winRm, "trusted_hosts") as string)?.Split(',').Any(h => h.Trim() == "*") == true,
+            UsesCredSsp = value(winRm, "auth_credssp") is 1,
+            MaySendCredentials = MaySend("AllowFreshCredentials", "WSMAN/*") && MaySend("AllowFreshCredentialsWhenNTLMOnly", "WSMAN/*")
+                && MaySend("AllowSavedCredentials", "TERMSRV/*") && MaySend("AllowSavedCredentialsWhenNTLMOnly", "TERMSRV/*"),
+            AcceptsUnpatched = value(credSsp, "AllowEncryptionOracle") is 2,
         };
     }
 }

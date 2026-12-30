@@ -1,4 +1,5 @@
 using LabManager.Core.Builder;
+using LabManager.Core.Networking;
 
 namespace LabManager.Core.Tests;
 
@@ -115,6 +116,31 @@ public class LabDraftValidatorTests
         var draft = GoodDraft();
         draft.AddNetwork("other", "192.168.90.128/25");
         Assert.Contains(ErrorsOf(draft), e => e.Contains("overlapping"));
+    }
+
+    [Theory]
+    [InlineData(DraftSwitchType.Internal, true, 1, 0)] // this host would reach only one of the two
+    [InlineData(DraftSwitchType.Internal, false, 0, 1)] // the other lab is not deployed
+    [InlineData(DraftSwitchType.Private, true, 0, 1)] // this host is not on the network
+    [InlineData(DraftSwitchType.External, true, 0, 0)] // the physical network, which this host uses as well
+    public void Addresses_in_use_are_refused_when_this_host_needs_both_networks(DraftSwitchType type, bool exists, int errors, int warnings)
+    {
+        var draft = GoodDraft();
+        (draft.Networks[0].SwitchType, draft.Networks[0].AdapterName) = (type, "Ethernet");
+        draft.Addresses = new AddressPlan([new AddressContribution
+        {
+            Claims =
+            [
+                new AddressClaim { Network = "switch:other", Range = Ipv4Prefix.Parse("192.168.90.0/25"), Owner = "lab 'other'", Exists = exists },
+                // What a NAT network has left is there for new networks.
+                new AddressClaim { Network = "nat:shared", Range = Ipv4Prefix.Parse("192.168.88.0/21"), Owner = "NAT network 'shared'", Use = AddressUse.Container, Holds = ["switch:other"] },
+            ],
+        }]);
+
+        var result = LabDraftValidator.Validate(draft, Roomy, Password);
+
+        Assert.Equal((errors, warnings), (result.Errors.Count(), result.Warnings.Count()));
+        Assert.All(result.Issues, i => Assert.Equal(("demo-net", true), (i.Subject, i.Message.StartsWith("Network 'demo-net' (192.168.90.0/24) and lab 'other'"))));
     }
 
     [Fact]

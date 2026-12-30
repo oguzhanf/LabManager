@@ -257,6 +257,29 @@ public sealed class AzureIntegrationTests : IDisposable
         Assert.Contains("Az.Compute, Az.Network", AzureReadiness.Modules([.. modules.Values], fix).Summary);
     }
 
+    [Theory]
+    [InlineData(null, null, true)]
+    [InlineData("trusted_hosts", "server1, *", true)]
+    [InlineData("trusted_hosts", "server1", false)]
+    [InlineData("auth_credssp", 0, false)]
+    [InlineData("AllowEncryptionOracle", null, false)]
+    [InlineData("AllowSavedCredentials", "*", true)]
+    [InlineData("AllowSavedCredentials", "TERMSRV/server1", false)]
+    public void Remoting_IsReady_WhenAutomatedLabWouldSaySo(string? changed, object? to, bool isReady)
+    {
+        var values = new Dictionary<string, object?>
+        {
+            ["trusted_hosts"] = "*", ["auth_credssp"] = 1, ["AllowEncryptionOracle"] = 2, ["AllowFreshCredentials"] = "WSMAN/*",
+            ["AllowFreshCredentialsWhenNTLMOnly"] = "WSMAN/*", ["AllowSavedCredentials"] = "TERMSRV/*", ["AllowSavedCredentialsWhenNTLMOnly"] = "TERMSRV/*",
+        };
+        if (changed is not null) values[changed] = to;
+
+        // The lists of computers are the first value of a key that has the name of the policy.
+        var facts = AzureHostFacts.FindRemoting((key, name) => values[name == "1" ? Path.GetFileName(key) : name]);
+
+        Assert.Equal(isReady, facts.IsReady);
+    }
+
     [Fact]
     public async Task TheQuotaOfTheRegionInUse_DecidesAboutRoom()
     {

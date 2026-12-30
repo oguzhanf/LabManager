@@ -138,12 +138,14 @@ public sealed class HostSetup(IHyperVProcessRunner runner)
         TimeSpan.FromMinutes(1), "Run 'Undo-LabHostRemoting -Force' in Windows PowerShell as administrator.",
         // Test-LabHostRemoting would start the WinRM service, and a check only reads.
         """
-        $client = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN\Client' -ErrorAction SilentlyContinue
-        $policy = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CredentialsDelegation' -ErrorAction SilentlyContinue
+        function Read-Key($Path) { Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\$Path" -ErrorAction SilentlyContinue }
+        $client = Read-Key 'Microsoft\Windows\CurrentVersion\WSMAN\Client'
+        $lists = [ordered]@{ AllowFreshCredentials = 'WSMAN/*'; AllowFreshCredentialsWhenNTLMOnly = 'WSMAN/*'; AllowSavedCredentials = 'TERMSRV/*'; AllowSavedCredentialsWhenNTLMOnly = 'TERMSRV/*' }
         $missing = @(
             if (@("$($client.trusted_hosts)" -split ',' | ForEach-Object Trim) -notcontains '*') { 'trusted hosts' }
             if ($client.auth_credssp -ne 1) { 'CredSSP' }
-            foreach ($name in 'AllowFreshCredentials', 'AllowFreshCredentialsWhenNTLMOnly', 'AllowSavedCredentials', 'AllowSavedCredentialsWhenNTLMOnly') { if ($policy.$name -ne 1) { $name } })
+            foreach ($name in $lists.Keys) { if (('*', $lists[$name]) -notcontains (Read-Key "Policies\Microsoft\Windows\CredentialsDelegation\$name").'1') { $name } }
+            if ((Read-Key 'Microsoft\Windows\CurrentVersion\Policies\System\CredSSP\Parameters').AllowEncryptionOracle -ne 2) { 'AllowEncryptionOracle' })
         $global:LmResult = @{ applied = ($missing.Count -eq 0); detail = $(if ($missing.Count) { "Not set: $($missing -join ', ')." } else { 'Set.' }) }
         """,
         """
@@ -154,7 +156,7 @@ public sealed class HostSetup(IHyperVProcessRunner runner)
         Changes =
         [
             new("Computers WinRM connects to without knowing them", "As set now", "All"), new("CredSSP, which passes credentials on", "As set now", "On"),
-            new("Policies for sending credentials", "As set now", "To every computer"),
+            new("Policies for sending credentials", "As set now", "To every computer"), new("CredSSP with computers that lack the fix for CVE-2018-0886", "As set now", "Allowed"),
         ],
     };
 
@@ -199,7 +201,7 @@ public sealed class HostSetup(IHyperVProcessRunner runner)
         "lab-remoting", "Let AutomatedLab connect to machines", "AutomatedLab installs roles over PowerShell remoting, and its machines pass the credentials on.",
         CapabilityArea.Labs, [LabRemoting],
         [
-            "This makes the computer less secure. Windows PowerShell then connects to computers it cannot identify, and can pass your credentials on to every one of them.",
+            "This makes the computer less secure. Windows PowerShell then connects to computers it cannot identify, and can pass your credentials on to every one of them, also to those that never got the fix for a known hole in CredSSP (CVE-2018-0886).",
             "It applies to the whole computer, not only to labs.",
         ]);
 

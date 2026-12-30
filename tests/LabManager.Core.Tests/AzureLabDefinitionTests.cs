@@ -2,6 +2,7 @@ using LabManager.Core.Builder;
 using LabManager.Core.Inventory;
 using LabManager.Core.LabStore;
 using LabManager.Core.Models;
+using LabManager.Core.Networking;
 
 namespace LabManager.Core.Tests;
 
@@ -20,7 +21,7 @@ public class AzureLabDefinitionTests
             Azure = new AzureDraft
             {
                 SubscriptionId = "22222222-2222-2222-2222-222222222222", Region = "westeurope", RegionTitle = "West Europe",
-                AllowedAddresses = ["203.0.113.10"], LabId = Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                AddressSpace = "10.20.0.0/16", AllowedAddresses = ["203.0.113.10"], LabId = Guid.Parse("44444444-4444-4444-4444-444444444444"),
             },
         };
         draft.Domains.Add("contoso.com");
@@ -182,11 +183,15 @@ public class AzureLabDefinitionTests
     [Fact]
     public void ANetworkInUseElsewhere_IsAWarning_BecauseTheTwoCanNeverBeConnected()
     {
-        var host = new HostCapacity { VirtualNetworks = [("hub", "10.20.128.0/17"), ("other", "10.30.0.0/16")] };
+        static AddressClaim Hub(string name, string range) => new() { Network = $"azure:{name}", Zone = $"azure:{name}", Range = Ipv4Prefix.Parse(range), Owner = $"virtual network '{name}'" };
+        var draft = Draft();
+        draft.Addresses = new AddressPlan([new AddressContribution { Claims = [Hub("hub", "10.20.128.0/17"), Hub("other", "10.30.0.0/16")] }]);
 
-        var warning = Assert.Single(LabDraftValidator.Validate(Draft(), host, Password).Warnings);
+        var result = LabDraftValidator.Validate(draft, new HostCapacity(), Password);
 
-        Assert.Contains("'hub' uses 10.20.128.0/17", warning.Message);
+        Assert.True(result.CanDeploy);
+        Assert.StartsWith("The virtual network of this lab (10.20.0.0/16) and virtual network 'hub' (10.20.128.0/17) use the same addresses. Both work, but they cannot be linked",
+            Assert.Single(result.Warnings).Message);
     }
 
     // ---- Images ----

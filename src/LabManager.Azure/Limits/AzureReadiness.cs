@@ -99,6 +99,7 @@ public static class AzureReadiness
         CapabilityEvidence[] evidence =
         [
             Fact("Connects to computers it cannot identify", facts.TrustsEveryHost), Fact("Passes credentials on (CredSSP)", facts.UsesCredSsp), Fact("Policies allow that", facts.MaySendCredentials),
+            Fact("Accepts computers without the fix for CVE-2018-0886", facts.AcceptsUnpatched),
         ];
 
         return facts.IsReady ? CapabilityReport.Ready("AutomatedLab can connect to the machines of a lab.", evidence)

@@ -501,7 +501,7 @@ function Start-AzureJob {
     # With prompts off, AutomatedLab would change how this computer hands out credentials without asking.
     if (-not (Test-LabHostRemoting)) {
         throw ("PowerShell remoting to lab machines is not set up on this computer. AutomatedLab needs it, and it lets this computer send credentials to any host. " +
-            "If you want that, run Enable-LabHostRemoting in Windows PowerShell as administrator, then try again. Nothing was created.")
+            "If you want that, open Capabilities and set up 'Connecting to lab machines', then try again. Nothing was created.")
     }
 }
 

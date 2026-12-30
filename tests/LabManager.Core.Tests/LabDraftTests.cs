@@ -1,4 +1,5 @@
 using LabManager.Core.Builder;
+using LabManager.Core.Networking;
 using LabManager.Core.Roles;
 
 namespace LabManager.Core.Tests;
@@ -148,6 +149,29 @@ public class LabDraftTests
 
         Assert.NotEqual(a.AddressSpace, b.AddressSpace);
         Assert.NotEqual(a.Name, b.Name);
+    }
+
+    [Fact]
+    public void New_networks_stay_clear_of_what_is_in_use()
+    {
+        var plan = new AddressPlan([new AddressContribution
+        {
+            Claims =
+            [
+                new AddressClaim { Network = "switch:lab1", Range = Ipv4Prefix.Parse("192.168.64.0/23"), Owner = "lab 'lab1'" },
+                new AddressClaim { Network = "azure:hub", Zone = "azure:hub", Range = Ipv4Prefix.Parse("10.64.0.0/16"), Owner = "virtual network 'hub'" },
+            ],
+        }]);
+        var draft = new LabDraft { Networks = [new NetworkDraft { Name = "a" }, new NetworkDraft { Name = "b", AddressSpace = "192.168.66.0/24" }, new NetworkDraft { Name = "host", IsExisting = true }] };
+        var azure = new LabDraft { Azure = new AzureDraft(), Networks = [new NetworkDraft { Name = "servers" }] };
+
+        draft.UseAddresses(plan);
+        azure.UseAddresses(plan);
+
+        // An existing switch stays without addresses, because AutomatedLab reads them from this host.
+        Assert.Equal(["192.168.67.0/24", "192.168.66.0/24", ""], draft.Networks.Select(n => n.AddressSpace));
+        Assert.Equal("192.168.68.0/24", draft.AddNetwork().AddressSpace);
+        Assert.Equal(("10.65.0.0/16", "10.65.0.0/24"), (azure.Azure.AddressSpace, azure.Networks[0].AddressSpace));
     }
 
     [Fact]
