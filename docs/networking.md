@@ -70,7 +70,8 @@ Name rules of other programs, routes from DHCP or a VPN, and rules from Group Po
 
 ## Labs that other people can change
 
-Every user of this computer may add a folder to the lab store of AutomatedLab, so a definition can come from anyone.
+Unless the lab store of AutomatedLab is protected, every user of this computer may add a folder to it, so a definition can
+come from anyone (see [Folders of labs](architecture.md#folders-of-labs)).
 `CheckedLabStore` checks every file of a lab before it is read. A lab that fails keeps its networks in the lists, on the
 map and in the address plan, and has the reason in `Lab.TrustProblem`.
 

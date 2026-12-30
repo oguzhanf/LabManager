@@ -92,8 +92,15 @@ public sealed class FolderRules(LabFolderKind kind, string administrators = AclT
     /// </summary>
     public string? FindOtherOn(RawSecurityDescriptor item) =>
         item.Owner?.Value is { } owner && IsOther(owner) ? owner
-            : Entries(item).Where(e => !e.IsInherited && e.AceQualifier == AceQualifier.AccessAllowed && (e.AccessMask & (kind == LabFolderKind.Sources ? Change : Change | Read)) != 0)
-                .Select(e => e.SecurityIdentifier.Value).FirstOrDefault(IsOther);
+            : Entries(item).Where(e => !e.IsInherited && LetsOtherIn(e)).Select(e => e.SecurityIdentifier.Value).FirstOrDefault();
+
+    /// <summary>
+    /// An entry that gives somebody else more than he may have. In LabSources reading is fine: Hyper-V gives a machine such an
+    /// entry on each ISO that it uses.
+    /// </summary>
+    private bool LetsOtherIn(CommonAce entry) =>
+        entry.AceQualifier == AceQualifier.AccessAllowed && IsOther(entry.SecurityIdentifier.Value)
+        && (entry.AccessMask & (kind == LabFolderKind.Sources ? Change : Change | Read)) != 0;
 
     /// <summary>Who else can rename a folder above a lab folder, and then put another one in its place.</summary>
     /// <param name="isDrive">A drive cannot be renamed, but what is directly on it can.</param>
@@ -138,14 +145,13 @@ public sealed class FolderRules(LabFolderKind kind, string administrators = AclT
     }
 
     /// <summary>
-    /// An item in the folder, as it has to be: it belongs to administrators, nobody else has rights of his own on it, and it
-    /// gets the rest from the folder. Null when it is like that already.
+    /// An item in the folder, as it has to be: it belongs to administrators, nobody else has more rights on it than he may
+    /// have, and it gets the rest from the folder. Null when it is like that already.
     /// </summary>
     /// <param name="folder">The rights of the folder it is in.</param>
     public RawSecurityDescriptor? Clean(RawSecurityDescriptor now, RawSecurityDescriptor folder, bool isDirectory)
     {
-        var own = Entries(now).Where(e => !e.IsInherited
-            && (e.AceQualifier != AceQualifier.AccessAllowed || !IsOther(e.SecurityIdentifier.Value))).ToList();
+        var own = Entries(now).Where(e => !e.IsInherited && !LetsOtherIn(e)).ToList();
 
         // An item can refuse what the folder gives. Then it needs entries of its own for Windows and administrators.
         var wasAlone = now.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclProtected);

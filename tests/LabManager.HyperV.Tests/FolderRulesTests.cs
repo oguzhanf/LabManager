@@ -60,6 +60,17 @@ public class FolderRulesTests
         Assert.Null(rules.FindOtherOn(clean!));
     }
 
+    /// <summary>Hyper-V gives a machine the right to read an ISO that it uses. Without it, the machine could not start.</summary>
+    [Fact]
+    public void AnIso_StaysReadable_ForTheMachineThatUsesIt()
+    {
+        var rules = new FolderRules(LabFolderKind.Sources);
+        var iso = Rights($"O:BAG:BAD:AI(A;;FR;;;{Machine})(A;;0x1301bf;;;{Person})(A;ID;0x1301bf;;;AU)");
+
+        Assert.Equal(Person, rules.FindOtherOn(iso));
+        Assert.Equal($"O:BAD:AI(A;;FR;;;{Machine})(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)", Text(rules.Clean(iso, Rights(rules.NewFolder), isDirectory: false)));
+    }
+
     [Fact]
     public void TheAccountOfAMachine_ComesFromItsId() => // the example that Microsoft publishes
         Assert.Equal(Machine, FolderRules.AccountOf(Guid.Parse("090928A5-E592-47E1-A819-85F56654EBCF")));
