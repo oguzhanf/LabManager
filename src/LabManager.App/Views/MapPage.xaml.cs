@@ -80,8 +80,9 @@ public sealed partial class MapPage : Page
     {
         foreach (var problem in map.Problems) App.Log($"Map: {problem}");
 
+        // A lab in Azure and its machines are counted as labs and machines.
         var host = App.Host.Current!;
-        var inAzure = map.Graph.Nodes.Count(n => n.Platform == GraphPlatform.Azure);
+        var inAzure = map.Graph.Nodes.Count(n => n.Platform == GraphPlatform.Azure && IsFromFeature(n));
 
         _graph = map.Graph;
         Header.IsBusy = false;
@@ -122,17 +123,18 @@ public sealed partial class MapPage : Page
         Map.Select(node?.Id);
         if (node is null) return;
 
-        // A node that a feature added says itself what to show, also when it is a machine in Azure.
-        var isFeature = node.Details.Count > 0 || node.PageTag is not null;
-        var isMachine = !isFeature && node.Machine is not null;
+        var isMachine = !IsFromFeature(node) && node.Machine is not null;
         MachineView.Visibility = Show.If(isMachine);
         OtherView.Visibility = Show.IfNot(isMachine);
 
         if (isMachine) MachineView.Show(node.Machine!);
-        else if (isFeature) ShowFeature(node);
+        else if (IsFromFeature(node)) ShowFeature(node);
         else if (node.Kind == GraphNodeKind.Lab) ShowLab(node.Label);
         else ShowSwitch(node);
     }
+
+    /// <summary>A node that a feature added says itself what to show, also when it is a machine in Azure.</summary>
+    private static bool IsFromFeature(GraphNode node) => node.Details.Count > 0 || node.PageTag is not null;
 
     private void ShowOther(string title, string subtitle, StatusLook? look, string note, ResourceActions actions, IReadOnlyList<Fact> facts)
     {
