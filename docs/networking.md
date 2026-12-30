@@ -1,15 +1,38 @@
 # Host networking
 
 Lab Manager reads the networks of this host, shows what uses them, plans changes for review, and finds problems.
-The code is in three places:
+The code is in four places:
 
 | Where | What |
 |---|---|
 | `src/LabManager.Core/Networking` | Addresses, the model of the host, what uses what, the address plan, changes, planner, diagnosis. Pure code. |
 | `src/LabManager.HyperV/Networking` | Reads Windows, runs the scripts that change it, checks the result. |
 | `src/LabManager.App/Features/Network*.cs`, `Services/NetworkMonitor.cs` | Capability checks, assistant tools, map, search and Home, and the state that all pages share. |
+| `src/LabManager.App/Views/Network*`, `Views/Address*`, `ViewModels/Network*.cs` | The pages. |
 
 Only IPv4 is covered.
+
+## The pages
+
+| Page | Tag | What it shows |
+|---|---|---|
+| Networks | `Networks` | Switches, NAT with port mappings, the adapters of this host, routes, name rules and DHCP, with everything that can be done to them. What belongs to Windows or another program has its own heading and the reason why it stays as it is. |
+| Address plan | `AddressPlan` | The next free network, a check for any other one, conflicts, and all ranges as a picture and as a list. |
+| Network health | `NetworkHealth` | Problems with their evidence, and the change that fixes each. |
+
+To open them from another page:
+
+```csharp
+App.NavigateTo("Networks", "lab1");             // a switch by its name
+App.NavigateTo("Networks", "nat:LabManager-NAT"); // anything else by its key, as in a claim or a finding
+App.NavigateTo("Networks", "new:route");        // the form for something new: network, switch, port, route, name, dhcp
+App.NavigateTo("NetworkHealth", finding.Id);    // a problem
+```
+
+- `NetworkEntries` turns the state into rows. A new kind of item is a new tab there.
+- `NetworkActions` has every action, so the list, the pane and the other pages offer the same.
+- `NetworkForm` asks for what an action needs. It holds no rules: while the user types, it gives the request to the
+  planner and shows the first blocker. The form and the review therefore always agree.
 
 ## Reading
 
@@ -24,8 +47,15 @@ Host Compute Network API directly, because the PowerShell modules for the same d
 - `NetworkOverview` joins the network with the labs and machines, and answers what uses a switch, an address or a
   NAT network.
 
-In the app, use `NetworkMonitor.Shared`. It has the overview, the address plan and the findings of the last look,
-and it follows the host.
+In the app, use `NetworkMonitor.Shared`. It has the overview, the address plan and the findings of the last reading,
+and it follows the host from its first use on.
+
+- `Current` is what is known, and null before the first reading. `Look` returns the same, and reads again in the
+  background when that is old. Home and the map use it, because nothing tells the app when someone changes a route or
+  a NAT network by other means.
+- `Updated` is for pages: on the UI thread, after every reading. `Changed` is for everything else: on any thread, and
+  only after a reading that succeeded.
+- `PlanAsync` makes a plan on a new reading, which also tests the connection of this host.
 
 ## What is left alone
 
@@ -45,8 +75,11 @@ Name rules of other programs, routes from DHCP or a VPN, and rules from Group Po
   zone. Every Azure virtual network is a zone of its own.
 - A **link** joins two zones. Without one, the same addresses twice are only a note: both networks work, and cannot
   be linked until one of them changes.
-- `FindFree` stays away from every range in every zone. New labs start in 192.168.64.0/18, so they stay close
-  together and one NAT network can cover them without covering a home or office network.
+- `FindFree` stays away from every range in every zone. The first lab starts in 192.168.64.0/18, away from the usual
+  ranges of home and office networks. When this host has a NAT network, the next one goes as close to it as possible:
+  all labs share that NAT network, so its range also covers everything between them.
+- What a **route** leads to counts too, also behind a VPN connection. The default route does not, even when a VPN
+  has split it into two halves.
 
 ### Add the networks of another feature
 
@@ -78,8 +111,11 @@ internal sealed class AzureAddresses : IAddressPlanContributor
 
 A feature that connects networks returns `Links`: `new AddressLink("azure:" + networkId, AddressClaim.HostZone)`.
 
-Throw when the networks cannot be read. The plan then names what is missing, and the page says so next to the free
-network. An empty answer means that there are none, and then their addresses count as free.
+- The plan is built again with every reading of this host, which happens whenever a machine or a job changed
+  something. Answer with what the feature knows already, and refresh that in the background. The pages wait for the
+  answer, and after 15 seconds they go on without it.
+- Throw when the networks are not known. The plan then names what is missing, and the page says so next to the free
+  network. An empty answer means that there are none, and then their addresses count as free.
 
 ## Changes
 
@@ -97,7 +133,7 @@ for a new review.
 
 | Item | How |
 |---|---|
-| NAT | Windows supports one NAT network. All labs share `LabManager-NAT`, whose range covers them. AutomatedLab makes one for each lab, named after its switch; the plan replaces it and makes its port mappings again. |
+| NAT | Windows supports one NAT network. All labs share `LabManager-NAT`, whose range covers them. AutomatedLab makes one for each lab, named after its switch; the plan replaces it and makes its port mappings again. The review names other switches that get or lose their way out with the new range. |
 | Switches | Through `HyperVOperations`. A switch that is deleted takes its NAT network, port mappings and routes with it when nothing else uses them. |
 | Addresses, routes | Saved, so they are still there after a restart. The scripts look at both copies that Windows keeps: the one in use and the saved one. |
 | Names of a lab | A name resolution rule (NRPT) sends one domain to the domain controllers of its lab. The DNS servers of this host stay as they are. |
@@ -131,7 +167,8 @@ Two plans can run at once. A lock for the whole computer covers reading, changin
 
 `NetworkDiagnosis` compares what was read with what labs need. Each `NetworkFinding` has an id that stays the same,
 the evidence, and repairs. A repair is a request to the planner, made on a new reading when the user picks it.
-Findings are on Home, on the Capabilities page and in the assistant.
+Findings are on the Network health page, next to the item they are about, on Home, on the Capabilities page and in
+the assistant.
 
 | Finding | Repair |
 |---|---|

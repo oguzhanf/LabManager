@@ -18,12 +18,19 @@ public sealed record NetworkState(NetworkOverview Overview, AddressPlan Addresse
 
 /// <summary>
 /// The networks of this host as they were last seen, shared by the pages, Home, the map, the search box, the
-/// assistant and the capability checks. A page shows <see cref="Current"/> at once and again on <see cref="Updated"/>.
+/// assistant and the capability checks. From its first use on it follows the host: it reads again when a lab, a
+/// machine or a job changed something.
 /// </summary>
 public sealed class NetworkMonitor
 {
     /// <summary>How old a reading may be when a check asks. So checks that run at the same time share one.</summary>
     private static readonly TimeSpan FreshEnough = TimeSpan.FromSeconds(3);
+
+    /// <summary>The same for a page that opens.</summary>
+    private static readonly TimeSpan ShownFor = TimeSpan.FromSeconds(20);
+
+    /// <summary>The same for Home and the map, which ask once a minute as long as they are open.</summary>
+    private static readonly TimeSpan KnownFor = TimeSpan.FromSeconds(50);
 
     /// <summary>Without the test of the connection, which waits for answers. Only a plan needs that.</summary>
     private const HostNetworkParts ToShow = HostNetworkParts.Picture & ~HostNetworkParts.Connection;
@@ -34,9 +41,15 @@ public sealed class NetworkMonitor
     private readonly Lazy<AddressPlanner> _addresses = new(() => new AddressPlanner(
         FeatureModules.All.OfType<IAddressPlanFeature>().SelectMany(f => f.CreateAddressPlanContributors()).ToList(), AppServices.Access));
 
+    /// <summary>When the last reading began, also when it failed.</summary>
+    private long _lastTry = long.MinValue / 2;
+
     private DispatcherQueue? _queue;
     private bool _refreshing;
     private bool _refreshAgain;
+    private int _isLooking;
+
+    private NetworkMonitor() => App.Host.Updated += OnHostUpdated;
 
     /// <summary>Null until the first read.</summary>
     public NetworkState? Current { get; private set; }
@@ -44,20 +57,59 @@ public sealed class NetworkMonitor
     /// <summary>Why the last read failed as a whole, or null. A part that failed is a finding.</summary>
     public string? Error { get; private set; }
 
-    /// <summary>Raised on the UI thread after each read.</summary>
+    /// <summary>For pages: raised on the UI thread after each read, also when it failed.</summary>
     public event Action? Updated;
 
     /// <summary>
-    /// Follows the host from now on: reads again when a lab, a machine or a job changed something. Call it on the
-    /// UI thread, as often as you like.
+    /// Raised after each read that succeeded, on any thread. Not after one that failed: whoever asks again because of
+    /// this would start the next one.
     /// </summary>
-    public void Watch()
-    {
-        if (_queue is not null) return;
+    public event Action? Changed;
 
-        _queue = DispatcherQueue.GetForCurrentThread();
-        App.Host.Updated += () => _ = RefreshAsync();
-        if (App.Host.Current is not null) _ = RefreshAsync();
+    /// <summary>For a page that opens, on the UI thread: reads again, unless that was done a moment ago.</summary>
+    public void Open()
+    {
+        _queue ??= DispatcherQueue.GetForCurrentThread();
+        if (IsOlderThan(ShownFor)) _ = RefreshAsync();
+    }
+
+    /// <summary>
+    /// What is known, for Home and the map, from any thread. When it is old, it is read again in the background:
+    /// nothing tells the app when someone changes a route or a NAT network by other means.
+    /// </summary>
+    public NetworkState? Look()
+    {
+        // Until the host was read once, that read comes first. This one follows it.
+        if (IsOlderThan(KnownFor) && App.Host.Current is not null && AppServices.Access.CanView(CapabilityArea.Network)
+            && Interlocked.Exchange(ref _isLooking, 1) == 0)
+            _ = LookAgainAsync();
+
+        return Current;
+    }
+
+    private async Task LookAgainAsync()
+    {
+        try
+        {
+            await Task.Run(() => ReadAsync(ToShow, DateTimeOffset.Now - KnownFor, CancellationToken.None));
+        }
+        catch (Exception ex)
+        {
+            App.Log($"Reading the networks of this host failed: {ex}");
+        }
+        finally
+        {
+            Volatile.Write(ref _isLooking, 0);
+        }
+    }
+
+    private bool IsOlderThan(TimeSpan age) => Environment.TickCount64 - Volatile.Read(ref _lastTry) > age.TotalMilliseconds;
+
+    /// <summary>Raised on the UI thread, also when something in the background was the first to use this monitor.</summary>
+    private void OnHostUpdated()
+    {
+        _queue ??= DispatcherQueue.GetForCurrentThread();
+        _ = RefreshAsync();
     }
 
     /// <summary>Reads now, unless the area is off. Call it on the UI thread.</summary>
@@ -78,11 +130,8 @@ public sealed class NetworkMonitor
             do
             {
                 _refreshAgain = false;
-                var before = Current;
-                await Task.Run(() => ReadAsync(ToShow, notBefore: null, CancellationToken.None));
-
-                // Home and the Capabilities page follow the checks, not this monitor.
-                if (before is not null && !SameFindings(before, Current)) _ = AppServices.Capabilities.CheckAsync(NetworkCapabilities.Health);
+                var asked = DateTimeOffset.Now;
+                await Task.Run(() => ReadAsync(ToShow, notBefore: asked, CancellationToken.None));
             }
             while (_refreshAgain);
         }
@@ -95,9 +144,6 @@ public sealed class NetworkMonitor
             _refreshing = false;
         }
     }
-
-    private static bool SameFindings(NetworkState before, NetworkState? now) =>
-        now is not null && before.Findings.Select(f => f.Id).SequenceEqual(now.Findings.Select(f => f.Id));
 
     /// <summary>The state as it is, for a check in the background. A reading that is a few seconds old will do.</summary>
     public Task<NetworkState> GetAsync(CancellationToken cancellationToken) => ReadAsync(ToShow, DateTimeOffset.Now - FreshEnough, cancellationToken);
@@ -121,21 +167,17 @@ public sealed class NetworkMonitor
     /// <param name="notBefore">A reading that started at this time or later will do. Null for a new one.</param>
     private async Task<NetworkState> ReadAsync(HostNetworkParts parts, DateTimeOffset? notBefore, CancellationToken cancellationToken)
     {
+        NetworkState? before;
+        NetworkState now;
+
         await _oneAtATime.WaitAsync(cancellationToken);
         try
         {
-            if (Current is { } current && current.ReadAt >= notBefore) return current;
+            before = Current;
+            if (before is not null && before.ReadAt >= notBefore) return before;
 
-            var started = DateTimeOffset.Now;
-            var network = NetworkBackend.Reader.ReadAsync(parts, cancellationToken);
-            var (host, labProblem) = await Task.Run(ReadHost, cancellationToken);
-
-            var overview = new NetworkOverview(await network with { ReadAt = started }, WithAddresses(host), labProblem);
-            var addresses = await _addresses.Value.BuildAsync(overview, cancellationToken);
-
-            Current = new NetworkState(overview, addresses, NetworkDiagnosis.Run(overview, addresses));
-            Publish(null);
-            return Current;
+            Volatile.Write(ref _lastTry, Environment.TickCount64);
+            Current = now = await ReadNowAsync(parts, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -146,6 +188,27 @@ public sealed class NetworkMonitor
         {
             _oneAtATime.Release();
         }
+
+        Publish(null);
+        Changed?.Invoke();
+
+        // The Capabilities page follows the checks, not this monitor.
+        if (!(before?.Findings ?? []).Select(f => f.Id).SequenceEqual(now.Findings.Select(f => f.Id)))
+            _ = AppServices.Capabilities.CheckAsync(NetworkCapabilities.Health);
+
+        return now;
+    }
+
+    private async Task<NetworkState> ReadNowAsync(HostNetworkParts parts, CancellationToken cancellationToken)
+    {
+        var started = DateTimeOffset.Now;
+        var network = NetworkBackend.Reader.ReadAsync(parts, cancellationToken);
+        var (host, labProblem) = await Task.Run(ReadHost, cancellationToken);
+
+        var overview = new NetworkOverview(await network with { ReadAt = started }, WithAddresses(host), labProblem);
+        var addresses = await _addresses.Value.BuildAsync(overview, cancellationToken);
+
+        return new NetworkState(overview, addresses, NetworkDiagnosis.Run(overview, addresses));
     }
 
     private void Publish(string? error)
