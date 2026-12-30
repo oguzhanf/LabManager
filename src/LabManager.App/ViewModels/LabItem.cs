@@ -36,18 +36,22 @@ public sealed class LabItem : ObservableItem
     /// <summary>"5 machines, 4 running".</summary>
     public string Counts => LabFacts.CountsOf(Source);
 
-    /// <summary>What it is made of: its domains and networks.</summary>
+    public string Glyph => Source.Definition.IsHyperVOnly ? "\uE821" : "\uE753";
+
+    /// <summary>Where it is when that is not this host, and what it is made of: its domains and networks.</summary>
     public string Subtitle
     {
         get
         {
-            var parts = Source.Definition.DomainNames.Concat(Source.SwitchNames.Select(s => $"network {s}")).ToList();
+            var parts = Source.Definition.DomainNames.Concat(LabFacts.NetworksOf(Source).Select(s => $"network {s}")).ToList();
+            if (Source.Definition.Azure is { } azure)
+                parts.Insert(0, (Source.Definition.IsAzureOnly ? "Azure" : "This host and Azure") + (azure.Location.Length > 0 ? $", {azure.Location}" : ""));
             return parts.Count > 0 ? string.Join("  ·  ", parts) : "No domain, no network";
         }
     }
 
     /// <summary>What is wrong with it, in full. Empty for a healthy lab.</summary>
-    public string Problem => Source.HealthDetail;
+    public string Problem => LabFacts.ProblemOf(Source);
 
     public ObservableCollection<MachineItem> Machines { get; } = [];
 
@@ -66,7 +70,7 @@ public sealed class LabItem : ObservableItem
     internal void Update(LabOverview lab)
     {
         Source = lab;
-        JobId = App.Jobs.RunningOnLab(lab.Name)?.JobId;
+        JobId = App.Jobs.RunningOnLab(lab)?.JobId;
         Actions = _actions(lab);
         Machines.Sync(lab.Machines, MachineItem.IsSame,
             m => new MachineItem(m, machine => _machineActions(Source, machine), isInsideLab: true), (item, m) => item.Update(m));

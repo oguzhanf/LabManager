@@ -109,7 +109,7 @@
                                                     <ColumnDefinition Width="3*" />
                                                     <ColumnDefinition Width="150" />
                                                 </Grid.ColumnDefinitions>
-                                                <FontIcon Glyph="&#xE821;" FontSize="16" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                <FontIcon Glyph="{x:Bind Glyph}" FontSize="16" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                                 <TextBlock Grid.Column="1" Text="{x:Bind Name}" Style="{StaticResource LmStrongStyle}" VerticalAlignment="Center" />
                                                 <TextBlock Grid.Column="2" Text="{x:Bind Counts}" Style="{StaticResource LmSecondaryStyle}" TextWrapping="NoWrap"
                                                            TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />

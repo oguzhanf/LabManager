@@ -63,6 +63,18 @@ public sealed class AzureIntegrationTests : IDisposable
     }
 
     [Fact]
+    public async Task AMachineThatIsStillMissing_StandsInTheNetworkItsLabPlans()
+    {
+        _azure.Remove(InMemoryArm.Id("azlab1", ArmTypes.VirtualMachines, "azlab1-WEB1"));
+        var azure = await ReadAsync();
+        var overview = Overview(azure);
+        var missing = Assert.Single(overview.DistinctMachines, m => m.IsMissing);
+
+        var link = Assert.Single(AzureMap.Build(azure, overview).Edges, e => e.FromId == missing.IdentityKey);
+        Assert.Equal(ArmId.MapNode(LabNetwork), link.ToId);
+    }
+
+    [Fact]
     public async Task AnotherFeature_LearnsWhereItsPartsBelong()
     {
         var azure = await ReadAsync();

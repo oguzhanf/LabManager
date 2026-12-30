@@ -96,7 +96,7 @@ public sealed partial class MapPage : Page
     private async void OnRefreshClick(object sender, RoutedEventArgs e)
     {
         Header.IsBusy = true;
-        await App.Host.RefreshAsync();
+        await App.Host.RefreshAllAsync();
         Header.IsBusy = false;
     }
 

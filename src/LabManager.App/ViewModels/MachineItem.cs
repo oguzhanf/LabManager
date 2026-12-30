@@ -1,6 +1,7 @@
 using LabManager.App.Design;
 using LabManager.App.Views;
 using LabManager.Core.Inventory;
+using LabManager.Core.Models;
 
 namespace LabManager.App.ViewModels;
 
@@ -23,11 +24,13 @@ public sealed class MachineItem : ObservableItem
 
     public string Name => Source.Name;
 
+    public string Glyph => Source.Platform == LabPlatform.Azure ? "\uE753" : "\uE977";
+
     public StatusLook Look => MachineActions.LookOf(Source);
 
     public string Subtitle => string.Join("  ·  ", new[]
     {
-        _isInsideLab ? "" : Source.LabName.Length > 0 ? Source.LabName : "In no lab",
+        _isInsideLab ? "" : Source.LabName.Length == 0 ? "In no lab" : Source.Platform == LabPlatform.Azure ? $"{Source.LabName} in Azure" : Source.LabName,
         string.Join(", ", Source.RoleNames),
         _isInsideLab && SharingLabs is { Count: > 0 } others ? $"also in {string.Join(", ", others)}" : "",
     }.Where(p => p.Length > 0));

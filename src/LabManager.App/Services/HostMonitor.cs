@@ -1,3 +1,5 @@
+using LabManager.App.Features;
+using LabManager.Core.Capabilities;
 using LabManager.Core.Inventory;
 using Microsoft.UI.Dispatching;
 
@@ -71,6 +73,14 @@ public sealed class HostMonitor(InventoryService inventory)
     }
 
     private void OnChanged(object? sender, EventArgs e) => _queue?.TryEnqueue(() => _ = RefreshAsync());
+
+    /// <summary>For a refresh button, and after a change in Azure: reads what labs have there as well.</summary>
+    public async Task RefreshAllAsync()
+    {
+        // An expired sign-in keeps what was read last. Reading without one would drop it.
+        if (AzureFeature.Session.Current.IsSignedIn && AppServices.Access.CanView(CapabilityArea.Azure)) await AzureFeature.Inventory.RefreshAsync();
+        await RefreshAsync();
+    }
 
     /// <summary>Reads now. Call it on the UI thread.</summary>
     public async Task RefreshAsync()

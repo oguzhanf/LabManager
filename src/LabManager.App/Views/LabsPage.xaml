@@ -28,6 +28,7 @@
 
         <StackPanel Grid.Row="1" Spacing="8">
             <design:AccessNotice Area="Labs" />
+            <design:AccessNotice x:Name="AzureNotice" Area="Azure" What="changes to labs in Azure" IsNeeded="False" />
             <views:HostNotice />
         </StackPanel>
 
@@ -61,7 +62,7 @@
                                         </Grid.ColumnDefinitions>
                                         <Border Width="38" Height="38" CornerRadius="{StaticResource LmSmallCornerRadius}"
                                                 Background="{ThemeResource SubtleFillColorSecondaryBrush}">
-                                            <FontIcon Glyph="&#xE821;" FontSize="18" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <FontIcon Glyph="{x:Bind Glyph, Mode=OneWay}" FontSize="18" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </Border>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                             <HyperlinkButton Content="{x:Bind Name}" Tag="{x:Bind}" Click="OnOpenClick" Padding="0" FontWeight="SemiBold"

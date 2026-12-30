@@ -6,7 +6,7 @@
     xmlns:design="using:LabManager.App.Design"
     IsTabStop="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
 
-    <design:ResourceRow Glyph="&#xE977;" Title="{x:Bind Item.Name, Mode=OneWay}" Subtitle="{x:Bind Item.Subtitle, Mode=OneWay}">
+    <design:ResourceRow Glyph="{x:Bind Item.Glyph, Mode=OneWay}" Title="{x:Bind Item.Name, Mode=OneWay}" Subtitle="{x:Bind Item.Subtitle, Mode=OneWay}">
         <StackPanel Spacing="1">
             <TextBlock Text="{x:Bind Item.Address, Mode=OneWay}" Style="{StaticResource LmMonoStyle}" TextWrapping="NoWrap" />
             <design:StatusPill Look="{x:Bind Item.Warning, Mode=OneWay}" IsQuiet="True"

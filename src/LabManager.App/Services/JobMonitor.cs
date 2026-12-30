@@ -1,4 +1,6 @@
 using LabManager.Automation;
+using LabManager.Azure.Labs;
+using LabManager.Core.Inventory;
 using Microsoft.UI.Dispatching;
 
 namespace LabManager.App.Services;
@@ -43,8 +45,12 @@ public sealed class JobMonitor
     public JobSnapshot? Find(string? jobId) => Jobs.FirstOrDefault(j => j.JobId == jobId);
 
     /// <summary>The job that is working on a lab right now, or null.</summary>
-    public JobSnapshot? RunningOnLab(string labName) =>
-        Running.FirstOrDefault(j => string.Equals(j.LabName, labName, StringComparison.OrdinalIgnoreCase));
+    public JobSnapshot? RunningOnLab(LabOverview lab)
+    {
+        var scope = AzureLabPlans.ScopeOf(lab.Definition);
+        return Running.FirstOrDefault(j => string.Equals(j.LabName, lab.Name, StringComparison.OrdinalIgnoreCase)
+            || (scope is not null && string.Equals(j.Scope, scope, StringComparison.OrdinalIgnoreCase)));
+    }
 
     public void Start(DispatcherQueue queue)
     {
