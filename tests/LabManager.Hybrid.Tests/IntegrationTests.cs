@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using LabManager.Agent.Tools;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Graph;
@@ -22,7 +23,10 @@ public class LinkCapabilityTests : IDisposable
 
     private async Task<IReadOnlyList<CapabilityStatus>> CheckAsync()
     {
-        using var service = new CapabilityService(LinkCapabilities.Create(_world.Service, _world.Sources), _world);
+        var signIn = new CapabilityProvider(new CapabilityDefinition { Id = "signin", Title = "Azure sign-in", Description = "", Area = CapabilityArea.Azure },
+            _ => Task.FromResult(_world.Azure.Current.IsSignedIn ? CapabilityReport.Ready("Signed in.") : CapabilityReport.NeedsSetup("Nobody is signed in to Azure.")));
+
+        using var service = new CapabilityService([signIn, .. LinkCapabilities.Create(_world.Service, _world.Sources, signIn.Definition.Id)], _world);
         return await service.CheckAllAsync();
     }
 
@@ -61,8 +65,18 @@ public class LinkCapabilityTests : IDisposable
 
         var all = await CheckAsync();
 
-        Assert.Equal(ReadinessState.NeedsSetup, all.Single(c => c.Definition.Id == "hybrid.azure").State);
-        Assert.Equal(["hybrid.azure"], all.Single(c => c.Definition.Id == "hybrid.links").BlockedBy);
+        Assert.All(["hybrid.azure", "hybrid.links"], id => Assert.Equal(["signin"], all.Single(c => c.Definition.Id == id).BlockedBy));
+    }
+
+    [Fact]
+    public async Task AnAccountThatMayNotCreateGateways_IsTold()
+    {
+        _world.Azure.Arm.Permissions = [new JsonObject { ["actions"] = new JsonArray("*"), ["notActions"] = new JsonArray("Microsoft.Network/virtualNetworkGateways/*") }];
+
+        var azure = (await CheckAsync()).Single(c => c.Definition.Id == "hybrid.azure");
+
+        Assert.Equal((ReadinessState.Limited, "Your account may not create VPN gateways in this subscription."), (azure.State, azure.Report.Summary));
+        Assert.Equal("Create VPN gateways", Assert.Single(azure.Report.Evidence, e => e.Outcome == EvidenceOutcome.Warning).Label);
     }
 
     [Fact]
@@ -105,6 +119,20 @@ public class LinkMapTests : IDisposable
         Assert.Equal((GraphNodeKind.Gateway, GraphPlatform.Azure, LinkMap.PageTag), (gateway.Kind, gateway.Platform, gateway.PageTag));
         var network = graph.Graph.Nodes.Single(n => n.Id == graph.Graph.Edges.Single(e => e.ToId == gateway.Id && e.Kind != GraphEdgeKind.Tunnel).FromId);
         Assert.Equal((GraphNodeKind.Switch, "vnet-hub", $"{AzureRange}"), (network.Kind, network.Label, string.Join(", ", network.Subnets)));
+    }
+
+    [Fact]
+    public async Task ANetworkThatAnotherFeatureDraws_IsNotDrawnAgain_AndTheGatewayStandsInItsResourceGroup()
+    {
+        await _world.LinkedAsync();
+        var service = _world.Service;
+        await service.ListAsync(default);
+
+        var drawn = await new LinkMap(service, id => $"network {id}", (id, _) => $"group {id}").ContributeAsync(Overview, default);
+
+        var gateway = Assert.Single(drawn.Nodes);
+        Assert.Equal($"group {Hub.Gateway[..Hub.Gateway.IndexOf("/providers", StringComparison.Ordinal)]}", gateway.Cluster);
+        Assert.Contains(drawn.Edges, e => (e.FromId, e.ToId) == ($"network {Hub.Network}", gateway.Id));
     }
 
     [Fact]

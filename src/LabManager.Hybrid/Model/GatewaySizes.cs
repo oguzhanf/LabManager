@@ -56,9 +56,10 @@ public static class GatewaySizes
         Retire("VpnGw5", "VpnGw5AZ", 100, "10 Gbps"),
     ];
 
+    public static IEnumerable<GatewaySize> All => Current.Concat(Retired);
+
     /// <summary>The size with this name, or null for one this version does not know.</summary>
-    public static GatewaySize? Find(string? name) =>
-        Current.Concat(Retired).FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
+    public static GatewaySize? Find(string? name) => All.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
 
     private static GatewaySize Retire(string name, string replacedBy, int links, string throughput) =>
         new() { Name = name, IsRetired = true, ReplacedBy = replacedBy, MaxLinks = links, Throughput = throughput };

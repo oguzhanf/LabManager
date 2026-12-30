@@ -1,3 +1,4 @@
+using LabManager.Azure;
 using LabManager.Core.Networking;
 
 namespace LabManager.Hybrid.Model;
@@ -125,7 +126,7 @@ public static class LinkTags
     /// Its value is the name of the link. Cleaning up a lab in Azure looks for it, because deleting the lab's resource
     /// group would tear down the link with it.
     /// </summary>
-    public const string Name = "lab-manager-link";
+    public const string Name = AzureTags.Link;
 }
 
 /// <summary>Works with Azure resource ids as text. Azure ignores the case in them.</summary>
@@ -138,6 +139,9 @@ public static class ResourceIds
 
     /// <summary>The resource group, or an empty text when the id has none.</summary>
     public static string GroupOf(string id) => Part(id, "resourceGroups");
+
+    /// <summary>The id of the resource group.</summary>
+    public static string GroupIdOf(string id) => $"/subscriptions/{SubscriptionOf(id)}/resourceGroups/{GroupOf(id)}";
 
     public static string SubscriptionOf(string id) => Part(id, "subscriptions");
 

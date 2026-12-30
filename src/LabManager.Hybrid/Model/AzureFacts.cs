@@ -271,9 +271,22 @@ public sealed record AccessFacts
         id is null ? null : SecurityGroups.FirstOrDefault(g => ResourceIds.Same(g.Id, id));
 }
 
-/// <summary>What the signed-in account may do in the resource group of the link.</summary>
+/// <summary>What the signed-in account may do in the resource group of the link, or in the whole subscription.</summary>
 public sealed record PermissionFacts
 {
+    /// <summary>The operations that a link needs where its network is, and what each is for.</summary>
+    public static IReadOnlyList<(string Operation, string Purpose)> Needed { get; } =
+    [
+        ("Microsoft.Network/virtualNetworkGateways/write", "create VPN gateways"),
+        ("Microsoft.Network/publicIPAddresses/write", "create public IP addresses"),
+        ("Microsoft.Network/publicIPAddresses/join/action", "assign public IP addresses"),
+        ("Microsoft.Network/virtualNetworks/subnets/write", "create subnets"),
+        ("Microsoft.Network/virtualNetworks/subnets/join/action", "put a gateway into a subnet"),
+        ("Microsoft.Network/localNetworkGateways/write", "create local network gateways"),
+        ("Microsoft.Network/connections/write", "create connections"),
+        ("Microsoft.Network/connections/sharedKey/action", "read the shared key of a connection"),
+    ];
+
     /// <summary>The operations a link needs that the account does not have. Empty when it has all.</summary>
     public required IReadOnlyList<string> Missing { get; init; }
 }

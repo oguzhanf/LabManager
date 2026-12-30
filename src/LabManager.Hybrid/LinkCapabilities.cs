@@ -2,6 +2,7 @@ using LabManager.Azure;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Models;
 using LabManager.Core.Networking;
+using LabManager.Hybrid.Cloud;
 using LabManager.Hybrid.Model;
 using LabManager.Hybrid.Plans;
 
@@ -13,13 +14,14 @@ namespace LabManager.Hybrid;
 /// </summary>
 public static class LinkCapabilities
 {
-    public static IReadOnlyList<ICapabilityProvider> Create(LinkService service, LinkSources sources) =>
+    /// <param name="signIn">The capability that is ready while somebody is signed in to Azure.</param>
+    public static IReadOnlyList<ICapabilityProvider> Create(LinkService service, LinkSources sources, string signIn) =>
     [
         new CapabilityProvider(new CapabilityDefinition
         {
-            Id = "hybrid.azure", Title = "Azure end", Area = CapabilityArea.Hybrid, Order = 0,
-            Description = "The sign-in and subscription that gateways and connections are read and created with.",
-        }, _ => Task.FromResult(CheckAzure(sources.Azure))),
+            Id = "hybrid.azure", Title = "Azure end", Area = CapabilityArea.Hybrid, Order = 0, DependsOn = [signIn],
+            Description = "What your account may do in the subscription: a link needs a VPN gateway with its public IP address, and a connection.",
+        }, ct => CheckAzureAsync(sources.Azure, ct)),
 
         new CapabilityProvider(new CapabilityDefinition
         {
@@ -35,23 +37,28 @@ public static class LinkCapabilities
 
         new CapabilityProvider(new CapabilityDefinition
         {
-            Id = "hybrid.links", Title = "Links", Area = CapabilityArea.Hybrid, Order = 3, DependsOn = ["hybrid.azure"],
+            Id = "hybrid.links", Title = "Links", Area = CapabilityArea.Hybrid, Order = 3, DependsOn = [signIn],
             Description = "The state of every link of this host, as Azure sees it.",
         }, async ct => CheckLinks(await service.ListAsync(ct), service)),
     ];
 
-    private static CapabilityReport CheckAzure(IAzureSession session)
+    private static async Task<CapabilityReport> CheckAzureAsync(IAzureSession session, CancellationToken ct)
     {
-        var now = session.Current;
-        if (!now.IsSignedIn)
-            return CapabilityReport.NeedsSetup("Not signed in to Azure.", new CapabilityEvidence("Azure session", now.State.ToString(), EvidenceOutcome.Fail, "Azure page")) with
-            {
-                ManualAction = $"Sign in on the Azure page. {now.Detail}".Trim(),
-            };
+        var reader = await AzureReader.OpenAsync(session, ct);
+        var missing = (await reader.GetPermissionsAsync(session.Current.Subscription!.SubscriptionId, null, ct)).Missing;
 
-        return CapabilityReport.Ready($"Signed in, with the subscription '{now.Subscription?.DisplayName}'.",
-            new CapabilityEvidence("Account", now.Account?.UserName ?? "", EvidenceOutcome.Pass, "Azure session"),
-            new CapabilityEvidence("Subscription", now.Subscription?.DisplayName ?? "", EvidenceOutcome.Pass, "Azure session"));
+        CapabilityEvidence[] evidence =
+        [
+            .. PermissionFacts.Needed.Select(n => (n.Operation, n.Purpose, IsMissing: missing.Contains(n.Operation))).Select(n => new CapabilityEvidence(
+                $"{char.ToUpperInvariant(n.Purpose[0])}{n.Purpose[1..]}", n.IsMissing ? "Not allowed" : "Allowed", n.IsMissing ? EvidenceOutcome.Warning : EvidenceOutcome.Pass, n.Operation)),
+        ];
+        if (missing.Count == 0) return CapabilityReport.Ready("Your account may create everything that a link needs in Azure.", evidence);
+
+        var purposes = PermissionFacts.Needed.Where(n => missing.Contains(n.Operation)).Select(n => n.Purpose).ToList();
+        return CapabilityReport.Limited(missing.Count == evidence.Length ? "Your account can only look at links in this subscription." : $"Your account may not {string.Join(", ", purposes)} in this subscription.", evidence) with
+        {
+            ManualAction = "Ask an owner of the subscription for the role Network Contributor. A role in the resource group of a virtual network is enough for its links, but is not shown here.",
+        };
     }
 
     internal static CapabilityReport CheckMachines(IReadOnlyList<LabChoice> labs)

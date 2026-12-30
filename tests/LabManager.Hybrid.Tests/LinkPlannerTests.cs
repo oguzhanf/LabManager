@@ -646,6 +646,23 @@ public class LinkPlannerTests
     }
 
     [Fact]
+    public void MoreLinksThanThePriceOfAGatewayCovers_CostMore_AndMoreThanItCanHaveAreRefused()
+    {
+        ChangePlan PlanWith(int others, string size) => Plan(Unlinked with
+        {
+            Network = Healthy.Network, Gateway = Reading.Of(Healthy.Gateway.Value! with { Size = size }), PublicIp = Healthy.PublicIp,
+            OtherLinks = [.. Enumerable.Range(1, others).Select(i => new OtherLinkFacts { ConnectionId = $"c{i}", Name = $"branch{i}", Address = $"203.0.113.{100 + i}" })],
+        });
+
+        Assert.Null(PlanWith(9, GatewaySizes.VpnGw1AZ).Cost);
+        var eleventh = PlanWith(10, GatewaySizes.VpnGw1AZ);
+        Assert.Equal(("", 10.95m), (string.Join(" ", eleventh.Blockers), eleventh.Cost!.MonthlyTotal));
+
+        Assert.Contains(PlanWith(10, GatewaySizes.Basic).Blockers, b => b.Contains("already has 10 links"));
+        Assert.Contains(PlanWith(30, GatewaySizes.VpnGw1AZ).Blockers, b => b.Contains("already has 30 links"));
+    }
+
+    [Fact]
     public void ANameThatAnotherLinkHas_IsRefused()
     {
         var other = KnownLink with { Link = Link with { Id = Guid.NewGuid(), Name = "LAB1 to hub" } };

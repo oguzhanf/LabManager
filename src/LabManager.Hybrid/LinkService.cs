@@ -21,7 +21,7 @@ public sealed record LinkReport(LinkEntry Entry, LinkDefinition Link, LinkFacts 
 /// What pages, capability checks and assistant tools do with links. It reads and plans. Only a plan job changes something,
 /// and <see cref="PlanGuard"/> decides whether it may.
 /// </summary>
-public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILinkPrices>? prices = null)
+public sealed class LinkService(LinkSources sources, ILinkStore store, ILinkPrices? prices = null)
 {
     private readonly LinkReader _reader = new(sources);
     private readonly LinkMachines _machines = new(sources.Guests);
@@ -38,19 +38,25 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
     /// </summary>
     private static readonly TimeSpan TunnelLasts = TimeSpan.FromMinutes(3);
 
+    private static readonly TimeSpan PricesTake = TimeSpan.FromSeconds(10);
+
     /// <summary>How old <see cref="Latest"/> may be on Home and on the map. Azure itself learns of a change after minutes.</summary>
     private static readonly TimeSpan ListLasts = TimeSpan.FromMinutes(2);
 
     private readonly object _gate = new();
     private int _isRefreshing;
 
+    /// <summary>Who was signed in when the list was read. Another account or subscription sees other links.</summary>
+    private volatile AzureSessionInfo? _listedFor;
+
     /// <summary>
-    /// Reads the list again when it is some minutes old, without making the caller wait. A failure is not reported here:
-    /// the next one who asks for the list hears of it.
+    /// Reads the list again when it is some minutes old or somebody else is signed in, without making the caller wait. A
+    /// failure is not reported here: the next one who asks for the list hears of it.
     /// </summary>
     public void RefreshInBackground()
     {
-        if (DateTimeOffset.Now - Latest.ReadAt < ListLasts || Interlocked.Exchange(ref _isRefreshing, 1) == 1) return;
+        var isFresh = DateTimeOffset.Now - Latest.ReadAt < ListLasts && _listedFor == sources.Azure.Current;
+        if (isFresh || Interlocked.Exchange(ref _isRefreshing, 1) == 1) return;
 
         _ = Task.Run(async () =>
         {
@@ -69,7 +75,8 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
 
         var stored = store.Load();
         var problems = stored.Problems.ToList();
-        var (reader, azureProblem) = OpenAzure();
+        var (reader, azureProblem) = await OpenAzureAsync(ct);
+        _listedFor = sources.Azure.Current;
         var connections = new List<ConnectionFacts>();
         var unread = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -183,12 +190,11 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
         }
     }
 
-    private (AzureReader? Reader, string? Problem) OpenAzure()
+    private async Task<(AzureReader? Reader, string? Problem)> OpenAzureAsync(CancellationToken ct)
     {
         try
         {
-            sources.Access.RequireView(CapabilityArea.Azure, "Reading links in Azure");
-            return (new AzureReader(sources.Azure.GetArmClient()), null);
+            return (await RequireAzureAsync(ct), null);
         }
         catch (Exception ex) when (ex is AccessDeniedException or AzureNotSignedInException)
         {
@@ -196,10 +202,10 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
         }
     }
 
-    private AzureReader RequireAzure()
+    private Task<AzureReader> RequireAzureAsync(CancellationToken ct)
     {
         sources.Access.RequireView(CapabilityArea.Azure, "Reading Azure");
-        return new AzureReader(sources.Azure.GetArmClient());
+        return AzureReader.OpenAsync(sources.Azure, ct);
     }
 
     // --- Looking at one link --------------------------------------------------------------------
@@ -240,7 +246,7 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
     public async Task<string> GetSharedKeyAsync(LinkDefinition link, CancellationToken ct)
     {
         sources.Access.RequireManage(CapabilityArea.Hybrid, "Copying the shared key of a link");
-        return await RequireAzure().GetSharedKeyAsync(link.Azure.ConnectionId, ct) ?? throw new InvalidOperationException("The connection has no shared key.");
+        return await (await RequireAzureAsync(ct)).GetSharedKeyAsync(link.Azure.ConnectionId, ct) ?? throw new InvalidOperationException("The connection has no shared key.");
     }
 
     /// <summary>The settings for the user's own router, as Markdown.</summary>
@@ -286,14 +292,14 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
     /// <summary>The virtual networks of the selected subscription.</summary>
     public async Task<IReadOnlyList<NetworkFacts>> ListNetworksAsync(CancellationToken ct)
     {
-        var reader = RequireAzure();
+        var reader = await RequireAzureAsync(ct);
         return [.. (await reader.ListNetworksAsync(sources.Azure.Current.Subscription!.SubscriptionId, ct)).OrderBy(n => n.Name, StringComparer.CurrentCultureIgnoreCase)];
     }
 
     /// <summary>A virtual network with its gateway, machines and DNS servers.</summary>
     public async Task<NetworkChoice> ReadNetworkAsync(string networkId, CancellationToken ct)
     {
-        var reader = RequireAzure();
+        var reader = await RequireAzureAsync(ct);
         var network = await reader.GetNetworkAsync(networkId, ct) ?? throw new InvalidOperationException($"The virtual network '{ResourceIds.NameOf(networkId)}' does not exist any more.");
         var gateway = reader.FindGatewayAsync(network, ct);
         var access = reader.GetAccessAsync(network, ct);
@@ -338,7 +344,7 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
     /// <summary>Completes the choices with free names and plans the link.</summary>
     public async Task<ChangePlan> PlanCreateAsync(LinkChoices choices, KeySource key, Action<string>? report, CancellationToken ct)
     {
-        var existing = await RequireAzure().ListLinkResourcesAsync(ResourceIds.SubscriptionOf(choices.Network.Network.Id), ct);
+        var existing = await (await RequireAzureAsync(ct)).ListLinkResourcesAsync(ResourceIds.SubscriptionOf(choices.Network.Network.Id), ct);
         var records = store.Load().Records;
         var wanted = LinkDrafter.Draft(choices, existing, [.. records.Select(r => r.Link.Name)]);
 
@@ -432,14 +438,19 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, Func<ILin
         Prices = await ReadPricesAsync(wanted.Azure.Location, ct),
     };
 
-    /// <summary>A plan is still useful with the prices of another day, and its text says which they are.</summary>
+    /// <summary>
+    /// A plan is still useful with the prices of another day, and its text says which they are. So nobody waits long for
+    /// the price list, which some networks block.
+    /// </summary>
     private async Task<LinkPrices> ReadPricesAsync(string region, CancellationToken ct)
     {
+        if (prices is null) return ListPrices.WestEurope;
+
         try
         {
-            return prices is null ? ListPrices.WestEurope : await prices().GetAsync(region, ct);
+            return await prices.GetAsync(region, ct).WaitAsync(PricesTake, ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception) when (!ct.IsCancellationRequested)
         {
             return ListPrices.WestEurope;
         }

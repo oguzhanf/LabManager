@@ -22,7 +22,8 @@ public sealed partial class LinkPlanner
         }
 
         if (_facts.Permissions.Value is { Missing.Count: > 0 } rights && Allows(LinkAspects.Gateway | LinkAspects.LocalGateway | LinkAspects.Connection | LinkAspects.Key))
-            _draft.Block($"The signed-in account may not do this in the resource group '{ResourceIds.GroupOf(_link.Azure.GatewayId)}': {string.Join(", ", rights.Missing)}.");
+            _draft.Block($"The signed-in account may not do this in the resource group '{ResourceIds.GroupOf(_link.Azure.GatewayId)}': " +
+                         $"{string.Join(", ", PermissionFacts.Needed.Where(n => rights.Missing.Contains(n.Operation)).Select(n => $"{n.Purpose} ({n.Operation})"))}.");
 
         if (Gateway is not { } gateway)
         {
@@ -48,6 +49,9 @@ public sealed partial class LinkPlanner
         // Moving a retired gateway gives it another public IP resource. It costs money like the first, so it is written down too.
         if (OwnsGateway && gateway.PublicIpId is { } publicIp && !_owned.Any(o => o.Kind == OwnedKind.AzureResource && ResourceIds.Same(o.Id, publicIp)))
             Own(new OwnedItem(OwnedKind.AzureResource, publicIp, Value: Ownership.TakenOver));
+
+        if (IsNew && _facts.OtherLinks.Count >= LinkPrices.LinksIncluded)
+            _draft.AddCost(new CostLine("One more link on the VPN gateway", _request.Prices.MoreLinkPerMonth, $"The price of a gateway covers {LinkPrices.LinksIncluded}"));
 
         if (IsNew) _draft.Keep("azure:gateway", InAzure("VPN gateway", gateway.Id), $"Use the VPN gateway '{gateway.Name}' that is there ({gateway.Size})");
         if (Allows(LinkAspects.Gateway)) PlanExistingGateway(network, gateway);

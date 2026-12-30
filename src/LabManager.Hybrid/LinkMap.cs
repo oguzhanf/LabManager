@@ -18,14 +18,19 @@ public sealed class LinkMap : IGraphContributor
 
     private readonly LinkService _service;
     private readonly Func<string, string?>? _networkNode;
+    private readonly Func<string, HostOverview, string?>? _groupCluster;
 
     /// <param name="networkNode">
     /// The id of the node that another feature has for a virtual network, or null when none has. The network is then
     /// drawn here.
     /// </param>
-    public LinkMap(LinkService service, Func<string, string?>? networkNode = null)
+    /// <param name="groupCluster">
+    /// The <see cref="GraphNode.Cluster"/> that another feature has for the id of a resource group, or null when none has.
+    /// The gateway then stands outside of the groups.
+    /// </param>
+    public LinkMap(LinkService service, Func<string, string?>? networkNode = null, Func<string, HostOverview, string?>? groupCluster = null)
     {
-        (_service, _networkNode) = (service, networkNode);
+        (_service, _networkNode, _groupCluster) = (service, networkNode, groupCluster);
         service.Updated += (_, _) => Changed?.Invoke();
     }
 
@@ -58,6 +63,7 @@ public sealed class LinkMap : IGraphContributor
             nodes.TryAdd(gatewayId, new GraphNode
             {
                 Id = gatewayId, Kind = GraphNodeKind.Gateway, Platform = GraphPlatform.Azure, Label = ResourceIds.NameOf(azure.GatewayId),
+                Cluster = _groupCluster?.Invoke(ResourceIds.GroupIdOf(azure.GatewayId), overview) ?? "",
                 IpAddress = entry.Gateway?.PublicAddress, PageTag = PageTag, PageParameter = entry.Link.Id.ToString(),
                 Details =
                 [

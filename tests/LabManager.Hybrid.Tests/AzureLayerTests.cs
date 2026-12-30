@@ -201,17 +201,6 @@ public class AzureReaderTests
         Assert.Equal("'nsg-hidden' is not visible to the signed-in account.", Assert.Single(access.NotRead));
     }
 
-    [Theory]
-    [InlineData("*", "Microsoft.Network/connections/write", true)]
-    [InlineData("Microsoft.Network/*", "Microsoft.Network/connections/write", true)]
-    [InlineData("microsoft.network/*/write", "Microsoft.Network/virtualNetworks/subnets/write", true)]
-    [InlineData("*/read", "Microsoft.Network/connections/write", false)]
-    [InlineData("Microsoft.Compute/*", "Microsoft.Network/connections/write", false)]
-    [InlineData("Microsoft.Network/connections/write", "Microsoft.Network/connections/write", true)]
-    [InlineData("Microsoft.Network/connections/write*/write", "Microsoft.Network/connections/write", false)]
-    public void APermission_CoversWhatItsPatternMeans(string pattern, string operation, bool expected) =>
-        Assert.Equal(expected, AzureReader.Covers(pattern, operation));
-
     [Fact]
     public async Task AnExcludedOperation_IsMissing_UnlessAnotherRoleHasIt()
     {

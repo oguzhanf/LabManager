@@ -28,7 +28,15 @@ internal sealed class SimulatedAzure : IAzureSession
     public AzureSessionInfo Current { get; set; } = FakeAzureSession.SignedInInfo;
     public event EventHandler? Changed { add { } remove { } }
     public ArmClient GetArmClient() => Current.IsSignedIn ? _client.Value : throw new AzureNotSignedInException(Current);
-    public Task<bool> TryRestoreAsync(CancellationToken cancellationToken = default) => Task.FromResult(Current.IsSignedIn);
+
+    /// <summary>What <see cref="TryRestoreAsync"/> brings back, or null when no sign-in is saved.</summary>
+    public AzureSessionInfo? Saved { get; set; }
+
+    public Task<bool> TryRestoreAsync(CancellationToken cancellationToken = default)
+    {
+        if (!Current.IsSignedIn && Saved is { } saved) Current = saved;
+        return Task.FromResult(Current.IsSignedIn);
+    }
 
     public static string Id(string type, string name) =>
         $"/subscriptions/{SubscriptionId}/resourceGroups/{Group}/providers/Microsoft.Network/{type}/{name}";

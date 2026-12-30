@@ -129,7 +129,7 @@ public sealed class LinkReader(LinkSources sources)
         try
         {
             sources.Access.RequireView(CapabilityArea.Azure, "Reading the Azure end of a link");
-            reader = new AzureReader(sources.Azure.GetArmClient());
+            reader = await AzureReader.OpenAsync(sources.Azure, ct);
         }
         catch (Exception ex) when (ex is AccessDeniedException or AzureNotSignedInException)
         {
@@ -262,7 +262,7 @@ public sealed class LinkReader(LinkSources sources)
 
         try
         {
-            return host with { Azure = await new AzureReader(sources.Azure.GetArmClient()).GetHostAsync(id, azureGateway, ct) };
+            return host with { Azure = await (await AzureReader.OpenAsync(sources.Azure, ct)).GetHostAsync(id, azureGateway, ct) };
         }
         catch (AzureNotSignedInException ex)
         {

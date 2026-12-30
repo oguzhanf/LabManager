@@ -6,6 +6,8 @@ using Azure.ResourceManager.Compute;
 using Azure.ResourceManager.Network;
 using Azure.ResourceManager.Network.Models;
 using Azure.ResourceManager.Resources;
+using LabManager.Azure;
+using LabManager.Azure.Limits;
 using LabManager.Core.Networking;
 using LabManager.Hybrid.Diagnosis;
 using LabManager.Hybrid.Model;
@@ -18,20 +20,15 @@ namespace LabManager.Hybrid.Cloud;
 /// </summary>
 internal sealed class AzureReader(ArmClient client)
 {
-    /// <summary>The operations a link needs in the resource group of the virtual network.</summary>
-    private static readonly string[] NeededOperations =
-    [
-        "Microsoft.Network/virtualNetworkGateways/write",
-        "Microsoft.Network/publicIPAddresses/write",
-        "Microsoft.Network/publicIPAddresses/join/action",
-        "Microsoft.Network/virtualNetworks/subnets/write",
-        "Microsoft.Network/virtualNetworks/subnets/join/action",
-        "Microsoft.Network/localNetworkGateways/write",
-        "Microsoft.Network/connections/write",
-        "Microsoft.Network/connections/sharedKey/action",
-    ];
-
     private readonly ArmJson _json = new(client);
+
+    /// <summary>Works with the account that is signed in. A saved sign-in comes back with the first use, which never opens a window.</summary>
+    /// <exception cref="AzureNotSignedInException">Nobody is signed in.</exception>
+    public static async Task<AzureReader> OpenAsync(IAzureSession session, CancellationToken ct)
+    {
+        if (!session.Current.IsSignedIn) await session.TryRestoreAsync(ct);
+        return new AzureReader(session.GetArmClient());
+    }
 
     // --- Links -----------------------------------------------------------------
 
@@ -306,46 +303,18 @@ internal sealed class AzureReader(ArmClient client)
         return new AccessFacts { RouteTables = tables, SecurityGroups = groups, Adapters = adapters, NotRead = notRead };
     }
 
-    /// <summary>Which of the operations a link needs the account does not have in a resource group.</summary>
-    public async Task<PermissionFacts> GetPermissionsAsync(string subscriptionId, string resourceGroup, CancellationToken ct)
+    /// <summary>Which of the operations a link needs the account does not have.</summary>
+    /// <param name="resourceGroup">Null for the whole subscription.</param>
+    public async Task<PermissionFacts> GetPermissionsAsync(string subscriptionId, string? resourceGroup, CancellationToken ct)
     {
         var answer = await _json.GetAsync(
-            $"/subscriptions/{subscriptionId}/resourceGroups/{resourceGroup}/providers/Microsoft.Authorization/permissions",
+            $"/subscriptions/{subscriptionId}{(resourceGroup is null ? "" : $"/resourceGroups/{resourceGroup}")}/providers/Microsoft.Authorization/permissions",
             ct, version: "2022-04-01");
+        var may = new AzurePermissions([.. (answer?["value"] as JsonArray ?? []).Select(p => new AzurePermissions.Role(Patterns(p?["actions"]), Patterns(p?["notActions"])))]);
 
-        var permissions = (answer?["value"] as JsonArray ?? [])
-            .Select(p => (
-                Allowed: Patterns(p?["actions"]),
-                Excluded: Patterns(p?["notActions"])))
-            .ToList();
-
-        return new PermissionFacts
-        {
-            Missing = NeededOperations
-                .Where(o => !permissions.Any(p => p.Allowed.Any(a => Covers(a, o)) && !p.Excluded.Any(e => Covers(e, o))))
-                .ToList(),
-        };
+        return new PermissionFacts { Missing = [.. PermissionFacts.Needed.Select(n => n.Operation).Where(o => !may.Allows(o))] };
 
         static List<string> Patterns(JsonNode? list) => (list as JsonArray ?? []).Select(a => (string?)a ?? "").ToList();
-    }
-
-    /// <summary>Compares an operation with a pattern such as "Microsoft.Network/*/write".</summary>
-    internal static bool Covers(string pattern, string operation)
-    {
-        var parts = pattern.Split('*');
-        if (parts.Length == 1) return pattern.Equals(operation, StringComparison.OrdinalIgnoreCase);
-
-        if (!operation.StartsWith(parts[0], StringComparison.OrdinalIgnoreCase)) return false;
-        var at = parts[0].Length;
-
-        foreach (var part in parts[1..^1])
-        {
-            var next = operation.IndexOf(part, at, StringComparison.OrdinalIgnoreCase);
-            if (next < 0) return false;
-            at = next + part.Length;
-        }
-
-        return operation.Length - at >= parts[^1].Length && operation.EndsWith(parts[^1], StringComparison.OrdinalIgnoreCase);
     }
 
     // --- This host, when it is an Azure machine ----------------------------------------

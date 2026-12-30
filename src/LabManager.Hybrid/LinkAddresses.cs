@@ -1,3 +1,4 @@
+using LabManager.Azure.Arm;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Networking;
 using LabManager.Hybrid.Model;
@@ -38,5 +39,5 @@ public sealed class LinkAddresses(ILinkStore store, LinkService service) : IAddr
     }
 
     /// <summary>What every feature calls a virtual network in the address plan.</summary>
-    private static string KeyOf(LinkDefinition link) => $"azure:{link.Azure.VirtualNetworkId.ToLowerInvariant()}";
+    private static string KeyOf(LinkDefinition link) => ArmId.MapNode(link.Azure.VirtualNetworkId);
 }

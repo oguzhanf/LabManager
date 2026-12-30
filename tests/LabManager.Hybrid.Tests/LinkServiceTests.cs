@@ -58,6 +58,36 @@ public class LinkServiceTests : IDisposable
     // ---- the list ----
 
     [Fact]
+    public async Task ASavedSignIn_ComesBackWithTheFirstUse()
+    {
+        await _world.LinkedAsync();
+        (_world.Azure.Saved, _world.Azure.Current) = (_world.Azure.Current, LabManager.Azure.AzureSessionInfo.SignedOut);
+
+        var list = await _world.Service.ListAsync(default);
+
+        Assert.Empty(list.Problems);
+        Assert.NotNull(Assert.Single(list.Links).Connection);
+    }
+
+    [Fact]
+    public async Task AListIsOld_WhenSomebodyElseIsSignedIn()
+    {
+        await _world.LinkedAsync();
+        var service = _world.Service;
+        var read = await service.ListAsync(default);
+        var updated = new TaskCompletionSource();
+        service.Updated += (_, _) => updated.TrySetResult();
+
+        service.RefreshInBackground();
+        await Task.Delay(200);
+        Assert.Same(read, service.Latest);
+
+        _world.Azure.Current = _world.Azure.Current with { Account = new LabManager.Azure.AzureAccount("other@contoso.com", "Other", "44444444-4444-4444-4444-444444444444") };
+        service.RefreshInBackground();
+        await updated.Task.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    [Fact]
     public async Task TheList_HasEveryLinkOfTheSubscription_AndSaysWhereItComesFrom()
     {
         await _world.LinkedAsync();

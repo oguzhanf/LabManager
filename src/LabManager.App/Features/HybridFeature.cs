@@ -16,10 +16,8 @@ namespace LabManager.App.Features;
 /// <summary>Links between Hyper-V networks and Azure. Owned by the hybrid links work.</summary>
 public sealed class HybridFeature : FeatureModule, IAddressPlanFeature
 {
-    /// <summary>Where a plan gets the prices of gateways from. The Azure part of the app can put its lookup here.</summary>
-    public static ILinkPrices Prices { get; set; } = new ListPrices();
-
-    private static readonly Lazy<LinkService> LazyLinks = new(() => new LinkService(HybridBackend.Sources, HybridBackend.Store, () => Prices));
+    private static readonly Lazy<LinkService> LazyLinks = new(() =>
+        new LinkService(HybridBackend.Sources, HybridBackend.Store, new AzureLinkPrices(AzureFeature.Prices)));
 
     /// <summary>Reads links and plans changes to them. The pages, the map and the assistant share it.</summary>
     public static LinkService Links => LazyLinks.Value;
@@ -52,14 +50,16 @@ public sealed class HybridFeature : FeatureModule, IAddressPlanFeature
 
     public override IEnumerable<AttentionItem> GetAttentionItems()
     {
-        // Home shows what is known. What is read here appears when it draws the next time.
+        // Home shows what is known. It asks once a minute, and draws again when what is read here has news.
         if (AppServices.Access.CanView(CapabilityArea.Hybrid)) Links.RefreshInBackground();
         return LinkAttention.Find(Links.Latest, link => LinkActions.RunningOn(link.Link.Id) is not null);
     }
 
-    public override IReadOnlyList<ICapabilityProvider> CreateCapabilityProviders() => LinkCapabilities.Create(Links, HybridBackend.Sources);
+    public override IReadOnlyList<ICapabilityProvider> CreateCapabilityProviders() =>
+        LinkCapabilities.Create(Links, HybridBackend.Sources, AzureCapabilities.SignIn);
 
-    public override IReadOnlyList<IGraphContributor> CreateGraphContributors() => [new LinkMap(Links)];
+    public override IReadOnlyList<IGraphContributor> CreateGraphContributors() =>
+        [new LinkMap(Links, AzureFeature.FindMapNetwork, AzureFeature.FindMapCluster)];
 
     public IReadOnlyList<IAddressPlanContributor> CreateAddressPlanContributors() => [new LinkAddresses(HybridBackend.Store, Links)];
 
