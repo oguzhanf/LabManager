@@ -58,8 +58,8 @@ internal sealed class SampleNetworkReader : IHostNetworkReader
             {
                 Id = AdapterId("Ethernet 2"), Index = 7, Name = "Ethernet 2", Description = "Contoso Gigabit Ethernet Adapter",
                 MacAddress = "00155D0A0C02", BitsPerSecond = 1_000_000_000, Metric = 25, UsesDhcp = true,
-                Addresses = [new InterfaceAddress(Ipv4HostAddress.Parse("10.20.5.17/24"), AddressOrigin.Dhcp)],
-                DnsServers = [A("10.20.5.1")], DnsSuffix = "storage.contoso.com",
+                Addresses = [new InterfaceAddress(Ipv4HostAddress.Parse("10.80.5.17/24"), AddressOrigin.Dhcp)],
+                DnsServers = [A("10.80.5.1")], DnsSuffix = "storage.contoso.com",
             },
             OnSwitch("External", 12, "192.168.1.10/24", AddressOrigin.Dhcp) with
             {
@@ -91,7 +91,7 @@ internal sealed class SampleNetworkReader : IHostNetworkReader
         Routes =
         [
             new HostRoute { Destination = Ipv4Prefix.Parse("0.0.0.0/0"), NextHop = A("192.168.1.1"), InterfaceId = AdapterId("External") },
-            new HostRoute { Destination = Ipv4Prefix.Parse("10.20.5.0/24"), InterfaceId = AdapterId("Ethernet 2"), Metric = 256 },
+            new HostRoute { Destination = Ipv4Prefix.Parse("10.80.5.0/24"), InterfaceId = AdapterId("Ethernet 2"), Metric = 256 },
             new HostRoute { Destination = Ipv4Prefix.Parse("10.10.0.0/16"), NextHop = A("192.168.100.4"), InterfaceId = AdapterId("lab1"), Metric = 256, IsSaved = true },
             new HostRoute { Destination = Ipv4Prefix.Parse("10.90.0.0/16"), InterfaceId = AdapterId("Woodgrove VPN"), Metric = 1 },
             new HostRoute { Destination = Ipv4Prefix.Parse("172.28.80.0/20"), InterfaceId = AdapterId("Default Switch"), Metric = 256 },

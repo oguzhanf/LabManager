@@ -68,6 +68,20 @@ is not known who owns a network, it is left alone too.
 
 Name rules of other programs, routes from DHCP or a VPN, and rules from Group Policy are also only shown.
 
+## Labs that other people can change
+
+Every user of this computer may add a folder to the lab store of AutomatedLab, so a definition can come from anyone.
+`CheckedLabStore` checks every file of a lab before it is read. A lab that fails keeps its networks in the lists, on the
+map and in the address plan, and has the reason in `Lab.TrustProblem`.
+
+- **The values in a plan** come from `NetworkOverview.Trusted`, the same host with only the labs that pass: addresses,
+  VLANs, domains, DNS servers, and which port mappings go with a switch. What needs another lab is refused, with the
+  reason.
+- **What a plan warns of or leaves alone** comes from all labs. A new network stays out of every range that a lab names.
+- Of two labs that name the same machine, one that passes counts. Otherwise, a file could hide the networks of
+  another lab, or give the name of a machine to another one.
+- A repair looks its values up again when the user picks it. The lab can be gone or be another one by then.
+
 ## The address plan
 
 `AddressPlan` lists which addresses each network uses, where two collide, and the next free one.
@@ -195,7 +209,7 @@ the assistant.
 | A port mapping or a route that leads nowhere | Delete it |
 | Lab names this host cannot resolve | Add or correct the name rule |
 
-Values from a lab file are used only when nobody but administrators can change that file (`Lab.TrustProblem`).
+A repair uses the values of a lab only when nobody else [can change that lab](#labs-that-other-people-can-change).
 
 ## Tests
 

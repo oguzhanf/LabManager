@@ -1,5 +1,6 @@
 using LabManager.Core.Capabilities;
 using LabManager.Core.Inventory;
+using LabManager.Core.Models;
 using LabManager.Core.Networking;
 using static LabManager.Core.Tests.SampleNetwork;
 
@@ -104,6 +105,64 @@ public class AddressPlanTests
 
         Assert.Empty(plan.Overlaps);
         Assert.Equal("azure:vnet", Assert.Single(plan.Claims, c => c.Range == P("10.10.0.0/16")).Network);
+    }
+
+    // ---- labs that other people can change ----
+
+    [Fact]
+    public void ALabThatOthersCanChange_KeepsItsNetworks_AndHidesNothingOfAnotherLab()
+    {
+        // It names the machine of lab1 and one more. Of two such labs, the larger one is normally the original.
+        var lab1 = Lab("lab1", "192.168.100.0/24", ("DC1", "192.168.100.10"));
+        var guest = Untrusted(Lab("guest", "192.168.110.0/24", ("DC1", "192.168.110.10"), ("SRV1", "192.168.110.11")));
+
+        var overview = new NetworkOverview(Lab1, Deployed(guest, lab1));
+
+        Assert.Equal(["lab1", "guest"], overview.LabNetworks.Select(n => n.Lab.Name));
+        Assert.Contains(Plan(overview).Claims, c => c.Network == "switch:guest" && c.Range == P("192.168.110.0/24"));
+        Assert.Equal("lab1", overview.FindMachine(A("192.168.100.10"))?.LabName);
+
+        Assert.Equal(["lab1"], overview.Trusted.LabNetworks.Select(n => n.Lab.Name));
+        Assert.Null(overview.FindDistrust("lab1"));
+        Assert.Contains("lab 'guest' is not used, because other people can change it. Lab.xml", overview.FindDistrust("GUEST"));
+    }
+
+    [Theory]
+    [InlineData(null, "192.168.100.2/24")]
+    [InlineData("Lab.xml can be written by Users.", "192.168.100.1/24")]
+    public void AnotherLabOnTheSwitch_TakesTheFirstAddress_UnlessOthersCanChangeIt(string? trustProblem, string expected)
+    {
+        var lab1 = Lab("lab1", "192.168.100.0/24", ("DC1", "192.168.100.10"));
+        var other = Copy(Lab("lab1", "192.168.100.0/24", ("ROUTER", "192.168.100.1")), "other", trustProblem);
+
+        var overview = new NetworkOverview(Lab1, Deployed(lab1, other));
+
+        Assert.Equal(expected, overview.FindHostAddress(overview.LabNetworks.Single(n => n.Lab.Name == "lab1")).ToString());
+    }
+
+    [Fact]
+    public void TheAddressOfAMachine_ComesFromTheMachine_OrFromALabThatOthersCannotChange()
+    {
+        static HostVirtualMachine Machine(string name, params string[] reports) => new() { Id = IdOf(name), Name = name, GuestIpAddresses = reports };
+
+        var lab1 = Lab("lab1", "192.168.100.0/24", ("DC1", "192.168.100.10"), ("SRV1", "192.168.100.11"));
+        var guest = Untrusted(new Lab
+        {
+            Name = "guest", DirectoryPath = "",
+            Machines = [.. Lab("guest", "192.168.100.0/24", ("OFF", "192.168.100.66"), ("ON", "192.168.100.66")).Machines, new LabMachine { Name = "ROUTER", FriendlyName = "OTHER" }],
+        });
+        var overview = new NetworkOverview(Lab1, LabInventoryBuilder.Build([lab1, guest],
+            [Machine("DC1"), Machine("SRV1", "192.168.100.21"), Machine("OFF"), Machine("ON", "192.168.100.31"), Machine("OTHER", "192.168.100.66"), Machine("ROUTER", "192.168.100.41")]));
+
+        Assert.Equal("192.168.100.10", overview.FindAddressOf("dc1").ToString());
+        Assert.Equal("192.168.100.21", overview.FindAddressOf("SRV1").ToString());
+        Assert.Equal("192.168.100.31", overview.FindAddressOf("ON").ToString());
+        Assert.Contains("lab 'guest' is not used", Assert.Throws<InvalidOperationException>(() => overview.FindAddressOf("OFF")).Message);
+        Assert.Null(overview.FindAddressOf("NONE"));
+
+        // The lab gives the name of one machine to another one.
+        Assert.Equal("192.168.100.41", overview.FindAddressOf("ROUTER").ToString());
+        Assert.Equal("192.168.100.66", overview.FindAddressOf("OTHER").ToString());
     }
 
     // ---- conflicts ----

@@ -127,10 +127,11 @@ public static partial class HostNetworkPlanner
         if (Machines(view, hostSwitch) is { } machines) warnings.Add($"{machines} this network.");
         if (view.LabNetworksOn(before.Name) is { Count: > 0 } labs) warnings.Add($"{Name(labs)} this switch. The next deployment creates it again.");
 
-        if (view.FindNat(hostSwitch) is { } nat && now.FindLock(nat) is null)
+        if (view.Trusted.FindNat(hostSwitch) is { } nat && now.FindLock(nat) is null)
         {
-            var ranges = view.RangesOn(hostSwitch);
+            var ranges = view.Trusted.RangesOn(hostSwitch);
 
+            // Every lab can say that another switch still needs it.
             if (view.SwitchesBehind(nat).Count > 1)
                 part = now.PortMappings.Where(m => ranges.Any(r => r.Contains(m.InternalAddress)))
                     .Aggregate(part, (all, m) => all.Then(DeletePortMapping(now, m)));
@@ -420,12 +421,20 @@ public static partial class HostNetworkPlanner
     /// </summary>
     public static NetworkPlanPart PrepareLab(NetworkOverview view, LabNetwork network)
     {
-        // The values come from a file. Anyone who can write it could choose where this host sends its traffic.
-        if (network.Lab.Definition.TrustProblem is { } distrust) return NetworkPlanPart.Blocked($"The definition of lab '{network.Lab.Name}' is not used, because other people can change it. {distrust}");
+        if (NetworkOverview.DescribeDistrust(network.Lab.Definition) is { } distrust) return NetworkPlanPart.Blocked(distrust);
         if (network.Range is not { } range) return NetworkPlanPart.Blocked($"The definition of lab '{network.Lab.Name}' has no address range for '{network.SwitchName}'.");
         if (view.FindHostAddress(network) is not { } address) return NetworkPlanPart.Blocked($"This host cannot have an address on '{network.SwitchName}'.");
 
-        var part = SetHostAddress(view.Network, network.SwitchName, FindAddressIn(view, network, range) ?? address);
+        var own = FindAddressIn(view, network, range) ?? address;
+        var part = SetHostAddress(view.Network, network.SwitchName, own);
+
+        // Such a lab does not choose the address of this host. The user should know of it before it matters.
+        var ignored = view.Host.DistinctMachines
+            .Where(m => view.FindDistrust(m.LabName) is not null && m.Definition!.NetworkAdapters.Any(a =>
+                a.Ipv4Address == own.Address.ToString() && string.Equals(a.SwitchName, network.SwitchName, StringComparison.OrdinalIgnoreCase)))
+            .GroupBy(m => m.LabName).Select(g => $"Lab '{g.Key}' gives {own.Address} to {List(g.Select(m => m.Name).ToList())}. This does not count, because other people can change that lab.");
+        part = part with { Warnings = [.. part.Warnings, .. ignored] };
+
         return network.Definition.UseNat ? part.Then(ShareNat(view.Network, range)) : part;
     }
 

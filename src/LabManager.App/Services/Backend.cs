@@ -31,7 +31,11 @@ internal static class Backend
 
     public static IAccessLevelStore AccessLevels { get; } = new SecureAccessLevelStore();
 
-    public static ILabStore LabStore { get; } = new LabStoreReader();
+    /// <summary>
+    /// For everything that shows labs. It says which of them other people can change: no plan may use the values of these.
+    /// </summary>
+    public static ILabStore LabStore { get; } =
+        new CheckedLabStore(LabStoreReader.DefaultStorePath, LabTrustChecker.CreateOpener(LabStoreReader.DefaultStorePath));
 
     public static IHyperVInventory HyperVInventory { get; } = new HyperVInventory();
 

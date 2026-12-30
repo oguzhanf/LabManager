@@ -1,6 +1,9 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using LabManager.Core.Inventory;
 using LabManager.Core.LabStore;
+using LabManager.Core.Networking;
+using LabManager.Core.Tests;
 using Microsoft.Win32.SafeHandles;
 
 namespace LabManager.HyperV.Tests;
@@ -141,6 +144,23 @@ public sealed class LabTrustCheckerTests : IDisposable
     {
         // Temp folders grant the current user write access, which is exactly what must be refused.
         Assert.NotNull(LabTrustChecker.CheckFolder(_lab, _store));
+    }
+
+    [Fact]
+    public void ALabOfAnyUser_IsShownWithItsNetwork_AndNoPlanUsesIt()
+    {
+        File.WriteAllText(Path.Combine(_lab, "Lab.xml"), """
+            <Lab><VirtualNetworks><VirtualNetwork Name="lab1" SwitchType="Internal">
+              <AddressSpace SerializationCidr="24"><IpAddress AddressAsString="192.168.100.0" /></AddressSpace>
+            </VirtualNetwork></VirtualNetworks></Lab>
+            """);
+
+        var labs = new CheckedLabStore(_store, LabTrustChecker.CreateOpener(_store)).ReadAllLabs();
+        var view = new NetworkOverview(SampleNetwork.Host.WithSwitch("lab1", null), LabInventoryBuilder.Build(labs, []));
+
+        var network = Assert.Single(view.LabNetworks);
+        Assert.Equal("192.168.100.0/24", network.Range.ToString());
+        Assert.Contains("because other people can change it. Lab.xml", Assert.Single(HostNetworkPlanner.PrepareLab(view, network).Blockers));
     }
 
     // --- helpers: directory junction (mount point) without privileges ---

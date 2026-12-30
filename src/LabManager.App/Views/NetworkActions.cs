@@ -350,7 +350,7 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
 
     /// <summary>The machines whose address is known, as "name (address)".</summary>
     private static List<string> ProposeMachines(Func<Ipv4Address, bool> fits) =>
-        State.Overview.Host.DistinctMachines
+        State.Overview.Trusted.Host.DistinctMachines
             .Where(m => m.IsDeployed && Ipv4Address.TryParse(m.DisplayIpAddress, out var address) && fits(address))
             .Select(m => $"{m.Name} ({m.DisplayIpAddress})").Order(StringComparer.CurrentCultureIgnoreCase).ToList();
 
@@ -360,10 +360,8 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
         text = text.Trim();
         if (text.EndsWith(')') && text.LastIndexOf('(') is >= 0 and var open) return Ipv4Address.Parse(text[(open + 1)..^1]);
 
-        var machine = State.Overview.Host.DistinctMachines.FirstOrDefault(m => string.Equals(m.Name, text, StringComparison.OrdinalIgnoreCase));
-        return machine is null ? Ipv4Address.Parse(text)
-            : Ipv4Address.TryParse(machine.DisplayIpAddress, out var address) ? address
-            : throw new FormatException($"The address of '{machine.Name}' is not known. Type it here.");
+        // A lab can give a machine any name, also one that is an address.
+        return Ipv4Address.TryParse(text, out var address) ? address : State.Overview.FindAddressOf(text) ?? Ipv4Address.Parse(text);
     }
 
     private static string Propose(Ipv4Address address) => State.Overview.FindMachine(address) is { } machine ? $"{machine.Name} ({address})" : address.ToString();
@@ -417,7 +415,7 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
 
     private async Task ChangeNameRuleAsync(NameRule? before)
     {
-        var domains = State.Overview.Domains;
+        var domains = State.Overview.Trusted.Domains;
         var known = domains.Where(d => !Now.NameRules.Any(r => NameRuleChange.IsFor(r, d.Name))).Select(d => d.Name).ToList();
 
         var form = new NetworkForm();
@@ -451,7 +449,7 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
 
     private async Task ChangeScopeAsync(HostSwitch? hostSwitch, DhcpScope? before)
     {
-        var view = State.Overview;
+        var labs = State.Overview.Trusted;
         var networks = (hostSwitch is null ? Now.Switches.Where(s => s.Type == SwitchType.Internal && Now.FindLock(s) is null) : [hostSwitch])
             .SelectMany(s => Now.AdaptersOn(s).SelectMany(i => i.Addresses).Where(a => a.Origin == AddressOrigin.Manual), (s, a) => (Switch: s, a.Address))
             .Where(n => before is null || n.Address.Network == before.Network).ToList();
@@ -468,7 +466,7 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
             : (network.AddressAt(network.AddressCount * 2 / 5), network.AddressAt(network.AddressCount * 4 / 5));
 
         var start = networks[0];
-        var domain = view.Domains.FirstOrDefault(d => view.LabNetworksOn(start.Switch.Name).Any(l => l.Lab.Name == d.LabName));
+        var domain = labs.Domains.FirstOrDefault(d => labs.LabNetworksOn(start.Switch.Name).Any(l => l.Lab.Name == d.LabName));
         var first = form.Text("First address", (before?.First ?? Middle(start.Address.Network).First).ToString());
         var last = form.Text("Last address", (before?.Last ?? Middle(start.Address.Network).Last).ToString());
         var router = form.Text("Gateway", (before is null ? start.Address.Address.ToString() : before.Router?.ToString()) ?? "", "None");
