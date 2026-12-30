@@ -176,8 +176,11 @@ A feature adds to the map with an `IGraphContributor`. It uses the kinds that ex
 The page of a lab asks the features as well, and shows what belongs to the lab: what stands in its group, and the
 networks it uses (`GraphComposer.ComposeForLabAsync`).
 
-As soon as anything is in Azure, the map has two halves: this computer and Azure. `lab-layout.js` places everything
-and knows nothing about drawing. `node tools/verify-lab-layout.mjs` checks it. `lab-renderer.js` draws, in the
+As soon as anything is in Azure, the map has two halves: this computer and Azure. Tunnels and the lines to gateways run
+through the gaps between the groups, so none passes behind a card or across a group that has nothing to do with it. Between
+the halves each tunnel has a row of its own for its label, and the gap is as wide as the widest label needs. `lab-layout.js`
+places everything, with the ways of the lines from `lab-ways.js`, and both know nothing about drawing.
+`node tools/verify-lab-layout.mjs` checks them. `lab-renderer.js` draws, in the
 colours and with the signs of the design system.
 
 ## Builder
