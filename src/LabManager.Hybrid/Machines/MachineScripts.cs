@@ -14,8 +14,9 @@ internal static class MachineScripts
     private const string Features = "'DirectAccess-VPN', 'Routing', 'RSAT-RemoteAccess-PowerShell'";
 
     /// <summary>
-    /// The start of every script. After a restart, Windows goes on with what it was installing, and many commands use WMI, which
-    /// makes the installation fail then. So nothing else happens before Windows is ready.
+    /// The start of every script. After a restart, Windows goes on with what it was installing, and a session that begins or ends
+    /// then can make it undo that: see <see cref="HyperV.Guest.GuestPrerequisites.Quiet"/>. So a session that finds Windows busy
+    /// stays until it is ready.
     /// </summary>
     /// <remarks>After a start, the clock of a machine can be hours off for a moment, so nothing waits until a time of day.</remarks>
     private const string Head = """
@@ -28,13 +29,13 @@ internal static class MachineScripts
             if ($own -and $own -ne $Params.machineId) { throw 'This is not the machine the plan was made for.' }
         }
 
-        # An installation that still waits for the restart has the second key as well. It does not mind.
+        # An installation that still waits for the restart has the second key as well. Sessions do no harm then.
         function Test-Servicing([string]$key) {
             [bool](Get-Item -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\$key" -ErrorAction SilentlyContinue)
         }
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
         while ((Test-Servicing 'PackagesPending') -and -not (Test-Servicing 'RebootPending')) {
-            if ($clock.Elapsed.TotalSeconds -gt 60) { throw 'Windows is finishing an installation in this machine. Try it again in a few minutes.' }
+            if ($clock.Elapsed.TotalSeconds -gt $(if ($Params.patience) { $Params.patience } else { 90 })) { throw 'Windows is finishing an installation in this machine. Try it again in a few minutes.' }
             Start-Sleep -Seconds 2
         }
 

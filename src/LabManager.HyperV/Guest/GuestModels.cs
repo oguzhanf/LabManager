@@ -12,6 +12,9 @@ public enum GuestErrorCode
     /// <summary>Heartbeat / Guest Service Interface is disabled or the guest is not reporting.</summary>
     IntegrationServicesOff,
 
+    /// <summary>Windows may still be finishing an installation. See <see cref="GuestPrerequisites.Quiet"/>.</summary>
+    JustStarted,
+
     /// <summary>PowerShell Direct reached the guest but the account was rejected.</summary>
     BadCredential,
 

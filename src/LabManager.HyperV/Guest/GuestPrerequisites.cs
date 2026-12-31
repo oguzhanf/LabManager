@@ -10,6 +10,9 @@ public sealed record GuestPrerequisiteData
     [JsonPropertyName("found")] public bool Found { get; init; }
     [JsonPropertyName("ambiguous")] public bool Ambiguous { get; init; }
     [JsonPropertyName("state")] public string State { get; init; } = "";
+
+    /// <summary>Seconds since it started or restarted, or null when that is not known.</summary>
+    [JsonPropertyName("uptime")] public double? Uptime { get; init; }
     [JsonPropertyName("heartbeatEnabled")] public bool HeartbeatEnabled { get; init; }
 
     /// <summary>Heartbeat PrimaryStatusDescription: "OK" when the guest is up and reporting.</summary>
@@ -58,6 +61,13 @@ public interface IGuestChecker
 /// <summary>Read-only prerequisite checks for guest access.</summary>
 public sealed class GuestPrerequisites(string? powerShellPath = null) : IGuestChecker
 {
+    /// <summary>
+    /// For so long after its start, no session begins in a machine. Windows goes on with an installation then, such as that of a
+    /// role, and opens the registry of every account. A session loads and unloads the one of its own account. When that happens
+    /// at the wrong moment, Windows undoes the installation and restarts once more.
+    /// </summary>
+    public static readonly TimeSpan Quiet = TimeSpan.FromMinutes(2);
+
     private readonly string _powerShell = powerShellPath ?? GuestInvocation.DefaultPowerShell;
 
     /// <summary>Pure evaluation of recorded data.</summary>
@@ -86,6 +96,8 @@ public sealed class GuestPrerequisites(string? powerShellPath = null) : IGuestCh
                 $"The guest is not reporting a heartbeat ({(d.HeartbeatStatus.Length == 0 ? "no status" : d.HeartbeatStatus)}).");
         if (family == GuestOsFamily.Linux)
             return Blocked(GuestErrorCode.GuestNotWindows, "PowerShell Direct needs a Windows guest; use ssh.");
+        if (d.Uptime < Quiet.TotalSeconds)
+            return Blocked(GuestErrorCode.JustStarted, "It has just started. Windows may be finishing an installation, and a session could make it undo that. Try again in two minutes.");
 
         return common with
         {
@@ -112,10 +124,11 @@ public sealed class GuestPrerequisites(string? powerShellPath = null) : IGuestCh
         [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
         $name = [Console]::In.ReadToEnd().Trim()
         $found = @(Get-VM -Name ([WildcardPattern]::Escape($name)) -ErrorAction SilentlyContinue)
-        $o = [ordered]@{ found = ($found.Count -ge 1); ambiguous = ($found.Count -gt 1); state = ''; heartbeatEnabled = $false; heartbeatStatus = ''; guestServiceEnabled = $false; osName = ''; ipAddresses = @(); vmId = '' }
+        $o = [ordered]@{ found = ($found.Count -ge 1); ambiguous = ($found.Count -gt 1); state = ''; uptime = $null; heartbeatEnabled = $false; heartbeatStatus = ''; guestServiceEnabled = $false; osName = ''; ipAddresses = @(); vmId = '' }
         if ($found.Count -eq 1) {
             $vm = $found[0]
             $o.state = [string]$vm.State
+            $o.uptime = $vm.Uptime.TotalSeconds
             $o.vmId = [string]$vm.Id
             $hb = Get-VMIntegrationService -VM $vm -Name 'Heartbeat' -ErrorAction SilentlyContinue
             if ($hb) { $o.heartbeatEnabled = [bool]$hb.Enabled; $o.heartbeatStatus = [string]$hb.PrimaryStatusDescription }

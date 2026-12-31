@@ -268,7 +268,7 @@ public sealed partial class LinkPlanExecutor
 
     /// <summary>
     /// Restarts a machine and waits until Windows starts again. Hyper-V tells that. The machine itself still answers for a while
-    /// after the restart was asked for, and nothing should disturb it after that.
+    /// after the restart was asked for, and nobody may ask it soon after that: see <see cref="HyperV.Guest.GuestPrerequisites.Quiet"/>.
     /// </summary>
     private async Task RestartAsync(MachineRef machine, CancellationToken ct)
     {
@@ -290,10 +290,7 @@ public sealed partial class LinkPlanExecutor
         throw new TimeoutException($"'{machine.Name}' did not restart within {RestartLimit.TotalMinutes:0} minutes. Make a new plan when it is running, which continues from there.");
     }
 
-    /// <summary>
-    /// Waits until Windows has finished the installation. Something else than this app can disturb it, and then Windows undoes it
-    /// and restarts once more.
-    /// </summary>
+    /// <summary>Waits until Windows has finished the installation, or has undone it because something else disturbed it.</summary>
     /// <returns>False when Windows is ready and the features are missing.</returns>
     private async Task<bool> WaitForRoleAsync(InstallVpnRole install, CancellationToken ct)
     {
@@ -302,6 +299,7 @@ public sealed partial class LinkPlanExecutor
             _report($"Windows finishes the installation in '{install.Machine.Name}'");
             try
             {
+                await _machines.WaitForInstallationAsync(install.Machine, ct);
                 if (await ReadServiceAsync(install, ct) is { NeedsRestart: false } service) return service.MissingFeatures.Count == 0;
             }
             catch (GuestException)

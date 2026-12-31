@@ -267,6 +267,13 @@ public class GuestPrerequisiteTests
     }
 
     [Fact]
+    public void A_machine_that_has_just_started_is_left_alone()
+    {
+        Assert.Equal(GuestErrorCode.JustStarted, GuestPrerequisites.Evaluate(Healthy() with { Uptime = 119 }).Blocker!.Code);
+        Assert.True(GuestPrerequisites.Evaluate(Healthy() with { Uptime = 121 }).PowerShellDirectReady);
+    }
+
+    [Fact]
     public void Unknown_os_is_allowed_and_guest_service_flag_is_independent()
     {
         var r = GuestPrerequisites.Evaluate(Healthy("") with { GuestServiceInterfaceEnabled = false });

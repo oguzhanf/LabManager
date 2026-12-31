@@ -106,6 +106,10 @@ internal sealed class LinkMachines(IGuestRunner guests)
     public Task AnswerAsync(MachineRef machine, CancellationToken ct) =>
         RunAsync<JsonElement>(machine, MachineScripts.Answer, Quick, ct);
 
+    /// <summary>Returns when Windows has finished an installation. Only one session looks, and it stays until then.</summary>
+    public Task WaitForInstallationAsync(MachineRef machine, CancellationToken ct) =>
+        RunAsync<JsonElement>(machine, MachineScripts.Answer, Slow, ct, ("patience", 15 * 60));
+
     public async Task<IReadOnlyList<string>> ReadForwarderAsync(MachineRef server, string zone, CancellationToken ct) =>
         (await RunAsync<ForwarderReply>(server, MachineScripts.ReadForwarder, Quick, ct, ("zone", zone))).Servers;
 
