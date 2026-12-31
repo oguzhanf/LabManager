@@ -275,14 +275,11 @@ try {
         $probes = 1..6 | ForEach-Object { "probe-$_" }
         function Say([string] $Text) { Write-Host ('{0:mm\:ss}  {1}  {2}' -f $clock.Elapsed, (Get-Date).ToUniversalTime().ToString('HH:mm:ss'), $Text) }
         function State([string] $Name) { try { Invoke-Guest $Name { param($Wanted) (Get-WindowsFeature $Wanted | ForEach-Object { "$($_.Name) $($_.InstallState)" }) -join ', ' } (, $wanted.Name) } catch { "no answer: $("$_".Split("`n")[0])" } }
-        foreach ($name in $probes) {
-            New-VHD -Path "$work\$name.vhdx" -ParentPath "$work\base.vhdx" -Differencing | Out-Null
-            New-VM -Name $name -Generation 2 -MemoryStartupBytes 1.5GB -VHDPath "$work\$name.vhdx" | Out-Null
-            Set-VM -Name $name -ProcessorCount 2 -StaticMemory -AutomaticCheckpointsEnabled $false
+        # A session that meets a machine in the middle of its start can hang for ten minutes.
+        function Ask([string] $Name, [scriptblock] $Do) {
+            $said = Invoke-Command -VMName $Name -Credential $account -ScriptBlock $Do -AsJob | Wait-Job -Timeout 20 | Receive-Job -ErrorAction SilentlyContinue
+            if ($null -eq $said) { 'no answer' } else { "[$said]" }
         }
-        Start-VM -Name $probes
-        foreach ($name in $probes) { Wait-Guest $name; Say "$name answers" }
-
         $failures = {
             Get-Content C:\Windows\Logs\CBS\CBS.log | Where-Object { $_ -match '\(F\)|, Error|fail|Startup: |Generic Command|installer' -and $_ -notmatch 'Startup: (Package|Changing)|CbsArmAfterReboot|Failed to get|not found in' } |
                 Select-Object -Last 110 | ForEach-Object { $_.Substring(0, [Math]::Min(420, $_.Length)) }
@@ -296,15 +293,20 @@ try {
             'asked for its roles, but only 100 s after the start' = { (Get-WindowsFeature Routing).InstallState }
         }
 
-        foreach ($name in $probes) { Invoke-Guest $name { shutdown.exe /s /t 1 } }
-        foreach ($name in $probes) { Wait-Until "The end of $name" 5 { (Get-VM $name).State -eq 'Off' }; Checkpoint-VM -Name $name -SnapshotName fresh }
         foreach ($round in 0..2) {
             Say "==== round $round"
-            $probes | ForEach-Object { if ((Get-VM $_).State -ne 'Off') { Stop-VM $_ -TurnOff -Force }; Restore-VMSnapshot -VMName $_ -Name fresh -Confirm:$false; Start-VM $_ }
+            foreach ($name in $probes) {
+                if ($round) { Stop-VM $name -TurnOff -Force; Remove-VM $name -Force; Remove-Item "$work\$name.vhdx" }
+                New-VHD -Path "$work\$name.vhdx" -ParentPath "$work\base.vhdx" -Differencing | Out-Null
+                New-VM -Name $name -Generation 2 -MemoryStartupBytes 1.5GB -VHDPath "$work\$name.vhdx" | Out-Null
+                Set-VM -Name $name -ProcessorCount 2 -StaticMemory -AutomaticCheckpointsEnabled $false
+            }
+            Start-VM -Name $probes
             foreach ($name in $probes) { Wait-Guest $name }
             Say 'all answer'
             $jobs = foreach ($name in $probes) { Invoke-Command -VMName $name -Credential $account -AsJob -ArgumentList $wanted { param($Wanted) "$((Install-WindowsFeature @Wanted -WarningAction SilentlyContinue).ExitCode)" } }
             foreach ($job in $jobs) { Say "$($job.Location): $($job | Receive-Job -Wait)" }
+            Say "before the restart: $(Invoke-Guest $probes[0] $kinds['read in the registry'])"
             foreach ($name in $probes) { Invoke-Guest $name { shutdown.exe /r /t 1 } }
             Say 'all restart'
 
@@ -314,7 +316,7 @@ try {
                 foreach ($name in $probes) {
                     $ask = $kinds[$kindOf[$name]]
                     if (-not $ask -or ($kindOf[$name] -match '100 s' -and ($clock.Elapsed - $start).TotalSeconds -lt 115)) { continue }
-                    $now = try { "$(Invoke-Guest $name $ask)" } catch { 'no answer' }
+                    $now = Ask $name $ask
                     $count[$name]++
                     if ($now -ne $said[$name]) { Say "$name, $($kindOf[$name]): $now"; $said[$name] = $now }
                 }
@@ -327,7 +329,8 @@ try {
                 Say "RESULT round ${round}: $(if ($state -match 'Routing Installed') { 'kept' } else { 'LOST' }), $($kindOf[$name]) ($name, $($count[$name]) times, started $((Get-StartOf $name).ToUniversalTime().ToString('HH:mm:ss')))"
             }
             foreach ($name in $lost | Select-Object -First 2) { Say "---- $name, $($kindOf[$name])"; Invoke-Guest $name $failures | ForEach-Object { Write-Host $_ } }
-        }        exit 1
+        }
+        exit 1
     }
     if ($Scenario -eq 'Router') { Part 'Disk with Windows and its desktop' { New-WindowsDisk "$work\desktop.vhdx" -Image 2 } }
 
