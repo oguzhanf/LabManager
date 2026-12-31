@@ -65,7 +65,9 @@ Every change is a plan that you review first. What can fail early comes before w
 
 1. Lab Manager writes the link down, so an unfinished one can be finished or removed.
 2. The way out, if it is missing. The step is complete when the machine is seen on the internet with the planned address.
-3. Routing and Remote Access in the gateway machine. This can restart it.
+3. Routing and Remote Access in the gateway machine. This can restart it, and Windows goes on with the installation for some
+   minutes after that. When another program works in the machine at that time, Windows can undo the installation. Lab Manager
+   waits until Windows is ready, and installs a second time when it was undone all the same.
 4. In Azure: the `GatewaySubnet` (and a range for it, if the virtual network is full), the public IP address, the
    gateway, the local network gateway and the connection. A gateway often takes 45 minutes or more.
 5. The VPN interface and what keeps it open, the routes of the lab machines and the DNS forwarders.

@@ -29,6 +29,7 @@ internal sealed class ScriptSandbox : IGuestRunner, IDisposable
         function Record([string]$text) { [Console]::Out.WriteLine('CALL ' + $text) }
         function Start-Sleep { }
         function Import-Module { }
+        function Get-Item { }
         function Get-ItemProperty { [pscustomobject]@{ VirtualMachineId = $sandboxInput.ownId } }
 
         try {

@@ -37,7 +37,8 @@ public sealed partial class LinkPlanExecutor
 
             case InstallVpnRole:
                 var installed = await ReadServiceAsync(operation, ct);
-                return installed.NeedsRestart ? StepCheck.NotApplied($"Windows has not finished the installation in '{operation.Machine.Name}'.") : Judge(installed.MissingFeatures.Count == 0);
+                return installed.NeedsRestart ? StepCheck.NotApplied($"Windows has not finished the installation in '{operation.Machine.Name}'.")
+                    : installed.MissingFeatures.Count == 0 ? StepCheck.Applied() : StepCheck.NotApplied($"Not installed: {string.Join(", ", installed.MissingFeatures)}.");
 
             case TurnOnVpn:
                 // Another version of Windows may write its ports down in another way. Whether they are there shows when the tunnel connects.
@@ -134,10 +135,11 @@ public sealed partial class LinkPlanExecutor
 
             case InstallVpnRole install:
                 _report($"Installing Routing and Remote Access in '{install.Machine.Name}'");
-                if (await _machines.InstallRoleAsync(install.Machine, ct))
+                for (var attempt = 1; attempt <= 2 && await _machines.InstallRoleAsync(install.Machine, ct); attempt++)
                 {
                     await RestartAsync(install.Machine, ct);
-                    await WaitForRoleAsync(install, ct);
+                    if (await WaitForRoleAsync(install, ct)) break;
+                    if (attempt == 1) context.Log($"Windows in '{install.Machine.Name}' has undone the installation of Routing and Remote Access. It is installed again.");
                 }
                 break;
 
@@ -265,12 +267,14 @@ public sealed partial class LinkPlanExecutor
     }
 
     /// <summary>
-    /// Restarts a machine and waits until it answers again. Its start time tells that it is really back, because it
-    /// still answers for a while after the restart was asked for.
+    /// Restarts a machine and waits until Windows starts again. Hyper-V tells that. The machine itself still answers for a while
+    /// after the restart was asked for, and nothing should disturb it after that.
     /// </summary>
     private async Task RestartAsync(MachineRef machine, CancellationToken ct)
     {
-        var before = await _machines.ReadBootTimeAsync(machine, ct);
+        async Task<TimeSpan> UptimeAsync() => (await FindOnHostAsync(machine, ct) ?? throw IsGone(machine)).Uptime;
+
+        var before = await UptimeAsync();
         await _machines.RestartAsync(machine, ct);
 
         for (var waited = TimeSpan.Zero; waited < RestartLimit; waited += Pause)
@@ -278,37 +282,35 @@ public sealed partial class LinkPlanExecutor
             _report($"'{machine.Name}' restarts to finish the installation, {waited.TotalMinutes:0} minutes so far");
             await _services.Delay(Pause, ct);
 
-            try
-            {
-                // Windows calculates the start time, so it can differ by a second or two without a restart.
-                if (await _machines.ReadBootTimeAsync(machine, ct) > before.AddSeconds(20)) return;
-            }
-            catch (GuestException)
-            {
-                // Not back yet.
-            }
+            var now = await UptimeAsync();
+            if (now < before) return;
+            before = now;
         }
 
-        throw new TimeoutException($"'{machine.Name}' did not come back within {RestartLimit.TotalMinutes:0} minutes after its restart. Make a new plan when it is running, which continues from there.");
+        throw new TimeoutException($"'{machine.Name}' did not restart within {RestartLimit.TotalMinutes:0} minutes. Make a new plan when it is running, which continues from there.");
     }
 
-    /// <summary>A machine answers before Windows has finished an installation. Until then Windows can say that its features are missing, or restart once more.</summary>
-    private async Task WaitForRoleAsync(InstallVpnRole install, CancellationToken ct)
+    /// <summary>
+    /// Waits until Windows has finished the installation. Something else than this app can disturb it, and then Windows undoes it
+    /// and restarts once more.
+    /// </summary>
+    /// <returns>False when Windows is ready and the features are missing.</returns>
+    private async Task<bool> WaitForRoleAsync(InstallVpnRole install, CancellationToken ct)
     {
         for (var waited = TimeSpan.Zero; waited < FinishLimit; waited += Pause)
         {
+            _report($"Windows finishes the installation in '{install.Machine.Name}'");
             try
             {
-                if (await ReadServiceAsync(install, ct) is { NeedsRestart: false, MissingFeatures.Count: 0 }) return;
+                if (await ReadServiceAsync(install, ct) is { NeedsRestart: false } service) return service.MissingFeatures.Count == 0;
             }
             catch (GuestException)
             {
-                // Not back yet.
+                // Not ready yet.
             }
-
-            _report($"Windows finishes the installation in '{install.Machine.Name}'");
             await _services.Delay(Pause, ct);
         }
+        return true;
     }
 
     // --- This host's machines ---------------------------------------------------------------------------

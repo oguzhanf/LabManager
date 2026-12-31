@@ -125,6 +125,22 @@ public class ReadingScriptTests : ScriptTests
     }
 
     [Theory]
+    [InlineData("*\\PackagesPending", 2)]
+    [InlineData("*Pending", 0)] // the installation still waits for the restart
+    public async Task EveryScript_WaitsUntilWindowsHasFinishedAnInstallation(string keys, int waits)
+    {
+        _sandbox.StandIns = $$"""
+            $script:looks = 2
+            function Get-Item($LiteralPath) { if ($LiteralPath -like '{{keys}}' -and ($LiteralPath -notlike '*PackagesPending' -or $script:looks-- -gt 0)) { 'a key' } }
+            function Start-Sleep { Record 'wait' }
+            """;
+
+        await Machines.AnswerAsync(ScriptSandbox.Machine, default);
+
+        Assert.Equal(waits, _sandbox.Calls.Count);
+    }
+
+    [Theory]
     [InlineData("Disconnected", true)]
     [InlineData("Connected", false)]
     public async Task AServiceThatWasOnlyStarted_LacksPortsForTunnels_UnlessOneIsUp(string state, bool lacksThem)
@@ -348,7 +364,7 @@ public class ChangingScriptTests : ScriptTests
         _sandbox.StandIns = OnlyForClients + """
             $script:status = 'Installed'; $script:looks = 2; $script:isBusy = $true
             function Get-RemoteAccess { [pscustomobject]@{ VpnS2SStatus = $script:status } }
-            function Uninstall-RemoteAccess([switch]$Force) { Record 'uninstall'; $script:status = 'Uninstalled' }
+            function Uninstall-RemoteAccess([switch]$Force) { Record 'uninstall'; $script:status = 'Uninstalled'; throw 'The binding handle is invalid.' }
             function Get-Service { [pscustomobject]@{ Status = if ($script:looks-- -gt 0) { Record 'still stopping'; 'StopPending' } else { 'Stopped' } } }
             function Install-RemoteAccess($VpnType) {
                 Record "install $VpnType"

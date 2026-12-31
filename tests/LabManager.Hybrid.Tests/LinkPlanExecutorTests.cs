@@ -221,6 +221,17 @@ public class LinkPlanExecutorTests : IDisposable
     }
 
     [Fact]
+    public async Task AnInstallationThatWindowsUndoes_IsMadeAgain()
+    {
+        (_world.Gateway.RoleNeedsRestart, _world.Gateway.LooksUntilInstalled, _world.Gateway.UndoesInstallation) = (true, 2, true);
+
+        var result = await _world.RunAsync(await _world.PlanAsync(Link));
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal(2, _world.Scripts.Count(s => s == "lab1-GW1 Restart"));
+    }
+
+    [Fact]
     public async Task ARouterOfAutomatedLab_IsSetUpForTunnelsFirst()
     {
         (_world.Gateway.HasVpnRole, _world.Gateway.HasSiteToSite, _world.Gateway.LacksTunnelPorts) = (true, true, true);

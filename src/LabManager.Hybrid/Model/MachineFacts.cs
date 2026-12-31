@@ -34,6 +34,7 @@ public sealed record VpnServiceFacts
     /// <summary>True when Windows waits for a restart to finish installing.</summary>
     public bool NeedsRestart { get; init; }
 
+
     /// <summary>True when site-to-site VPN is turned on.</summary>
     public bool IsSiteToSiteOn { get; init; }
 

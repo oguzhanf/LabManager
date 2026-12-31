@@ -13,6 +13,11 @@ internal static class MachineScripts
     /// <summary>What Windows needs to end a site-to-site tunnel.</summary>
     private const string Features = "'DirectAccess-VPN', 'Routing', 'RSAT-RemoteAccess-PowerShell'";
 
+    /// <summary>
+    /// The start of every script. After a restart, Windows goes on with what it was installing, and many commands use WMI, which
+    /// makes the installation fail then. So nothing else happens before Windows is ready.
+    /// </summary>
+    /// <remarks>After a start, the clock of a machine can be hours off for a moment, so nothing waits until a time of day.</remarks>
     private const string Head = """
         $ErrorActionPreference = 'Stop'
         $ProgressPreference = 'SilentlyContinue'
@@ -21,6 +26,16 @@ internal static class MachineScripts
         if ($Params.machineId) {
             $own = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Virtual Machine\Guest\Parameters' -ErrorAction SilentlyContinue).VirtualMachineId
             if ($own -and $own -ne $Params.machineId) { throw 'This is not the machine the plan was made for.' }
+        }
+
+        # An installation that still waits for the restart has the second key as well. It does not mind.
+        function Test-Servicing([string]$key) {
+            [bool](Get-Item -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\$key" -ErrorAction SilentlyContinue)
+        }
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        while ((Test-Servicing 'PackagesPending') -and -not (Test-Servicing 'RebootPending')) {
+            if ($clock.Elapsed.TotalSeconds -gt 60) { throw 'Windows is finishing an installation in this machine. Try it again in a few minutes.' }
+            Start-Sleep -Seconds 2
         }
 
         function Write-Result($data) { 'LABMANAGER-RESULT ' + (ConvertTo-Json -InputObject $data -Compress -Depth 6) }
@@ -70,10 +85,10 @@ internal static class MachineScripts
     /// </summary>
     private const string WaitForRemoteAccess = """
         function Wait-RemoteAccess {
-            $until = (Get-Date).AddSeconds(60)
+            $clock = [System.Diagnostics.Stopwatch]::StartNew()
             while ($true) {
                 try { Get-VpnS2SInterface -ErrorAction Stop | Out-Null; return }
-                catch { if ((Get-Date) -gt $until) { throw } }
+                catch { if ($clock.Elapsed.TotalSeconds -gt 60) { throw } }
                 Start-Sleep -Seconds 2
             }
         }
@@ -118,6 +133,7 @@ internal static class MachineScripts
         $default = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue) |
             Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
         if ($default -and $default.NextHop -ne '0.0.0.0') { $result.gateway = [string]$default.NextHop }
+
 
         if ($result.isServer) {
             $features = @(Get-WindowsFeature -Name {{Features}})
@@ -256,8 +272,9 @@ internal static class MachineScripts
         Write-Result $result
         """;
 
-    public const string ReadBootTime = Head + """
-        Write-Result ([ordered]@{ startedAt = (Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o') })
+    /// <summary>Does nothing. An answer means that scripts can run in the machine.</summary>
+    public const string Answer = Head + """
+        Write-Result ([ordered]@{ ready = $true })
         """;
 
     // --- The VPN role ------------------------------------------------------------------
@@ -289,9 +306,10 @@ internal static class MachineScripts
 
         # Only a new setup of all of it gives it ports for tunnels. The service takes up to some minutes to stop before that.
         if ((Test-SiteToSite) -and -not (Test-TunnelPorts)) {
-            Uninstall-RemoteAccess -Force | Out-Null
-            $until = (Get-Date).AddMinutes(5)
-            while ([string](Get-Service -Name RemoteAccess).Status -ne 'Stopped' -and (Get-Date) -lt $until) { Start-Sleep -Seconds 2 }
+            # It can lose the connection to the service that it stops, and report an error although it is done.
+            try { Uninstall-RemoteAccess -Force | Out-Null } catch { if (Test-SiteToSite) { throw } }
+            $clock = [System.Diagnostics.Stopwatch]::StartNew()
+            while ([string](Get-Service -Name RemoteAccess).Status -ne 'Stopped' -and $clock.Elapsed.TotalMinutes -lt 5) { Start-Sleep -Seconds 2 }
         }
 
         # Windows can still be busy with what was there before, and then says that the time is over.
@@ -420,11 +438,11 @@ internal static class MachineScripts
         $problem = $null
         if ([string]$now.ConnectionState -ne 'Connected') {
             $job = Connect-VpnS2SInterface -Name $Params.name -AsJob
-            $until = (Get-Date).AddSeconds($Params.wait)
+            $clock = [System.Diagnostics.Stopwatch]::StartNew()
             do {
                 Start-Sleep -Seconds 2
                 $now = Get-VpnS2SInterface -Name $Params.name
-            } while ([string]$now.ConnectionState -ne 'Connected' -and [string]$job.State -ne 'Failed' -and (Get-Date) -lt $until)
+            } while ([string]$now.ConnectionState -ne 'Connected' -and [string]$job.State -ne 'Failed' -and $clock.Elapsed.TotalSeconds -lt $Params.wait)
 
             if ([string]$job.State -eq 'Failed') { try { Receive-Job -Job $job -ErrorAction Stop | Out-Null } catch { $problem = $_.Exception.Message } }
         }
@@ -434,7 +452,7 @@ internal static class MachineScripts
     /// <summary>Lets Windows send a ping into the tunnel every few minutes, with an account that has few rights.</summary>
     public const string KeepOpen = Head + """
         $action = New-ScheduledTaskAction -Execute (Join-Path $env:windir 'System32\ping.exe') -Argument "-n 1 -w 1000 $($Params.address)"
-        $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes $Params.minutes)
+        $trigger = New-ScheduledTaskTrigger -Once -At ([datetime]'2020-01-01') -RepetitionInterval (New-TimeSpan -Minutes $Params.minutes) # it has begun, whatever the clock says
         $account = New-ScheduledTaskPrincipal -UserId 'S-1-5-19' -LogonType ServiceAccount
         # A machine on a portable computer sees its battery, and a task does not start then by itself.
         $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 1)

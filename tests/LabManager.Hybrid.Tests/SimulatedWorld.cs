@@ -43,8 +43,11 @@ internal sealed class SimulatedMachine(MachineRef machine, string? switchId, str
     public bool RoleNeedsRestart { get; set; }
     public bool WaitsForRestart { get; set; }
 
-    /// <summary>How often somebody can look after the restart before Windows has finished the installation. At the last look the features seem to be missing.</summary>
+    /// <summary>How many scripts fail after the restart, before Windows has finished the installation.</summary>
     public int LooksUntilInstalled { get; set; }
+
+    /// <summary>True when Windows undoes the installation at the end, once.</summary>
+    public bool UndoesInstallation { get; set; }
 
     public bool HasSiteToSite { get; set; }
 
@@ -60,7 +63,7 @@ internal sealed class SimulatedMachine(MachineRef machine, string? switchId, str
     /// <summary>Why no script can run in it, or null.</summary>
     public string? Unreachable { get; set; }
 
-    public DateTimeOffset StartedAt { get; set; } = new(2026, 12, 29, 6, 0, 0, TimeSpan.Zero);
+    public TimeSpan Uptime { get; set; } = TimeSpan.FromHours(5);
     public Dictionary<string, SimulatedInterface> Interfaces { get; } = [];
 
     /// <summary>The addresses that scheduled tasks ping, by the name of the task.</summary>
@@ -189,6 +192,11 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
         if (target.Unreachable is { } reason) throw new GuestException(GuestErrorCode.NoCredential, $"'{machine.Name}': {reason}");
         Scripts.Add($"{machine.Name} {name}");
         BeforeScript?.Invoke($"{machine.Name} {name}");
+        if (target is { HasVpnRole: true, WaitsForRestart: false, LooksUntilInstalled: > 0 })
+        {
+            if (--target.LooksUntilInstalled == 0 && target.UndoesInstallation) (target.HasVpnRole, target.UndoesInstallation) = (false, false);
+            throw new GuestException(GuestErrorCode.ScriptFailed, "Windows is finishing an installation in this machine. Try it again in a few minutes.");
+        }
 
         return Task.FromResult(JsonSerializer.SerializeToElement(Run(target, script, p)));
     }
@@ -203,8 +211,8 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
 
         switch (script)
         {
-            case MachineScripts.ReadBootTime:
-                return new { startedAt = m.StartedAt.ToString("o") };
+            case MachineScripts.Answer:
+                return new { ready = true };
 
             case MachineScripts.ReadGateway:
                 return Describe(m);
@@ -219,7 +227,7 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
                 return new { needsRestart = m.WaitsForRestart };
 
             case MachineScripts.Restart:
-                m.StartedAt = m.StartedAt.AddHours(4);
+                m.Uptime = TimeSpan.FromSeconds(5);
                 m.WaitsForRestart = false;
                 return new { restarting = true };
 
@@ -312,13 +320,12 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
     private static object Describe(SimulatedMachine m)
     {
         var runs = m is { HasVpnRole: true, WaitsForRestart: false, HasSiteToSite: true, IsServiceStopped: false };
-        var looks = m is { HasVpnRole: true, WaitsForRestart: false, LooksUntilInstalled: > 0 } ? m.LooksUntilInstalled-- : 0;
 
         return new
         {
             os = "Microsoft Windows Server 2022 Datacenter", build = 20348, isServer = true,
             adapters = m.Adapters.Select((a, i) => new { name = i == 0 ? "Ethernet" : $"Ethernet {i + 1}", index = 5 + i, mac = a.Mac, addresses = a.Addresses, dns = Array.Empty<string>() }),
-            gateway = m.DefaultGateway, missing = m.HasVpnRole && looks != 1 ? [] : new[] { "DirectAccess-VPN", "Routing" }, needsRestart = m.WaitsForRestart || looks > 1,
+            gateway = m.DefaultGateway, missing = m.HasVpnRole ? [] : new[] { "DirectAccess-VPN", "Routing" }, needsRestart = m.WaitsForRestart,
             siteToSite = m.HasSiteToSite, tunnelPorts = !m.LacksTunnelPorts, service = m.HasVpnRole ? runs ? "Running" : "Stopped" : null, startType = m.HasVpnRole ? runs ? "Automatic" : "Disabled" : null,
             interfaces = !runs ? [] : m.Interfaces.Select(i => (i.Key, i.Value, IsTrying: i.Value.LooksUntilResult-- > 0)).Select(i => new
             {
@@ -412,7 +419,7 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
 
     private static HostVirtualMachine ToHostMachine(SimulatedMachine m) => new()
     {
-        Id = m.Ref.Id.ToString("D").ToUpperInvariant(), Name = m.Ref.Name, State = VmState.Running, Generation = 2,
+        Id = m.Ref.Id.ToString("D").ToUpperInvariant(), Name = m.Ref.Name, State = VmState.Running, Generation = 2, Uptime = m.Uptime,
         NetworkAdapters = m.Adapters.Select((a, i) => new HostNetworkAdapter { Id = $"nic{i}", Name = "Network Adapter", MacAddress = a.Mac, SwitchId = a.SwitchId }).ToList(),
     };
 

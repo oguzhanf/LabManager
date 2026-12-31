@@ -102,9 +102,9 @@ internal sealed class LinkMachines(IGuestRunner guests)
         };
     }
 
-    public async Task<DateTimeOffset> ReadBootTimeAsync(MachineRef machine, CancellationToken ct) =>
-        DateTimeOffset.Parse((await RunAsync<BootReply>(machine, MachineScripts.ReadBootTime, Quick, ct)).StartedAt,
-            System.Globalization.CultureInfo.InvariantCulture);
+    /// <summary>Returns when a script has run in the machine, and fails with the reason why none can.</summary>
+    public Task AnswerAsync(MachineRef machine, CancellationToken ct) =>
+        RunAsync<JsonElement>(machine, MachineScripts.Answer, Quick, ct);
 
     public async Task<IReadOnlyList<string>> ReadForwarderAsync(MachineRef server, string zone, CancellationToken ct) =>
         (await RunAsync<ForwarderReply>(server, MachineScripts.ReadForwarder, Quick, ct, ("zone", zone))).Servers;
@@ -366,7 +366,6 @@ internal sealed class LinkMachines(IGuestRunner guests)
     private sealed record RouteReply(string Prefix, string? NextHop, bool Persistent, int Metric);
     private sealed record ForwarderZoneReply(string Zone, List<string> Servers);
     private sealed record ForwarderReply(List<string> Servers);
-    private sealed record BootReply(string StartedAt);
     private sealed record RoleReply(bool NeedsRestart);
     private sealed record SiteToSiteReply(bool RestoredNat);
     private sealed record KeyPairReply(string Modulus, string Exponent, string Store);

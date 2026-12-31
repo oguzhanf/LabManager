@@ -104,7 +104,7 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
         var machines = _payload.Operations.Values.OfType<GuestOperation>().Select(o => o.Machine).DistinctBy(m => m.Id).ToList();
         if (machines.Count > 0) context.ReportProgress("Checking that the machines can be reached");
         await Parallel.ForEachAsync(machines, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken },
-            async (machine, ct) => await _machines.ReadBootTimeAsync(machine, ct));
+            async (machine, ct) => await _machines.AnswerAsync(machine, ct));
 
         foreach (var forwarder in _payload.Operations.Values.OfType<SetAzureForwarder>())
         {
