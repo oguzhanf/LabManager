@@ -1,3 +1,4 @@
+using LabManager.Agent.Tools;
 using LabManager.App.Design;
 using LabManager.App.Features;
 using LabManager.App.Services;
@@ -37,8 +38,8 @@ public sealed record GalleryRow(string Glyph, string Name, string Detail, string
 
 /// <summary>
 /// Parameters: <c>review</c> opens the plan review, <c>view</c> sets Azure to View first, <c>review-view</c>
-/// does both, <c>map</c>, <c>simple-map</c> and <c>end</c> scroll there. <c>update</c> opens the review of an update of
-/// AutomatedLab, and <c>sources</c> the choice of where modules come from.
+/// does both, <c>map</c>, <c>simple-map</c>, <c>card</c> and <c>end</c> scroll there. <c>update</c> opens the review of an
+/// update of AutomatedLab, and <c>sources</c> the choice of where modules come from.
 /// </summary>
 public sealed partial class GalleryPage : Page
 {
@@ -70,6 +71,9 @@ public sealed partial class GalleryPage : Page
         ];
         Memory.Used = 0.72;
 
+        var tool = new AgentTool("azure_delete", "Delete something in Azure.", ToolRisk.Destructive, [], (_, _, _) => Task.FromResult(ToolResult.Ok(new { })));
+        CardSection.Children.Add(new ApprovalCard(ApprovalRequest.Build("sample", tool, PlanCard.Describe(Plan()), Plan().ConfirmationName)));
+
         App.Jobs.Updated += ShowRunningJob;
         Unloaded += (_, _) => App.Jobs.Updated -= ShowRunningJob;
     }
@@ -91,6 +95,7 @@ public sealed partial class GalleryPage : Page
             SimpleMap.Select("azure:vpngw-hub");
             if (parameter == "map") ScrollTo(MapSection);
             if (parameter == "simple-map") ScrollTo(SimpleMapHeader);
+            if (parameter == "card") ScrollTo(CardSection);
             if (parameter == "end") Scroller.ChangeView(null, 10_000, null, disableAnimation: true);
             if (parameter.StartsWith("review", StringComparison.Ordinal)) await PlanFlow.ReviewAndApplyAsync(XamlRoot, Plan());
             if (parameter == "update") await PlanFlow.ReviewAndApplyAsync(XamlRoot, await HostReadiness.Setup.BuildUpdateAsync("5.60.0", "5.61.0"));

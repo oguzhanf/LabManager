@@ -122,6 +122,11 @@
                 </Border>
             </StackPanel>
 
+            <!-- The assistant -->
+            <StackPanel x:Name="CardSection" Spacing="8">
+                <design:SectionHeader Title="ApprovalCard" Description="What the assistant asks before it applies a plan." />
+            </StackPanel>
+
             <!-- Text -->
             <Border Style="{StaticResource LmCardStyle}">
                 <StackPanel Spacing="6">
