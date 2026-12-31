@@ -97,7 +97,7 @@ jobs:
       - name: Change its networks like the app does
         env:
           LABMANAGER_LIVE_CHANGES: 1
-        run: .github/scripts/build.ps1 -Tests HyperV -Named HostNetworkLiveTests
+        run: .github/scripts/build.ps1 -Tests HyperV -Named RawDataLiveTests
       - name: Show what these tests wrote
         if: ${{ !cancelled() }}
         run: .github/scripts/live.ps1 -ShowOutput
