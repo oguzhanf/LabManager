@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text.Json;
 using LabManager.App.Design;
 using LabManager.App.Features;
@@ -144,7 +143,7 @@ public sealed partial class LabSourcesPage : Page
         try
         {
             Backend.RequireRealMachine();
-            Process.Start("explorer.exe", $"\"{_folder}\"");
+            Explorer.Open(_folder);
         }
         catch (Exception ex)
         {

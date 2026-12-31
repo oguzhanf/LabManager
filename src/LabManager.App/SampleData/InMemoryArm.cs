@@ -336,7 +336,11 @@ internal sealed partial class InMemoryArm : HttpMessageHandler
             var index = list.ToList().FindIndex(c => string.Equals(c?["name"]?.GetValue<string>(), name, StringComparison.OrdinalIgnoreCase));
             var level = index < 0 || synchronizes ? null : list[index]?["properties"]?["peeringSyncLevel"]?.DeepClone();
             if (index < 0) list.Add(resource);
-            else list[index] = resource;
+            else
+            {
+                if (list[index]?["properties"]?["ipConfigurations"] is { } inside) properties["ipConfigurations"] = inside.DeepClone();
+                list[index] = resource;
+            }
             owner["etag"] = NewTag();
             if (childType.Equals("virtualNetworkPeerings", StringComparison.OrdinalIgnoreCase)) Connect(parent, resource, level);
             return;
@@ -359,11 +363,11 @@ internal sealed partial class InMemoryArm : HttpMessageHandler
 
         _resources[id] = resource;
         if (ranges is not null && ranges != properties["addressSpace"]?.ToJsonString()) AgePeerings(id);
-        MarkAddresses(id, properties);
+        MarkUsers(id, properties);
     }
 
-    /// <summary>A public address says who uses it.</summary>
-    private void MarkAddresses(string id, JsonObject user)
+    /// <summary>A public address says who uses it, and a subnet what is in it.</summary>
+    private void MarkUsers(string id, JsonObject user)
     {
         void Mark(JsonNode? address, string property, string value)
         {
@@ -373,7 +377,14 @@ internal sealed partial class InMemoryArm : HttpMessageHandler
         foreach (var address in user["publicIpAddresses"] as JsonArray ?? []) Mark(address, "natGateway", id);
         foreach (var list in new[] { "ipConfigurations", "frontendIPConfigurations" })
             foreach (var configuration in user[list] as JsonArray ?? [])
-                Mark(configuration?["properties"]?["publicIPAddress"], "ipConfiguration", $"{id}/{list}/{configuration?["name"]}");
+            {
+                var own = $"{id}/{list}/{configuration?["name"]}";
+                Mark(configuration?["properties"]?["publicIPAddress"], "ipConfiguration", own);
+
+                if (configuration?["properties"]?["subnet"]?["id"]?.GetValue<string>() is not { } subnet || Find(subnet)?["properties"] is not JsonObject properties) continue;
+                if (properties["ipConfigurations"] is not JsonArray inside) properties["ipConfigurations"] = inside = [];
+                if (!inside.Any(i => Refers(i, id, ""))) inside.Add(new JsonObject { ["id"] = own });
+            }
     }
 
     /// <summary>The networks peered with this one use its old address ranges until somebody synchronizes them.</summary>

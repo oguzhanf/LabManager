@@ -169,7 +169,7 @@ public sealed class SshKeyStore(
 
     private static async Task<(int ExitCode, string Stderr)> DefaultKeyGeneratorAsync(string privateKeyPath, CancellationToken ct)
     {
-        var r = await RunAsync("ssh-keygen.exe",
+        var r = await RunAsync(SshLauncher.KeygenPath,
             ["-q", "-t", "ed25519", "-N", "", "-C", "labmanager", "-f", privateKeyPath], ct);
         return (r.ExitCode, r.Stderr);
     }
@@ -246,8 +246,8 @@ public sealed class SshKeyStore(
 /// <summary>Builds the ssh.exe invocations for interactive and one-shot use. Pure.</summary>
 public static class SshLauncher
 {
-    public static string SshPath { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "OpenSSH", "ssh.exe");
+    public static string SshPath { get; } = Path.Combine(Environment.SystemDirectory, "OpenSSH", "ssh.exe");
+    public static string KeygenPath { get; } = Path.Combine(Environment.SystemDirectory, "OpenSSH", "ssh-keygen.exe");
 
     /// <summary>Strips a DOMAIN\ prefix: OpenSSH on Windows accepts the bare account name.</summary>
     public static string SshUserName(string userName)
@@ -268,11 +268,16 @@ public static class SshLauncher
         var pinned = keys.HasPinnedHostKey(address);
         if (!pinned && !acceptNewHostKey) throw new HostKeyNotPinnedException(address);
 
+        // No settings of the user or the computer: they can name programs that ssh runs, and host keys that count beside the
+        // pinned one. An agent would be asked for a signature, although the key is here.
         var args = new List<string>
         {
+            "-F", "none",
             "-i", keys.PrivateKeyPath,
             "-o", "IdentitiesOnly=yes",
+            "-o", "IdentityAgent=none",
             "-o", $"UserKnownHostsFile={keys.KnownHostsPath}",
+            "-o", $"GlobalKnownHostsFile={keys.KnownHostsPath}",
             "-o", "HashKnownHosts=no",
             "-o", pinned ? "StrictHostKeyChecking=yes" : "StrictHostKeyChecking=accept-new",
         };
@@ -288,37 +293,21 @@ public static class SshLauncher
         return $"{user}@{ip}";
     }
 
-    /// <summary>wt.exe splits its command line on ';' even inside separate arguments.</summary>
-    internal static string EscapeForWt(string s) => s.Replace(";", "\\;");
-
     /// <summary>
-    /// A new Windows Terminal tab running ssh, or a plain console window running ssh
-    /// when wt.exe is not available. Throws <see cref="ArgumentException"/> for a bad
-    /// address or user and <see cref="HostKeyNotPinnedException"/> for an unpinned host.
+    /// ssh in a console window of its own. Throws <see cref="ArgumentException"/> for a bad address or user and
+    /// <see cref="HostKeyNotPinnedException"/> for an unpinned host.
+    ///
+    /// Not in Windows Terminal: it would run as administrator too, with a program and settings in the profile that every
+    /// program of the user can change. Windows also opens it for a program that is started alone, but not for one that is
+    /// started by conhost.exe.
     /// </summary>
-    public static ProcessStartInfo BuildInteractive(
-        SshKeyStore keys, string address, string userName, string title, string? windowsTerminalPath,
-        bool acceptNewHostKey = false)
+    public static ProcessStartInfo BuildInteractive(SshKeyStore keys, string address, string userName, bool acceptNewHostKey = false)
     {
         var destination = Destination(address, userName, out var ip);
-        var ssh = CommonArguments(keys, batch: false, ip, acceptNewHostKey);
-        ssh.Add("--");
-        ssh.Add(destination);
+        var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "conhost.exe")) { UseShellExecute = false };
 
-        // UseShellExecute true without wt gives ssh.exe its own console window.
-        var info = new ProcessStartInfo(windowsTerminalPath ?? SshPath)
-        {
-            UseShellExecute = windowsTerminalPath is null,
-        };
-        if (windowsTerminalPath is not null)
-        {
-            foreach (var a in new[] { "new-tab", "--title", title, SshPath }) info.ArgumentList.Add(EscapeForWt(a));
-            foreach (var a in ssh) info.ArgumentList.Add(EscapeForWt(a));
-        }
-        else
-        {
-            foreach (var a in ssh) info.ArgumentList.Add(a);
-        }
+        foreach (var argument in (string[])["--", SshPath, .. CommonArguments(keys, batch: false, ip, acceptNewHostKey), "--", destination])
+            info.ArgumentList.Add(argument);
         return info;
     }
 

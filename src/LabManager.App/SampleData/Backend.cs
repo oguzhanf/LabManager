@@ -10,7 +10,9 @@ using LabManager.Core.Cleanup;
 using LabManager.Core.LabStore;
 using LabManager.Core.Models;
 using LabManager.Core.PowerShell;
+using LabManager.Core.Storage;
 using LabManager.HyperV;
+using LabManager.HyperV.Folders;
 using LabManager.HyperV.Guest;
 using LabManager.HyperV.Readiness;
 using Microsoft.UI.Xaml;
@@ -45,7 +47,12 @@ internal static class Backend
 
     public static string UserDirectory { get; } = Path.Combine(Root, "User");
 
+    public static IUserFiles UserFiles { get; } = new PlainFiles();
+
     public static string LogDirectory => UserDirectory;
+
+    /// <summary>Beside the app, as usual.</summary>
+    public static string? BrowserDirectory => null;
 
     public static IAccessLevelStore AccessLevels { get; } = new MemoryLevels();
 
@@ -169,6 +176,23 @@ internal static class Backend
         return at >= 0 && at + 1 < args.Length ? args[at + 1] : null;
     }
 
+    private sealed class PlainFiles : IUserFiles
+    {
+        public string PathOf(string name) => Path.Combine(UserDirectory, name);
+
+        public IReadOnlyList<string> List(string folder) => [.. Directory.EnumerateFiles(PathOf(folder)).Select(path => Path.GetFileName(path))];
+
+        public byte[]? Read(string name) => File.Exists(PathOf(name)) ? File.ReadAllBytes(PathOf(name)) : null;
+
+        public void Write(string name, byte[] content)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(PathOf(name))!);
+            File.WriteAllBytes(PathOf(name), content);
+        }
+
+        public void Delete(string name) => File.Delete(PathOf(name));
+    }
+
     private sealed class MemoryModuleSource : IModuleSourceStore
     {
         private ModuleSource? _source;
@@ -235,6 +259,8 @@ internal static class SampleWorld
         new("lab3-DC1", "lab3", "adatum.com", "lab3", "192.168.120.10", Server, 2, 4, null, ["RootDC"]),
         new("lab3-HV1", "lab3", "adatum.com", "lab3", "192.168.120.20", Server, 8, 32, null, ["HyperV"]),
 
+        new("lab4-DC1", "lab4", "tailwind.com", "lab4", "192.168.130.10", Server, 2, 4, VmState.Off, ["RootDC"]),
+
         new("router1", "", "", "External", "", Linux, 1, 1, VmState.Running, [], "192.168.1.60"),
         new("build-agent", "", "", "Default Switch", "", Linux, 4, 8, VmState.Off, []),
     ];
@@ -242,6 +268,7 @@ internal static class SampleWorld
     public static IReadOnlyList<HostVirtualSwitch> Switches { get; } = new[]
     {
         (Name: "lab1", Type: SwitchType.Internal), (Name: "lab2", Type: SwitchType.Internal),
+        (Name: "lab4", Type: SwitchType.Private),
         (Name: "External", Type: SwitchType.External), (Name: "Default Switch", Type: SwitchType.Internal),
         (Name: "isolated", Type: SwitchType.Private),
     }.Select(s => new HostVirtualSwitch
@@ -312,9 +339,14 @@ internal sealed class SampleLabs(string storePath) : ILabStore
         Define("lab1", "192.168.100.0/24"),
         Define("lab2", "192.168.110.0/24"),
         Define("lab3", "192.168.120.0/24"),
+        Define("lab4", "192.168.130.0/24", switchType: "Private", trustProblem: $"Lab.xml: {OpenToEverybody}"),
         Define("lab1-backup", "192.168.100.0/24", copyOf: "lab1"),
         DefineInAzure(),
     ];
+
+    /// <summary>What the real check says about a file that every user of the computer can change.</summary>
+    private static string? OpenToEverybody { get; } = AclTrust.Evaluate(
+        AclTrust.Administrators, [new AceInfo("S-1-5-32-545", Allow: true, Rights: 0x2)], nameOf: sid => Accounts.Describe([sid]));
 
     /// <summary>The definition of the lab that <see cref="SampleAzure"/> has.</summary>
     private Lab DefineInAzure()
@@ -346,7 +378,8 @@ internal sealed class SampleLabs(string storePath) : ILabStore
                 SubscriptionId = InMemoryArm.Subscription, SubscriptionName = "Contoso labs", TenantId = InMemoryArm.Tenant,
                 Location = SampleAzure.Region, ResourceGroup = name, ResourceGroups = [new AzureLabResourceGroup(name, SampleAzure.Region, name)],
             },
-            Networks = [new VirtualNetworkDefinition { Name = name, HostType = "Azure", Platform = LabPlatform.Azure, Subnets = ["10.20.0.0/16"], AddressSpace = "10.20.0.0/16" }],
+            Networks = [new VirtualNetworkDefinition { Name = name, HostType = "Azure", Platform = LabPlatform.Azure, AddressSpace = "10.20.0.0/16",
+                Subnets = ["10.20.1.0/24", "10.20.2.0/24"], AzureSubnets = [new("servers", "10.20.1.0/24"), new("clients", "10.20.2.0/24")] }],
             Machines =
             [
                 Machine("DC1", "Standard_D2s_v5", "10.20.1.10", SampleWorld.Server, "RootDC"),
@@ -356,7 +389,7 @@ internal sealed class SampleLabs(string storePath) : ILabStore
         };
     }
 
-    private Lab Define(string name, string subnet, string? copyOf = null)
+    private Lab Define(string name, string subnet, string? copyOf = null, string switchType = "Internal", string? trustProblem = null)
     {
         var original = copyOf ?? name;
 
@@ -364,13 +397,14 @@ internal sealed class SampleLabs(string storePath) : ILabStore
         {
             Name = name,
             DirectoryPath = Path.Combine(StorePath, name),
+            TrustProblem = trustProblem,
             VmPath = @"D:\Hyper-V",
             DefaultVirtualizationEngine = "HyperV",
             Networks =
             [
                 new VirtualNetworkDefinition
                 {
-                    Name = original, SwitchType = "Internal", HostType = "HyperV", Subnets = [subnet], AddressSpace = subnet,
+                    Name = original, SwitchType = switchType, HostType = "HyperV", Subnets = [subnet], AddressSpace = subnet,
                 },
             ],
             Machines = SampleWorld.Machines.Where(m => m.Lab == original).Select(m => new LabMachine
@@ -390,7 +424,7 @@ internal sealed class SampleLabs(string storePath) : ILabStore
                     new LabNetworkAdapter
                     {
                         SwitchName = m.Network,
-                        SwitchType = "Internal",
+                        SwitchType = switchType,
                         Ipv4Address = m.Ip,
                         Ipv4PrefixLength = 24,
                         Ipv4DnsServers = [m.Ip[..(m.Ip.LastIndexOf('.') + 1)] + "10"],

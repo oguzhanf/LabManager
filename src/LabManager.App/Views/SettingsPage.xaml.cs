@@ -161,6 +161,13 @@ public sealed partial class SettingsPage : Page
         if (whyChoose is not null) SourceBar.Message(InfoBarSeverity.Warning, "Choose where modules come from", $"{whyChoose} Until you have chosen, Lab Manager installs no modules and only tells you about new versions.");
     }
 
+    /// <summary>Not with NavigateUri of the button: that would leave open what rights the browser gets.</summary>
+    private void OnLinkClick(object sender, RoutedEventArgs e)
+    {
+        try { AzureBackend.Open(new Uri((string)((FrameworkElement)sender).Tag)); }
+        catch (Exception ex) { App.Notify(InfoBarSeverity.Error, "The page could not be opened", ex.Message); }
+    }
+
     private async void OnSourceClick(object sender, RoutedEventArgs e)
     {
         try

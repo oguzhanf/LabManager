@@ -169,6 +169,9 @@ public sealed record HostOverview
 
     public HyperVHostInfo? Host { get; init; }
 
+    /// <summary>Where new labs put their machines. Null when that is not known.</summary>
+    public string? MachineFolder { get; init; }
+
     /// <summary>
     /// False when Hyper-V could not be queried. Machines then have unknown state
     /// rather than being absent.

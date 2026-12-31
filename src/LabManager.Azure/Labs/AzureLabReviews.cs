@@ -7,6 +7,7 @@ using LabManager.Core.Builder;
 using LabManager.Core.Inventory;
 using LabManager.Core.LabStore;
 using LabManager.Core.Models;
+using LabManager.Core.Networking;
 using LabManager.Core.Plans;
 
 namespace LabManager.Azure.Labs;
@@ -25,7 +26,6 @@ public sealed class AzureLabReviews(
 
     /// <summary>The names of the rules that lead to a machine through the load balancer: Remote Desktop, PowerShell (twice) and SSH.</summary>
     private static readonly string[] PortRules = ["rdpin", "winrmin", "winrmhttpsin", "sshin"];
-
 
     /// <summary>Installing roles takes hours. An automatic shutdown within this time would stop the machines in the middle.</summary>
     private static readonly TimeSpan LongestWork = TimeSpan.FromHours(4);
@@ -222,12 +222,12 @@ public sealed class AzureLabReviews(
         CancellationToken cancellationToken, IReadOnlyList<MachineDraft>? installs = null, Lab? disks = null)
     {
         await CheckSubscriptionAsync(review, cancellationToken);
-        var addresses = AddNetwork(review, lab, content);
+        var addresses = await AddNetworkAsync(review, lab, content, machines, cancellationToken);
         await AddMachinesAsync(review, lab, content, machines, disks, addresses, cancellationToken);
         await AddSourcesAsync(review, lab, installs ?? machines, media, cancellationToken);
 
-        var roles = (installs ?? machines).Where(m => m.Roles.Count > 0).Select(m => new PropertyChange(m.Name, null, string.Join(", ", m.Roles.Select(r => r.Name)))).ToList();
-        if (roles.Count > 0) review.Add(ChangeAction.Update, new PlanResource("Lab", review.Lab), "Install the roles of the machines", roles, "Remove the machines to undo it.");
+        var roles = (installs ?? machines).Where(m => m.Roles.Count > 0).Select(m => new PropertyChange(m.Name, null, string.Join(", ", m.Roles.Select(r => RoleDefaults.TitleOf(r.Name))))).ToList();
+        if (roles.Count > 0) review.Add(ChangeAction.Create, new PlanResource("Lab", review.Lab), "Install the roles of the machines", roles, "Remove the machines to undo it.");
 
         review.Warnings.Add("On each machine AutomatedLab turns off Windows Firewall and User Account Control, and stores the key of the LabSources storage account. " +
             "Whoever administers one of the machines can read and change what is in LabSources.");
@@ -252,8 +252,9 @@ public sealed class AzureLabReviews(
     }
 
     /// <summary>The parts all machines share, as far as they are missing.</summary>
+    /// <param name="machines">The machines that are created in the network.</param>
     /// <returns>How many public addresses are created.</returns>
-    private int AddNetwork(LabReview review, LabDraft lab, LabContent content)
+    private async Task<int> AddNetworkAsync(LabReview review, LabDraft lab, LabContent content, IReadOnlyList<MachineDraft> machines, CancellationToken cancellationToken)
     {
         var azure = lab.Azure!;
         if (!content.Has(ArmTypes.SecurityGroups, SecurityGroup))
@@ -264,8 +265,8 @@ public sealed class AzureLabReviews(
         }
 
         var network = lab.Networks.Select(n => n.VirtualNetwork).FirstOrDefault(n => n.Length > 0) ?? lab.Name;
-        if (!content.Has(ArmTypes.VirtualNetworks, network))
-            review.Create(ArmTypes.VirtualNetworks, network, [new("Range", null, azure.AddressSpace), .. lab.Networks.Select(n => new PropertyChange($"Subnet '{n.Name}'", null, n.AddressSpace))]);
+        if (content.Has(ArmTypes.VirtualNetworks, network)) await CheckSubnetsAsync(review, lab, network, machines, cancellationToken);
+        else review.Create(ArmTypes.VirtualNetworks, network, [new("Range", null, azure.AddressSpace), .. lab.Networks.Select(n => new PropertyChange($"Subnet '{n.Name}'", null, n.AddressSpace))]);
 
         var addresses = 0;
         if (!content.Has(ArmTypes.PublicAddresses, PublicAddress))
@@ -282,6 +283,35 @@ public sealed class AzureLabReviews(
         }
 
         return addresses;
+    }
+
+    /// <summary>
+    /// The job leaves a network that exists as it is. Somebody can have changed or deleted a subnet since, and Azure would
+    /// refuse the adapters of the new machines in the middle of the work.
+    /// </summary>
+    private async Task CheckSubnetsAsync(LabReview review, LabDraft lab, string network, IReadOnlyList<MachineDraft> machines, CancellationToken cancellationToken)
+    {
+        var id = ArmId.Of(review.SubscriptionId, review.Group, ArmTypes.VirtualNetworks, network);
+        if (await Api().GetAsync(id, cancellationToken) is not { } live) return;
+
+        const string where = "on the Azure networks page first";
+        var subnets = AzureReader.ToNetwork(live).Subnets;
+        foreach (var inSubnet in machines.Where(m => m.Nics.Count > 0).GroupBy(m => m.Nics[0].Network, StringComparer.OrdinalIgnoreCase))
+        {
+            if (lab.FindNetwork(inSubnet.Key) is not { } planned) continue;
+
+            var name = ArmId.NameOf(planned.Name); // the draft calls it "network/subnet" when two networks have one of that name
+            if (subnets.FirstOrDefault(s => ArmId.Same(s.Name, name)) is not { } subnet)
+            {
+                review.Blockers.Add($"The virtual network '{network}' has no subnet '{name}' for {string.Join(", ", inSubnet.Select(m => $"'{m.Name}'"))}. Create it {where}, with the range {planned.AddressSpace}.");
+                continue;
+            }
+
+            var ranges = subnet.Prefixes.Select(p => Ipv4Prefix.TryParse(p, out var range) ? range : (Ipv4Prefix?)null).OfType<Ipv4Prefix>().ToList();
+            review.Blockers.AddRange(inSubnet
+                .Where(m => Ipv4Prefix.TryParseHost(m.Nics[0].Ipv4, out var address, out _) && !ranges.Any(r => r.Contains(address)))
+                .Select(m => $"The subnet '{name}' has the range {string.Join(", ", subnet.Prefixes)} by now, and '{m.Name}' gets the address {m.Nics[0].Ipv4.Split('/')[0]}. Change the range {where}."));
+        }
     }
 
     private async Task AddMachinesAsync(

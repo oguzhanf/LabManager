@@ -23,7 +23,11 @@ public sealed record PlanJobArguments(string JobId, string RequestFile, string S
         [Switch, JobId, "--request", RequestFile, "--state", StateDirectory];
 
     /// <summary>False when the command line is not for a plan job at all. Throws when it is one but is malformed.</summary>
-    public static bool TryParse(IReadOnlyList<string> args, [NotNullWhen(true)] out PlanJobArguments? result)
+    /// <param name="stateDirectory">
+    /// The only state folder that counts. Its files say what is allowed and what the user has approved, so whoever starts
+    /// the job must not choose another one.
+    /// </param>
+    public static bool TryParse(IReadOnlyList<string> args, string stateDirectory, [NotNullWhen(true)] out PlanJobArguments? result)
     {
         result = null;
         if (args.Count == 0 || args[0] != Switch) return false;
@@ -31,9 +35,14 @@ public sealed record PlanJobArguments(string JobId, string RequestFile, string S
         if (args.Count != 6 || args[2] != "--request" || args[4] != "--state" || !JobHost.IsValidJobId(args[1]))
             throw new ArgumentException($"Usage: {Switch} <job id> --request <file> --state <folder>");
 
+        if (!string.Equals(FullName(args[5]), FullName(stateDirectory), StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException($"A plan is only applied with the state folder {stateDirectory}.");
+
         result = new PlanJobArguments(args[1], args[3], args[5]);
         return true;
     }
+
+    private static string FullName(string folder) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
 }
 
 /// <summary>What the app hands to the job through the protected request file, which is deleted once read.</summary>

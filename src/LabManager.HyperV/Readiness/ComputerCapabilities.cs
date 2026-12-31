@@ -95,13 +95,11 @@ public static class ComputerCapabilities
                 with { Fixes = [setup.FixFor(HostSetup.AddConsole)] };
     }
 
-    /// <summary>Whether there is room for another machine, in memory and on the volume where new disks go.</summary>
-    public static CapabilityReport Capacity(HyperVHostInfo host)
+    /// <summary>Whether there is room for another machine, in memory and on the volume where new labs put their machines.</summary>
+    /// <param name="folder">Not the one that Hyper-V suggests: AutomatedLab does not use it.</param>
+    public static CapabilityReport Capacity(HyperVHostInfo host, string folder)
     {
-        var folder = host.VirtualHardDiskPath.Length > 0 ? host.VirtualHardDiskPath : host.VirtualMachinePath;
-        var volume = host.Volumes.FirstOrDefault(v =>
-            v.Name.Length > 0 && folder.StartsWith(v.Name, StringComparison.OrdinalIgnoreCase));
-
+        var volume = host.FindVolume(folder);
         var littleMemory = host.AvailableMemoryBytes < LittleMemory;
         var littleDisk = volume is not null && volume.FreeBytes < LittleDisk;
 
@@ -109,7 +107,7 @@ public static class ComputerCapabilities
         {
             new("Free memory", $"{Gb(host.AvailableMemoryBytes)} of {Gb(host.TotalMemoryBytes)}",
                 littleMemory ? EvidenceOutcome.Warning : EvidenceOutcome.Pass, "Win32_OperatingSystem"),
-            new("Folder for new disks", folder.Length > 0 ? folder : "Not reported", Source: "Hyper-V settings"),
+            new("Folder for new machines", folder, Source: "Settings"),
         };
         evidence.AddRange(host.Volumes.Select(v => new CapabilityEvidence($"Free on {v.Name}", $"{Gb(v.FreeBytes)} of {Gb(v.TotalBytes)}",
             v == volume && littleDisk ? EvidenceOutcome.Warning : EvidenceOutcome.Info, "Win32_LogicalDisk")));
@@ -118,7 +116,7 @@ public static class ComputerCapabilities
         {
             (true, true) => $"Only {Gb(host.AvailableMemoryBytes)} of memory and {Gb(volume!.FreeBytes)} on {volume.Name} are free.",
             (true, false) => $"Only {Gb(host.AvailableMemoryBytes)} of memory is free. A new machine may not start.",
-            (false, true) => $"Only {Gb(volume!.FreeBytes)} is free on {volume.Name}, where new disks go.",
+            (false, true) => $"Only {Gb(volume!.FreeBytes)} is free on {volume.Name}, where new machines go.",
             _ => $"{Gb(host.AvailableMemoryBytes)} of memory" + (volume is null ? " is free." : $" and {Gb(volume.FreeBytes)} on {volume.Name} are free."),
         };
 

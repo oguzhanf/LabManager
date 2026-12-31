@@ -115,9 +115,9 @@
             <StackPanel Spacing="10">
                 <design:SectionHeader Title="About" Description="Lab Manager is a desktop app over AutomatedLab, Hyper-V and Azure." />
                 <StackPanel Orientation="Horizontal" Spacing="4" Margin="-12,0,0,0">
-                    <HyperlinkButton Content="Lab Manager on GitHub" NavigateUri="https://github.com/oguzhanf/LabManager" />
-                    <HyperlinkButton Content="Report a problem" NavigateUri="https://github.com/oguzhanf/LabManager/issues" />
-                    <HyperlinkButton Content="AutomatedLab on GitHub" NavigateUri="https://github.com/AutomatedLab/AutomatedLab" />
+                    <HyperlinkButton Content="Lab Manager on GitHub" Tag="https://github.com/oguzhanf/LabManager" Click="OnLinkClick" />
+                    <HyperlinkButton Content="Report a problem" Tag="https://github.com/oguzhanf/LabManager/issues" Click="OnLinkClick" />
+                    <HyperlinkButton Content="AutomatedLab on GitHub" Tag="https://github.com/AutomatedLab/AutomatedLab" Click="OnLinkClick" />
                 </StackPanel>
             </StackPanel>
         </StackPanel>

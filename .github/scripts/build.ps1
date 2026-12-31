@@ -21,12 +21,18 @@ param(
     # Only the tests with this in their name.
     [Parameter(ParameterSetName = 'Test')] [string] $Named,
 
-    # A script for Node that ends with another code than 0 when something is wrong.
+    # A script for Node or PowerShell that ends with another code than 0 when something is wrong.
     [Parameter(ParameterSetName = 'Check', Mandatory)] [string] $Check,
 
     # A commit message with [pictures] in it, [pictures Home LabDetail:lab1] for these pages only, or
     # [pictures Labs Labs=View] for a page at another access level.
-    [Parameter(ParameterSetName = 'Pictures', Mandatory)] [string] $PicturesFor
+    [Parameter(ParameterSetName = 'Pictures', Mandatory)] [string] $PicturesFor,
+
+    # A commit message with [forms] in it, [forms rule nat] for these forms only, or [forms rule Dark] for dark pictures.
+    [Parameter(ParameterSetName = 'Forms', Mandatory)] [string] $FormsFor,
+
+    # Builds an installer for trying it out. It is no release: no installed copy takes it as an update.
+    [Parameter(ParameterSetName = 'Installer', Mandatory)] [switch] $Installer
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -45,6 +51,11 @@ function Write-Annotation([string] $Kind, [string[]] $Lines) {
 
 function Limit([string] $Text, [int] $Length) {
     if ($Text.Length -gt $Length) { $Text.Substring(0, $Length) + '…' } else { $Text }
+}
+
+<# Says how to get the pictures in a folder. #>
+function Show-Pictures([string] $Of, [string] $Folder = 'pictures') {
+    Write-Annotation notice "$(@(Get-ChildItem $Folder -Filter *.png -ErrorAction SilentlyContinue).Count) pictures of $Of. To get them: gh run download $env:GITHUB_RUN_ID -n pictures -D artifacts/pictures"
 }
 
 <# Says whether it worked. #>
@@ -139,7 +150,8 @@ switch ($PSCmdlet.ParameterSetName) {
     }
 
     'Check' {
-        node $Check 2>&1 | Tee-Object -Variable output | Out-Host
+        $program, $options = if ($Check -like '*.ps1') { 'pwsh', '-NoProfile', '-File' } else { 'node' }
+        & $program @options $Check 2>&1 | Tee-Object -Variable output | Out-Host
         if ($LASTEXITCODE -ne 0) {
             Write-Annotation error (@("$Check failed") + ($output | ForEach-Object { "$_" } | Select-Object -Last 30))
             exit 1
@@ -160,6 +172,35 @@ switch ($PSCmdlet.ParameterSetName) {
         Set-DisplayResolution -Width 1920 -Height 1080 -Force
         # The first start of a page with a map takes longest here.
         tools/sample-screenshots.ps1 -Pages $pages -Levels $levels -OutDir pictures -NoBuild -SettleSeconds 8
-        Write-Annotation notice "$(@(Get-ChildItem pictures -Filter *.png).Count) pictures of $(($pages + $levels) -join ', '). To get them: gh run download $env:GITHUB_RUN_ID -n pictures -D artifacts/pictures"
+        Show-Pictures (($pages + $levels) -join ', ')
+    }
+
+    'Forms' {
+        $words = @(if ($FormsFor -match '\[forms([^\]]*)\]') { $Matches[1] -split '[\s,]+' | Where-Object { $_ -match '\w' } })
+        $themes = @($words | Where-Object { $_ -in 'Light', 'Dark' })
+        $forms = @($words | Where-Object { $_ -notin 'Light', 'Dark' })
+        $isGood = $true
+
+        Set-DisplayResolution -Width 1920 -Height 1080 -Force
+        try {
+            tools/sample-forms.ps1 -Forms $forms -Themes ($themes ? $themes : 'Light') -OutDir pictures/forms -NoBuild
+        }
+        catch {
+            Write-Annotation error "$_"
+            $isGood = $false
+        }
+        Show-Pictures ($forms ? "the forms $($forms -join ', ')" : 'all forms') pictures/forms
+        if (-not $isGood) { exit 1 }
+    }
+
+    'Installer' {
+        # Each run has a number of its own. With it, the version is above the last release, and below the next one when
+        # that gets another second number. So Windows installs each over the one before.
+        $last = [version] (Select-Xml '//Version' Directory.Build.props).Node.InnerText
+        $version = "$($last.Major).$($last.Minor).$env:GITHUB_RUN_NUMBER"
+        tools/build-installer.ps1 -WithoutSignature -Version $version
+
+        $file = Get-Item "artifacts/LabManager-$version.msi"
+        Write-Annotation notice "$($file.Name), $([int] ($file.Length / 1MB)) MB. To get it: gh run download $env:GITHUB_RUN_ID -n $($file.Name)"
     }
 }

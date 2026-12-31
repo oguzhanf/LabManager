@@ -324,7 +324,6 @@ public sealed partial class AzureNetworkPlans
 
         work.Plan.Create(id, new JsonObject { ["location"] = network.Location, ["sku"] = new JsonObject { ["name"] = tier }, ["properties"] = properties }, [.. shown]);
         work.Costs.Add(prices.BastionAsync($"Bastion host '{draft.Name}'", network.Location, tier, draft.Instances));
-        work.NotIncluded.Add("Traffic out of Azure");
     }
 
     /// <summary>Bastion takes its own subnet, with the name Azure gave it.</summary>

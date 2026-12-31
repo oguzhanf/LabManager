@@ -56,9 +56,10 @@ public partial class App : Application
     /// <summary>Set when the state folder could not be secured. Jobs and the worker stay off.</summary>
     public static string? StateRootError { get; private set; }
 
+    public const string DiagnosticsLogName = "labmanager-diagnostics.log";
+
     /// <summary>Startup failures are written here, since an unpackaged WinUI crash reports nothing useful.</summary>
-    public static string DiagnosticsLogPath { get; } =
-        Path.Combine(Backend.LogDirectory, "labmanager-diagnostics.log");
+    public static string DiagnosticsLogPath => Path.Combine(Backend.LogDirectory, DiagnosticsLogName);
 
     public App()
     {
@@ -138,7 +139,7 @@ public partial class App : Application
             File.AppendAllText(DiagnosticsLogPath,
                 $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff}  {message}{Environment.NewLine}");
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Diagnostics must never be the reason the app fails.
         }

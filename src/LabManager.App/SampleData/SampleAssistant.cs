@@ -34,10 +34,9 @@ internal sealed class SampleAssistant : HttpMessageHandler
 
     public static void WriteFiles()
     {
-        File.WriteAllText(Path.Combine(Backend.UserDirectory, "assistant-settings.json"),
-            JsonSerializer.Serialize(new AssistantSettings { SetupUrl = Endpoint + "/setup" }));
+        Backend.UserFiles.Write("assistant-settings.json", JsonSerializer.SerializeToUtf8Bytes(new AssistantSettings { SetupUrl = Endpoint + "/setup" }));
 
-        new ConversationStore(Path.Combine(Backend.UserDirectory, "Assistant")).Save(new Conversation
+        new ConversationStore(Backend.UserFiles).Save(new Conversation
         {
             Title = "Which lab needs attention?",
             Messages =

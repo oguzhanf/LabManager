@@ -41,7 +41,8 @@ internal sealed class AzureForm : Form
     }
 
     /// <summary>Two fields for where something new goes. A resource group that exists brings its region along.</summary>
-    public Func<AzurePlace> Place(AzureInventory azure, IReadOnlyList<AzureRegion> regions)
+    /// <param name="regionHelp">What the region is for, where that is not clear.</param>
+    public Func<AzurePlace> Place(AzureInventory azure, IReadOnlyList<AzureRegion> regions, string regionHelp = "")
     {
         var inUse = azure.Groups.Select(g => g.Location).Concat(azure.Networks.Select(n => n.Location))
             .GroupBy(r => r, StringComparer.OrdinalIgnoreCase).OrderByDescending(g => g.Count()).Select(g => g.Key).ToList();
@@ -49,7 +50,7 @@ internal sealed class AzureForm : Form
         var ordered = regions.OrderBy(Rank).ThenBy(r => r.Title, StringComparer.CurrentCulture).ToList();
 
         var group = Suggest("Resource group", [.. azure.Groups.Select(g => g.Name).Order(StringComparer.CurrentCultureIgnoreCase)], hint: "rg-network", help: "One that exists, or the name of a new one.");
-        var region = Choice("Region", [.. ordered.Select(r => r.Title)]);
+        var region = Choice("Region", [.. ordered.Select(r => r.Title)], help: regionHelp);
         group.TextChanged += (_, _) =>
         {
             if (azure.Groups.FirstOrDefault(g => ArmId.Same(g.Name, group.Text.Trim())) is { } known && ordered.FindIndex(r => ArmId.Same(r.Name, known.Location)) is >= 0 and var at)

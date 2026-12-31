@@ -128,7 +128,7 @@ public sealed partial class MainWindow
     {
         if (App.StateRootQuarantineFolder is not { } folder) return;
 
-        try { System.Diagnostics.Process.Start("explorer.exe", $"\"{folder}\""); }
+        try { Explorer.Open(folder); }
         catch (Exception ex) { App.Log($"Could not open {folder}: {ex.Message}"); }
     }
 

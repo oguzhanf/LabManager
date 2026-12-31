@@ -420,7 +420,7 @@ public class HyperVOperationsTests
     {
         var psi = HyperVOperations.BuildConsoleStartInfo(Hostile);
 
-        Assert.Equal("vmconnect.exe", psi.FileName);
+        Assert.Equal(Path.Combine(Environment.SystemDirectory, "vmconnect.exe"), psi.FileName);
         Assert.False(psi.UseShellExecute);
         Assert.Equal(["localhost", Hostile], psi.ArgumentList);
         Assert.Equal("", psi.Arguments);
