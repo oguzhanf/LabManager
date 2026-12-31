@@ -319,11 +319,12 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
     private IEnumerable<PropertyChange> ChangesOf(SetupItem item, SetupPayload wanted)
     {
         if (item == LabSources) yield return new PropertyChange("Folder", null, wanted.Folder);
-        if (item.Needs.Count > 0) yield return new PropertyChange("From", null, wanted.Source!.Address);
         foreach (var change in item.Changes) yield return change;
+        if (item.Needs.Count == 0) yield break;
 
-        // What was asked for comes first, then what it brings along.
-        foreach (var package in item.Needs.Count > 0 ? (wanted.Packages ?? []).OrderBy(p => !item.Needs.Any(n => n.Name.Equals(p.Name, StringComparison.OrdinalIgnoreCase))).ThenBy(p => p.Name) : [])
+        // What was asked for comes before what it brings along.
+        yield return new PropertyChange("From", null, wanted.Source!.Address);
+        foreach (var package in (wanted.Packages ?? []).OrderBy(p => !item.Needs.Any(n => n.Name.Equals(p.Name, StringComparison.OrdinalIgnoreCase))).ThenBy(p => p.Name))
             yield return new PropertyChange(package.Name, _installer.FindInstalled(package.Name), package.Version);
     }
 
