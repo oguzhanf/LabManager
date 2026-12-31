@@ -190,7 +190,9 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
             elseif ($Path) { $global:Definition } else { New-FakeLab -Name $Name } }
     # Says what is wrong on the screen, and returns whether the lab may be installed.
     function Test-LabDefinition { [CmdletBinding()] param($Path, [switch]$Quiet)
-        foreach ($rule in @($global:Fail['rules'] | Where-Object { $_ })) { Write-Host "12:00:00|00:00:01|00:00:00.250| - Issue: 'lab1-DC1'. Cause: $rule" }
+        Write-Host '12:00:00|00:00:01|00:00:00.250| - Could not invoke validator AutomatedLab.UnknownRoleProperties' -ForegroundColor Yellow   # so it does for most labs
+        foreach ($rule in @($global:Fail['rule warnings'] | Where-Object { $_ })) { Write-Host "12:00:00|00:00:01|00:00:00.250| - Issue: 'lab1-DC1'. Cause: $rule" -ForegroundColor Yellow }
+        foreach ($rule in @($global:Fail['rules'] | Where-Object { $_ })) { Write-Host "12:00:00|00:00:01|00:00:00.250| - Issue: 'lab1-DC1'. Cause: $rule" -ForegroundColor Red }
         -not $global:Fail['rules'] }
     function Get-Lab { [CmdletBinding()] param() $global:Lab }
     function Get-LabVM { [CmdletBinding()] param([string[]]$ComputerName, [string[]]$Role, [switch]$All)

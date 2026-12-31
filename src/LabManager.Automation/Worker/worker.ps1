@@ -919,27 +919,33 @@ function Assert-LabRules {
     #>
     param([string]$LabName, [bool]$IsNew)
 
-    $said = @()
+    $issues = @()
+    $other = @()
     $isGood = Test-LabDefinition -Path (Get-LabDefinition).LabFilePath -Quiet 6>&1 | ForEach-Object {
         if ($_ -is [System.Management.Automation.InformationRecord]) {
-            # "12:00:00|00:00:01|00:00:00.250| - Issue: 'lab1-DC1'. Cause: ..."
-            $text = "$_" -replace '^[\d:.]+\|[\d:.]+\|[\d:.]+\|[\s-]*'
-            if ($text -match "^Issue: '(.*?)'\. Cause: (.+)$") { $text = "$($Matches[1]): $($Matches[2])" }
-            if ($text -match '\w') { $said += $text.Trim().TrimEnd('.') }
+            # "12:00:00|00:00:01|00:00:00.250| - Issue: 'lab1-DC1'. Cause: ...", in yellow when it is only a warning
+            $text = ("$_" -replace '^[\d:.]+\|[\d:.]+\|[\d:.]+\|[\s-]*').Trim().TrimEnd('.')
+            if ($text -match "(?s)^Issue: '(.*?)'\. Cause: (.+)$") {
+                $issues += @{ Text = "$($Matches[1]): $($Matches[2])"; IsWarning = "$($_.MessageData.ForegroundColor)" -like '*Yellow' }
+            }
+            elseif ($text -match '\w') { $other += $text }
         }
         else { $_ }
     }
 
     # Two of its rules forbid what works. With one adapter, a router connects no networks, but it can be the gateway of a hybrid
     # link. And a machine can have other DNS servers next to its domain controller; another rule sees to it that it has that one.
-    $reasons = @($said | Where-Object {
-        $_ -notlike '*does not have at least 2 network interfaces for routing' -and $_ -notlike '*The DNS server client address * does not point to a valid DNS server in the lab'
+    $counting = @($issues | Where-Object {
+        $_.Text -notlike '*does not have at least 2 network interfaces for routing' -and $_.Text -notlike '*The DNS server client address * does not point to a valid DNS server in the lab'
     })
-    if (($isGood | Select-Object -Last 1) -or ($said -and -not $reasons)) {
-        foreach ($reason in $reasons) { Send-Log -Level 'Warning' -Message $reason }
+    $reasons = @($counting | Where-Object { -not $_.IsWarning } | ForEach-Object { $_.Text })
+    if (($isGood | Select-Object -Last 1) -or ($counting.Count -lt $issues.Count -and -not $reasons)) {
+        foreach ($issue in $counting) { Send-Log -Level 'Warning' -Message $issue.Text }
+        foreach ($text in $other) { Send-Log -Message $text }
         return
     }
 
+    if (-not $reasons) { $reasons = $other }
     if ($IsNew) { [System.IO.Directory]::Delete((Get-LabStorePath -LabName $LabName), $true) }
     throw "AutomatedLab refuses this lab, and nothing was created. $(if ($reasons) { $reasons -join '. ' } else { 'It did not say why' })."
 }

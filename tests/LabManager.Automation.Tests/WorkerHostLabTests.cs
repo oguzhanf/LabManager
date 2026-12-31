@@ -123,11 +123,13 @@ public sealed class WorkerHostLabTests : IClassFixture<WorkerFunctions>, IDispos
 
         var output = await RunAsync("""
             $global:Fail['rules'] = "The machine 'lab1-DC1' does not have at least 2 network interfaces for routing", 'The DNS server client address 192.0.2.53 does not point to a valid DNS server in the lab'
+            $global:Fail['rule warnings'] = "The network connection 'Ethernet' is already bridged to virtual switch 'Uplink'"
 
             """ + Deploy);
 
         Assert.Single(output, l => l.StartsWith("DONE ", StringComparison.Ordinal));
         Assert.Contains("CALL Install-Lab VMs", output);
+        Assert.Contains("already bridged", Assert.Single(output, l => l.Contains("\"Warning\"", StringComparison.Ordinal)));
     }
 
     [Fact]
