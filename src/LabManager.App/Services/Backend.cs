@@ -97,12 +97,15 @@ internal static class Backend
     /// <summary>Makes the state folder safe to use. Runs before anything else touches it.</summary>
     public static SecureStateRoot.EnsureResult PrepareState()
     {
-        // The one of Windows itself, which only administrators can change, in case the state folder cannot be used.
-        ProcessEnvironment.UseTemporaryFolder(Path.Combine(Environment.SystemDirectory, @"config\systemprofile\AppData\Local\Temp"));
+        // Those of Windows itself, which only administrators can change, in case the state folder cannot be used.
+        var ofWindows = Path.Combine(Environment.SystemDirectory, @"config\systemprofile");
+        ProcessEnvironment.UseTemporaryFolder(Path.Combine(ofWindows, @"AppData\Local\Temp"));
+        WorkProfile.Use(ofWindows);
 
         var wasHere = Directory.Exists(StateDirectory);
         var state = SecureStateRoot.Ensure();
         ProcessEnvironment.UseTemporaryFolder(TemporaryFolder.Prepare(StateDirectory));
+        WorkProfile.Use(WorkProfileFolder.Prepare(StateDirectory));
 
         // Where version 0.1 kept them. Without a state folder it was never here, and the files are from somebody else.
         var old = wasHere && state.QuarantinedPath is null

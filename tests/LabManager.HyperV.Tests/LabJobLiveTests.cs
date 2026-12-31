@@ -1,11 +1,13 @@
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text;
 using System.Xml.Linq;
 using LabManager.Automation;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Folders;
 using LabManager.Core.LabStore;
 using LabManager.Core.Plans;
+using LabManager.Core.PowerShell;
 using LabManager.HyperV.Folders;
 using LabManager.HyperV.Readiness;
 using Xunit.Abstractions;
@@ -51,6 +53,7 @@ public sealed class LabJobLiveTests(ITestOutputHelper output) : IAsyncLifetime
             """);
 
         SecureStateRoot.Ensure();
+        WorkProfile.Use(WorkProfileFolder.Prepare(State));
         await LabFolderLiveTests.ApplyAsync(await new HostSetup(Runner).BuildPlanAsync(HostSetup.AllowLabRemoting), new HostSetupExecutor(Runner), output);
     }
 
@@ -99,6 +102,40 @@ public sealed class LabJobLiveTests(ITestOutputHelper output) : IAsyncLifetime
     [ThrowawayHostFact]
     public async Task AfterAnotherAdministratorLookedIntoTheFolders_JobsWork_OnceTheLabIsTakenOver() =>
         await AssertJobsWorkAfterALookAsync(await AddUserAsync("live-admin", isAdministrator: true), ProtectStore, TakeOver);
+
+    /// <summary>AutomatedLab logs the parameters of its commands, also the passwords in them. Programs of the user must not find that log.</summary>
+    [ThrowawayHostFact]
+    public async Task APasswordThatAutomatedLabLogs_IsNotInTheProfileOfTheUser()
+    {
+        var (started, password) = (DateTime.UtcNow, $"Aa1!{Guid.NewGuid():N}");
+        await RunAsync("RunScript", ("description", "Live check"), ("importAutomatedLab", "true"), ("script", $"""
+            New-LabDefinition -Name live2 -DefaultVirtualizationEngine HyperV -VmPath '{Machines}'
+            Add-LabDomainDefinition -Name contoso.com -AdminUser Install -AdminPassword '{password}'
+            """));
+
+        IReadOnlyList<string> FindIn(string folder) =>
+        [
+            .. new DirectoryInfo(folder).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true })
+                .Where(f => f.LastWriteTimeUtc >= started && f.Length < 100 << 20).Select(f => f.FullName).Where(f => Contains(f, password)),
+        ];
+
+        var logs = FindIn(Path.Combine(State, WorkProfile.FolderName));
+        output.WriteLine($"The password is in: {string.Join(", ", logs)}");
+        Assert.NotEmpty(logs); // otherwise the next line proves nothing
+        Assert.Empty(FindIn(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)));
+    }
+
+    private static bool Contains(string file, string text)
+    {
+        try
+        {
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var content = new byte[stream.Length];
+            stream.ReadExactly(content);
+            return content.AsSpan().IndexOf(Encoding.UTF8.GetBytes(text)) >= 0 || content.AsSpan().IndexOf(Encoding.Unicode.GetBytes(text)) >= 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; } // in use by somebody else
+    }
 
     private async Task AssertJobsWorkAfterALookAsync(string account, params string[] fixes)
     {

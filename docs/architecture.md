@@ -46,9 +46,10 @@ uninstallation only removes what the installer has put there.
 
 Windows PowerShell looks for modules in the user's Documents folder first, and every program of the user can change
 that folder. So each PowerShell process of the app gets its list of folders from `ModuleFolders`: the modules of
-Windows, then those installed for all users. The processes that AutomatedLab starts inherit the list. A new place that
-starts PowerShell calls `ModuleFolders.Restrict`. `worker.ps1` checks the list before anything else and ends when it
-has another folder in it.
+Windows, then those installed for all users. The processes that AutomatedLab starts inherit the list. `worker.ps1`
+checks the list before anything else and ends when it has another folder in it. The profile of these processes is
+`Home` in the state folder, for the same reason. A new place that starts PowerShell calls `WorkProfile.Apply`, which
+sets both.
 
 Modules are installed in one place, by the plans of `HostSetup`. That includes the updates of AutomatedLab that nobody
 asks for. `ModuleSources` knows where they come from. `ModuleFeed` asks that source for the newest version with a single

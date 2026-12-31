@@ -148,7 +148,7 @@ public sealed class PowerShellProcessRunner(string? stateDirectory = null) : IHy
         };
 
         using var profile = invocation.NeedsCleanProfile ? ProfileFolder.Create(_stateDirectory) : null;
-        if (profile is null) ModuleFolders.Restrict(psi);
+        if (profile is null) WorkProfile.Apply(psi);
         else CleanProfile.Apply(psi, profile.Path);
 
         // Without the format, messages come as XML, and the user would see that when the script does not get to its end.

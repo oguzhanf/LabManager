@@ -153,7 +153,7 @@ public sealed class WorkerHost
     internal ProcessStartInfo CreateStart(params string[] arguments)
     {
         var start = new ProcessStartInfo { FileName = WindowsPowerShellPath, UseShellExecute = false, CreateNoWindow = true };
-        ModuleFolders.Restrict(start);
+        WorkProfile.Apply(start);
 
         foreach (var argument in (string[])
             ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", _workerScriptPath, .. arguments, "-StateDirectory", _stateDirectory])

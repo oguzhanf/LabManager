@@ -137,7 +137,8 @@ tools/sample-screenshots.ps1 -Pages Home, Map, LabDetail:lab1 -NoBuild
   does not use a module in your Documents folder. A script that you run on the host can add a folder itself:
   `$env:PSModulePath += ";$env:ProgramFiles\Own modules"`. Choose one that only administrators can change, as
   this one. A new folder at the root of `C:` can be changed by every user. The script finds programs in the `PATH` of
-  the computer, not in the part of it that you have added for yourself, and sees no other variables of yours.
+  the computer, not in the part of it that you have added for yourself, and sees no other variables of yours. `$HOME`
+  is a folder of Lab Manager, because programs of yours can change what is in your profile.
 - The app installs modules from one source only, which you can choose in Settings. The review and the job log show its
   address. PowerShell gets an empty user profile for the installation, so sources or settings of your own do not count.
 - What other programs of yours can change does not decide what the app runs: not environment variables, not your

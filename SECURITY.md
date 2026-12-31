@@ -49,6 +49,11 @@ believes:
 - **Environment variables.** At its start, the app takes those of the computer, so `PATH` has no folder of the user.
   From the user it only keeps his name, the places of his profile and of temporary files, and the settings for a
   proxy. Everything that the app starts inherits this. The app also leaves the folder that it was started in.
+- **The profile.** The worker, the jobs and every other PowerShell process of the app work with a profile of the
+  app, in a folder below the state folder. AutomatedLab and the modules that it uses read, change and delete files
+  in the profile, load programs from it, and keep a log there that can contain passwords of labs. When AutomatedLab
+  runs without the app, and also in version 0.1, that log is in `%APPDATA%\WindowsPowerShell\PSFramework\Logs`.
+  Delete the files in that folder if somebody else could read them.
 - **Temporary files, the log of the app and the files of the map's browser** are in the state folder, which only
   administrators can read and change.
 - **Programs of Windows** are started with their full path.
