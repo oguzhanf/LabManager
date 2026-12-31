@@ -422,9 +422,10 @@ switch ($PSCmdlet.ParameterSetName) {
             $settings = "$ofUser\assistant-settings.json"
             $null = Wait-For "question that names $server" 10 { Find-Ui $window Text "*$server*" }
             if (Test-Path $settings) { throw 'It uses the server before there is an answer.' }
+            Save-Picture 'question'
 
             Find-Ui $window Button 'Use it' | Use-Ui
-            $null = Wait-For 'setting with the server' 10 { (Test-Path $settings) -and (Select-String $settings -SimpleMatch "$server/setup" -Quiet) }
+            $null = Wait-For 'setting with the server' 10 { (Test-Path $settings) -and (Get-Content $settings -Raw).Contains("$server/setup") }
             if (Get-ChildItem "$ofUser\Offered" -File) { throw 'It would ask again.' }
             Save-Picture 'question-answered'
         }
