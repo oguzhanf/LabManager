@@ -1,4 +1,5 @@
 using LabManager.Core.Inventory;
+using LabManager.Core.LabStore;
 using LabManager.Core.Models;
 using LabManager.Core.Plans;
 
@@ -421,7 +422,7 @@ public static partial class HostNetworkPlanner
     /// </summary>
     public static NetworkPlanPart PrepareLab(NetworkOverview view, LabNetwork network)
     {
-        if (NetworkOverview.DescribeDistrust(network.Lab.Definition) is { } distrust) return NetworkPlanPart.Blocked(distrust);
+        if (TrustedDefinition.WhyNot(network.Lab.Definition) is { } distrust) return NetworkPlanPart.Blocked(distrust);
         if (network.Range is not { } range) return NetworkPlanPart.Blocked($"The definition of lab '{network.Lab.Name}' has no address range for '{network.SwitchName}'.");
         if (view.FindHostAddress(network) is not { } address) return NetworkPlanPart.Blocked($"This host cannot have an address on '{network.SwitchName}'.");
 
@@ -432,7 +433,7 @@ public static partial class HostNetworkPlanner
         var ignored = view.Host.DistinctMachines
             .Where(m => view.FindDistrust(m.LabName) is not null && m.Definition!.NetworkAdapters.Any(a =>
                 a.Ipv4Address == own.Address.ToString() && string.Equals(a.SwitchName, network.SwitchName, StringComparison.OrdinalIgnoreCase)))
-            .GroupBy(m => m.LabName).Select(g => $"Lab '{g.Key}' gives {own.Address} to {List(g.Select(m => m.Name).ToList())}. This does not count, because other people can change that lab.");
+            .GroupBy(m => m.LabName).Select(g => $"Lab '{g.Key}' gives {own.Address} to {List(g.Select(m => m.Name).ToList())}. This does not count, because somebody besides administrators can change that lab.");
         part = part with { Warnings = [.. part.Warnings, .. ignored] };
 
         return network.Definition.UseNat ? part.Then(ShareNat(view.Network, range)) : part;

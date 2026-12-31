@@ -67,6 +67,7 @@ public static class Status
         LabHealth.NoMachinesDefined => new(StatusKind.Caution, "No machines"),
         LabHealth.Unreadable => new(StatusKind.Critical, "Unreadable"),
         LabHealth.DuplicateOfAnotherLab => new(StatusKind.Neutral, "Backup copy"),
+        LabHealth.NotTrusted => new(StatusKind.Caution, "Not trusted"),
         _ => new(StatusKind.Neutral, "State unknown"),
     };
 

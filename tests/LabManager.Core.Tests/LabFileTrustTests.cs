@@ -121,6 +121,17 @@ public sealed class LabFileTrustTests : IDisposable
     }
 
     [Fact]
+    public void ALabThatOthersCanChange_GivesNoMachineAnotherName()
+    {
+        File.WriteAllText(Path.Combine(_lab, "Machines.xml"), "<Machines><Machine><Name>m1</Name><FriendlyName>vm7</FriendlyName></Machine></Machines>");
+
+        string NameOnHost(LabFileOpener opener) => Assert.Single(Assert.Single(new CheckedLabStore(_store, opener).ReadAllLabs()).Machines).ResourceName;
+
+        Assert.Equal("vm7", NameOnHost(Opener()));
+        Assert.Equal("m1", NameOnHost(Opener(new() { ["Lab.xml"] = Stranger })));
+    }
+
+    [Fact]
     public void ALabThatPassesTheCheck_IsReadFromTheFilesThatWereChecked()
     {
         // Someone swaps the file right after it was checked.

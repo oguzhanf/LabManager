@@ -55,7 +55,10 @@ public sealed class LabStoreReader : ILabStore
     /// <summary>Reads a single lab from its directory.</summary>
     public Lab ReadLab(string labDirectory) => ReadLab(labDirectory, trustProblem: null);
 
-    /// <param name="trustProblem">What an earlier check of the lab found. The result has it too.</param>
+    /// <param name="trustProblem">
+    /// What an earlier check of the lab found. The result has it too, and its machines go by their own names: such a lab
+    /// does not decide that a machine which exists under another name is meant.
+    /// </param>
     internal Lab ReadLab(string labDirectory, string? trustProblem)
     {
         var name = Path.GetFileName(labDirectory.TrimEnd(Path.DirectorySeparatorChar));
@@ -69,7 +72,7 @@ public sealed class LabStoreReader : ILabStore
             var labDoc = TryLoad(Path.Combine(labDirectory, "Lab.xml"), problems, damaged: damaged);
             var engine = labDoc?.Root?.Element("DefaultVirtualizationEngine")?.Value ?? "";
             var platform = LabPlatforms.Parse(engine);
-            var machines = ReadMachines(labDirectory, platform, problems, damaged);
+            var machines = ReadMachines(labDirectory, platform, problems, damaged, hasFriendlyNames: trustProblem is null);
             var switches = ReadCreatedSwitches(labDirectory, problems);
 
             return new Lab
@@ -226,22 +229,22 @@ public sealed class LabStoreReader : ILabStore
     }
 
     private List<LabMachine> ReadMachines(
-        string labDirectory, LabPlatform labPlatform, List<string> problems, List<string> damaged)
+        string labDirectory, LabPlatform labPlatform, List<string> problems, List<string> damaged, bool hasFriendlyNames)
     {
         var doc = TryLoad(Path.Combine(labDirectory, "Machines.xml"), problems, damaged: damaged);
         if (doc?.Root is null) return [];
 
         return doc.Root.Elements()
             .Where(e => e.Name.LocalName == "Machine")
-            .Select(e => ParseMachine(e, labPlatform))
+            .Select(e => ParseMachine(e, labPlatform, hasFriendlyNames))
             .OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
 
-    private static LabMachine ParseMachine(XElement e, LabPlatform labPlatform) => new()
+    private static LabMachine ParseMachine(XElement e, LabPlatform labPlatform, bool hasFriendlyName) => new()
     {
         Name = e.Element("Name")?.Value ?? "",
-        FriendlyName = e.Element("FriendlyName")?.Value ?? "",
+        FriendlyName = hasFriendlyName ? e.Element("FriendlyName")?.Value ?? "" : "",
         Platform = LabPlatforms.Parse(e.Element("HostType")?.Value, labPlatform),
         AzureProperties = ReadItems(e.Element("AzureProperties")),
         DomainName = e.Element("DomainName")?.Value ?? "",

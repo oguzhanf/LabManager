@@ -383,7 +383,7 @@ public class NetworkDiagnosisTests
         }
 
         Assert.Equal(expected, Repair([lab], [lab]));
-        Assert.Contains("other people can change it. Lab.xml", Repair([Untrusted(lab)], [Untrusted(lab)]));
+        Assert.Contains("somebody besides administrators can change it. Lab.xml", Repair([Untrusted(lab)], [Untrusted(lab)]));
 
         // Nothing is left of the values when the lab is gone. Otherwise, a file that was there for a moment would be enough.
         Assert.Matches("There is no lab|The labs have changed", Repair([Untrusted(lab)], []));

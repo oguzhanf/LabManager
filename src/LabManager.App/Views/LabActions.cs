@@ -1,4 +1,5 @@
 using LabManager.App.Design;
+using LabManager.App.Features;
 using LabManager.App.Services;
 using LabManager.Core.Builder;
 using LabManager.Core.Capabilities;
@@ -31,6 +32,10 @@ internal static class LabActions
         var showOnMap = ResourceAction.OpenPage("Show on map", "\uE707", "Map", LabGraphBuilder.LabIdPrefix + lab.Name);
         List<ResourceAction> more = isOpen ? [showOnMap]
             : [ResourceAction.OpenPage("Open", "\uE8A7", "LabDetail", lab.Name), .. ModifyOf(lab) is { } change ? [change] : Array.Empty<ResourceAction>(), showOnMap];
+
+        // Everything else works with the definition.
+        if (lab.Health == LabHealth.NotTrusted)
+            return new ResourceActions(OpenJobOf(lab) ?? ResourceAction.OpenPage("Open Capabilities", "\uE9D9", "Capabilities", LabCapabilities.Definitions), more);
 
         // LabFacts.ProblemOf says why the others have no more than this.
         return lab.Definition.IsHyperVOnly ? ForHyperV(lab, root, more)
@@ -87,8 +92,8 @@ internal static class LabActions
     internal static ResourceAction? OpenJobOf(LabOverview lab) =>
         App.Jobs.RunningOnLab(lab) is { } job ? ResourceAction.OpenPage("Open job", "\uE9D5", "Jobs", job.JobId) : null;
 
-    /// <summary>Null for a lab that Lab Manager does not change, see <see cref="Places.WhyNotManaged"/>.</summary>
-    public static ResourceAction? ModifyOf(LabOverview lab) => Places.WhyNotManaged(lab.Definition) is not null ? null
+    /// <summary>Null for a lab that Lab Manager does not change, see <see cref="Places.WhyNotManaged"/> and <see cref="LabHealth.NotTrusted"/>.</summary>
+    public static ResourceAction? ModifyOf(LabOverview lab) => lab.Health == LabHealth.NotTrusted || Places.WhyNotManaged(lab.Definition) is not null ? null
         : ResourceAction.OpenPage("Modify…", "\uE70F", "ModifyLab", lab.Name) with
         {
             Area = CapabilityArea.Labs,
@@ -100,6 +105,9 @@ internal static class LabActions
     /// <summary>What can be done to a machine through its lab. For the rest, open the machine.</summary>
     public static ResourceActions ForMachine(LabOverview lab, MachineOverview machine, Func<XamlRoot?> root)
     {
+        // What works on the machine itself needs no definition.
+        if (lab.Health == LabHealth.NotTrusted) return MachineActions.For(machine, root, isInsideLab: true);
+
         // The jobs of AutomatedLab only work on labs that are completely on this host.
         if (lab.Definition.IsAzureOnly) return AzureLabActions.ForMachine(lab, machine, root);
         if (!lab.Definition.IsHyperVOnly) return MachineActions.For(machine, root, isInsideLab: true);

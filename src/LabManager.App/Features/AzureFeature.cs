@@ -18,6 +18,7 @@ using LabManager.Core.Inventory;
 using LabManager.Core.LabStore;
 using LabManager.Core.Networking;
 using LabManager.Core.Plans;
+using LabManager.HyperV;
 
 namespace LabManager.App.Features;
 
@@ -214,6 +215,6 @@ public sealed class AzureFeature : FeatureModule, IAddressPlanFeature
     public override IReadOnlyList<PlanExecutorRegistration> PlanExecutors =>
     [
         new(ArmPlanExecutor.Kind, () => new ArmPlanExecutor(Session)),
-        new(AzureLabPlanExecutor.Kind, () => new AzureLabPlanExecutor(Session, new LabDefinitionEditor(Backend.LabStore.StorePath))),
+        new(AzureLabPlanExecutor.Kind, () => new AzureLabPlanExecutor(Session, new LabDefinitionEditor(Backend.LabStore.StorePath, LabTrustChecker.CreateOpener(Backend.LabStore.StorePath)))),
     ];
 }

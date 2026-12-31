@@ -4,9 +4,19 @@ using System.Security.Principal;
 using System.Text.Json;
 using LabManager.Automation.Protocol;
 using LabManager.Core.Capabilities;
+using LabManager.Core.LabStore;
+using LabManager.Core.Models;
 using LabManager.Core.Plans;
 
 namespace LabManager.Automation.Tests;
+
+/// <summary>Labs that are only in memory.</summary>
+internal sealed class FakeLabs(params Lab[] labs) : ILabStore
+{
+    public string StorePath => "";
+
+    public IReadOnlyList<Lab> ReadAllLabs() => labs;
+}
 
 /// <summary>Marks a test that needs an elevated token (it sets Administrators-only ACLs).</summary>
 public sealed class ElevatedFactAttribute : FactAttribute
@@ -42,7 +52,7 @@ public class JobHostTests : IDisposable
     {
         if (ElevatedFactAttribute.IsElevated) SecureStateRoot.Ensure(_stateDirectory);
         _host = new WorkerHost(_stateDirectory, Path.Combine(AppContext.BaseDirectory, "Worker", "worker.ps1"));
-        _jobs = new JobHost(_host);
+        _jobs = new JobHost(_host, new FakeLabs(new Lab { Name = "not a valid name!", DirectoryPath = "" }));
     }
 
     public void Dispose()
@@ -232,7 +242,7 @@ public class JobHostTests : IDisposable
     [Fact]
     public async Task APlanThatRunsAlone_DoesNotStartBesideAnotherJob_AndNoneStartsBesideIt()
     {
-        var jobs = new JobHost(_host, (_, _) => true, new PlanRunnerProcess("not-started.exe"), new PlainStateFiles());
+        var jobs = new JobHost(_host, new FakeLabs(), (_, _) => true, new PlanRunnerProcess("not-started.exe"), new PlainStateFiles());
         var plan = Review();
         var alone = plan with { Title = "Update AutomatedLab", Scope = "host:setup", RunsAlone = true };
         Directory.CreateDirectory(_host.JobDirectory);
@@ -254,7 +264,7 @@ public class JobHostTests : IDisposable
     {
         var unvetted = Path.Combine(Path.GetTempPath(), "labman-unvetted", Guid.NewGuid().ToString("N"));
         var host = new WorkerHost(unvetted, Path.Combine(AppContext.BaseDirectory, "Worker", "worker.ps1"));
-        var jobs = new JobHost(host);
+        var jobs = new JobHost(host, new FakeLabs());
 
         Assert.False(SecureStateRoot.IsVetted(unvetted));
         await Assert.ThrowsAsync<InvalidOperationException>(() => jobs.StartJobAsync("RunScript", Script("1"), Allowed));
@@ -332,7 +342,7 @@ public class JobHostTests : IDisposable
     [InlineData("RemoveAzureLab", "Remove azlab1")]
     public async Task OneJobAtATime_ChangesAnAzureLab(string running, string title)
     {
-        var jobs = new JobHost(_host, (_, _) => true);
+        var jobs = new JobHost(_host, new FakeLabs(), (_, _) => true);
         Directory.CreateDirectory(_host.JobDirectory);
         File.WriteAllText(_host.GetJobLogPath(Guid.NewGuid().ToString()),
             $$$"""{"type":"jobStarted","command":"{{{running}}}","pid":4242,"parameters":{"labName":"azlab1","scope":"azure-lab:azlab1"}}""" + "\n");
@@ -343,6 +353,46 @@ public class JobHostTests : IDisposable
 
         Assert.Contains($"'{title}' is still running", refused.Message);
     }
+
+    // ---- the definition of the lab ----
+
+    /// <summary>Every command that works on a lab.</summary>
+    public static TheoryData<string> LabCommands => [.. JobHost.LongCommands.Where(c => c != "RunScript")];
+
+    private static Lab Lab1(string? trustProblem = null) => new() { Name = "lab1", DirectoryPath = @"C:\Labs\lab1", TrustProblem = trustProblem };
+
+    /// <summary>The last thing before a job starts, so it says that nothing else stood in the way.</summary>
+    private const string OnlyTheStateFolder = "has not been verified as secure";
+
+    /// <summary>Why a job on lab1 does not start. Its state folder was never checked, so no job can start here.</summary>
+    private static async Task<string> RefusalAsync(string command, params Lab[] labs)
+    {
+        var host = new WorkerHost(Path.Combine(Path.GetTempPath(), "labman-unvetted", Guid.NewGuid().ToString("N")), Path.Combine(AppContext.BaseDirectory, "Worker", "worker.ps1"));
+        var jobs = new JobHost(host, new FakeLabs(labs));
+        var parameters = new Dictionary<string, object?> { ["labName"] = "LAB1" };
+        var review = Review();
+
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => JobHost.AzureCommands.Contains(command)
+            ? jobs.StartReviewedJobAsync(command, parameters, review, new PlanApproval(review.Id), Allowed)
+            : jobs.StartJobAsync(command, parameters, Allowed));
+        return refused.Message;
+    }
+
+    [Theory]
+    [MemberData(nameof(LabCommands))]
+    public async Task NoJobStarts_ForALabWhoseDefinitionOthersCanChange(string command)
+    {
+        const string owner = "it is owned by S-1-5-21-1-2-3-1001";
+
+        Assert.StartsWith($"The definition of lab 'lab1' is not used, because somebody besides administrators can change it. Lab.xml: {owner}. Open Capabilities",
+            await RefusalAsync(command, Lab1($"Lab.xml: {owner}; Machines.xml: {owner}")));
+        Assert.Contains(OnlyTheStateFolder, await RefusalAsync(command, Lab1()));
+    }
+
+    [Theory]
+    [MemberData(nameof(LabCommands))]
+    public async Task OnlyANewDeployment_StartsWithoutADefinition(string command) =>
+        Assert.Contains(command is "DeployLab" or "DeployAzureLab" ? OnlyTheStateFolder : "There is no definition of 'LAB1' any more.", await RefusalAsync(command));
 
     [Fact]
     public async Task OnlyJobCommands_CanBeStartedAsJobs()
@@ -367,7 +417,7 @@ public class JobHostTests : IDisposable
     public void AJobThatWasReadBefore_IsReadAgainWhenItsProcessEnds_AndWhenItsLogGrows()
     {
         var alive = true;
-        var jobs = new JobHost(_host, (_, _) => alive);
+        var jobs = new JobHost(_host, new FakeLabs(), (_, _) => alive);
         var jobId = Guid.NewGuid().ToString();
         Directory.CreateDirectory(_host.JobDirectory);
         File.WriteAllText(_host.GetJobLogPath(jobId), """{"type":"jobStarted","command":"InstallLab","pid":4242}""" + "\n");

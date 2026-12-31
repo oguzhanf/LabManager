@@ -218,6 +218,14 @@ group of administrators. An account that belongs to it only through another grou
 jobs go through a request file in that folder and are deleted after use. Lab files must pass a trust check before the app
 acts on them.
 
+The pages show every lab. `Backend.LabStore` marks those whose definition somebody besides administrators can change
+(`Lab.TrustProblem`), and they get the state `LabHealth.NotTrusted` with the reason. Such a lab has no actions that
+use its definition, and it cannot hide or rename a machine of another lab.
+
+Ask `TrustedDefinition.WhyNot` before you act on a value of a lab, or read the lab again with
+`TrustedDefinition.ReadAsync`. `JobHost` does so for every job on a lab. Only for a new deployment may the definition be
+missing. What writes to a lab file reads it through a `LabFileOpener`, which checks the file it opened.
+
 ## Folders of labs
 
 AutomatedLab runs as administrator. It runs the scripts that a lab definition names and programs from the lab sources, and

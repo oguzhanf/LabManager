@@ -1,4 +1,5 @@
 using LabManager.Core.Capabilities;
+using LabManager.Core.LabStore;
 using LabManager.Core.Models;
 using LabManager.Core.Networking;
 using LabManager.Core.Tests;
@@ -276,14 +277,14 @@ public class LinkServiceTests : IDisposable
         Assert.Empty(_world.Links);
     }
 
-    // ---- definitions that other people can change ----
+    // ---- definitions that others can change ----
 
     [Fact]
     public async Task ALabWhoseDefinitionOthersCanChange_IsNotUsed_AndItsLinkCanOnlyBeRemoved()
     {
         await _world.LinkedAsync();
         _world.Distrusted["lab1"] = "Lab.xml: other users can write to it";
-        const string reason = "The definition of lab 'lab1' is not used, because other people can change it. Lab.xml: other users can write to it";
+        var reason = TrustedDefinition.WhyNot(_world.ReadAllLabs().Single(l => l.Name == "lab1"))!;
         var service = _world.Service;
         var entry = Assert.Single((await service.ListAsync(default)).Links);
 

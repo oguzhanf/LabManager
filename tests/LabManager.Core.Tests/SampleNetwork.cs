@@ -133,7 +133,7 @@ internal static class SampleNetwork
         Name = name, DirectoryPath = $@"C:\Labs\{name}", Networks = lab.Networks, Machines = lab.Machines, TrustProblem = trustProblem,
     };
 
-    /// <summary>The same lab in files that other people can change.</summary>
+    /// <summary>The same lab in files that others can change.</summary>
     public static Lab Untrusted(Lab lab, string? name = null) => Copy(lab, name ?? lab.Name, "Lab.xml can be written by Users.");
 
     /// <summary>

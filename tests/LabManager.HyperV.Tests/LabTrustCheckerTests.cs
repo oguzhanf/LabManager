@@ -186,7 +186,7 @@ public sealed class LabTrustCheckerTests : IDisposable
 
         var network = Assert.Single(view.LabNetworks);
         Assert.Equal("192.168.100.0/24", network.Range.ToString());
-        Assert.Contains("because other people can change it. Lab.xml", Assert.Single(HostNetworkPlanner.PrepareLab(view, network).Blockers));
+        Assert.Contains("because somebody besides administrators can change it. Lab.xml", Assert.Single(HostNetworkPlanner.PrepareLab(view, network).Blockers));
     }
 
     // --- helpers: directory junction (mount point) without privileges ---

@@ -31,7 +31,7 @@ public sealed class AutomationService : IAsyncDisposable
 
     public AutomationService()
     {
-        _jobs = new JobHost(_host, planRunner: Environment.ProcessPath is { } self ? new PlanRunnerProcess(self) : null);
+        _jobs = new JobHost(_host, Backend.LabStore, planRunner: Environment.ProcessPath is { } self ? new PlanRunnerProcess(self) : null);
         _connection = new WorkerConnection(async cancellationToken =>
         {
             var workerLock = await Task.Run(() => _host.EnsureWorker(), cancellationToken);
@@ -131,7 +131,8 @@ public sealed class AutomationService : IAsyncDisposable
     /// <summary>
     /// Starts a long-running command in its own detached job process and returns
     /// its job id once the process has registered itself. The job outlives the app;
-    /// its log is the source of truth. Refused unless the area it changes is at Manage.
+    /// its log is the source of truth. Refused unless the area it changes is at Manage, and
+    /// for a lab whose definition others can change.
     /// </summary>
     public async Task<string> StartJobAsync(
         string command,

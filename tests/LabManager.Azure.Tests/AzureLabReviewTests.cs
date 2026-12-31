@@ -438,14 +438,14 @@ public sealed partial class AzureLabReviewTests : IDisposable
         var lab = await LabAsync();
 
         foreach (var decide in new Func<Task>[] { () => reviews.RemoveAsync("azlab1"), () => plans.ChangeAsync(lab, ["azlab1-WEB1"], []) })
-            Assert.Contains("is not used, because other people can change it", (await Assert.ThrowsAsync<InvalidOperationException>(decide)).Message);
+            Assert.Contains("is not used, because somebody besides administrators can change it", (await Assert.ThrowsAsync<InvalidOperationException>(decide)).Message);
     }
 
     // ---- Deleting and resizing machines of a lab ----
 
     private async Task<PlanResult> ApplyAsync(ChangePlan plan)
     {
-        var executor = new AzureLabPlanExecutor(new ArmPlanExecutor(_session, client => new ArmApi(client, (_, _) => Task.CompletedTask)), new LabDefinitionEditor(_store.Root));
+        var executor = new AzureLabPlanExecutor(new ArmPlanExecutor(_session, client => new ArmApi(client, (_, _) => Task.CompletedTask)), new LabDefinitionEditor(_store.Root, path => File.Exists(path) ? new TrustedOpen(File.OpenRead(path)) : TrustedOpen.Missing));
         return await new PlanRunner(new FixedAccess()).RunAsync(plan, new PlanApproval(plan.Id, plan.ConfirmationName), executor);
     }
 

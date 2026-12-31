@@ -76,6 +76,7 @@ const HEALTH_SUFFIX = {
   PartiallyDeployed: 'partly deployed',
   NoMachinesDefined: 'no machines',
   Unreadable: 'unreadable',
+  NotTrusted: 'not trusted',
 };
 
 let canvas;

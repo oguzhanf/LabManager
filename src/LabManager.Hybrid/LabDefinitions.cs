@@ -19,7 +19,7 @@ internal static class LabDefinitions
     private static readonly string[] DomainControllers = ["RootDC", "FirstChildDC", "DC"];
 
     /// <summary>
-    /// Reads every definition. It decides which traffic goes to Azure, so one that other people can change is not used.
+    /// Reads every definition. It decides which traffic goes to Azure, so one that others can change is not used.
     /// </summary>
     /// <exception cref="InvalidOperationException">The definitions cannot be read at all.</exception>
     public static LabSet Read(ILabStore store)
@@ -46,8 +46,7 @@ internal static class LabDefinitions
     }
 
     private static string? FindProblem(Lab lab) =>
-        lab.TrustProblem is { } distrust ? $"The definition of lab '{lab.Name}' is not used, because other people can change it. {distrust}"
-        : lab.ParseError is { } damage ? $"The definition of lab '{lab.Name}' cannot be read. {damage}" : null;
+        TrustedDefinition.WhyNot(lab) ?? (lab.ParseError is { } damage ? $"The definition of lab '{lab.Name}' cannot be read. {damage}" : null);
 
     /// <summary>The machines of a lab on this host. Others can be in Azure.</summary>
     public static IEnumerable<LabMachine> MachinesOf(Lab lab) => lab.Machines.Where(m => m.Platform == LabPlatform.HyperV);
