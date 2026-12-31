@@ -66,7 +66,33 @@ public sealed class HostConnectionLiveTests(ITestOutputHelper output) : IAsyncLi
             output.WriteLine($"         {line}");
     }
 
-    /// <summary>Whether Azure lets this host through behind a switch is not known. Either way, it has to end up connected.</summary>
+    private const string Lost = "The network connection of this host did not come back within 90 seconds, so the change was undone.";
+
+    /// <summary>
+    /// Windows prefers the new route and does not use it, because nobody has the address of its router. The connection would
+    /// be lost when a machine with that address starts.
+    /// </summary>
+    [ThrowawayHostFact]
+    public async Task ADefaultRouterThatIsOff_CountsAsLost_AndIsUndone()
+    {
+        await _host.ApplyAsync(v => HostNetworkPlanner.CreateNetwork(v, new NewNetwork { Name = "net1", Range = Ipv4Prefix.Parse("192.168.150.0/24"), UseNat = false }));
+        await RealHost.AskAsync("Set-NetIPInterface -InterfaceAlias 'vEthernet (net1)' -InterfaceMetric 1");
+
+        var view = await _host.ReadAsync();
+        var connection = view.Network.FindConnection()!;
+        var plan = RealHost.Plan(HostNetworkPlanner.SetRoute(view.Network, default, Ipv4Address.Parse("192.168.150.5"), metric: 1));
+
+        var result = await RunAndWatchAsync(plan, connection.DnsServers[0]);
+
+        Assert.Equal("The connection with the router 192.168.150.5 did not come back within 90 seconds, so the change was undone.", result.Error);
+        await _host.AssertHasAsync("switch net1: Internal", "address 192.168.150.1/24 on vEthernet (net1): Active and Persistent");
+        await AssertConnectedAsBeforeAsync(connection);
+    }
+
+    /// <summary>
+    /// Whether Azure lets this host through behind a switch is not known. Either way, it has to end up connected. When it
+    /// does, a wrong VLAN cuts this host off.
+    /// </summary>
     [ThrowawayHostFact]
     public async Task AnExternalSwitch_TakesTheConnectionOver_OrIsUndone()
     {
@@ -88,11 +114,18 @@ public sealed class HostConnectionLiveTests(ITestOutputHelper output) : IAsyncLi
             Assert.Equal(connection.Addresses, now.Network.FindConnection()!.Addresses);
             Assert.Equal([new SwitchUplink(connection.Id, connection.Description)], now.Network.Switches.Single(s => s.Name == "net-external").Uplinks);
 
+            // Nobody answers in this VLAN, so now the host is cut off for certain.
+            var vlan = await RunAndWatchAsync(RealHost.Plan(HostNetworkPlanner.SetHostAdapterVlan(now, now.Network.FindConnection()!.Id, 12)), connection.DnsServers[0]);
+            Assert.Equal(Lost, vlan.Error);
+
+            now = await _host.ReadAsync();
+            Assert.Equal(connection.Addresses, now.Network.FindConnection()!.Addresses);
+
             var deleted = await RunAndWatchAsync(RealHost.Plan(HostNetworkPlanner.DeleteSwitch(now, now.Network.Switches.Single(s => s.Name == "net-external").Id)), connection.DnsServers[0]);
             Assert.True(deleted.Succeeded, deleted.Error);
             await SayWhatWindowsHasAsync("Without the switch again");
         }
-        else Assert.Equal("The network connection of this host did not come back within 90 seconds, so the change was undone.", result.Error);
+        else Assert.Equal(Lost, result.Error);
 
         await AssertConnectedAsBeforeAsync(connection);
     }
@@ -111,7 +144,7 @@ public sealed class HostConnectionLiveTests(ITestOutputHelper output) : IAsyncLi
         var result = await RunAndWatchAsync(plan, connection.DnsServers[0]);
         await SayWhatWindowsHasAsync("Afterwards");
 
-        Assert.Equal("The network connection of this host did not come back within 90 seconds, so the change was undone.", result.Error);
+        Assert.Equal(Lost, result.Error);
         await AssertConnectedAsBeforeAsync(connection);
     }
 

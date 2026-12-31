@@ -83,7 +83,7 @@ internal sealed class RouteRisks(HostNetwork now, IReadOnlyList<HostRoute> then)
         if (List(peers.Where(p => p is { IsServer: false, IsRemoteDesktop: false }).Select(p => p.Address)) is { } clients)
             yield return new CutOffRisk($"{item} covers {clients}, from where this host is used now. These connections can end without being noticed, and then the change stays.", IsNoticed: false);
 
-        if (now.HidesRemoteUser && ranges.Any(IsDiverted))
+        if (now.HidesRemoteUser && ranges.Any(r => IsDiverted(r)))
             yield return new CutOffRisk(
                 "You use this host through a remote session, and the address you connect from could not be determined. " +
                 $"If {char.ToLowerInvariant(item[0])}{item[1..]} covers it, your session ends.");

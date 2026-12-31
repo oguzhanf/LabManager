@@ -10,6 +10,8 @@
   .github/scripts/live.ps1 -AddLab
 .EXAMPLE
   .github/scripts/live.ps1 -AddComputer
+.EXAMPLE
+  .github/scripts/live.ps1 -GuardConnection
 #>
 [CmdletBinding()]
 param(
@@ -22,6 +24,13 @@ param(
     # Adds another computer for the tests of networks: a small Linux system in WSL. The tests put it on a switch, and it
     # can sign in to this computer through Remote Desktop.
     [Parameter(ParameterSetName = 'AddComputer', Mandatory)] [switch] $AddComputer,
+
+    # Starts a guard for the tests that take the connection away. It puts the connection back after four minutes, which is
+    # longer than the app takes to undo a change. Whatever happens, GitHub gets its machine back.
+    [Parameter(ParameterSetName = 'GuardConnection', Mandatory)] [switch] $GuardConnection,
+
+    # The guard itself. It writes down what it sees and does.
+    [Parameter(ParameterSetName = 'Guard', Mandatory)] [switch] $Guard,
 
     # Prints what the tests wrote, which build.ps1 only shows for those that failed.
     [Parameter(ParameterSetName = 'ShowOutput', Mandatory)] [switch] $ShowOutput
@@ -167,7 +176,43 @@ switch ($PSCmdlet.ParameterSetName) {
         New-NetFirewallRule -DisplayName 'Remote Desktop from the other computer' -Direction Inbound -Protocol TCP -LocalPort 3389 -RemoteAddress 192.168.150.0/24 -Action Allow | Out-Null
     }
 
+    'GuardConnection' {
+        # As a task of Windows, so it does not depend on the job.
+        $command = "`$env:GITHUB_ACTIONS = 'true'; & '$PSCommandPath' -Guard *> D:\guard.log"
+        $action = New-ScheduledTaskAction -Execute (Get-Process -Id $PID).Path -Argument "-NoProfile -Command `"$command`""
+        Register-ScheduledTask -TaskName guard -Action $action -User SYSTEM -RunLevel Highest | Start-ScheduledTask
+        Start-Sleep -Seconds 15
+        Get-Content D:\guard.log
+    }
+
+    'Guard' {
+        $ErrorActionPreference = 'Continue'
+        $route = Get-NetRoute -DestinationPrefix 0.0.0.0/0 | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+        $server = (Get-DnsClientServerAddress -InterfaceIndex $route.ifIndex -AddressFamily IPv4).ServerAddresses[0]
+        $silent = [Diagnostics.Stopwatch]::new()
+        "$(Get-Date -Format T) The guard asks $server, through '$($route.InterfaceAlias)'."
+
+        while ($true) {
+            $answers = [bool] (Resolve-DnsName github.com -Server $server -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue)
+            if ($answers -and $silent.IsRunning) { "$(Get-Date -Format T) It answers again, after $([int] $silent.Elapsed.TotalSeconds) s."; $silent.Reset() }
+            if (-not $answers -and -not $silent.IsRunning) { "$(Get-Date -Format T) It does not answer."; $silent.Start() }
+
+            if ($silent.Elapsed.TotalSeconds -gt 240) {
+                "$(Get-Date -Format T) The guard puts the connection back."
+                Get-VMSwitch -SwitchType External | Remove-VMSwitch -Force
+                $set = Get-NetIPAddress -InterfaceAlias $route.InterfaceAlias -AddressFamily IPv4 -PolicyStore PersistentStore -ErrorAction SilentlyContinue
+                foreach ($address in @($set)) { Remove-NetIPAddress -InputObject $address -Confirm:$false }
+                Set-NetIPInterface -InterfaceAlias $route.InterfaceAlias -AddressFamily IPv4 -Dhcp Enabled
+                ipconfig.exe /renew $route.InterfaceAlias
+                $silent.Restart()
+            }
+            Start-Sleep -Seconds 3
+        }
+    }
+
     'ShowOutput' {
+        if (Test-Path D:\guard.log) { Show 'What the guard of the connection saw' { Get-Content D:\guard.log } }
+
         foreach ($file in Get-ChildItem TestResults -Filter *.trx) {
             foreach ($test in ([xml] (Get-Content $file -Raw)).TestRun.Results.UnitTestResult | Where-Object { $_.Output.StdOut } | Sort-Object testName) {
                 Write-Host "::group::$($test.outcome): $($test.testName)"

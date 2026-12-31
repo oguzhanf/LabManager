@@ -104,6 +104,38 @@ jobs:
         if: ${{ !cancelled() }}
         run: .github/scripts/live.ps1 -ShowOutput
 
+  # Takes the machine off the network for a while. So each test has its own step, and shows what it saw before the next one.
+  connection:
+    name: Connection of a real host
+    if: contains(github.event.head_commit.message, '[connection]')
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      LABMANAGER_LIVE_CHANGES: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Guard the connection
+        run: .github/scripts/live.ps1 -GuardConnection
+      - name: A default router that is off
+        run: .github/scripts/build.ps1 -Tests HyperV -Named HostConnectionLiveTests.ADefaultRouter
+      - name: Show it
+        if: ${{ !cancelled() }}
+        run: .github/scripts/live.ps1 -ShowOutput
+      - name: A wrong address
+        if: ${{ !cancelled() }}
+        run: .github/scripts/build.ps1 -Tests HyperV -Named HostConnectionLiveTests.AWrongAddress
+      - name: Show it
+        if: ${{ !cancelled() }}
+        run: .github/scripts/live.ps1 -ShowOutput
+      - name: An external switch
+        if: ${{ !cancelled() }}
+        run: .github/scripts/build.ps1 -Tests HyperV -Named HostConnectionLiveTests.AnExternalSwitch
+      - name: Show it
+        if: ${{ !cancelled() }}
+        run: .github/scripts/live.ps1 -ShowOutput
+
   sample:
     name: Sample build
     runs-on: windows-2025
