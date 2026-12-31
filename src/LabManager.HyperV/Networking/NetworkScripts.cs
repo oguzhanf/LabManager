@@ -215,7 +215,7 @@ internal static class NetworkScripts
                 Set-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4 -Dhcp Enabled
 
                 # Windows asks for an address at once. When nobody answers within seconds, it waits for minutes before
-                # it asks again. This host can be cut off until then, so it is told to ask now. Nobody waits for that.
+                # it asks again. This host can be cut off until then, so it is told to ask now.
                 $end = (Get-Date).AddSeconds(6)
                 do {
                     $given = @(Get-NetIPAddress -InterfaceIndex $index -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
@@ -224,7 +224,10 @@ internal static class NetworkScripts
                 } while ($given.Count -eq 0 -and (Get-Date) -lt $end)
                 if ($given.Count -eq 0) {
                     $name = (Get-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4).InterfaceAlias
-                    Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'ipconfig.exe') -ArgumentList '/renew', "`"$name`"" -WindowStyle Hidden
+                    $asking = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'ipconfig.exe') -ArgumentList '/renew', "`"$name`"" -WindowStyle Hidden -PassThru
+
+                    # A lab switch has nobody who answers, and the next change can delete its adapter. Nothing may go on then.
+                    if (-not $asking.WaitForExit(10000)) { $asking.Kill() }
                 }
             }
 

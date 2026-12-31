@@ -16,7 +16,12 @@ public class NetworkScriptTests
         $PSModuleAutoLoadingPreference = 'None'
         function global:Say($text) { [Console]::Out.WriteLine('CALL ' + $text) }
         function global:RequireObject($object, $cmdlet) { if ($null -eq $object) { throw "$cmdlet without an object removes everything." } }
-        function global:Start-Process($FilePath, $ArgumentList, $WindowStyle) { Say "$(Split-Path $FilePath -Leaf) $ArgumentList" }
+        function global:Start-Process($FilePath, $ArgumentList, $WindowStyle, [switch]$PassThru) {
+            Say "$(Split-Path $FilePath -Leaf) $ArgumentList"
+            New-Object psobject |
+                Add-Member ScriptMethod WaitForExit { param($milliseconds) -not $global:DhcpServerIsSilent } -PassThru |
+                Add-Member ScriptMethod Kill { Say 'end it' } -PassThru
+        }
 
         """;
 
@@ -337,13 +342,14 @@ public class NetworkScriptTests
         Assert.Equal(["Dhcp Disabled", "Remove 192.168.1.10 ActiveStore", "Remove route 192.168.1.1 ActiveStore", "Add 192.168.1.10/24"], saved);
     }
 
+    /// <summary>What asks must not go on afterwards: the next change can delete the adapter.</summary>
     [Fact]
-    public async Task SetIpv4_AsksForAnAddressAgain_WhenTheDhcpServerDoesNotAnswerInTime()
+    public async Task SetIpv4_AsksForAnAddressAgain_WhenTheDhcpServerDoesNotAnswerInTime_AndLeavesNothingBehind()
     {
         var (calls, _) = await RunAsync(AddressStandIns + "$global:DhcpServerIsSilent = $true\n", NetworkScripts.SetIpv4,
             new { InterfaceIndex = 5, After = Ipv4(true), Before = (object?)null });
 
-        Assert.Equal(["Dhcp Enabled", "ipconfig.exe /renew \"Ethernet\""], calls[^2..]);
+        Assert.Equal(["Dhcp Enabled", "ipconfig.exe /renew \"Ethernet\"", "end it"], calls[^3..]);
     }
 
     [Theory]
