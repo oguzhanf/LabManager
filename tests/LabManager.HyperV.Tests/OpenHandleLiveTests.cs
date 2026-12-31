@@ -67,6 +67,34 @@ public sealed class OpenHandleLiveTests(ITestOutputHelper output)
         output.WriteLine($"{many.Count} libraries of Windows: {opening:0} ms to open, {watch.Elapsed.TotalMilliseconds:0} ms with the question; {found} are used by a process, and libraries have no open file");
     }
 
+    [ThrowawayHostFact]
+    public async Task WhatProgramsThatShowAFolder_HaveOpen()
+    {
+        var folder = Directory.CreateDirectory(@"C:\open-handles\shown").FullName;
+        using var console = Process.Start(new ProcessStartInfo("cmd.exe", "/c ping.exe -n 120 127.0.0.1") { WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
+        using var explorer = Process.Start(new ProcessStartInfo("explorer.exe", folder) { UseShellExecute = false });
+        await Task.Delay(TimeSpan.FromSeconds(20));
+
+        using var handle = CreateFileW(folder, Attributes, 7, 0, 3, 0x02200000, 0);
+        foreach (var id in Ask(handle).Users)
+        {
+            using var process = Process.GetProcessById((int)id);
+            var rights = id == Environment.ProcessId ? [] : RightsOfFiles((int)id, handle);
+            output.WriteLine($"{process.ProcessName}: rights of its {rights.Count} files: {string.Join(' ', rights.Distinct().Order().Select(r => $"{r:X}"))}");
+        }
+
+        var all = Process.GetProcesses().Select(p => (p.ProcessName, Rights: TryRightsOfFiles(p.Id, handle))).Where(p => p.Rights is not null).ToList();
+        output.WriteLine($"{all.Count} processes tell their files. These could change rights of one: {string.Join(", ", all.Where(p => p.Rights!.Any(r => (r & 0xC0000) != 0)).Select(p => p.ProcessName).Distinct().Order())}");
+        output.WriteLine($"The others: {string.Join(", ", all.Where(p => p.Rights!.All(r => (r & 0xC0000) == 0)).Select(p => p.ProcessName).Distinct().Order())}");
+        console.Kill(entireProcessTree: true);
+    }
+
+    private static IReadOnlyList<uint>? TryRightsOfFiles(int process, SafeFileHandle file)
+    {
+        try { return RightsOfFiles(process, file); }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { return null; }
+    }
+
     /// <summary>Another process that has it open, or that has only a view of it in its memory.</summary>
     private static Process Hold(string path, uint access, uint share, bool isMapped)
     {

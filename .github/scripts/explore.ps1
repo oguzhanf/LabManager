@@ -14,32 +14,37 @@ function Show-Wsl([string] $When) {
     Write-Host "   $($interfaces -join '; ')`n   $($networks -join '; ')`n   $($services -join '; ')"
 }
 
-Show-Wsl 'At first'
+# Docker makes its network when it starts.
+Start-Service docker
+for ($i = 0; $i -lt 30 -and -not (Get-HnsNetwork | Where-Object Name -EQ nat); $i++) { Start-Sleep -Seconds 2 }
+
+function Show-Container([string] $When) {
+    # A container of Windows needs an image of several GB. Its network alone says whether it could reach something.
+    $nat = Get-HnsNetwork | Where-Object Name -EQ nat
+    $address = Get-NetIPAddress -AddressFamily IPv4 | Where-Object InterfaceAlias -EQ 'vEthernet (nat)'
+    Write-Host "##[notice]$When, Docker has the network: $($nat.Name) $($nat.Subnets.AddressPrefix), its gateway on this host: $($address.IPAddress); docker says: $((docker network ls --format '{{.Name}} {{.Driver}}') -join ', ')"
+}
+
+Show-Wsl 'At first'; Show-Container 'At first'
 switch ($Part) {
     'dhcp' {
         .github/scripts/build.ps1 -Tests HyperV -Named DhcpServerLiveTests
-        Show-Wsl 'After the DHCP server was installed and used'
-    }
-    'wsl-steps' {
-        foreach ($name in 'TheDnsSettingsOfAnAdapter', 'ASwitch_IsMade', 'Networks_ShareOneNat', 'AnAdapterAndAService', 'AnAddressThatAnotherComputerHas',
-            'Addresses_AreUsedAndSaved', 'ANameRule', 'PortMappingsThat', 'TheReader_Says', 'AMachineBehind') {
-            .github/scripts/build.ps1 -Tests HyperV -Named "HostNetworkLiveTests.$name"
-            Show-Wsl "After $name"
-        }
+        Show-Wsl 'After the DHCP server was installed and used'; Show-Container 'After the DHCP server was installed and used'
     }
     'wsl-service' {
         Stop-Service WinNat -Force; Start-Service WinNat
-        Show-Wsl 'After WinNat was stopped and started'
-        wsl.exe --shutdown
-        Show-Wsl 'After WSL has started again'
-        Restart-Service SharedAccess -Force
-        Show-Wsl 'After SharedAccess was restarted'
-        wsl.exe --shutdown
-        Show-Wsl 'After WSL has started again'
+        Show-Wsl 'After WinNat was stopped and started'; Show-Container 'After WinNat was stopped and started'
         Restart-Service hns -Force
-        Show-Wsl 'After hns was restarted'
+        Start-Sleep -Seconds 5
+        Show-Wsl 'After hns was restarted'; Show-Container 'After hns was restarted'
         wsl.exe --shutdown
         Show-Wsl 'After WSL has started again'
+        wsl.exe --shutdown
+        Get-HnsNetwork | Where-Object Name -Like 'WSL*' | Remove-HnsNetwork
+        Show-Wsl 'After WSL has made its network again'
+        Restart-Service docker -Force
+        Start-Sleep -Seconds 10
+        Show-Container 'After docker was restarted'
     }
 }
 exit 0
