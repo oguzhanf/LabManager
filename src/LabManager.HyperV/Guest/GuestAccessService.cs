@@ -17,7 +17,7 @@ namespace LabManager.HyperV.Guest;
 /// </summary>
 public sealed class GuestAccessService(
     GuestCredentialStore credentials,
-    Func<string, string?> labOfVm,
+    Func<string, GuestOrigin?> originOf,
     IAccessPolicy access,
     GuestSession? session = null,
     IGuestChecker? checker = null,
@@ -41,8 +41,11 @@ public sealed class GuestAccessService(
             : null;
 
     /// <summary>The credential that would be used for this VM, and where it came from.</summary>
-    public GuestCredentialMatch? ResolveCredential(string vmName) =>
-        Credentials.Resolve(vmName, labOfVm(vmName));
+    public GuestCredentialMatch? ResolveCredential(string vmName)
+    {
+        var origin = originOf(vmName);
+        return Credentials.Resolve(vmName, origin?.LabName) is { } match ? match with { Credential = match.Credential.InDomain(origin?.Domain ?? "") } : null;
+    }
 
     /// <summary>
     /// Runs a script in the guest: PowerShell Direct for Windows, ssh for Linux

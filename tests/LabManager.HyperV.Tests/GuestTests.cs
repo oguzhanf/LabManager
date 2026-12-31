@@ -2,6 +2,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using LabManager.Core.Capabilities;
 using LabManager.Core.Folders;
 using LabManager.Core.Models;
 using LabManager.HyperV.Guest;
@@ -833,16 +834,45 @@ public class GuestCredentialStoreTests
         static Lab Define(string name, string? trustProblem = null) => new()
         {
             Name = name, DirectoryPath = name, TrustProblem = trustProblem,
-            Machines = [new LabMachine { Name = "vm1", InstallationUserName = "Administrator", InstallationPassword = "Somepass1" }],
+            Machines = [new LabMachine { Name = "vm1", DomainName = "contoso.com", InstallationUserName = "Administrator", InstallationPassword = "Somepass1" }],
         };
         var foreign = Define("a", "Lab.xml: it is owned by S-1-5-21-1-2-3-1001");
 
-        Assert.Null(GuestCredentialStore.LabOf([foreign], "vm1"));
-        Assert.Equal("lab1", GuestCredentialStore.LabOf([foreign, Define("lab1")], "VM1"));
+        Assert.Null(GuestCredentialStore.OriginOf([foreign], "vm1"));
+        Assert.Equal(new GuestOrigin("lab1", "contoso.com"), GuestCredentialStore.OriginOf([foreign, Define("lab1")], "VM1"));
 
         var s = NewStore();
         Assert.Contains("because somebody besides administrators can change it", Assert.Throws<InvalidOperationException>(() => s.ImportLabCredential(foreign)).Message);
         Assert.Null(s.Read(GuestCredentialScope.Lab, "a"));
+    }
+
+    [Theory]
+    [InlineData("Administrator", @"contoso.com\Administrator")]
+    [InlineData(@".\Administrator", @".\Administrator")]
+    [InlineData(@"fabrikam\admin", @"fabrikam\admin")]
+    [InlineData("admin@contoso.com", "admin@contoso.com")]
+    public void A_name_alone_is_an_account_of_the_domain_that_the_machine_is_in(string stored, string inTheDomain)
+    {
+        var s = NewStore();
+        try
+        {
+            s.Save(GuestCredentialScope.Lab, "lab1", new GuestCredential(stored, "x"));
+            var guests = new GuestAccessService(s, vm => new GuestOrigin("lab1", vm == "dc1" ? "contoso.com" : ""), new FixedAccess(AccessLevel.View));
+
+            Assert.Equal(inTheDomain, guests.ResolveCredential("dc1")!.Credential.UserName);
+            Assert.Equal(stored, guests.ResolveCredential("standalone")!.Credential.UserName);
+        }
+        finally { Cleanup(s); }
+    }
+
+    [Fact]
+    public void A_refused_account_is_named_with_the_ways_to_write_it()
+    {
+        var refused = GuestSession.Explain(GuestOutput.Classify("", "The credential is invalid."), new GuestRequest { VmName = "lab1-DC1", UserName = "Administrator" });
+
+        Assert.Equal(GuestErrorCode.BadCredential, refused.Code);
+        Assert.StartsWith("lab1-DC1 does not accept 'Administrator'", refused.Message);
+        Assert.Contains(@".\name", refused.Message);
     }
 
     [Fact]
@@ -858,13 +888,14 @@ public class GuestCredentialStoreTests
                 Machines =
                 [
                     new LabMachine { Name = "m0" },
-                    new LabMachine { Name = "m1", InstallationUserName = "Administrator", InstallationPassword = "Somepass1" },
+                    new LabMachine { Name = "m1", InstallationUserName = "localadmin", InstallationPassword = "Somepass1" },
+                    new LabMachine { Name = "m2", InstallationUserName = "Administrator", InstallationPassword = "Somepass2", Roles = [new MachineRole { Name = "RootDC" }] },
                 ],
             };
 
-            s.ImportLabCredential(lab);
-
-            Assert.Equal("Somepass1", s.Read(GuestCredentialScope.Lab, "lab1")!.Password);
+            // The account of the domain is that of its first domain controller.
+            Assert.Equal("Administrator", s.ImportLabCredential(lab).UserName);
+            Assert.Equal("Somepass2", s.Read(GuestCredentialScope.Lab, "lab1")!.Password);
             Assert.Throws<InvalidOperationException>(() =>
                 s.ImportLabCredential(new Lab { Name = "empty", DirectoryPath = @"C:\y" }));
         }

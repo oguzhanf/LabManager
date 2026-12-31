@@ -73,8 +73,8 @@ internal static class Backend
 
     public static IComputerProbe Computer { get; } = new SampleComputer();
 
-    public static GuestAccessService CreateGuestAccess(Func<string, string?> labOfVm, IAccessPolicy access) =>
-        SampleGuests.Create(labOfVm, access);
+    public static GuestAccessService CreateGuestAccess(Func<string, GuestOrigin?> originOf, IAccessPolicy access) =>
+        SampleGuests.Create(originOf, access);
 
     public static Task<CleanupInventory> LoadCleanupInventoryAsync(CancellationToken cancellationToken) =>
         Task.FromResult(SampleCleanup.Load());

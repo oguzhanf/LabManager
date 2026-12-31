@@ -62,6 +62,14 @@ public enum GuestOsFamily { Unknown, Windows, Linux }
 /// <summary>A user name and password for a guest. ToString never reveals the password.</summary>
 public sealed record GuestCredential(string UserName, string Password)
 {
+    /// <summary>
+    /// The account for a machine that is in a Windows domain, or not when it is "". PowerShell Direct sends a name alone as
+    /// "localhost\name", and a machine in a domain does not know that. Here it means what it means when somebody signs in
+    /// there: an account of the domain.
+    /// </summary>
+    public GuestCredential InDomain(string domain) =>
+        domain.Length == 0 || UserName.Contains('\\') || UserName.Contains('@') ? this : this with { UserName = $@"{domain}\{UserName}" };
+
     // A record would otherwise print every property, password included.
     private bool PrintMembers(System.Text.StringBuilder builder)
     {

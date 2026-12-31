@@ -11,6 +11,9 @@ public enum GuestCredentialScope { Vm, Lab, Default }
 /// <summary>A resolved credential and the scope it came from.</summary>
 public sealed record GuestCredentialMatch(GuestCredentialScope Scope, string Target, GuestCredential Credential);
 
+/// <summary>The lab whose account a machine on this host gets, and the Windows domain that the machine is in, or "".</summary>
+public sealed record GuestOrigin(string LabName, string Domain);
+
 /// <summary>
 /// Guest credentials in Windows Credential Manager (generic credentials, local
 /// machine persistence). Targets are <c>LabManager:guest:vm:&lt;vm&gt;</c>,
@@ -62,12 +65,15 @@ public sealed class GuestCredentialStore(string targetPrefix = GuestCredentialSt
     }
 
     /// <summary>
-    /// The lab whose credential a machine on this host gets, or null. Only the definition says which machines belong to a
-    /// lab, so one that others can change does not count.
+    /// Where a machine on this host comes from. Null when it is in no lab. Only the definition says which machines belong to
+    /// a lab, so one that others can change does not count.
     /// </summary>
-    public static string? LabOf(IReadOnlyList<Lab> labs, string vmName) =>
-        labs.FirstOrDefault(l => TrustedDefinition.WhyNot(l) is null && l.Machines.Any(m => m.Platform == LabPlatform.HyperV
-            && string.Equals(m.ResourceName, vmName, StringComparison.OrdinalIgnoreCase)))?.Name;
+    public static GuestOrigin? OriginOf(IReadOnlyList<Lab> labs, string vmName) =>
+        (from lab in labs
+         where TrustedDefinition.WhyNot(lab) is null
+         from machine in lab.Machines
+         where machine.Platform == LabPlatform.HyperV && string.Equals(machine.ResourceName, vmName, StringComparison.OrdinalIgnoreCase)
+         select new GuestOrigin(lab.Name, machine.DomainName)).FirstOrDefault();
 
     /// <summary>
     /// Copies the lab's installation credential out of its Machines.xml (where it is
@@ -78,7 +84,8 @@ public sealed class GuestCredentialStore(string targetPrefix = GuestCredentialSt
     {
         if (TrustedDefinition.WhyNot(lab) is { } distrust) throw new InvalidOperationException(distrust);
 
-        var machine = lab.Machines.FirstOrDefault(m =>
+        // The administrator of a domain is the one that its first domain controller had before.
+        var machine = lab.Machines.OrderByDescending(m => m.Roles.Any(r => r.Name == "RootDC")).FirstOrDefault(m =>
             m.InstallationUserName.Length > 0 && m.InstallationPassword.Length > 0)
             ?? throw new InvalidOperationException(
                 $"Lab '{lab.Name}' has no installation credential in its definition.");

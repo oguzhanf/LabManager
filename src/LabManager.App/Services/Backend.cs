@@ -66,8 +66,8 @@ internal static class Backend
     /// <summary>What the capability checks find on this computer.</summary>
     public static IComputerProbe Computer { get; } = new ComputerProbe();
 
-    public static GuestAccessService CreateGuestAccess(Func<string, string?> labOfVm, IAccessPolicy access) =>
-        new(new GuestCredentialStore(), labOfVm, access);
+    public static GuestAccessService CreateGuestAccess(Func<string, GuestOrigin?> originOf, IAccessPolicy access) =>
+        new(new GuestCredentialStore(), originOf, access);
 
     /// <summary>Everything Cleanup looks at. Only reads.</summary>
     public static async Task<CleanupInventory> LoadCleanupInventoryAsync(CancellationToken cancellationToken)

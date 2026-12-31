@@ -110,7 +110,8 @@
                                 <ComboBoxItem Content="Every machine of its lab" />
                                 <ComboBoxItem Content="Every machine without its own" />
                             </ComboBox>
-                            <TextBox x:Name="UserBox" Header="User" PlaceholderText="Administrator or DOMAIN\user" MaxWidth="360" HorizontalAlignment="Left" Width="360" />
+                            <TextBox x:Name="UserBox" Header="User" PlaceholderText="Administrator or DOMAIN\user" MaxWidth="360" HorizontalAlignment="Left" Width="360"
+                                     Description="In a machine that is in a domain, a name alone is an account of the domain. Write .\name for one of the machine itself." />
                             <PasswordBox x:Name="PasswordInput" Header="Password" MaxWidth="360" HorizontalAlignment="Left" Width="360" />
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <Button Content="Save" Style="{StaticResource AccentButtonStyle}" Click="OnSaveAccountClick" />

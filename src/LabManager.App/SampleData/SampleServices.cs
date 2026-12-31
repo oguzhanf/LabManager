@@ -43,8 +43,8 @@ internal sealed class SampleModuleFeed : HttpMessageHandler
 /// <summary>Guest access without a guest: checks answer from the sample machines, and nothing is ever started.</summary>
 internal static class SampleGuests
 {
-    public static GuestAccessService Create(Func<string, string?> labOfVm, IAccessPolicy access) => new(
-        new GuestCredentialStore(vault: new Vault()), labOfVm, access,
+    public static GuestAccessService Create(Func<string, GuestOrigin?> originOf, IAccessPolicy access) => new(
+        new GuestCredentialStore(vault: new Vault()), originOf, access,
         session: new GuestSession(Backend.PathOf("no-such-program.exe")),
         checker: new Checker(),
         keys: new SshKeyStore(Backend.PathOf("ssh"), (_, _) => throw new InvalidOperationException(Backend.Refusal)));
