@@ -83,13 +83,15 @@ public class HyperVOperationsLiveTests
         Assert.All(host.Volumes, v => Assert.InRange(v.FreeBytes, 0, v.TotalBytes));
     }
 
-    [LiveHostFact]
+    [LiveGuestFact]
     public void GuestAddressesByAdapter_MatchAdaptersOfTheSameVm()
     {
         var inventory = new HyperVInventory();
         var machines = inventory.GetVirtualMachines().ToDictionary(m => m.Id, StringComparer.OrdinalIgnoreCase);
+        var addresses = inventory.GetGuestIpAddressesByAdapter();
 
-        foreach (var (vmId, byAdapter) in inventory.GetGuestIpAddressesByAdapter())
+        Assert.NotEmpty(addresses);
+        foreach (var (vmId, byAdapter) in addresses)
         {
             if (!machines.TryGetValue(vmId, out var vm)) continue;
 

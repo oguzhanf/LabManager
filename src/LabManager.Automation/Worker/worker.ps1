@@ -219,6 +219,7 @@ $script:LongCommands = @(
 # The folders of the labs, and labs in Azure.
 . (Join-Path $PSScriptRoot 'folders.ps1')
 . (Join-Path $PSScriptRoot 'azure.ps1')
+. (Join-Path $PSScriptRoot 'images.ps1')
 
 # Values that must never leave this process. AutomatedLab repeats a password in some of its messages.
 $script:Secrets = New-Object System.Collections.ArrayList
@@ -707,7 +708,7 @@ function Invoke-InstallPhases {
 
         # Write-Host lands on the information stream in 5.1, which is how
         # AutomatedLab's own progress output gets captured and republished.
-        $null = Install-Lab @splat
+        if ($phase.Name -eq 'BaseImages') { Install-BaseImages } else { $null = Install-Lab @splat }
     }
 
     @($phases | ForEach-Object { $_.Name })

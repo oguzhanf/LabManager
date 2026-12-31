@@ -29,7 +29,7 @@ public class HyperVInventoryPerformanceTests(ITestOutputHelper output)
             $"Fast inventory took {stopwatch.ElapsedMilliseconds} ms, too slow to drive the graph.");
     }
 
-    [LiveHostFact]
+    [LiveGuestFact]
     public void GuestAddressLookup_IsTheExpensivePass()
     {
         var inventory = new HyperVInventory();
@@ -47,8 +47,7 @@ public class HyperVInventoryPerformanceTests(ITestOutputHelper output)
             $"fast pass {fast.ElapsedMilliseconds} ms vs guest addresses {guest.ElapsedMilliseconds} ms " +
             $"for {addresses.Count} machines");
 
-        // Without a running machine, there is nobody to ask.
-        if (addresses.Count == 0) return;
+        Assert.NotEmpty(addresses);
 
         // Documents why the two are separate. If this ever stops holding, the
         // split has lost its purpose and should be revisited.

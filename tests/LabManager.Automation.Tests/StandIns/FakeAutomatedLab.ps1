@@ -173,7 +173,7 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
     }
     function Add-LabMachineDefinition { [CmdletBinding()] param($Name, $Size, $Role, $HostType = 'Azure')
         $port = 5000 + 4 * $global:Machines.Count
-        $null = $global:Machines.Add([pscustomobject]@{ Name = $Name; ResourceName = $Name; HostType = $HostType; Size = $Size; Disks = @(); Roles = @([pscustomobject]@{ Name = $Role }); LoadBalancerRdpPort = $port; InstallationUser = [pscustomobject]@{ Password = 'Example "Passw0rd' } }) }
+        $null = $global:Machines.Add([pscustomobject]@{ Name = $Name; ResourceName = $Name; HostType = $HostType; Size = $Size; Disks = @(); Roles = @([pscustomobject]@{ Name = $Role }); LoadBalancerRdpPort = $port; InstallationUser = [pscustomobject]@{ Password = 'Example "Passw0rd' }; OperatingSystem = [pscustomobject]@{ BaseDiskPath = $null } }) }
     function Get-LabMachineDefinition { [CmdletBinding()] param([string[]]$ComputerName, [switch]$All) $global:Machines | Where-Object { -not $ComputerName -or $ComputerName -contains $_.Name } }
     function Get-LabDefinition { [CmdletBinding()] param() $global:Definition }
     function Export-LabDefinition { [CmdletBinding()] param([switch]$Force, [switch]$ExportDefaultUnattendedXml)

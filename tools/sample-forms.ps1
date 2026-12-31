@@ -36,6 +36,7 @@ param(
     [switch] $NoBuild
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'app-window.ps1')
 
 # The made-up subscription of src/LabManager.App/SampleData/InMemoryArm.cs.
 $groups = '/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups'
@@ -115,19 +116,6 @@ $instance = [BitConverter]::ToString($hash, 0, 2) -replace '-'
 $userFolder = Join-Path ([Environment]::GetFolderPath('CommonDocuments')) "LabManager.Sample-$instance\User"
 $request = Join-Path $userFolder 'screenshot.txt'
 
-<# Waits until the condition gives something, and returns that. #>
-function Wait-For([scriptblock] $Condition, [string] $Otherwise, [int] $Seconds = 30) {
-    $deadline = (Get-Date).AddSeconds($Seconds)
-    while ($true) {
-        # A page that shows something new throws away the elements it had.
-        $found = try { & $Condition } catch { if ($_.Exception.GetBaseException() -isnot [Windows.Automation.ElementNotAvailableException]) { throw } }
-        if ($found) { return $found }
-        if ($app.HasExited) { throw "The app exited with code $($app.ExitCode)." }
-        if ((Get-Date) -gt $deadline) { throw $Otherwise }
-        Start-Sleep -Milliseconds 200
-    }
-}
-
 <# Saves a picture of the window. #>
 function Save-Picture([string] $Name) {
     $file = Join-Path $OutDir "$Name-$($theme.ToLowerInvariant()).png"
@@ -136,72 +124,6 @@ function Save-Picture([string] $Name) {
     Wait-For { -not (Test-Path $request) } 'The app took no picture.' 90 | Out-Null
     if (-not (Test-Path $file)) { throw 'The picture was not saved.' }
     $file
-}
-
-# ---- What is in the window ----
-
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-
-<# The elements of these kinds, in the order of the page. #>
-function Get-Elements([string[]] $Kinds, $Inside = $window) {
-    $wanted = foreach ($kind in $Kinds) {
-        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::$kind)
-    }
-    $condition = if (@($wanted).Count -eq 1) { $wanted } else { [Windows.Automation.OrCondition]::new([Windows.Automation.Condition[]] $wanted) }
-    $Inside.FindAll('Descendants', $condition)
-}
-
-<# What a screen reader says, without the dots at the end of a button that asks something first. #>
-function Get-Name($Element) { $Element.Current.Name.TrimEnd([char] 0x2026) }
-
-function Get-Kind($Element) { $Element.Current.ControlType.ProgrammaticName -replace '^ControlType\.' }
-
-<# The first element with one of these names, as soon as it is there. #>
-function Find-Element([string[]] $Kinds, [string[]] $Names, $Inside = $window, [int] $Seconds = 30) {
-    Wait-For {
-        foreach ($element in Get-Elements $Kinds $Inside) {
-            $name = Get-Name $element
-            if ($Names | Where-Object { $name -like $_ }) { return $element }
-        }
-    } "There is no $($Kinds -join ' or ') named '$($Names -join "' or '")'." $Seconds
-}
-
-function Get-Pattern($Element, [string] $Name) { $Element.GetCurrentPattern(("System.Windows.Automation.${Name}Pattern" -as [type])::Pattern) }
-
-function Press-Element($Element) {
-    Wait-For { $Element.Current.IsEnabled } "'$(Get-Name $Element)' stays off." | Out-Null
-    (Get-Pattern $Element Invoke).Invoke()
-}
-
-<# The menu button of a card: the first one below the title. A row of the list can have the same title. #>
-function Find-CardMenu([string] $Title) {
-    $parents = [Windows.Automation.TreeWalker]::ControlViewWalker
-    Wait-For {
-        $isBelow = $false
-        foreach ($element in Get-Elements Text, Button) {
-            if ($isBelow -and $element.Current.Name -eq 'More actions') { return $element }
-            if ((Get-Kind $element) -eq 'Text' -and $element.Current.Name -eq $Title) { $isBelow = (Get-Kind $parents.GetParent($element)) -ne 'ListItem' }
-        }
-    } "There is no card named '$Title'."
-}
-
-<# Fills in a field, and returns it. #>
-function Set-Field([string] $Name, $Value) {
-    $field = Find-Element $(if ($Value -is [bool]) { 'CheckBox' } else { 'Edit', 'ComboBox' }) $Name
-    switch (Get-Kind $field) {
-        'CheckBox' {
-            $toggle = Get-Pattern $field Toggle
-            if (($toggle.Current.ToggleState -eq 'On') -ne $Value) { $toggle.Toggle() }
-        }
-        'ComboBox' {
-            $list = Get-Pattern $field ExpandCollapse
-            $list.Expand()
-            (Get-Pattern (Find-Element ListItem $Value) SelectionItem).Select()
-            if ($list.Current.ExpandCollapseState -ne 'Collapsed') { $list.Collapse() }
-        }
-        'Edit' { (Get-Pattern $field Value).SetValue($Value) }
-    }
-    $field
 }
 
 <# Saves pictures of a form or a review, as many as it takes to see everything in it. #>
@@ -277,13 +199,6 @@ function Show-Form([string] $Name, $Form) {
     if ((Get-Name $result) -ne 'What happens') { throw 'The plan could not be built.' }
 }
 
-<# What the window has when something was not found. #>
-function Save-Contents([string] $Name) {
-    $all = $window.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)
-    $lines = foreach ($e in $all) { "$(Get-Kind $e) '$($e.Current.Name)' [$($e.Current.AutomationId)]$(if (-not $e.Current.IsEnabled) { ' off' })" }
-    Set-Content (Join-Path $OutDir "$Name.txt") $lines
-}
-
 $failed = @()
 foreach ($name in $names) {
     $form = $table[$name]
@@ -296,8 +211,7 @@ foreach ($name in $names) {
 
         $app = Start-Process $exe.FullName -ArgumentList $arguments -PassThru
         try {
-            Wait-For { $app.Refresh(); $app.MainWindowHandle -ne 0 } 'The app did not open a window.' 90 | Out-Null
-            $window = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+            $window = Get-Window
             Show-Form $name $form
         }
         catch {
@@ -305,7 +219,7 @@ foreach ($name in $names) {
             Write-Warning $failed[-1]
             try {
                 Save-Picture "$name-failed"
-                Save-Contents "$name-failed"
+                Set-Content (Join-Path $OutDir "$name-failed.txt") (Get-Contents)
             }
             catch { Write-Warning "What the app shows could not be saved: $_" }
             Copy-Item (Join-Path $userFolder 'labmanager-diagnostics.log') (Join-Path $OutDir "$name-failed.log") -ErrorAction SilentlyContinue

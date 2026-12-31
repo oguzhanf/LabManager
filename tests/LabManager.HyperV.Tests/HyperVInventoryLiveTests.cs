@@ -60,14 +60,11 @@ public class HyperVInventoryLiveTests
         Assert.All(machines, m => Assert.Empty(m.GuestIpAddresses));
     }
 
-    [LiveHostFact]
+    [LiveGuestFact]
     public void GetGuestIpAddresses_ReportsAddressesForRunningMachines()
     {
         var inventory = new HyperVInventory();
         var running = inventory.GetVirtualMachines().Where(m => m.IsRunning).ToList();
-
-        if (running.Count == 0) return; // Nothing running; nothing to assert.
-
         var addresses = inventory.GetGuestIpAddresses();
 
         // Integration services need a moment after boot, so assert the mechanism
@@ -75,13 +72,11 @@ public class HyperVInventoryLiveTests
         Assert.Contains(running, m => addresses.ContainsKey(m.Id));
     }
 
-    [LiveHostFact]
+    [LiveGuestFact]
     public void GuestAddresses_AttachToMachinesAndYieldAnIpv4Address()
     {
         var inventory = new HyperVInventory();
         var addresses = inventory.GetGuestIpAddresses();
-
-        if (addresses.Count == 0) return;
 
         var withAddresses = inventory.GetVirtualMachines()
             .Select(m => addresses.TryGetValue(m.Id, out var ips)

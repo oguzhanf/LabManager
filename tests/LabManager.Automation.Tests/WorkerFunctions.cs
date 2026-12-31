@@ -77,7 +77,7 @@ public sealed class WorkerFunctions : IDisposable
             Set-StrictMode -Version Latest
             $ErrorActionPreference = 'Stop'
             $StateDirectory = Join-Path $env:ProgramData 'LabManager'
-            foreach ($file in 'worker.ps1', 'folders.ps1', 'azure.ps1') {
+            foreach ($file in 'worker.ps1', 'folders.ps1', 'azure.ps1', 'images.ps1') {
                 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path '{{Scripts}}' $file), [ref]$null, [ref]$null)
                 foreach ($part in $ast.EndBlock.Statements) {
                     $isVariable = $part -is [System.Management.Automation.Language.AssignmentStatementAst] -and

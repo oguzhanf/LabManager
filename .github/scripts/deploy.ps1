@@ -1,39 +1,74 @@
 <#
 .SYNOPSIS
-  Runs Windows in virtual machines on a machine of GitHub.
+  Deploys a real lab with Windows in its machines on a machine of GitHub, the way a user does it: in the window of the app.
 .DESCRIPTION
   It changes the machine, so it refuses to run on any other computer. GitHub throws the machine away after the job.
 
   Windows comes from Microsoft's evaluation center, in every run again. We may not pass it on, so neither the ISO nor a disk
-  with Windows on it may get into a cache or an artifact. Only what is in the folder 'results' is kept.
+  with Windows on it may get into a cache or an artifact. Only what is in the folder 'results' is kept: pictures of the
+  screen, and the log of every job.
+
+  A part that fails does not stop the parts after it, unless they cannot work without it.
 .EXAMPLE
-  .github/scripts/deploy.ps1 -TryWindows
+  .github/scripts/deploy.ps1 -Scenario Domain
 #>
 [CmdletBinding()]
 param(
-    # Starts two machines with Windows and says how long everything takes.
-    [Parameter(ParameterSetName = 'TryWindows', Mandatory)] [switch] $TryWindows
+    # Domain: a domain controller and a member server, and all that can be done with a lab that runs.
+    # OldIso: one server from an ISO that is older than the boot files that an updated Windows looks for.
+    [Parameter(Mandatory)] [ValidateSet('Domain', 'OldIso')] [string] $Scenario
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This script changes the computer it runs on. It only runs on a machine of GitHub.' }
 
-$results = Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'results'
-$work = 'D:\live' # the drive with the most room
-New-Item $results, $work -ItemType Directory -Force | Out-Null
+Set-Location (Split-Path (Split-Path $PSScriptRoot))
+. tools/app-window.ps1
+Add-Type -AssemblyName System.Drawing.Common
 
-# Windows Server 2025, evaluation, English. The one of 2022 is older than the boot files that the tools of this machine want.
-$windows = 'https://go.microsoft.com/fwlink/?linkid=2293312&clcid=0x409&culture=en-us&country=us'
+# Windows Server, evaluation, English.
+$isos = @{
+    Domain = 'https://go.microsoft.com/fwlink/?linkid=2293312&clcid=0x409&culture=en-us&country=us' # 2025
+    OldIso = 'https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x409&culture=en-us&country=US' # 2022, of March 2022
+}
+
+$results = (New-Item results -ItemType Directory -Force).FullName
+$download = 'D:\download' # the drive with the most room
+$jobFolder = "$env:ProgramData\LabManager\Jobs"
+$password = "Aa1-$(New-Guid)"
+Write-Host "::add-mask::$password"
+$account = [pscredential]::new('Administrator', (ConvertTo-SecureString $password -AsPlainText -Force))
 
 $clock = [Diagnostics.Stopwatch]::StartNew()
-$laps = [ordered]@{}
+$report = [Collections.Generic.List[string]]::new()
+$failed = [Collections.Generic.List[string]]::new()
+$pictures = 0
+$seenJobs = [Collections.Generic.HashSet[string]]::new()
 
-<# Runs one part, and remembers how long it took. #>
-function Measure-Part([string] $What, [scriptblock] $Do) {
+# ---- Parts ----
+
+<# Runs one part, and says how it went. #>
+function Step([string] $What, [scriptblock] $Do, [switch] $IsNeeded) {
+    Write-Host "::group::$What"
     $before = $clock.Elapsed.TotalSeconds
-    & $Do
-    $laps[$What] = [int] ($clock.Elapsed.TotalSeconds - $before)
-    Write-Host ('{0,6:n0} s  {1}: {2} s' -f $clock.Elapsed.TotalSeconds, $What, $laps[$What])
+    $problem = $null
+    try { & $Do | Out-Host }
+    catch {
+        $problem = $_.Exception.Message
+        Write-Host "$($_.Exception.GetType().Name): $problem"
+        Write-Host $_.ScriptStackTrace
+        Save-Desktop "failed-$What"
+        if ($window) { try { Get-Contents | Set-Content (Join-Path $results ('{0:00}-window.txt' -f $pictures)) } catch { Write-Host "The window cannot be read: $_" } }
+    }
+    Write-Host '::endgroup::'
+
+    $line = '{0}: {1}, {2:n0} s' -f $What, ($problem ? 'FAILED' : 'works'), ($clock.Elapsed.TotalSeconds - $before)
+    Write-Host ('{0:hh\:mm\:ss}  {1}' -f $clock.Elapsed, $line)
+    $report.Add($line)
+    if ($problem) {
+        $failed.Add("${What}: $problem")
+        if ($IsNeeded) { throw 'The rest cannot work without this.' }
+    }
 }
 
 function Wait-Until([string] $What, [int] $Minutes, [scriptblock] $Condition) {
@@ -44,125 +79,437 @@ function Wait-Until([string] $What, [int] $Minutes, [scriptblock] $Condition) {
     }
 }
 
-function Get-Iso([string] $File) {
-    if (Test-Path $File) { return }
-    curl.exe --fail --location --retry 3 --silent --show-error --output $File $windows
-    if ($LASTEXITCODE -ne 0) { throw "Windows could not be downloaded (code $LASTEXITCODE)." }
+# ---- The window ----
+
+$width, $height = 1920, 1080
+
+function Save-Desktop([string] $Name) {
+    try {
+        $picture = [Drawing.Bitmap]::new($width, $height)
+        [Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
+        $script:pictures++
+        $picture.Save((Join-Path $results ('{0:00}-{1}.png' -f $pictures, ($Name.ToLowerInvariant() -replace '\W+', '-'))))
+    }
+    catch { Write-Host "No picture of ${Name}: $_" }
 }
 
-<# A disk on which Windows is ready to start for the first time. #>
-function New-WindowsDisk([string] $Path, [string] $Iso, [int] $Index, [string] $Password) {
-    $media = (Mount-DiskImage $Iso -PassThru | Get-Volume).DriveLetter
-    $disk = New-VHD -Path $Path -SizeBytes 40GB -Dynamic | Mount-VHD -Passthru | Initialize-Disk -PartitionStyle GPT -PassThru
-    try {
-        $disk | New-Partition -Size 260MB -DriveLetter S | Format-Volume -FileSystem FAT32 -Force | Out-Null
-        $disk | New-Partition -UseMaximumSize -DriveLetter W | Format-Volume -FileSystem NTFS -Force | Out-Null
+function Open-App {
+    $script:app = Start-Process "$env:ProgramFiles\Lab Manager\LabManager.exe" -PassThru
+    $script:window = Get-Window
+    (Get-Pattern $window Window).SetWindowVisualState('Maximized')
+}
 
-        $output = dism.exe /Apply-Image "/ImageFile:${media}:\sources\install.wim" "/Index:$Index" /ApplyDir:W:\
-        if ($LASTEXITCODE -ne 0) { throw "Windows could not be put on the disk: $($output | Select-Object -Last 5)" }
-        # AutomatedLab does it like this. The tool of a new Windows can refuse an older one.
-        $output = bcdboot.exe W:\Windows /s S: /f UEFI /v
-        Write-Host "       bcdboot of this machine: code $LASTEXITCODE, EFI_EX in the image: $(Test-Path W:\Windows\Boot\EFI_EX)"
-        if ($LASTEXITCODE -ne 0) {
-            $output | Out-Host
-            $output = W:\Windows\System32\bcdboot.exe W:\Windows /s S: /f UEFI /v
-            if ($LASTEXITCODE -ne 0) { throw "The disk could not be made ready to start (code $LASTEXITCODE): $($output -join "`n")" }
+function Find-MenuItem([string] $Title) { Get-Elements ListItem, TreeItem | Where-Object { $_.Current.Name -eq $Title } | Select-Object -First 1 }
+
+function Open-Page([string] $Title) {
+    if (-not (Find-MenuItem $Title)) {
+        # It is in a section that is closed.
+        foreach ($item in Get-Elements ListItem, TreeItem) {
+            $section = $null
+            if ($item.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref] $section) -and $section.Current.ExpandCollapseState -eq 'Collapsed') { $section.Expand() }
         }
-
-        New-Item W:\Windows\Panther -ItemType Directory -Force | Out-Null
-        Set-Content W:\Windows\Panther\unattend.xml @"
-<?xml version="1.0" encoding="utf-8"?>
-<unattend xmlns="urn:schemas-microsoft-com:unattend">
-  <settings pass="oobeSystem">
-    <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-      <OOBE><HideEULAPage>true</HideEULAPage><SkipMachineOOBE>true</SkipMachineOOBE><SkipUserOOBE>true</SkipUserOOBE></OOBE>
-      <UserAccounts><AdministratorPassword><Value>$Password</Value><PlainText>true</PlainText></AdministratorPassword></UserAccounts>
-    </component>
-  </settings>
-</unattend>
-"@
-        Get-Partition -DriveLetter S | Set-Partition -GptType '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
     }
-    finally {
-        Dismount-VHD $Path
-        Dismount-DiskImage $Iso | Out-Null
+    $item = Wait-For { Find-MenuItem $Title } "The menu has no '$Title'."
+    $selection = Get-Pattern $item SelectionItem
+    # Another page of the same section may be open. Then nothing happens.
+    if ($selection.Current.IsSelected) {
+        (Get-Pattern (Find-MenuItem 'Settings') SelectionItem).Select()
+        Start-Sleep -Seconds 1
     }
+    $selection.Select()
+    Start-Sleep -Seconds 3
 }
 
-<# What the screen of a machine shows, for when it does not answer. #>
-function Save-Screen([string] $Machine) {
+<# Agrees to the plan that is shown, and waits for its job. #>
+function Approve([string] $What, [int] $Minutes, [string] $Typed) {
+    $result = Find-Element Text, StatusBar 'What happens', 'The plan could not be built*' -Seconds 180
+    if ($Typed) { Set-Field "Type $Typed to confirm" $Typed | Out-Null }
+    Start-Sleep -Seconds 1
+    Save-Desktop $What
+    if ((Get-Name $result) -ne 'What happens') { throw 'The plan could not be built.' }
+    Press-Element (Find-Element Button 'Apply')
+    Wait-AppJob $What $Minutes
+}
+
+<# Follows the job that was started last, and returns what it says at the end. #>
+function Wait-AppJob([string] $What, [int] $Minutes) {
+    $log = Wait-For { Get-ChildItem $jobFolder -Filter *.ndjson -ErrorAction SilentlyContinue | Where-Object { -not $seenJobs.Contains($_.Name) } | Select-Object -First 1 } "No job was started: $What." 90
+    [void] $seenJobs.Add($log.Name)
+    $copy = Join-Path $results ('job-{0:00}-{1}.log' -f $seenJobs.Count, ($What.ToLowerInvariant() -replace '\W+', '-'))
+    $deadline = (Get-Date).AddMinutes($Minutes)
+    $reader = [IO.StreamReader]::new([IO.File]::Open($log.FullName, 'Open', 'Read', 'ReadWrite'))
+    $line = ''
     try {
-        $space = 'root\virtualization\v2'
-        $system = Get-CimInstance -Namespace $space -ClassName Msvm_ComputerSystem -Filter "ElementName='$Machine'"
-        $settings = Get-CimAssociatedInstance $system -Association Msvm_SettingsDefineState -ResultClassName Msvm_VirtualSystemSettingData
-        $answer = Get-CimInstance -Namespace $space -ClassName Msvm_VirtualSystemManagementService |
-            Invoke-CimMethod -MethodName GetVirtualSystemThumbnailImage -Arguments @{ TargetSystem = [ref] $settings; WidthPixels = [uint16] 1024; HeightPixels = [uint16] 768 }
-
-        Add-Type -AssemblyName System.Drawing.Common
-        $picture = [Drawing.Bitmap]::new(1024, 768, [Drawing.Imaging.PixelFormat]::Format16bppRgb565)
-        $data = $picture.LockBits([Drawing.Rectangle]::new(0, 0, 1024, 768), 'WriteOnly', $picture.PixelFormat)
-        [Runtime.InteropServices.Marshal]::Copy([byte[]] $answer.ImageData, 0, $data.Scan0, $answer.ImageData.Count)
-        $picture.UnlockBits($data)
-        $picture.Save((Join-Path $results "$Machine.png"))
+        while ($true) {
+            while ($null -ne ($part = $reader.ReadLine())) {
+                $line += $part
+                $entry = try { ConvertFrom-Json $line } catch { continue } # the rest is still being written
+                $line = ''
+                $message = "$($entry.stage) $($entry.message) $($entry.details)".Trim()
+                Add-Content $copy ('{0:HH:mm:ss} {1} {2} {3}' -f [datetime] $entry.timestamp, $entry.type, $entry.level, $message)
+                if ($entry.type -eq 'progress' -or $entry.level -in 'Warning', 'Error') { Write-Host ('{0:hh\:mm\:ss}  {1}{2}' -f $clock.Elapsed, ($entry.level ? "$($entry.level): " : ''), $message) }
+                if ($entry.type -eq 'result') { return $entry.data }
+                if ($entry.type -in 'error', 'cancelled') { throw "The job '$What' ended with: $message" }
+            }
+            if ((Get-Date) -gt $deadline) { throw "The job '$What' did not end within $Minutes minutes." }
+            Start-Sleep -Seconds 1
+        }
     }
-    catch { Write-Host "No picture of ${Machine}: $_" }
+    finally { $reader.Dispose() }
 }
 
-switch ($PSCmdlet.ParameterSetName) {
-    'TryWindows' {
-        $iso = "$work\windows.iso"
-        $password = "Aa1-$(New-Guid)"
-        $account = [pscredential]::new('Administrator', (ConvertTo-SecureString $password -AsPlainText -Force))
-        $names = 'try1', 'try2'
+<# Chooses something from the menu of a row. The lab is the first row on its page. #>
+function Use-Menu([string] $Action, $Row = $window) {
+    Press-Element (Find-Element Button 'More actions' $Row)
+    Press-Element (Find-Element MenuItem $Action)
+}
 
-        try {
-            Measure-Part 'Download of Windows' { Get-Iso $iso }
-            Measure-Part 'Look at the ISO' {
-                $letter = (Mount-DiskImage $iso -PassThru | Get-Volume).DriveLetter
-                Get-WindowsImage -ImagePath "${letter}:\sources\install.wim" | Format-Table ImageIndex, ImageName, @{ n = 'GB'; e = { [math]::Round($_.ImageSize / 1GB, 1) } } | Out-Host
-                Dismount-DiskImage $iso | Out-Null
-            }
-            Measure-Part 'Disk with Windows (no desktop)' { New-WindowsDisk "$work\base.vhdx" $iso 1 $password }
+# ---- Machines ----
 
-            New-VMSwitch -Name try -SwitchType Internal | Out-Null
-            foreach ($name in $names) {
-                New-VHD -Path "$work\$name.vhdx" -ParentPath "$work\base.vhdx" -Differencing | Out-Null
-                New-VM -Name $name -Generation 2 -MemoryStartupBytes 2GB -VHDPath "$work\$name.vhdx" -SwitchName try | Out-Null
-                Set-VM -Name $name -ProcessorCount 2 -StaticMemory -AutomaticCheckpointsEnabled $false
-            }
+<# Runs something in a machine, without the app and without the network. #>
+function Invoke-Guest([string] $Machine, [scriptblock] $Do, [object[]] $With) { Invoke-Command -VMName $Machine -Credential $account -ScriptBlock $Do -ArgumentList $With }
 
-            Measure-Part 'First start of two machines, until both take commands' {
-                Start-VM -Name $names
-                Wait-Until 'The heartbeat' 15 { @(Get-VM $names | Where-Object { "$($_.Heartbeat)" -notlike 'Ok*' }).Count -eq 0 }
-                Write-Host ('{0,6:n0} s  both have a heartbeat' -f $clock.Elapsed.TotalSeconds)
-                foreach ($name in $names) {
-                    Wait-Until "The first answer of $name" 15 { try { Invoke-Command -VMName $name -Credential $account { $true } -ErrorAction Stop } catch { } }
-                    Write-Host ('{0,6:n0} s  {1} takes commands' -f $clock.Elapsed.TotalSeconds, $name)
+function Wait-Guest([string] $Machine, [int] $Minutes = 10) { Wait-Until "An answer of $Machine" $Minutes { try { Invoke-Guest $Machine { $true } } catch { } } }
+
+<# What this computer has, to compare it later. #>
+function Get-Traces {
+    [ordered]@{
+        Machines     = @(Get-VM | ForEach-Object Name)
+        Switches     = @(Get-VMSwitch | ForEach-Object Name)
+        NAT          = @(Get-NetNat | ForEach-Object { "$($_.Name) $($_.InternalIPInterfaceAddressPrefix)" })
+        Disks        = @(Get-ChildItem C:\, D:\ -Directory | Where-Object Name -like '*AutomatedLab*' | Get-ChildItem -Recurse -File | ForEach-Object { "$($_.FullName) ($([math]::Round($_.Length / 1GB, 1)) GB)" })
+        Definitions  = @(Get-ChildItem "$env:ProgramData\AutomatedLab\Labs" -Directory -ErrorAction SilentlyContinue | ForEach-Object Name)
+        'Hosts file' = @(Get-Content "$env:SystemRoot\System32\drivers\etc\hosts" | Where-Object { $_ -match '\S' -and $_ -notmatch '^\s*#' -or $_ -match 'lab' })
+        Certificates = @(foreach ($store in 'LocalMachine\Root', 'LocalMachine\CA', 'LocalMachine\TrustedPublisher', 'LocalMachine\TrustedPeople', 'CurrentUser\Root', 'CurrentUser\TrustedPublisher') { Get-ChildItem "Cert:\$store" | ForEach-Object { "$store $($_.Subject), issued by $($_.Issuer)" } })
+        Processes    = @(Get-Process powershell, LabManager -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ProcessName) $($_.Id)" })
+    }
+}
+
+function Show-NewTraces($Before) {
+    $now = Get-Traces
+    foreach ($kind in $now.Keys) {
+        $new = @($now[$kind] | Where-Object { $Before[$kind] -notcontains $_ })
+        $gone = @($Before[$kind] | Where-Object { $now[$kind] -notcontains $_ })
+        Write-Host "${kind}: $($new.Count) new, $($gone.Count) gone"
+        $new | ForEach-Object { Write-Host "  + $_" }
+        $gone | ForEach-Object { Write-Host "  - $_" }
+    }
+    $now
+}
+
+# ---- The way of a user ----
+
+<# The app as everybody gets it: the MSI, installed for all users. #>
+function Install-App {
+    tools/build-installer.ps1 *> "$results\installer.log"
+    $msi = Get-ChildItem artifacts -Filter *.msi
+    $code = (Start-Process msiexec.exe -ArgumentList '/i', "`"$($msi.FullName)`"", '/qn', '/l*', "`"$results\msi.log`"" -Wait -PassThru).ExitCode
+    if ($code -ne 0) { throw "The installation ended with code $code." }
+    "$($msi.Name), $([int] ($msi.Length / 1MB)) MB, installed: $((Get-ChildItem "$env:ProgramFiles\Lab Manager" -Recurse -File).Count) files"
+}
+
+function Use-Fix([string] $Name, [int] $Minutes) {
+    Open-Page 'Capabilities'
+    Press-Element (Find-Element Button $Name -Seconds 180)
+    Approve $Name $Minutes
+}
+
+function New-LabNetwork([string] $Name) {
+    Open-Page 'Networks'
+    Press-Element (Find-Element Button 'New network' -Seconds 90)
+    Set-Field 'Name' $Name | Out-Null
+    Start-Sleep -Seconds 1
+    Save-Desktop 'new-network'
+    Press-Element (Find-Element Button 'Review')
+    Approve "Network $Name" 5
+    Get-VMSwitch $Name | Format-Table Name, SwitchType
+    Get-NetIPAddress -InterfaceAlias "vEthernet ($Name)" -AddressFamily IPv4 | Format-Table IPAddress, PrefixLength
+    Get-NetNat | Format-Table Name, InternalIPInterfaceAddressPrefix
+}
+
+<# The machines in the builder. #>
+function Get-Cards { Get-Elements Button | Where-Object { $_.Current.Name -match ' CPU .* GB' } }
+
+<# Builds a lab in the builder and deploys it. #>
+function Deploy-Lab([string] $Name, [string] $Network, [string[]] $Machines, [int] $Minutes, [scriptblock] $Meanwhile) {
+    Open-Page 'New lab'
+    # The page looks into every new ISO first.
+    Find-Element Text 'Windows Server 20*' -Seconds 300 | Out-Null
+    Press-Element (Find-Element Button $Network)
+    foreach ($machine in $Machines) { Press-Element (Find-Element Button $machine) }
+    Set-Field 'Name of the lab' $Name | Out-Null
+    Set-Field 'Password of the administrator' $password | Out-Null
+
+    # The host is the way out for the machines.
+    $gateway = (Get-NetIPAddress -InterfaceAlias "vEthernet ($Network)" -AddressFamily IPv4).IPAddress
+    for ($i = 0; $i -lt $Machines.Count; $i++) {
+        Press-Element @(Get-Cards)[$i]
+        Start-Sleep -Seconds 1
+        Set-Field 'Gateway' $gateway | Out-Null
+    }
+    Start-Sleep -Seconds 1
+    Save-Desktop 'builder'
+
+    Press-Element (Find-Element Button 'Deploy')
+    Find-Element Text, StatusBar 'What happens', 'The plan could not be built*' -Seconds 180 | Out-Null
+    Save-Desktop "Deploy $Name"
+    Press-Element (Find-Element Button 'Apply')
+    if ($Meanwhile) { Start-Sleep -Seconds 20; & $Meanwhile }
+    Wait-AppJob "Deploy $Name" $Minutes | Format-List
+}
+
+function Remove-AppLab([string] $Name) {
+    Open-Page 'Labs'
+    Use-Menu 'Remove lab'
+    (Get-Pattern (Find-Element Edit $Name, '') Value).SetValue($Name) # the field has no heading
+    Start-Sleep -Seconds 1
+    Save-Desktop 'remove-lab'
+    Press-Element (Find-Element Button 'Remove')
+    Wait-AppJob "Remove $Name" 20
+}
+
+<# Says whether a machine reaches the internet by name. #>
+function Test-Internet([string] $Machine) {
+    Invoke-Guest $Machine {
+        Get-NetIPConfiguration | Format-List InterfaceAlias, @{ n = 'Address'; e = { $_.IPv4Address.IPAddress } }, @{ n = 'Gateway'; e = { $_.IPv4DefaultGateway.NextHop } }, @{ n = 'DNS'; e = { $_.DNSServer.ServerAddresses -join ', ' } } | Out-String
+        for ($try = 1; $try -le 6; $try++) {
+            try { return "The internet answers: $((Invoke-WebRequest http://www.msftconnecttest.com/connecttest.txt -UseBasicParsing -TimeoutSec 20).Content)" }
+            catch { $problem = $_ }
+            Start-Sleep -Seconds 5
+        }
+        throw "The internet does not answer: $problem"
+    }
+}
+
+# ---- Drag and drop ----
+
+Add-Type -Namespace Native -Name Mouse -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint data, System.UIntPtr extra);'
+
+function Invoke-Drag([double[]] $From, [double[]] $To) {
+    [void] [Native.Mouse]::SetCursorPos($From[0], $From[1])
+    Start-Sleep -Milliseconds 300
+    [Native.Mouse]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+    for ($i = 1; $i -le 25; $i++) {
+        [void] [Native.Mouse]::SetCursorPos($From[0] + ($To[0] - $From[0]) * $i / 25, $From[1] + ($To[1] - $From[1]) * $i / 25)
+        Start-Sleep -Milliseconds 20
+    }
+    Start-Sleep -Milliseconds 300
+    Save-Desktop 'dragging'
+    [Native.Mouse]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Seconds 1
+}
+
+function Get-Center($Element) {
+    $box = $Element.Current.BoundingRectangle
+    ($box.X + $box.Width / 2), ($box.Y + $box.Height / 2)
+}
+
+<# Drags a machine from the palette into the network of a new lab, and a role to that machine. #>
+function Test-Drag {
+    Open-Page 'New lab'
+    Find-Element Text 'Windows Server 20*' -Seconds 300 | Out-Null
+    Press-Element (Find-Element Button 'New network')
+    Start-Sleep -Seconds 1
+
+    $x, $y = Get-Center @(Get-Elements Text | Where-Object { $_.Current.Name -eq 'LabNet' })[-1]
+    Invoke-Drag (Get-Center (Find-Element Text 'Member server')) @($x, ($y + 60))
+    $made = @(Get-Cards)
+    if ($made.Count -ne 1) { throw "After the first drag, the lab has $($made.Count) machines." }
+
+    Set-Field 'Find a system or role' 'Routing' | Out-Null
+    Start-Sleep -Seconds 1
+    $roles = { @(Get-Elements Text | Where-Object { $_.Current.Name -eq 'Routing' }).Count }
+    $before = & $roles
+    Invoke-Drag (Get-Center (Find-Element Text 'Routing')) (Get-Center @(Get-Cards)[0])
+    Save-Desktop 'dragged'
+    if (@(Get-Cards).Count -ne 1 -or (& $roles) -le $before) { throw 'After the second drag, the machine does not have the role.' }
+    'A machine and a role can be dragged.'
+}
+# ---- What is checked ----
+
+$isGood = $true
+try {
+    Set-DisplayResolution -Width $width -Height $height -Force
+    New-Item $download -ItemType Directory -Force | Out-Null
+    $iso = Join-Path $download 'windows-server.iso'
+    $loading = Start-Process curl.exe -ArgumentList '--fail', '--location', '--retry', '3', '--silent', '--show-error', '--output', $iso, "`"$($isos[$Scenario])`"" -PassThru -NoNewWindow
+    $null = $loading.Handle # keeps the exit code
+
+    Step 'Build and install the app' { Install-App } -IsNeeded
+    $before = Get-Traces
+    Step 'Start the app' { Open-App; Start-Sleep -Seconds 10; Save-Desktop 'home' } -IsNeeded
+    Step 'Install AutomatedLab' {
+        Use-Fix 'Install AutomatedLab' 15
+        Get-ChildItem "$env:ProgramFiles\WindowsPowerShell\Modules\AutomatedLab" | ForEach-Object { "AutomatedLab $($_.Name)" }
+    } -IsNeeded
+    Step 'Let it connect to machines' { Use-Fix 'Let AutomatedLab connect to machines' 5 } -IsNeeded
+    Step 'Create LabSources' { Use-Fix 'Create the lab sources folder' 20 } -IsNeeded
+    Step 'Put the ISO there' {
+        $loading.WaitForExit()
+        if ($loading.ExitCode -ne 0) { throw "Windows could not be downloaded (code $($loading.ExitCode))." }
+        $folder = Get-ChildItem C:\, D:\ -Directory -Filter LabSources | Select-Object -First 1
+        Copy-Item $iso (Join-Path $folder.FullName 'ISOs')
+        Remove-Item $iso
+        Get-ChildItem (Join-Path $folder.FullName 'ISOs') | Format-Table Name, Length
+    } -IsNeeded
+    Step 'Network with NAT' { New-LabNetwork 'lab-net' } -IsNeeded
+
+    switch ($Scenario) {
+        'Domain' {
+            Step 'Deploy the lab' {
+                Deploy-Lab 'lab1' 'lab-net' 'Domain controller', 'Member server' 120 { Step 'Drag and drop while the job runs' { Test-Drag } }
+            } -IsNeeded
+            Step 'Look at the lab' {
+                Open-Page 'Labs'
+                Save-Desktop 'labs'
+                Get-VM | Format-Table Name, State, Heartbeat, Uptime, MemoryAssigned
+                foreach ($machine in Get-VM) {
+                    Wait-Guest $machine.Name
+                    Invoke-Guest $machine.Name { $c = Get-CimInstance Win32_ComputerSystem; "$($c.Name): $((Get-CimInstance Win32_OperatingSystem).Caption), domain $($c.Domain), role $($c.DomainRole)" }
                 }
             }
-            $names | ForEach-Object { Save-Screen $_ }
-
-            Measure-Part 'Second start of one machine' {
-                Restart-VM -Name try1 -Force
-                Wait-Until 'The answer after the restart' 10 {
-                    try { Invoke-Command -VMName try1 -Credential $account { (Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime -lt [timespan]::FromMinutes(3) } -ErrorAction Stop } catch { }
-                }
+            $server = (Get-VM | Where-Object Name -notlike '*DC*' | Select-Object -First 1).Name
+            Step 'The internet from a machine' { Test-Internet $server }
+            Step 'Certificates that this computer trusts' {
+                $new = @((Get-Traces).Certificates | Where-Object { $before.Certificates -notcontains $_ })
+                $new | ForEach-Object { "new: $_" }
+                if ($new -match 'lab1') { throw 'This computer trusts a certificate of the lab.' }
             }
-
-            # What a gateway of a hybrid link needs.
-            Measure-Part 'Role Routing' {
-                $answer = Invoke-Command -VMName try1 -Credential $account { Install-WindowsFeature Routing -IncludeManagementTools -WarningAction SilentlyContinue }
-                Write-Host "       Routing: $($answer.ExitCode), restart needed: $($answer.RestartNeeded)"
+            Step 'Live tests with running machines' {
+                $env:LABMANAGER_LIVE_GUESTS = 1
+                .github/scripts/build.ps1 -Tests HyperV -Named Guest
+                if ($LASTEXITCODE -ne 0) { throw 'They failed. The annotation says how.' }
             }
-            Invoke-Command -VMName try1 -Credential $account { Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version; Get-Service RemoteAccess, IKEEXT | Select-Object Name, Status, StartType } | Format-Table | Out-Host
+            Step 'A command in a machine' {
+                Open-Page 'Guest access'
+                (Get-Pattern (Find-Element ListItem "$server,*" -Seconds 60) SelectionItem).Select()
+                (Get-Pattern (Find-Element ListItem, TabItem 'Account') SelectionItem).Select()
+                Press-Element (Find-Element Button 'Take from the lab definition')
+                (Get-Pattern (Find-Element ListItem, TabItem 'Script') SelectionItem).Select()
+                Set-Field 'Script' 'whoami; Get-Service W32Time | Select-Object Name, Status; "2 + 2 = $(2 + 2)"' | Out-Null
+                Press-Element (Find-Element Button 'Run in the guest')
+                $output = Wait-For { $text = (Get-Pattern (Find-Element Edit 'Output') Value).Current.Value; if ($text -match '2 \+ 2 = 4') { $text } } 'The script did not end.' 90
+                Save-Desktop 'guest-script'
+                $output
+            }
+            Step 'SSH' {
+                (Get-Pattern (Find-Element ListItem, TabItem 'SSH and console') SelectionItem).Select()
+                Press-Element (Find-Element Button 'Turn on SSH')
+                # The one on the page has dots at its end.
+                Press-Element (Wait-For { Get-Elements Button | Where-Object { $_.Current.Name -ceq 'Turn on SSH' } | Select-Object -First 1 } 'Nothing asks whether to turn it on.')
+                Wait-For { Get-Elements Text, StatusBar | Where-Object { $_.Current.Name -like 'SSH is on in*' -or $_.Current.Name -like 'SSH was not turned on*' } | Select-Object -First 1 } 'SSH did not come to an end.' 900 | Out-Null
+                Save-Desktop 'ssh'
+                (Get-Pattern (Find-Element Edit 'Output') Value).Current.Value
+                $address = Invoke-Guest $server { (Get-NetIPAddress -AddressFamily IPv4 | Where-Object PrefixOrigin -ne 'WellKnown' | Select-Object -First 1).IPAddress }
+                $folder = "$env:ProgramData\LabManager\ssh"
+                ssh.exe -i "$folder\labmanager_ed25519" -o "UserKnownHostsFile=$folder\known_hosts" -o StrictHostKeyChecking=yes -o BatchMode=yes "Administrator@$address" 'hostname'
+                if ($LASTEXITCODE -ne 0) { throw "ssh ended with code $LASTEXITCODE." }
+            }
+            Step 'Stop the lab' {
+                Open-Page 'Labs'
+                Press-Element (Find-Element Button 'Stop')
+                Wait-AppJob 'Stop lab1' 15
+                Get-VM | Format-Table Name, State
+                if (Get-VM | Where-Object State -ne 'Off') { throw 'Not every machine is off.' }
+            }
+            Step 'Start the lab' {
+                Open-Page 'Labs'
+                Press-Element (Find-Element Button 'Start' -Seconds 60)
+                Wait-AppJob 'Start lab1' 20
+                Get-VM | Format-Table Name, State, Heartbeat
+                if (Get-VM | Where-Object State -ne 'Running') { throw 'Not every machine runs.' }
+            }
+            Step 'Checkpoint' {
+                Open-Page 'Labs'
+                Use-Menu 'Create checkpoint'
+                Set-Field 'Checkpoint name' 'before' | Out-Null
+                Press-Element (Find-Element Button 'Create')
+                Wait-AppJob 'Checkpoint of lab1' 15
+                Get-VMSnapshot -VMName * | Format-Table VMName, Name, SnapshotType
+                Invoke-Guest $server { New-Item C:\later.txt | Out-Null }
 
-            Write-Host "::notice::Windows starts in virtual machines here. $(($laps.GetEnumerator() | ForEach-Object { "$($_.Key): $($_.Value) s" }) -join '. '). Free memory with two machines: $([int] ((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB)) GB."
+                Open-Page 'Labs'
+                Use-Menu 'Restore checkpoint'
+                Set-Field 'Checkpoint name' 'before' | Out-Null
+                Press-Element (Find-Element Button 'Restore')
+                Wait-AppJob 'Restore the checkpoint of lab1' 15
+                Get-VM | Format-Table Name, State
+                Get-VM | Where-Object State -ne 'Running' | Start-VM
+                Wait-Guest $server
+                if (Invoke-Guest $server { Test-Path C:\later.txt }) { throw 'What was made after the checkpoint is still there.' }
+                'What was made after the checkpoint is gone.'
+            }
+            Step 'Add a machine' {
+                Open-Page 'Labs'
+                Use-Menu 'Modify'
+                Find-Element Text 'Windows Server 20*' -Seconds 120 | Out-Null
+                Press-Element (Find-Element Button 'Member server')
+                Start-Sleep -Seconds 1
+                Save-Desktop 'modify-add'
+                Press-Element (Find-Element Button 'Review changes')
+                Approve 'Add a machine to lab1' 60 | Format-List
+                Get-VM | Format-Table Name, State
+                $script:added = (Get-VM | Where-Object { $_.Name -notlike '*DC*' -and $_.Name -ne $server }).Name
+                Wait-Guest $added
+                Invoke-Guest $added { $c = Get-CimInstance Win32_ComputerSystem; "$($c.Name): domain $($c.Domain), role $($c.DomainRole)" }
+                Test-Internet $added
+            }
+            Step 'Change a machine' {
+                Stop-VM $added
+                Open-Page 'Labs'
+                Use-Menu 'Modify'
+                Press-Element (Find-Element Button "$added,*" -Seconds 60)
+                Set-Field 'Memory (GB)' '3' | Out-Null
+                Start-Sleep -Seconds 1
+                Press-Element (Find-Element Button 'Review changes')
+                Approve 'Change a machine of lab1' 15 | Format-List
+                Get-VM $added | Format-Table Name, State, @{ n = 'MB'; e = { $_.MemoryStartup / 1MB } }
+                if ((Get-VM $added).MemoryStartup -ne 3GB) { throw 'It has not the memory that was wanted.' }
+            }
+            Step 'Remove a machine' {
+                Open-Page 'Labs'
+                Use-Menu 'Modify'
+                Press-Element (Find-Element Button "$added,*" -Seconds 60)
+                Press-Element (Find-Element Button 'Remove from the lab')
+                Start-Sleep -Seconds 1
+                Press-Element (Find-Element Button 'Review changes')
+                Approve 'Remove a machine of lab1' 15 'lab1' | Format-List
+                if (Get-VM $added -ErrorAction SilentlyContinue) { throw 'It is still there.' }
+            }
+            Step 'Remove the lab' { Remove-AppLab 'lab1' }
         }
-        catch {
-            $names | ForEach-Object { Save-Screen $_ }
-            Get-VM | Format-Table Name, State, Status, Heartbeat, Uptime, MemoryAssigned | Out-Host
-            Write-Host "::error::$("$_".Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')) So far: $(($laps.GetEnumerator() | ForEach-Object { "$($_.Key): $($_.Value) s" }) -join '. ')."
-            exit 1
+        'OldIso' {
+            Step 'Deploy the lab' { Deploy-Lab 'lab2' 'lab-net' 'Member server' 60 } -IsNeeded
+            $server = (Get-VM | Select-Object -First 1).Name
+            Step 'Look at the machine' {
+                Wait-Guest $server
+                Invoke-Guest $server { "$env:COMPUTERNAME: $((Get-CimInstance Win32_OperatingSystem).Caption) $((Get-CimInstance Win32_OperatingSystem).Version)" }
+            }
+            Step 'The internet from a machine' { Test-Internet $server }
+            Step 'Remove the lab' { Remove-AppLab 'lab2' }
         }
     }
+
+    Step 'What is left' { $null = Show-NewTraces $before }
+    Step 'What Cleanup finds' {
+        Open-Page 'Cleanup'
+        Start-Sleep -Seconds 40
+        Save-Desktop 'cleanup'
+        Get-Contents | Set-Content "$results\cleanup.txt"
+        Get-Elements CheckBox | ForEach-Object { "found: $($_.Current.Name)" }
+    }
+}
+catch {
+    Write-Host "Stopped: $($_.Exception.Message)"
+    if ($failed.Count -eq 0) { $failed.Add("$_") }
+}
+finally {
+    Copy-Item "$env:ProgramFiles\Lab Manager\*.log", "$env:ProgramData\LabManager\*.log" $results -ErrorAction SilentlyContinue
+}
+
+function Write-Annotation([string] $Kind, [string[]] $Lines) { Write-Host ("::${Kind}::" + ($Lines -join "`n").Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')) }
+Write-Annotation notice (@("$Scenario, $([int] $clock.Elapsed.TotalMinutes) minutes") + $report)
+if ($failed.Count -gt 0) {
+    Write-Annotation error $failed
+    exit 1
 }
