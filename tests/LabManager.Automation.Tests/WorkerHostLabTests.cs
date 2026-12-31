@@ -99,6 +99,44 @@ public sealed class WorkerHostLabTests : IClassFixture<WorkerFunctions>, IDispos
         Assert.Equal(["CALL in lab1-DC1", "CALL in lab1-SRV1"], output.Where(l => l.Contains("Unattend.xml", StringComparison.Ordinal)).Select(l => l.Split(':')[0]));
     }
 
+    /// <summary>AutomatedLab leaves with 'break' when a lab breaks one of its rules. That is no error, and the job looked as if it had deployed the lab.</summary>
+    [Fact]
+    public async Task ALabThatAutomatedLabRefuses_FailsWithTheReasons_AndNothingOfItStays()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var output = await RunAsync("$global:Fail['rules'] = 'The routing role must be in a root domain.', 'Admin user name may not be machine name'\n" + Deployed);
+
+        Assert.Contains("FAILED AutomatedLab refuses this lab, and nothing was created. lab1-DC1: The routing role must be in a root domain. lab1-DC1: Admin user name may not be machine name.", output);
+        Assert.DoesNotContain(output, l => l.StartsWith("CALL Install-Lab", StringComparison.Ordinal));
+        Assert.False(Directory.Exists(Lab), "Its definition would keep the user from trying again.");
+    }
+
+    /// <summary>One adapter is enough for the gateway of a hybrid link, and a second DNS server harms nobody.</summary>
+    [Fact]
+    public async Task ALabThatOnlyBreaksRulesWithoutNeed_IsInstalled()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var output = await RunAsync("""
+            $global:Fail['rules'] = "The machine 'lab1-DC1' does not have at least 2 network interfaces for routing", 'The DNS server client address 192.0.2.53 does not point to a valid DNS server in the lab'
+
+            """ + Deployed);
+
+        Assert.Single(output, l => l.StartsWith("DONE ", StringComparison.Ordinal));
+        Assert.Contains("CALL Install-Lab VMs", output);
+    }
+
+    [Fact]
+    public async Task AStageThatEndsInTheMiddle_IsAnError()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var output = await RunAsync("$global:Fail['stray break'] = $true\n" + Deployed);
+
+        Assert.Contains(output, l => l.StartsWith("FAILED AutomatedLab stopped in the middle of 'Installing domains, routing and DHCP'", StringComparison.Ordinal));
+    }
+
     /// <summary>For AutomatedLab, a machine has the role SQLServer2022, and the phase for it is SQLServers. A router belongs to the phase of the domains.</summary>
     [Fact]
     public async Task MachinesThatAreAdded_GetWhatTheirRolesNeed()

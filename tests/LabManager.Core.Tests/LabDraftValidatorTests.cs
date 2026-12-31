@@ -44,8 +44,9 @@ public class LabDraftValidatorTests
 
     [Theory]
     [InlineData("", "needs a name")]
-    [InlineData("bad name", "must start with")]
-    [InlineData("x'; drop", "must start with")]
+    [InlineData("bad name", "only have letters and digits")]
+    [InlineData("x'; drop", "only have letters and digits")]
+    [InlineData("my-lab", "only have letters and digits")]
     public void Lab_names_are_checked(string name, string expected)
     {
         var draft = GoodDraft();
@@ -272,6 +273,36 @@ public class LabDraftValidatorTests
         draft.Machines[1].Roles.Add(new RoleDraft { Name = "Nonsense" });
 
         Assert.Equal(2, ErrorsOf(draft).Count(e => e.Contains("not a role a machine can have")));
+    }
+
+    /// <summary>AutomatedLab installs nothing of a lab that breaks one of its rules.</summary>
+    [Theory]
+    [InlineData("a long domain", "can have at most 15 characters")]
+    [InlineData("a machine named like its administrator", "has the name of its administrator")]
+    [InlineData("DNS servers without the domain", "have to know the domain 'contoso.com'")]
+    [InlineData("a router in a child domain", "not in the child domain 'sub.contoso.com'")]
+    [InlineData("nine adapters", "at most 8 network adapters")]
+    public void What_AutomatedLab_refuses_is_an_error(string what, string expected)
+    {
+        var draft = GoodDraft();
+        var (dc, server) = (draft.Machines[0], draft.Machines[1]);
+        switch (what)
+        {
+            case "a long domain": draft.Domains.Add("sixteencharacter.com"); break;
+            case "a machine named like its administrator": draft.AdminUser = server.Name.ToUpperInvariant(); break;
+            case "nine adapters": server.Nics = [.. Enumerable.Range(0, 9).Select(_ => new NicDraft { Network = "demo-net" })]; break;
+            case "DNS servers without the domain":
+                (dc.Nics[0].Addressing, dc.Nics[0].Ipv4) = (NicAddressing.Static, "192.168.90.10/24");
+                server.Nics[0].Dns = "192.0.2.53";
+                break;
+            case "a router in a child domain":
+                draft.Domains.Add("sub.contoso.com");
+                draft.AddMachine(Os, "FirstChildDC").DomainName = server.DomainName = "sub.contoso.com";
+                draft.AddRole(server, "Routing");
+                break;
+        }
+
+        Assert.Contains(ErrorsOf(draft), e => e.Contains(expected));
     }
 
     /// <summary>AutomatedLab has the role DHCP, reports an error for it, and installs nothing.</summary>

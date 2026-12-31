@@ -86,6 +86,10 @@ public static partial class LabDraftValidator
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9_-]{0,29}$")]
     private static partial Regex LabNamePattern();
 
+    /// <summary>On Hyper-V, AutomatedLab allows no other characters.</summary>
+    [GeneratedRegex("^[A-Za-z0-9]{1,30}$")]
+    private static partial Regex HostLabNamePattern();
+
     [GeneratedRegex("^[A-Za-z0-9-]{1,15}$")]
     private static partial Regex MachineNamePattern();
 
@@ -117,6 +121,9 @@ public static partial class LabDraftValidator
         void Error(string message, string? subject = null) => issues.Add(new(IssueSeverity.Error, message, subject));
         void Warn(string message, string? subject = null) => issues.Add(new(IssueSeverity.Warning, message, subject));
 
+        // AutomatedLab checks a new lab on this host itself, and installs nothing when it breaks one of its rules.
+        var refuse = modify is null && draft.Azure is null ? (Action<string, string?>)Error : Warn;
+
         CheckLab(draft, host, installationPassword, modify is not null, Error, Warn);
         if (draft.Azure is { } azure)
         {
@@ -141,10 +148,10 @@ public static partial class LabDraftValidator
             if (modify is not null && machine.IsExisting)
                 CheckExistingMachine(machine, subject, names, Error);
             else
-                CheckMachine(draft, host, machine, subject, names, hostVms, Error, Warn);
+                CheckMachine(draft, host, machine, subject, names, hostVms, Error, Warn, refuse);
         }
 
-        CheckForest(draft, modify is not null, Error, Warn);
+        CheckForest(draft, modify is not null, Error, Warn, refuse);
         CheckAddresses(draft, Error, modify is null ? Error : Warn);
         if (draft.Azure is not null) CheckReservedAddresses(draft, Error);
 
@@ -194,6 +201,8 @@ public static partial class LabDraftValidator
 
         if (draft.Name.Length == 0)
             error("The lab needs a name.", "lab");
+        else if (draft.Azure is null && !HostLabNamePattern().IsMatch(draft.Name))
+            error("The name of a lab on this computer can only have letters and digits (30 characters at most).", "lab");
         else if (!LabNamePattern().IsMatch(draft.Name))
             error("The lab name must start with a letter or digit and use only letters, digits, '-' and '_' (30 characters at most).", "lab");
         else if (host.ExistingLabNames.Contains(draft.Name, StringComparer.OrdinalIgnoreCase))
@@ -322,6 +331,8 @@ public static partial class LabDraftValidator
         {
             if (!DomainPattern().IsMatch(domain))
                 error($"'{domain}' is not a valid domain name. Use a name with at least one dot, such as contoso.com.", domain);
+            else if (domain.IndexOf('.') > 15)
+                error($"The first part of '{domain}' is also the short name of the domain, and can have at most 15 characters.", domain);
             else if (!seen.Add(domain))
                 error($"Domain '{domain}' is listed twice.", domain);
         }
@@ -329,7 +340,7 @@ public static partial class LabDraftValidator
 
     private static void CheckMachine(LabDraft draft, HostCapacity host, MachineDraft m, string subject,
         HashSet<string> names, HashSet<string> hostVms,
-        Action<string, string?> error, Action<string, string?> warn)
+        Action<string, string?> error, Action<string, string?> warn, Action<string, string?> refuse)
     {
         if (m.Name.Length == 0)
             error("A machine has no name.", subject);
@@ -340,6 +351,7 @@ public static partial class LabDraftValidator
         {
             if (!names.Add(m.Name)) error($"Two machines are named '{m.Name}'.", subject);
             if (hostVms.Contains(m.Name)) error($"A virtual machine named '{m.Name}' already exists on this host.", subject);
+            if (m.Name.Equals(draft.AdminUser, StringComparison.OrdinalIgnoreCase)) error($"{subject} has the name of its administrator. Windows does not allow that.", subject);
         }
 
         if (m.Os.Length == 0)
@@ -357,11 +369,20 @@ public static partial class LabDraftValidator
 
         if (m.Nics.Count == 0)
             error($"{subject} has no network adapter. Drag it into a network.", subject);
+        else if (draft.Azure is null && m.Nics.Count > 8)
+            error($"{subject}: a machine in Hyper-V can have at most 8 network adapters.", subject);
+        else if (draft.Azure is null && m.Nics.Count == 1 && m.HasRole("Routing"))
+            warn($"{subject}: a router with one network adapter connects no networks. It can only be the gateway of a hybrid link.", subject);
 
         // Without a choice, AutomatedLab gives it the domain controller.
         var servers = m.Nics.SelectMany(n => LabScriptGenerator.SplitList(n.Dns)).ToList();
-        if (m.DomainName.Length > 0 && servers.Count > 0 && !AddressesOfControllers(draft, m.DomainName).Intersect(servers).Any())
-            warn($"{subject}: the DNS servers that you chose have to know the domain '{m.DomainName}', or it cannot join. Leave them empty to use the domain controller.", subject);
+        if (m.DomainName.Length > 0 && servers.Count > 0)
+        {
+            var controllers = AddressesOfControllers(draft, m.DomainName).ToList();
+            var tell = controllers.Count > 0 ? refuse : warn;
+            if (!controllers.Intersect(servers).Any())
+                tell($"{subject}: the DNS servers that you chose have to know the domain '{m.DomainName}', or it cannot join. Leave them empty to use the domain controller.", subject);
+        }
 
         foreach (var nic in m.Nics)
         {
@@ -418,7 +439,7 @@ public static partial class LabDraftValidator
         if (m.DiskGb is < 0 or > 64000) error($"{subject}: the data disk size must be between 0 and 64000 GB.", subject);
     }
 
-    private static void CheckForest(LabDraft draft, bool modify, Action<string, string?> error, Action<string, string?> warn)
+    private static void CheckForest(LabDraft draft, bool modify, Action<string, string?> error, Action<string, string?> warn, Action<string, string?> refuse)
     {
         var machines = draft.Machines;
         bool IsDc(MachineDraft m) => m.HasRole("RootDC") || m.HasRole("FirstChildDC");
@@ -439,6 +460,10 @@ public static partial class LabDraftValidator
         foreach (var m in machines.Where(m => m.HasRole("DC") && m.DomainName.Length > 0))
             if (!machines.Any(o => o != m && IsDc(o) && o.DomainName.Equals(m.DomainName, StringComparison.OrdinalIgnoreCase)))
                 error($"{m.Name} is an additional domain controller but nothing in the lab creates domain '{m.DomainName}'.", m.Name);
+
+        foreach (var m in machines.Where(m => !m.IsExisting && m.HasRole("Routing") && m.DomainName.Length > 0))
+            if (machines.Any(c => c.HasRole("FirstChildDC") && c.DomainName.Equals(m.DomainName, StringComparison.OrdinalIgnoreCase)))
+                refuse($"{m.Name}: a router can be in the root domain or in none, but not in the child domain '{m.DomainName}'.", m.Name);
 
         // A domain that anything uses must have a controller, or its members cannot join.
         var used = draft.Domains.Concat(machines.Select(m => m.DomainName).Where(d => d.Length > 0))

@@ -235,6 +235,12 @@ switch, `SwitchFacts` has what this host knows, and the draft uses it:
   Without a domain controller in the lab, they also get DNS servers.
 - On an external network and on the Default Switch, somebody else gives out the addresses.
 
+AutomatedLab has rules for a new lab, and installs nothing when one is broken. The validator knows those that users meet
+often. A job asks AutomatedLab before it goes on (`Assert-LabRules`), fails with the reasons, and removes the definition
+again. Two rules that forbid what works do not count: that a router has two adapters, and that every DNS server is a
+domain controller. AutomatedLab stops with a `break` then, which is no error in PowerShell and only ends the next loop. So
+a job that ends without a result counts as failed.
+
 AutomatedLab puts each Windows on a base image and makes the machines from it. It does not notice when an image has no
 boot files, so a job looks at the images before it goes on (`Worker/images.ps1`). `worker.ps1` also finishes other things
 that AutomatedLab leaves:

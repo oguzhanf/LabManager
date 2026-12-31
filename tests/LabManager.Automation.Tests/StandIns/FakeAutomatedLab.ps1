@@ -183,9 +183,14 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
     function Import-LabDefinition { [CmdletBinding()] param($Name) $global:Definition = New-FakeLab -Name $Name }
     function Import-Lab { [CmdletBinding()] param($Name, $Path, [switch]$NoValidation, [switch]$NoDisplay)
         if (-not (Test-LabHostRemoting)) { throw 'Windows PowerShell is in NonInteractive mode. Read and Prompt functionality is not available.' } # it asks here
+        if (-not $NoValidation -and -not (Test-LabDefinition -Path $Path -Quiet)) { break } # this is what it really does
         # From the disk each time, so a change to the lab that was loaded before is gone.
         $global:Lab = if ($global:PreparedLab) { [System.Management.Automation.PSSerializer]::Deserialize([System.Management.Automation.PSSerializer]::Serialize($global:PreparedLab, 6)) }
             elseif ($Path) { $global:Definition } else { New-FakeLab -Name $Name } }
+    # Says what is wrong on the screen, and returns whether the lab may be installed.
+    function Test-LabDefinition { [CmdletBinding()] param($Path, [switch]$Quiet)
+        foreach ($rule in @($global:Fail['rules'] | Where-Object { $_ })) { Write-Host "12:00:00|00:00:01|00:00:00.250| - Issue: 'lab1-DC1'. Cause: $rule" }
+        -not $global:Fail['rules'] }
     function Get-Lab { [CmdletBinding()] param() $global:Lab }
     function Get-LabVM { [CmdletBinding()] param([string[]]$ComputerName, [string[]]$Role, [switch]$All)
         $wanted = @($Role | ForEach-Object { if ($_ -eq 'SQLServer') { 'SQLServer2019', 'SQLServer2022' } else { $_ } })   # some roles stand for several
@@ -196,6 +201,7 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
     function Install-Lab {
         [CmdletBinding()] param([switch]$NetworkSwitches, [switch]$BaseImages, [switch]$VMs, [switch]$AzureServices, [switch]$Domains, [switch]$Routing, [switch]$DHCP, [switch]$AdTrusts, [switch]$SQLServers, [switch]$WebServers, [switch]$StartRemainingMachines, [switch]$PostInstallations, [switch]$InstallRdsCertificates, [switch]$InstallSshKnownHosts, [switch]$PostDeploymentTests)
         Note "Install-Lab $(($PSBoundParameters.Keys | Sort-Object) -join ', ')"
+        if ($Domains -and $global:Fail['stray break']) { break }
         if ($Domains -and $global:Fail['domain error']) { Write-Error $global:Fail['domain error'] }
         if ($Domains -and $global:Fail['domain stop']) { throw $global:Fail['domain stop'] }
     }

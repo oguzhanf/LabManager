@@ -861,6 +861,7 @@ function Invoke-InstallPhases {
     $total = $phases.Count + $ExtraStages
     $index = $StageOffset
 
+    $finished = @()
     foreach ($phase in $phases) {
         $index++
         Send-Progress -Stage $phase.Name -Message $phase.Label -StageIndex $index -StageCount $total
@@ -871,9 +872,12 @@ function Invoke-InstallPhases {
         # Write-Host lands on the information stream in 5.1, which is how
         # AutomatedLab's own progress output gets captured and republished.
         if ($phase.Name -eq 'BaseImages') { Install-BaseImages } else { $null = Install-Lab @splat }
+        $finished += $phase.Name
     }
 
-    @($phases | ForEach-Object { $_.Name })
+    # See Invoke-LongCommand: a stray 'break' ends this loop.
+    if ($finished.Count -lt $phases.Count) { throw "AutomatedLab stopped in the middle of '$($phases[$finished.Count].Label)' and did not say why. The last lines of the log can help." }
+    $finished
 }
 
 function Get-InstalledMachineNames {
@@ -903,6 +907,41 @@ function Remove-AnswerFiles {
     catch {
         Send-Log -Level 'Warning' -Message "C:\Unattend.xml could not be removed from $($Machines -join ', '). Delete it there, because the password of the administrator is in it. $($_.Exception.Message)"
     }
+}
+
+function Assert-LabRules {
+    <#
+    .SYNOPSIS
+        Stops when AutomatedLab refuses the lab that was just saved, and says why. Its definition goes again, unless there was
+        one before.
+    .DESCRIPTION
+        Import-Lab checks the same, but leaves with 'break' when it refuses a lab, see Invoke-LongCommand.
+    #>
+    param([string]$LabName, [bool]$IsNew)
+
+    $said = @()
+    $isGood = Test-LabDefinition -Path (Get-LabDefinition).LabFilePath -Quiet 6>&1 | ForEach-Object {
+        if ($_ -is [System.Management.Automation.InformationRecord]) {
+            # "12:00:00|00:00:01|00:00:00.250| - Issue: 'lab1-DC1'. Cause: ..."
+            $text = "$_" -replace '^[\d:.]+\|[\d:.]+\|[\d:.]+\|[\s-]*'
+            if ($text -match "^Issue: '(.*?)'\. Cause: (.+)$") { $text = "$($Matches[1]): $($Matches[2])" }
+            if ($text -match '\w') { $said += $text.Trim().TrimEnd('.') }
+        }
+        else { $_ }
+    }
+
+    # Two of its rules forbid what works. With one adapter, a router connects no networks, but it can be the gateway of a hybrid
+    # link. And a machine can have other DNS servers next to its domain controller; another rule sees to it that it has that one.
+    $reasons = @($said | Where-Object {
+        $_ -notlike '*does not have at least 2 network interfaces for routing' -and $_ -notlike '*The DNS server client address * does not point to a valid DNS server in the lab'
+    })
+    if (@($isGood)[-1] -or ($said -and -not $reasons)) {
+        foreach ($reason in $reasons) { Send-Log -Level 'Warning' -Message $reason }
+        return
+    }
+
+    if ($IsNew) { [System.IO.Directory]::Delete((Get-LabStorePath -LabName $LabName), $true) }
+    throw "AutomatedLab refuses this lab, and nothing was created. $(if ($reasons) { $reasons -join '. ' } else { 'It did not say why' })."
 }
 
 function Disable-PasswordExpiry {
@@ -993,11 +1032,13 @@ function Invoke-DeployLabCommand {
     Assert-MachineFolder -Path "$($definition.Target.Path)" -Machines @(Get-LabMachineDefinition -All | ForEach-Object { $_.ResourceName })
 
     Send-Progress -Stage 'Export' -Message 'Saving the lab definition' -StageIndex 2 -StageCount 0
+    $isNew = -not (Test-Path -LiteralPath (Get-LabStorePath -LabName $labName))
     Save-NewLab -LabName $labName
+    Assert-LabRules -LabName $labName -IsNew $isNew
 
     # Import what was just exported, exactly as Install-Lab would, so the lab is
     # registered before the stages are chosen from its machines.
-    $null = Import-Lab -Path (Get-LabDefinition).LabFilePath -NoDisplay
+    $null = Import-Lab -Path (Get-LabDefinition).LabFilePath -NoValidation -NoDisplay -ErrorAction Stop
 
     $run = Invoke-InstallPhases -Wanted $Parameters['phases'] -StageOffset 2 -ExtraStages 2
     if (-not $Parameters['phases']) { Remove-AnswerFiles -Machines (Get-InstalledMachineNames) }
@@ -1771,6 +1812,10 @@ function Invoke-LongCommand {
         }
         default { throw "Unknown command '$Command'." }
     }
+
+    # A 'break' outside of a loop ends every function up to the next loop or switch, such as the one above, and it is no
+    # error. AutomatedLab has some of these. Each command says at its end what it has done, so without that it did not get there.
+    if ($null -eq $script:CommandResult) { throw 'AutomatedLab stopped in the middle of this job and did not say why. The last lines of the log can help.' }
 }
 
 function ConvertTo-Hashtable {
