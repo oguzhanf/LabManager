@@ -34,9 +34,13 @@ internal static class Backend
     /// </summary>
     public static string LogDirectory => SecureStateRoot.IsVetted(StateDirectory) ? StateDirectory : AppContext.BaseDirectory;
 
-    /// <summary>Where the browser of the map keeps its files, for the same reasons. Null: beside the app, as usual.</summary>
-    public static string? BrowserDirectory =>
-        SecureStateRoot.IsVetted(StateDirectory) ? Path.Combine(StateDirectory, CleanProfile.FolderName, "Browser") : null;
+    /// <summary>
+    /// Where the browser of the map keeps its files, instead of beside the app. They are of no use to the next start, so each
+    /// has a folder of its own among the temporary files, and nothing has to believe what an earlier one has left.
+    /// </summary>
+    public static string? BrowserDirectory => Path.Combine(Path.GetTempPath(), BrowserName);
+
+    private static readonly string BrowserName = $"Browser-{Guid.NewGuid():N}";
 
     public static IAccessLevelStore AccessLevels { get; } = new SecureAccessLevelStore();
 

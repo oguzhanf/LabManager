@@ -51,7 +51,7 @@ internal static class Backend
 
     public static string LogDirectory => UserDirectory;
 
-    /// <summary>Not in a folder that every start deletes: the browser of the last one can still be there.</summary>
+    /// <summary>Beside the app, as usual.</summary>
     public static string? BrowserDirectory => null;
 
     public static IAccessLevelStore AccessLevels { get; } = new MemoryLevels();
