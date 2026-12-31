@@ -2,6 +2,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using LabManager.Core.Folders;
 using LabManager.Core.Models;
 using LabManager.HyperV.Guest;
 
