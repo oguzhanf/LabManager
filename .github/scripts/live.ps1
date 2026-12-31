@@ -10,6 +10,8 @@
   .github/scripts/live.ps1 -AddLab
 .EXAMPLE
   .github/scripts/live.ps1 -AddAutomatedLab
+.EXAMPLE
+  .github/scripts/live.ps1 -AddStateOf 1509e1f3af3af268cb54fb0720d47eb0911ddb03
 #>
 [CmdletBinding()]
 param(
@@ -21,6 +23,9 @@ param(
 
     # Adds only AutomatedLab, for tests that make a lab themselves.
     [Parameter(ParameterSetName = 'AddAutomatedLab', Mandatory)] [switch] $AddAutomatedLab,
+
+    # Builds an older version, and lets it use its state folder. Its worker and a job go on afterwards.
+    [Parameter(ParameterSetName = 'AddStateOf', Mandatory)] [string] $AddStateOf,
 
     # Prints what the tests wrote, which build.ps1 only shows for those that failed.
     [Parameter(ParameterSetName = 'ShowOutput', Mandatory)] [switch] $ShowOutput
@@ -127,6 +132,42 @@ switch ($PSCmdlet.ParameterSetName) {
         Copy-Item tests\LabManager.Core.Tests\Fixtures\lab2 $store -Recurse
         New-VMSwitch -Name externalswitch -SwitchType Internal | Out-Null
         New-VM -Name lab2-dc01 -Generation 2 -MemoryStartupBytes 1GB -NoVHD -SwitchName externalswitch | Format-Table Name, State, Generation
+    }
+
+    'AddStateOf' {
+        # That version does not load AutomatedLab without this folder.
+        New-Item D:\LabSources -ItemType Directory -Force | Out-Null
+
+        $old = Join-Path $env:RUNNER_TEMP 'older'
+        git fetch --quiet --depth 1 origin $AddStateOf
+        git worktree add --quiet --detach $old $AddStateOf
+        foreach ($project in 'Automation', 'HyperV') {
+            dotnet publish "$old\src\LabManager.$project" --output "$old\out" -v quiet -clp:NoSummary
+            if ($LASTEXITCODE -ne 0) { throw "LabManager.$project of $AddStateOf could not be built (code $LASTEXITCODE)." }
+            Add-Type -Path "$old\out\LabManager.$project.dll"
+        }
+
+        # The same calls as in its app. PowerShell would turn $null into an empty text.
+        $default = [NullString]::Value
+        $null = [LabManager.Automation.SecureStateRoot]::Ensure($default, $true)
+        $worker = [LabManager.Automation.WorkerHost]::new($default, "$old\out\Worker\worker.ps1")
+        $jobs = [LabManager.Automation.JobHost]::new($worker, $null)
+        foreach ($script in "'works'", 'Start-Sleep -Seconds 1800') {
+            $parameters = [Collections.Generic.Dictionary[string, object]]::new()
+            $parameters['description'] = 'Live check'
+            $parameters['script'] = [string] $script
+            $id = $jobs.StartJobAsync('RunScript', $parameters, [Threading.CancellationToken]::None, $null).GetAwaiter().GetResult()
+            while ($script -notlike 'Start-Sleep*' -and $jobs.GetSnapshot($id).IsRunning) { Start-Sleep -Milliseconds 200 }
+        }
+        $lock = $worker.EnsureWorker()
+
+        # Any key serves as the one of a machine.
+        $keys = [LabManager.HyperV.Guest.SshKeyStore]::new($default, $null)
+        $key = $keys.EnsureKeyAsync([Threading.CancellationToken]::None).GetAwaiter().GetResult()
+        $keys.PinHostKey([guid]::NewGuid(), [string[]] '192.168.100.10', '192.168.100.10', ($key -split ' ')[0..1] -join ' ')
+
+        Write-Host "The worker of $AddStateOf runs as process $($lock.Pid). Its state folder:"
+        icacls "$env:ProgramData\LabManager" /t
     }
 
     'ShowOutput' {

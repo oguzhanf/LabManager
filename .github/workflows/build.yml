@@ -130,7 +130,14 @@ jobs:
           persist-credentials: false
       - name: Install AutomatedLab
         run: .github/scripts/live.ps1 -AddAutomatedLab
+      - name: Use version 0.1.0
+        run: .github/scripts/live.ps1 -AddStateOf 1509e1f3af3af268cb54fb0720d47eb0911ddb03
+      - name: Start on what version 0.1.0 has left
+        env:
+          LABMANAGER_LIVE_CHANGES: 1
+        run: .github/scripts/build.ps1 -Tests HyperV -Named OldStateLiveTests
       - name: Run jobs on a lab, like the app does
+        if: ${{ !cancelled() }}
         env:
           LABMANAGER_LIVE_CHANGES: 1
         run: .github/scripts/build.ps1 -Tests HyperV -Named LabJobLiveTests

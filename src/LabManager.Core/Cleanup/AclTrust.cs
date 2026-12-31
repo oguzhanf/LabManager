@@ -43,19 +43,21 @@ public static class AclTrust
     // or taking ownership is not.
     private const long FolderTolerated = 0x2 | 0x4 | 0x10 | 0x100;
 
+    /// <param name="nameOf">What to call an account in the reason. Without it, its SID.</param>
     /// <returns>Null when trusted, otherwise the reason it is not.</returns>
-    public static string? Evaluate(string? ownerSid, IEnumerable<AceInfo> aces, bool isFolder = false)
+    public static string? Evaluate(string? ownerSid, IEnumerable<AceInfo> aces, bool isFolder = false, Func<string, string>? nameOf = null)
     {
+        nameOf ??= sid => sid;
         var mask = isFolder ? WriteMask & ~FolderTolerated : WriteMask;
 
         if (string.IsNullOrEmpty(ownerSid)) return "its owner could not be determined";
-        if (!TrustedOwners.Contains(ownerSid)) return $"it is owned by {ownerSid}, not Administrators or SYSTEM";
+        if (!TrustedOwners.Contains(ownerSid)) return $"it is owned by {nameOf(ownerSid)}, not Administrators or SYSTEM";
 
         foreach (var ace in aces)
         {
             if (!ace.Allow || ace.InheritOnly) continue;
             if ((ace.Rights & mask) == 0) continue;
-            if (!TrustedWriters.Contains(ace.Sid)) return $"{ace.Sid} has write access to it";
+            if (!TrustedWriters.Contains(ace.Sid)) return $"{nameOf(ace.Sid)} has write access to it";
         }
 
         return null;
