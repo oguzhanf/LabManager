@@ -1,4 +1,5 @@
 using LabManager.Core.Inventory;
+using LabManager.Core.LabStore;
 using LabManager.Core.Models;
 
 namespace LabManager.Core.Tests;
@@ -44,6 +45,21 @@ public class HostAttentionTests
         Assert.Equal(["broken cannot be read", "lab2 is partly deployed", "lab3 may be a leftover"], found.Select(f => f.Title));
         Assert.Contains("gone", found[1].Message);
         Assert.Equal(("LabDetail", "lab2"), (found[1].PageTag, found[1].PageParameter));
+    }
+
+    /// <summary>Everything that works on labs refuses these, so the user has to hear of them before he tries.</summary>
+    [Fact]
+    public void LabsThatOthersCanChange_AreOneEntry_ThatLeadsToWhatHelps()
+    {
+        static Lab Foreign(string name) =>
+            new() { Name = name, DirectoryPath = name, Machines = [Machine(name + "-dc1")], TrustProblem = "Lab.xml: everybody can write to it" };
+
+        var one = Assert.Single(Find([Foreign("lab1")], OnHost("lab1-dc1")));
+        Assert.Equal(("lab1 is not used", "Capabilities", TrustedDefinition.Capability), (one.Title, one.PageTag, one.PageParameter));
+
+        var many = Assert.Single(Find([Foreign("lab1"), Foreign("lab2")], OnHost("lab1-dc1"), OnHost("lab2-dc1")));
+        Assert.StartsWith("2 labs", many.Title);
+        Assert.Contains("lab1, lab2", many.Message);
     }
 
     [Fact]

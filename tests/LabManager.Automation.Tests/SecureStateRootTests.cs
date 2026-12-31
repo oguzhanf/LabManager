@@ -140,7 +140,7 @@ public class SecureStateRootTests : IDisposable
         File.WriteAllText(Path.Combine(root, "request.json"), "x");
 
         Assert.Empty(SecureStateRoot.SecureChildren(root, path => { File.Delete(path); return null; }, _ => { },
-            null, () => throw new InvalidOperationException("no quarantine expected"), out _));
+            null, _ => throw new InvalidOperationException("no quarantine expected"), out _));
     }
 
     [ElevatedFact]
@@ -253,7 +253,7 @@ public class SecureStateRootTests : IDisposable
         var quarantineDir = Path.Combine(_base, "LabManager.untrusted-mig");
         var moved = SecureStateRoot.SecureChildren(root,
             p => Fake(p, n => n == "mine.txt" ? me : "S-1-5-21-1-2-3-1002"),
-            e => secured.Add(Path.GetFileName(e.Path)), [me], () => Directory.CreateDirectory(quarantineDir).FullName, out _);
+            e => secured.Add(Path.GetFileName(e.Path)), [me], _ => Directory.CreateDirectory(quarantineDir).FullName, out _);
 
         Assert.Equal(["mine.txt"], secured);
         Assert.Equal([Path.Combine(root, "theirs.txt")], moved);
@@ -382,7 +382,7 @@ public class SecureStateRootTests : IDisposable
         var quarantineDir = Path.Combine(_base, "LabManager.untrusted-test");
 
         var moved = SecureStateRoot.SecureChildren(root, p => Fake(p, Owner), e => secured.Add(Path.GetFileName(e.Path)),
-            null, () => Directory.CreateDirectory(quarantineDir).FullName, out var quarantine);
+            null, _ => Directory.CreateDirectory(quarantineDir).FullName, out var quarantine);
 
         Assert.Equal(quarantineDir, quarantine);
         Assert.Equal(3, moved.Count);
@@ -411,7 +411,7 @@ public class SecureStateRootTests : IDisposable
 
         // The real inspector sees link count 2; the fake mirrors that.
         var moved = SecureStateRoot.SecureChildren(root, p => Fake(p, _ => SecureStateRoot.SystemSid, links: 2),
-            e => secured.Add(e.Path), null, () => Directory.CreateDirectory(quarantineDir).FullName, out _);
+            e => secured.Add(e.Path), null, _ => Directory.CreateDirectory(quarantineDir).FullName, out _);
 
         Assert.Single(moved);
         Assert.Empty(secured);
@@ -426,7 +426,7 @@ public class SecureStateRootTests : IDisposable
         File.WriteAllText(Path.Combine(root, "Jobs", "a.ndjson"), "ok");
 
         var moved = SecureStateRoot.SecureChildren(root, p => Fake(p, _ => SecureStateRoot.SystemSid), _ => { },
-            null, () => throw new InvalidOperationException("no quarantine expected"), out var quarantine);
+            null, _ => throw new InvalidOperationException("no quarantine expected"), out var quarantine);
 
         Assert.Empty(moved);
         Assert.Null(quarantine);
@@ -440,7 +440,7 @@ public class SecureStateRootTests : IDisposable
 
         // What another process has open cannot be inspected, and would be moved to the quarantine.
         var moved = SecureStateRoot.SecureChildren(root, p => Path.GetFileName(p) == CleanProfile.FolderName ? Fake(p, _ => SecureStateRoot.SystemSid) : null,
-            _ => { }, null, () => throw new InvalidOperationException("no quarantine expected"), out _);
+            _ => { }, null, _ => throw new InvalidOperationException("no quarantine expected"), out _);
 
         Assert.Empty(moved);
     }

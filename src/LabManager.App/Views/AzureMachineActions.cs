@@ -65,7 +65,7 @@ internal sealed partial class AzureMachineActions(Func<XamlRoot?> root)
                 busy ?? (isRunning || machine.IsBilledWhileOff ? null : "It is off"), "Shuts it down and gives its hardware back, so only its disks are billed"),
             Power(machine, "Restart", "\uE72C", "Restarting", "was restarted", AzureFeature.Machines.RestartAsync, busy ?? (isRunning ? null : "It does not run")),
             AzureNetworkActions.Change("Change the size…", "\uE950", () => ResizeAsync(machine), busy) with { StartsGroup = true, AlsoNeeds = alsoNeeds },
-            AzureNetworkActions.Change("Automatic shutdown…", "\uE823", () => ChangeShutdownAsync(machine, azure, lab?.Name), busy),
+            AzureNetworkActions.Change("Automatic shutdown…", "\uE823", () => ChangeShutdownAsync(machine, lab?.Name), busy),
             .. lab is null ? [] : new[] { ResourceAction.OpenPage("Open lab", "\uE821", "LabDetail", lab.Name) with { StartsGroup = true } },
             ResourceAction.OpenPage("Show on map", "\uE707", "Map", ArmId.MapNode(machine.Id)) with { StartsGroup = lab is null },
             AzureNetworkActions.OpenInPortal(machine.Id),
@@ -162,10 +162,10 @@ internal sealed partial class AzureMachineActions(Func<XamlRoot?> root)
 
     private sealed record Shutdown(TimeOnly? Time, string ZoneId, bool IsForAll);
 
-    private async Task ChangeShutdownAsync(AzureMachine machine, AzureInventory azure, string? lab)
+    private async Task ChangeShutdownAsync(AzureMachine machine, string? lab)
     {
         var now = machine.Shutdown is { IsEnabled: true } on ? on : null;
-        var others = azure.Machines.Where(m => ArmId.Same(m.ResourceGroup, machine.ResourceGroup)).ToList();
+        var others = (AzureFeature.Inventory.Current?.Machines ?? []).Where(m => ArmId.Same(m.ResourceGroup, machine.ResourceGroup)).ToList();
         var zones = TimeZoneInfo.GetSystemTimeZones();
         var zoneId = now?.TimeZoneId ?? TimeZoneInfo.Local.Id;
 

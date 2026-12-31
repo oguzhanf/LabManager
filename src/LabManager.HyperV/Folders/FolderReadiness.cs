@@ -51,7 +51,7 @@ public static class FolderReadiness
         List<CapabilityEvidence> evidence =
         [
             new("Labs", $"{labs.Count}", Source: store.Path),
-            Who("Can change them", people, self),
+            Who(unused.Count == 0 ? "Can change them" : "Can change the others", people, self),
             new("Can read the passwords in them", readers.Count > 0 ? Capital(Accounts.Describe(readers)) : "Only administrators", readers.Count > 0 ? EvidenceOutcome.Warning : EvidenceOutcome.Pass),
         ];
         if (unused.Count > 0) evidence.Add(new("Not used", string.Join(", ", unused.Select(l => $"{l.Name} ({Accounts.Describe([l.Who])} can change it)")), EvidenceOutcome.Warning));

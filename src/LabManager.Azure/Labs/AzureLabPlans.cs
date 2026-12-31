@@ -95,7 +95,7 @@ public sealed class AzureLabPlans(IAzureSession session, AzureLimits limits, Azu
             steps.Add(new ChangeStep
             {
                 Id = id, Action = action, Resource = new PlanResource("Lab definition", machine, null, "This computer"), Title = title, Changes = shown,
-                IsDestructive = action == ChangeAction.Delete, IsReversible = action != ChangeAction.Delete,
+                IsDestructive = action == ChangeAction.Delete, IsReversible = true,
                 ReversalNote = action == ChangeAction.Delete ? "Add the machine again to get a new one." : "The old size can be set again.",
             });
         }

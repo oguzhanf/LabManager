@@ -58,12 +58,12 @@ public class ReadinessTests
     [InlineData(61, 1340, ReadinessState.Ready)]
     [InlineData(3, 1340, ReadinessState.Limited)]
     [InlineData(61, 20, ReadinessState.Limited)]
-    public void Capacity_LooksAtTheVolumeWhereNewDisksGo(int freeMemoryGb, int freeOnDataGb, ReadinessState expected)
+    public void Capacity_LooksAtTheVolumeWhereNewLabsPutTheirMachines(int freeMemoryGb, int freeOnDataGb, ReadinessState expected)
     {
         var host = new HyperVHostInfo
         {
             ComputerName = "HOST1", TotalMemoryBytes = 128L << 30, AvailableMemoryBytes = (long)freeMemoryGb << 30,
-            VirtualHardDiskPath = @"D:\Hyper-V\Virtual Hard Disks",
+            VirtualHardDiskPath = @"C:\ProgramData\Microsoft\Windows\Virtual Hard Disks",
             Volumes =
             [
                 new HostVolume { Name = "C:", FreeBytes = 5L << 30, TotalBytes = 476L << 30 },
@@ -71,7 +71,7 @@ public class ReadinessTests
             ],
         };
 
-        Assert.Equal(expected, ComputerCapabilities.Capacity(host).State);
+        Assert.Equal(expected, ComputerCapabilities.Capacity(host, @"D:\AutomatedLab-VMs").State);
     }
 
     [Theory]
@@ -159,12 +159,16 @@ public class ReadinessTests
 
         public List<string> Applied { get; } = [];
 
+        /// <summary>How many times the process ends in the middle.</summary>
+        public int Ends { get; set; }
+
         public Task<HyperVProcessOutput> RunAsync(HyperVInvocation invocation, CancellationToken cancellationToken)
         {
             // Only the check assigns a result with "applied".
             if (!invocation.Script.Contains("applied =", StringComparison.Ordinal))
             {
                 Applied.Add(invocation.Operation);
+                if (Ends-- > 0) return Task.FromResult(new HyperVProcessOutput(5, "Enabling CredSSP", "", false));
                 _present.Add(invocation.Operation);
             }
 
@@ -189,6 +193,20 @@ public class ReadinessTests
         Assert.Equal(PlanOutcome.Succeeded, (await Run()).Outcome);
         Assert.Equal(PlanOutcome.Succeeded, (await Run()).Outcome);
         Assert.Equal(["module:automatedlab"], runner.Applied);
+    }
+
+    [Theory]
+    [InlineData(1, PlanOutcome.Succeeded)]
+    [InlineData(2, PlanOutcome.Failed)]
+    public async Task AStepWhoseProcessEndsInTheMiddle_IsTriedOnceMore(int ends, PlanOutcome expected)
+    {
+        var runner = new SetupRunner { Ends = ends };
+        var plan = await new HostSetup(runner).BuildPlanAsync(HostSetup.AllowLabRemoting);
+        var result = await new PlanRunner(new FixedAccess(AccessLevel.Manage))
+            .RunAsync(plan, new PlanApproval(plan.Id), new HostSetupExecutor(runner), null, null, CancellationToken.None);
+
+        Assert.Equal(expected, result.Outcome);
+        Assert.Equal(["remoting:labs", "remoting:labs"], runner.Applied);
     }
 
     [Fact]

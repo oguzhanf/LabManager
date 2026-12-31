@@ -16,10 +16,14 @@ internal static class FolderBackend
 
     public static LabFolderService Folders { get; } = new(new Memory(), AppServices.Access, new Drives());
 
-    /// <summary>Everything is protected, except that everybody can read the labs. That is how AutomatedLab creates them.</summary>
+    /// <summary>
+    /// Everything is protected, except that everybody can read the labs. That is how AutomatedLab creates them. And
+    /// everybody can change one of them.
+    /// </summary>
     public static FolderInspector Inspect { get; } = (path, kind, _) => new FolderReport(path, kind)
     {
-        Exists = true, Owner = AclTrust.Administrators, SeenBy = kind == LabFolderKind.Definitions ? [Users] : [], Items = 40,
+        Exists = true, Owner = AclTrust.Administrators, Items = 40,
+        SeenBy = kind == LabFolderKind.Definitions ? [Users] : [], Foreign = kind == LabFolderKind.Definitions ? [new(@"Labs\lab4\Lab.xml", Users)] : [],
     };
 
     public static FolderPlans Plans { get; } = new(Backend.HyperVRunner, Backend.StateDirectory, Inspect);

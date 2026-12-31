@@ -14,8 +14,15 @@ public sealed partial class AzurePane : UserControl
 
     public event EventHandler? CloseRequested;
 
+    private AzureEntry? _shown;
+
     internal void Show(AzureEntry entry)
     {
+        // Azure is read again every few minutes. Building the same again would close a menu that is open, and take the
+        // focus from somebody who works with the keyboard.
+        if (entry.LooksLike(_shown)) return;
+        _shown = entry;
+
         Pane.Title = entry.Title;
         Pane.Subtitle = entry.Subtitle.Length > 0 ? $"{entry.Kind}  ·  {entry.Subtitle}" : entry.Kind;
         StatePill.Look = entry.Look;

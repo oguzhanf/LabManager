@@ -221,6 +221,15 @@ public sealed class AzureNetworkTests
     }
 
     [Fact]
+    public async Task ANewRule_IsShownInWords_AndWithoutWhatIsEmpty()
+    {
+        var changes = Assert.Single((await _plans.SaveRuleAsync(HubGroup, Rdp("203.0.113.10"))).Steps).Changes;
+
+        Assert.Equal(["Action", "Ports", "From", "To", "Priority"], changes.Select(c => c.Name));
+        Assert.Equal("Every machine behind the group", changes[3].After);
+    }
+
+    [Fact]
     public void AFormSaysAtOnce_ThatARuleIsTooOpen()
     {
         Assert.Contains("Port 22 (SSH), 3389 (Remote Desktop) must not be open to everyone", NetworkRules.CheckExposure(Rdp("Internet") with { Ports = ["22", "3000-4000"] }));
@@ -403,6 +412,7 @@ public sealed class AzureNetworkTests
         var plan = await _plans.SaveBastionAsync(new BastionDraft { Name = "bas-lab", NetworkId = Lab, Tier = "Standard", AllowsNativeClients = true });
 
         Assert.Equal(["Subnet", "Public IP address", "Bastion host"], plan.Steps.Select(s => s.Resource.Kind));
+        Assert.DoesNotContain("for machines", plan.Steps[0].Changes[0].After); // no machine can be in that subnet
         Assert.StartsWith("10.20.0.0/26", plan.Steps[0].Changes[0].After); // the first free range
         Assert.DoesNotContain(plan.Warnings, w => w.Contains("internet"));
         await DoAsync(plan);
@@ -438,7 +448,7 @@ public sealed class AzureNetworkTests
 
         await DoAsync(await _plans.SaveRecordAsync(new RecordDraft { ZoneId = zone, Name = "files", Values = ["10.20.1.30"] }));
         await DoAsync(await _plans.SaveRecordAsync(new RecordDraft { Id = $"{zone}/A/files", ZoneId = zone, Name = "files", Values = ["10.20.1.30", "10.20.1.31"], TimeToLiveSeconds = 60 }));
-        Assert.Contains("There is already a A record", Assert.Single((await _plans.SaveRecordAsync(new RecordDraft { ZoneId = zone, Name = "files", Values = ["10.20.1.32"] })).Blockers));
+        Assert.Contains("There is already a record 'files' of the type A.", Assert.Single((await _plans.SaveRecordAsync(new RecordDraft { ZoneId = zone, Name = "files", Values = ["10.20.1.32"] })).Blockers));
         Assert.Contains("takes no other", Assert.Single((await _plans.SaveRecordAsync(new RecordDraft { ZoneId = zone, Name = "files", Type = "CNAME", Values = ["x.contoso.com"] })).Blockers));
 
         var plan = await _plans.DeleteZoneAsync(zone);
@@ -450,10 +460,17 @@ public sealed class AzureNetworkTests
     [Fact]
     public async Task ANetwork_RegistersItsMachinesInOneZoneOnly()
     {
-        var plan = await _plans.CreateZoneAsync(new ZoneDraft("other.contoso.com", NewPlace) { Links = [new(Hub, RegistersMachines: true)] });
+        const string refusal = "already register in 'cloud.contoso.com'";
+        var draft = new ZoneDraft("other.contoso.com", NewPlace) { Links = [new(Hub, RegistersMachines: true)] };
+        Assert.Contains(refusal, Assert.Single((await _plans.CreateZoneAsync(draft)).Blockers));
 
-        Assert.Contains("already register in 'cloud.contoso.com'", Assert.Single(plan.Blockers));
+        // The same for a network that is linked already.
+        await DoAsync(await _plans.CreateZoneAsync(draft with { Links = [new(Hub, RegistersMachines: false)] }));
+        var other = ArmId.Of(InMemoryArm.Subscription, "rg-new", ArmTypes.PrivateZones, draft.Name);
+        Assert.Contains(refusal, Assert.Single((await _plans.LinkZoneAsync(other, new ZoneLinkDraft(Hub, RegistersMachines: true))).Blockers));
+
         await DoAsync(await _plans.LinkZoneAsync(Zone, new ZoneLinkDraft(Hub, RegistersMachines: false)));
+        await DoAsync(await _plans.LinkZoneAsync(other, new ZoneLinkDraft(Hub, RegistersMachines: true)));
     }
 
     [Theory]

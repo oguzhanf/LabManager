@@ -75,6 +75,7 @@ public class FolderReadinessTests
         });
 
         Assert.StartsWith("3 labs are not used", report.Summary);
+        Assert.Contains(report.Evidence, e => e is { Label: "Can change the others", Value: "Only administrators" });
         Assert.Equal((ReadinessState.Limited, "folders.protect.definitions folders.takeover folders.takeover"), Of(report));
         Assert.Equal(["Take over 'lab2'", "Take over 'lab3'"], report.Fixes.Skip(1).Select(f => f.Title)); // something there is of another person, or nobody knows whose
     }

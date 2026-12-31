@@ -1567,7 +1567,23 @@ function New-WorkerPipe {
 
     New-Object System.IO.Pipes.NamedPipeServerStream(
         $Name, [System.IO.Pipes.PipeDirection]::InOut, 1, [System.IO.Pipes.PipeTransmissionMode]::Byte,
-        [System.IO.Pipes.PipeOptions]::None, 0, 0, $security)
+        [System.IO.Pipes.PipeOptions]::Asynchronous, 0, 0, $security)
+}
+
+function Wait-ForApp {
+    <#
+    .SYNOPSIS
+        Waits until the app connects. False when the app was uninstalled: this process outlives it, and nobody would end it.
+    #>
+    param([System.IO.Pipes.NamedPipeServerStream]$Pipe, [string]$ScriptPath = $PSCommandPath, [int]$Seconds = 10)
+
+    $connection = $Pipe.BeginWaitForConnection($null, $null)
+    while (-not $connection.AsyncWaitHandle.WaitOne($Seconds * 1000)) {
+        if (-not (Test-Path -LiteralPath $ScriptPath)) { return $false }
+    }
+
+    $Pipe.EndWaitForConnection($connection)
+    $true
 }
 
 function Start-WorkerServer {
@@ -1589,7 +1605,7 @@ function Start-WorkerServer {
     try {
         while ($true) {
             $script:Pipe = New-WorkerPipe -Name $PipeName
-            $script:Pipe.WaitForConnection()
+            if (-not (Wait-ForApp -Pipe $script:Pipe)) { break }
 
             $encoding = New-Object System.Text.UTF8Encoding $false
             $reader = New-Object System.IO.StreamReader($script:Pipe, $encoding)
@@ -1687,7 +1703,6 @@ function Import-JobModules {
         Loads AutomatedLab for the commands that need it.
     #>
     param([string]$Command, [hashtable]$Parameters)
-
 
     # A script only gets it when it asks.
     if ($Command -ne 'RunScript' -or ($Parameters.ContainsKey('importAutomatedLab') -and [bool]$Parameters['importAutomatedLab'])) {

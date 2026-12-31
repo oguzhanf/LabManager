@@ -22,7 +22,7 @@ By contributing, you agree that your contribution is licensed under the MIT lice
 ## Builds on GitHub
 
 GitHub builds every push to a branch: the solution, the sample build and all test projects, as administrator on
-Windows Server. That takes two to three minutes.
+Windows Server. That takes three to four minutes.
 
 ```powershell
 git push origin my-branch
@@ -31,13 +31,20 @@ tools/wait-for-build.ps1   # waits for the last commit, then shows what 'gh run 
 
 - The annotations at the end have the totals of each test project, and the messages of failed tests and of the compiler.
 - A newer push to the same branch cancels the older build.
-- More jobs take some minutes longer, so they only run when the message of the last commit asks for them:
+- After the build, `tools/verify-app.ps1` starts the app with settings that another program could have made, and checks
+  that they do not count. Then it opens the app itself, the one without sample data.
+- More jobs take longer, so they only run when the message of the last commit asks for them:
   - `[install]` installs and updates AutomatedLab from the PowerShell Gallery, and sets up what else it needs, the way
-    the app does.
+    the app does. Then it opens the app and waits for the worker.
   - `[live]` runs the tests that need a real Hyper-V host. `.github/scripts/live.ps1` puts on the machine what they need.
     `[networks]`, `[folders]` and `[labs]` run only those for the networks, the folders or the labs of a host.
   - `[connection]` changes the connection of the machine itself. `[live]` leaves this out, because GitHub loses the
     machine for a while.
+  - `[installer]` builds an installer to try out, which GitHub keeps for 14 days, and does with it what a user does.
+    `.github/scripts/try-installer.ps1` installs it on a computer without Lab Manager, over version 0.1.0 and below a
+    later version, uses the app, uninstalls it and lists what is left. The pictures of that are kept for three days. The
+    third number of its version is the number of the run. It is no release: it has no signature, so no installed copy
+    takes it as an update.
 
 To see the app, ask for pictures in the message of the last commit. GitHub keeps them for three days, and the
 annotations have the command that downloads them.
@@ -47,5 +54,7 @@ annotations have the command that downloads them.
 | `[pictures]` | The main pages with sample data, light and dark |
 | `[pictures Home LabDetail:lab1]` | Only these pages |
 | `[pictures Labs Labs=View]` | This page while the area Labs is at View |
+| `[forms]` | Forms filled in, and the review that follows each. `tools/sample-forms.ps1` has the list |
+| `[forms rule nat Dark]` | Only these forms, dark instead of light |
 
 `.github/workflows/build.yml` has the jobs, and `.github/scripts/build.ps1` has what they do.

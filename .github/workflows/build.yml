@@ -33,6 +33,8 @@ jobs:
           persist-credentials: false
       - name: Build
         run: .github/scripts/build.ps1 -Build LabManager.slnx
+      - name: Check the app from outside
+        run: .github/scripts/build.ps1 -Check tools/verify-app.ps1
 
   tests:
     name: Tests
@@ -62,6 +64,13 @@ jobs:
         env:
           LABMANAGER_INSTALL_TESTS: 1
         run: .github/scripts/build.ps1 -Tests HyperV -Named ModuleInstallTests
+      - name: Build the app
+        run: .github/scripts/build.ps1 -Build src/LabManager.App
+      - name: Open it, with the worker that needs AutomatedLab
+        run: |
+          # The tests above created it. A new computer has none, and the worker has to start there too.
+          Remove-Item C:\LabSources -Recurse -Force
+          .github/scripts/build.ps1 -Check tools/verify-app.ps1
 
   # Needs a real Hyper-V host and changes it, so only when the last commit asks for it.
   live:
@@ -187,6 +196,42 @@ jobs:
         if: ${{ !cancelled() }}
         run: .github/scripts/live.ps1 -ShowOutput
 
+  # Builds what a user installs, and does with it what a user does. It is no release.
+  installer:
+    name: Installer
+    if: contains(github.event.head_commit.message, '[installer]')
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build it
+        run: .github/scripts/build.ps1 -Installer
+      - name: Keep it
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: artifacts/*.msi
+          archive: false # The file itself: its name is the name of the artifact.
+          retention-days: 14
+          if-no-files-found: error
+      - name: Install it on a new computer
+        run: .github/scripts/try-installer.ps1 -OnNewComputer
+      - name: Build version 0.1.0 and a later one
+        if: ${{ !cancelled() }}
+        run: .github/scripts/try-installer.ps1 -BuildOthers
+      - name: Install it over version 0.1.0, and the later one over it
+        if: ${{ !cancelled() }}
+        run: .github/scripts/try-installer.ps1 -OverOldVersion
+      - name: Keep the pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-pictures
+          path: pictures
+          retention-days: 3
+          if-no-files-found: ignore
+
   sample:
     name: Sample build
     runs-on: windows-2025
@@ -202,8 +247,13 @@ jobs:
         env:
           MESSAGE: ${{ github.event.head_commit.message }}
         run: .github/scripts/build.ps1 -PicturesFor $env:MESSAGE
+      - name: Open the forms
+        if: contains(github.event.head_commit.message, '[forms')
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: .github/scripts/build.ps1 -FormsFor $env:MESSAGE
       - name: Keep the pictures
-        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[pictures') }}
+        if: ${{ !cancelled() && (contains(github.event.head_commit.message, '[pictures') || contains(github.event.head_commit.message, '[forms')) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pictures

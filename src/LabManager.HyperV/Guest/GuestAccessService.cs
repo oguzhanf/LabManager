@@ -191,7 +191,7 @@ public sealed class GuestAccessService(
     }
 
     /// <summary>
-    /// Opens an interactive ssh session in a new terminal. Returns an error message, or null on success.
+    /// Opens an interactive ssh session in a new window. Returns an error message, or null on success.
     /// Throws <see cref="SshLauncher.HostKeyNotPinnedException"/> when no host key is pinned and
     /// <paramref name="acceptNewHostKey"/> is false; the caller should ask the user and retry.
     /// </summary>
@@ -203,6 +203,7 @@ public sealed class GuestAccessService(
         var credential = ResolveCredential(vmName);
         if (credential is null) return NoCredential(vmName).Error!.Message;
         if (!Keys.HasKey) return "No LabManager ssh key exists yet. Run Enable OpenSSH first.";
+        if (!File.Exists(SshLauncher.SshPath)) return "The OpenSSH client is not installed on this computer. Open Capabilities to add it.";
 
         var readiness = await CheckAsync(vmName, cancellationToken);
         // GuestNotWindows only rules out PowerShell Direct; ssh is exactly what a Linux guest needs.
@@ -214,8 +215,7 @@ public sealed class GuestAccessService(
         {
             Keys.VerifyStorage();
             if (CheckPin(readiness, address, acceptNewHostKey) is { } refused) return refused;
-            Process.Start(SshLauncher.BuildInteractive(
-                Keys, address, credential.Credential.UserName, vmName, FindWindowsTerminal(), acceptNewHostKey));
+            Process.Start(SshLauncher.BuildInteractive(Keys, address, credential.Credential.UserName, acceptNewHostKey))?.Dispose();
         }
         catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException
             || ex is InvalidOperationException and not SshLauncher.HostKeyNotPinnedException)
@@ -247,14 +247,6 @@ public sealed class GuestAccessService(
         var readiness = await CheckAsync(vmName, cancellationToken);
         if (readiness.VmId is not { } vmId) return readiness.Blocker?.Message ?? "The VM identity is unknown.";
         return Keys.ForgetPin(vmId) ? "The ssh host key pin was forgotten." : "This VM has no ssh host key pin.";
-    }
-
-    private static string? FindWindowsTerminal()
-    {
-        var path = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Microsoft", "WindowsApps", "wt.exe");
-        return File.Exists(path) ? path : null;
     }
 
     private static GuestRunResult NoCredential(string vmName) => GuestRunResult.Failure(

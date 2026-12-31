@@ -85,7 +85,8 @@ internal sealed partial class AzureNetworkActions(Func<XamlRoot?> root)
     public ResourceAction AddRecord(AzureDnsZone zone) => Change("Add a record…", "\uE710", () => ChangeRecordAsync(zone, null));
 
     public ResourceAction LinkNetwork(AzureDnsZone zone) =>
-        Change("Link a network…", "\uE71B", () => LinkZoneAsync(zone, null), zone.Links.Count >= Azure.Networks.Count ? "Every network is linked" : null, "Its machines can then look up the names");
+        Change("Link a network…", "\uE71B", () => LinkZoneAsync(zone, null), Azure.Networks.Count == 0 ? "There is no network"
+            : Azure.Networks.All(n => zone.Links.Any(l => ArmId.Same(l.NetworkId, n.Id))) ? "Every network is linked" : null, "Its machines can then look up the names");
 
     // ---- What each thing offers ----
 
