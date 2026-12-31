@@ -113,8 +113,9 @@ public static class ArmTypes
     /// <summary>What to call a resource of this type. An unknown type is called what Azure calls it.</summary>
     public static string NameOf(string type) => ByType.TryGetValue(type, out var known) ? known.Name : type;
 
-    /// <summary>The same inside a sentence: "virtual network", but "NAT gateway".</summary>
-    public static string NameInText(string type) => NameOf(type) is { Length: > 1 } name && !char.IsUpper(name[1]) ? char.ToLowerInvariant(name[0]) + name[1..] : NameOf(type);
+    /// <summary>The same inside a sentence: "virtual network", but "NAT gateway" and "Bastion host".</summary>
+    public static string NameInText(string type) =>
+        NameOf(type) is { Length: > 1 } name && !char.IsUpper(name[1]) && !type.Equals(BastionHosts, StringComparison.OrdinalIgnoreCase) ? char.ToLowerInvariant(name[0]) + name[1..] : NameOf(type);
 }
 
 /// <summary>Builds and reads resource ids.</summary>

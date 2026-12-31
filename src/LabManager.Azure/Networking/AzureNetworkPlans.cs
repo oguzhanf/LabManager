@@ -121,7 +121,7 @@ public sealed partial class AzureNetworkPlans(IAzureSession session, AzureLimits
         if (resource.Tags.GetValueOrDefault(AzureTags.Link) is { } link)
             work.Block($"'{resource.Name}' is a part of the hybrid link '{link}'. Change it on the Hybrid links page.");
         if (resource.Tags.GetValueOrDefault(AzureTags.AutomatedLab) is { } lab)
-            work.Plan.Warnings.Add($"'{resource.Name}' is a part of the lab '{lab}'.");
+            work.Plan.Warnings.Add($"'{resource.Name}' is a part of the lab '{lab}'. What you change here stays when the lab gets more machines, and goes when the lab is removed.");
     }
 
     /// <summary>Gives subnets a security group, a route table or a NAT gateway.</summary>
@@ -335,8 +335,9 @@ public sealed partial class AzureNetworkPlans(IAzureSession session, AzureLimits
     private static void AddSubnet(Work work, string networkId, SubnetDraft draft)
     {
         var properties = new JsonObject { ["addressPrefix"] = draft.Prefix };
+        var isReserved = new AzureSubnet { Name = draft.Name }.IsReserved;
         var usable = NetworkRules.UsableAddresses(Ipv4Prefix.Parse(draft.Prefix));
-        var shown = new List<PropertyChange> { new("Address range", null, $"{draft.Prefix}, {usable} addresses for machines") };
+        var shown = new List<PropertyChange> { new("Address range", null, isReserved ? draft.Prefix : $"{draft.Prefix}, {usable} addresses for machines") };
 
         void Add(string property, string type, string? id)
         {
@@ -350,7 +351,7 @@ public sealed partial class AzureNetworkPlans(IAzureSession session, AzureLimits
         Add("natGateway", ArmTypes.NatGateways, draft.NatGatewayId);
 
         // Azure's own subnets have their own way out, and Azure decides about it.
-        if (!new AzureSubnet { Name = draft.Name }.IsReserved)
+        if (!isReserved)
         {
             properties["defaultOutboundAccess"] = draft.HasDefaultOutbound;
             shown.Add(new("Way to the internet", null, OutboundText(draft)));

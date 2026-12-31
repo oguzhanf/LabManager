@@ -45,6 +45,24 @@ internal sealed record AzureEntry
 
     /// <summary>Whether another page means this one: by its id, or by that of a part of it.</summary>
     public bool Holds(string id) => ArmId.Same(Id, id) || id.StartsWith(Id + "/", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether a pane that shows the other one shows all of this one already.</summary>
+    public bool LooksLike(AzureEntry? other) => other is not null && (ReferenceEquals(this, other) || Lines().SequenceEqual(other.Lines()));
+
+    /// <summary>Everything a pane shows of it.</summary>
+    private IEnumerable<string> Lines()
+    {
+        static IEnumerable<string> Of(ResourceActions? actions) => new[] { actions?.Main }.Concat(actions?.More ?? [])
+            .Select(a => a is null ? "" : $"{a.Text} {a.IsEnabled} {a.StartsGroup} {a.Hint}");
+
+        return
+        [
+            Id, Kind, Title, Subtitle, Hint, $"{Look}", .. Of(Actions), .. Facts.Select(f => $"{f}"),
+            .. Findings.Select(f => $"{f.Id} {f.Severity} {f.Title} {f.Detail} {f.ManualAction} {f.Repair?.Title}"),
+            .. Sections.SelectMany(s => (string[])[s.Title, s.Empty, .. Of(new ResourceActions(s.Add, []))]),
+            .. Sections.SelectMany(s => s.Cards).SelectMany(c => (string[])[c.Title, c.Subtitle, $"{c.Look}", .. (c.Facts ?? []).Select(f => $"{f}"), .. Of(c.Actions)]),
+        ];
+    }
 }
 
 /// <summary>One tab of an Azure page.</summary>

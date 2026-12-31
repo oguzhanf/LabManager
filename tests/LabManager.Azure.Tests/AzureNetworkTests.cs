@@ -221,6 +221,15 @@ public sealed class AzureNetworkTests
     }
 
     [Fact]
+    public async Task ANewRule_IsShownInWords_AndWithoutWhatIsEmpty()
+    {
+        var changes = Assert.Single((await _plans.SaveRuleAsync(HubGroup, Rdp("203.0.113.10"))).Steps).Changes;
+
+        Assert.Equal(["Action", "Ports", "From", "To", "Priority"], changes.Select(c => c.Name));
+        Assert.Equal("Every machine behind the group", changes[3].After);
+    }
+
+    [Fact]
     public void AFormSaysAtOnce_ThatARuleIsTooOpen()
     {
         Assert.Contains("Port 22 (SSH), 3389 (Remote Desktop) must not be open to everyone", NetworkRules.CheckExposure(Rdp("Internet") with { Ports = ["22", "3000-4000"] }));
@@ -403,6 +412,7 @@ public sealed class AzureNetworkTests
         var plan = await _plans.SaveBastionAsync(new BastionDraft { Name = "bas-lab", NetworkId = Lab, Tier = "Standard", AllowsNativeClients = true });
 
         Assert.Equal(["Subnet", "Public IP address", "Bastion host"], plan.Steps.Select(s => s.Resource.Kind));
+        Assert.DoesNotContain("for machines", plan.Steps[0].Changes[0].After); // no machine can be in that subnet
         Assert.StartsWith("10.20.0.0/26", plan.Steps[0].Changes[0].After); // the first free range
         Assert.DoesNotContain(plan.Warnings, w => w.Contains("internet"));
         await DoAsync(plan);

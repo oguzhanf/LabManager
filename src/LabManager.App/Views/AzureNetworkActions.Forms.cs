@@ -202,7 +202,7 @@ internal sealed partial class AzureNetworkActions
         var form = new AzureForm();
         var name = rule is null ? form.Text("Name", hint: "allow-https", help: NameIsFixed) : null;
         var direction = form.Choice("Traffic", ["Coming in", "Going out"], before.IsInbound ? 0 : 1);
-        var action = form.Choice("Is", ["Allowed", "Denied"], before.Allows ? 0 : 1);
+        var action = form.Choice("This traffic is", ["Allowed", "Denied"], before.Allows ? 0 : 1);
         var protocol = form.Choice("Protocol", ["TCP", "UDP", "ICMP, such as ping", "Any"], Math.Max(0, Array.FindIndex(protocols, p => ArmId.Same(p, before.Protocol))));
         var ports = form.Text("Ports", string.Join(", ", before.Ports), "443, 8080-8090", "Numbers and ranges, or * for all.");
         var from = form.Text("From", string.Join(", ", before.Sources), "203.0.113.10", "Addresses and ranges, one service tag such as VirtualNetwork or Internet, or * for everywhere.");
@@ -307,8 +307,8 @@ internal sealed partial class AzureNetworkActions
         // In the order of BastionDraft.Tiers.
         string[] tiers =
         [
-            "Developer: free, one connection at a time, for this network only", "Basic: also for connected networks",
-            "Standard: more connections, and Windows' own Remote Desktop client", "Premium: also records what happens on the screen",
+            "Developer: free, one at a time, for this network only", "Basic: also for connected networks",
+            "Standard: more connections, and Windows' own client", "Premium: also records what happens on the screen",
         ];
         var before = host is null ? new BastionDraft { Name = $"bastion-{network!.Name}", NetworkId = network.Id }
             : new BastionDraft { Id = host.Id, Name = host.Name, NetworkId = host.NetworkId, Tier = host.Sku, Instances = host.Instances, AllowsNativeClients = host.AllowsNativeClients };
@@ -344,7 +344,7 @@ internal sealed partial class AzureNetworkActions
         {
             var regions = await AzureFeature.Limits.GetRegionsAsync(cancellationToken);
             var name = form.Text("Name", hint: "cloud.contoso.com", help: "Names in it end with this. Only networks linked to the zone can look them up.");
-            var place = form.Place(Azure, regions);
+            var place = form.Place(Azure, regions, "Where the resource group goes, if it is new. The zone itself works in every region.");
             var links = Azure.Networks.OrderBy(n => n.Name, StringComparer.CurrentCultureIgnoreCase).Select(n => (n.Id, Box: form.Check($"Link the network '{n.Name}'", n.DnsServers.Count == 0,
                 n.DnsServers.Count == 0 ? "" : "It has DNS servers of its own. Its machines find the names only when these forward them."))).ToList();
             var registers = form.Check("Machines of these networks get a record by themselves",

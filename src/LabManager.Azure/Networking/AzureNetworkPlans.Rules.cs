@@ -72,12 +72,13 @@ public sealed partial class AzureNetworkPlans
     }
 
     private static void AddRule(Work work, string groupId, RuleDraft draft) =>
-        work.Plan.Create(ArmId.Child(groupId, "securityRules", draft.Name), Properties(RuleValues(draft, isPatch: false)), [.. RuleText(draft).Select(t => new PropertyChange(t.Label, null, t.Value))]);
+        work.Plan.Create(ArmId.Child(groupId, "securityRules", draft.Name), Properties(RuleValues(draft, isPatch: false)),
+            [.. RuleText(draft).Where(t => t.Value.Length > 0).Select(t => new PropertyChange(t.Label, null, t.Value))]);
 
     private static void AddRuleChange(Work work, AzureSecurityRule now, JsonObject live, RuleDraft draft)
     {
         var shown = RuleText(RuleDraft.From(now)).Zip(RuleText(draft)).Where(p => p.First.Value != p.Second.Value)
-            .Select(p => new PropertyChange(p.First.Label, p.First.Value, p.Second.Value)).ToList();
+            .Select(p => new PropertyChange(p.First.Label, p.First.Value is "" ? null : p.First.Value, p.Second.Value is "" ? null : p.Second.Value)).ToList();
         if (shown.Count > 0) work.Plan.Update(now.Id, live, Properties(RuleValues(draft, isPatch: true)), shown);
     }
 
@@ -109,10 +110,13 @@ public sealed partial class AzureNetworkPlans
     [
         ("Action", $"{(rule.Allows ? "Allow" : "Deny")}, {(rule.IsInbound ? "coming in" : "going out")}"),
         ("Ports", $"{string.Join(", ", rule.Ports.Select(p => p == "*" ? "All" : p))} {(rule.Protocol == "*" ? "of every protocol" : rule.Protocol.ToUpperInvariant())}"),
-        ("From", AddressText(rule.Sources)), ("To", AddressText(rule.Destinations)), ("Priority", $"{rule.Priority}"), ("Description", rule.Description),
+        ("From", AddressText(rule.Sources, isInside: !rule.IsInbound)), ("To", AddressText(rule.Destinations, isInside: rule.IsInbound)),
+        ("Priority", $"{rule.Priority}"), ("Description", rule.Description),
     ];
 
-    private static string AddressText(IReadOnlyList<string> addresses) => string.Join(", ", addresses.Select(a => a == "*" ? "Everywhere" : a));
+    /// <param name="isInside">True for the side on which the machines behind the group are.</param>
+    private static string AddressText(IReadOnlyList<string> addresses, bool isInside) =>
+        string.Join(", ", addresses.Select(a => a != "*" ? a : isInside ? "Every machine behind the group" : "Everywhere"));
 
     /// <exception cref="InvalidOperationException">See <see cref="SaveNetworkAsync"/>.</exception>
     public async Task<ChangePlan> DeleteRuleAsync(string ruleId, CancellationToken cancellationToken = default)

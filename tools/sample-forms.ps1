@@ -32,7 +32,7 @@ param(
     [ValidateSet('Light', 'Dark')] [string[]] $Themes = 'Light',
     [string] $OutDir = 'artifacts/forms',
     [int] $Width = 1500,
-    [int] $Height = 960,
+    [int] $Height = 1040,
     [switch] $NoBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -41,7 +41,7 @@ $ErrorActionPreference = 'Stop'
 $groups = '/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups'
 $inHub = "$groups/rg-hub/providers/Microsoft.Network"
 $inLab = "$groups/azlab1/providers/Microsoft.Network"
-$password = @{ 'Password of the administrator' = "Sample-$(New-Guid)" }
+$password = "Sample-$(New-Guid)"
 
 $table = [ordered]@{
     # ---- Networks in Azure ----
@@ -80,8 +80,8 @@ $table = [ordered]@{
     'lab-signed-out' = @{ Page = 'NewLab:azure:domain'; With = '--azure', 'out'; Shows = 'Nobody is signed in to Azure*' }
 
     # ---- The lab builder ----
-    'lab'            = @{ Page = 'NewLab:domain'; Fill = $password; Then = 'Deploy' }
-    'lab-azure'      = @{ Page = 'NewLab:azure:domain'; Fill = $password; Then = 'Deploy' }
+    'lab'            = @{ Page = 'NewLab:domain'; Fill = [ordered]@{ 'Name of the lab' = 'lab4'; 'Password of the administrator' = $password }; Then = 'Deploy' }
+    'lab-azure'      = @{ Page = 'NewLab:azure:domain'; Fill = [ordered]@{ 'Name of the lab' = 'azlab2'; 'Password of the administrator' = $password; 'Public addresses' = '203.0.113.10' }; Then = 'Deploy' }
     'lab-change'     = @{ Page = 'ModifyLab:lab1:+Routing'; Fill = @{}; Then = 'Review changes' }
     'lab-azure-change' = @{ Page = 'ModifyLab:azlab1:+WebServer'; Fill = @{}; Then = 'Review changes' }
 }
@@ -212,8 +212,12 @@ function Save-Dialog([string] $Name, $Part) {
     if (-not $scroll.Current.VerticallyScrollable) { return }
 
     $count = [Math]::Ceiling(100 / $scroll.Current.VerticalViewSize)
+    $inside = @(Get-Elements Edit, ComboBox, CheckBox $area)
     for ($i = 2; $i -le $count; $i++) {
-        $scroll.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll, 100 * ($i - 1) / ($count - 1))
+        # A form scrolls back to the field that has the focus, so the focus has to move.
+        $part = ($i - 1) / ($count - 1)
+        if ($inside.Count -gt 1) { $inside[[Math]::Floor($part * ($inside.Count - 1))].SetFocus() }
+        else { $scroll.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll, 100 * $part) }
         Start-Sleep -Milliseconds 500
         Save-Picture "$Name-$i"
     }
@@ -223,6 +227,12 @@ function Save-Dialog([string] $Name, $Part) {
 
 function Open-Form($Form) {
     $row = if ($Form.Row) { Find-Element ListItem $Form.Row }
+    if ($Form.Card) {
+        # The page learns more just after it opens, and builds the pane again.
+        Find-CardMenu $Form.Card | Out-Null
+        Start-Sleep -Seconds 2
+    }
+
     if ($Form.Menu) {
         Press-Element $(if ($Form.Card) { Find-CardMenu $Form.Card } else { Find-Element Button 'More actions' $row })
         Press-Element (Find-Element MenuItem $Form.Menu)
