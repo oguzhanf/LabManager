@@ -212,9 +212,11 @@ a link into the path meanwhile. A disk behind a link is kept, and the result say
 
 State is in `%ProgramData%\LabManager`, owned by Administrators with an admin-only access list. A folder at that
 place that others own or can change is moved aside when the app starts, and so is every such file in it. Explorer gives
-the user full control of a folder and of everything in it when he looks into it and chooses Continue. The app takes that
-right away again as soon as it needs the folder. Secrets for jobs go through a request file in that folder and are
-deleted after use. Lab files must pass a trust check before the app acts on them.
+an administrator full control of a folder and of everything in it when he looks into it and chooses Continue. The app
+takes that right away again as soon as it needs the folder. It does so for the user and for every other member of the
+group of administrators. An account that belongs to it only through another group counts as somebody else. Secrets for
+jobs go through a request file in that folder and are deleted after use. Lab files must pass a trust check before the app
+acts on them.
 
 ## Folders of labs
 

@@ -667,6 +667,11 @@ public class SshTests : IDisposable
         extra.AddAccessRule(new FileSystemAccessRule(Users, FileSystemRights.Read, AccessControlType.Allow));
         Assert.Equal(StateRootVerdict.NeedsFix, SecureStateRootCheck.Evaluate(extra, false).Verdict);
 
+        // Explorer gives one to an administrator who looks into the folder.
+        var ofAdministrator = KeyAcl.NewDirectorySecurity();
+        ofAdministrator.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(AdministratorAccounts.ReadMembers().First()), FileSystemRights.FullControl, AccessControlType.Allow));
+        Assert.Equal(StateRootVerdict.NeedsFix, SecureStateRootCheck.Evaluate(ofAdministrator, false).Verdict);
+
         var inherited = new DirectorySecurity();
         inherited.SetOwner(Admins);
         inherited.AddAccessRule(new FileSystemAccessRule(Admins, FileSystemRights.FullControl, AccessControlType.Allow));

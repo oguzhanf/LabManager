@@ -149,7 +149,8 @@ internal static class SecureStateRootCheck
     /// <summary>
     /// Refuse: a link, an owner other than Administrators/SYSTEM (never take ownership of it), or somebody else who can
     /// change what is in it.
-    /// NeedsFix: trusted owner but the DACL is inherited or lets others read it or add something.
+    /// NeedsFix: trusted owner but the DACL is inherited or lets others read it or add something, or an administrator has
+    /// rights of his own. See <see cref="AdministratorAccounts"/>.
     /// </summary>
     public static (StateRootVerdict Verdict, string? Problem) Evaluate(FileSystemSecurity security, bool isReparsePoint)
     {
@@ -157,7 +158,8 @@ internal static class SecureStateRootCheck
         if (!KeyAcl.IsTrustedOwner(security)) return (StateRootVerdict.Refuse, "its owner is not Administrators or SYSTEM");
 
         var others = new FolderRules(LabFolderKind.Definitions).OthersWhoCanChange(new RawSecurityDescriptor(security.GetSecurityDescriptorBinaryForm(), 0), isDirectory: true);
-        if (others.FirstOrDefault(o => o != Accounts.Own) is { } who) return (StateRootVerdict.Refuse, $"{Accounts.Describe([who])} can change what is in it");
+        if (others.Count > 0 && others.Except(AdministratorAccounts.Read()).FirstOrDefault() is { } who)
+            return (StateRootVerdict.Refuse, $"{Accounts.Describe([who])} can change what is in it");
         return KeyAcl.Evaluate(security) is { } problem ? (StateRootVerdict.NeedsFix, problem) : (StateRootVerdict.Ok, null);
     }
 

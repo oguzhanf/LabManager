@@ -24,6 +24,7 @@ namespace LabManager.Automation;
 /// following links: links, hard-linked files and entries that anyone else owns or can change are moved
 /// into a quarantine folder (never followed or deleted); the rest (including entries an older
 /// version left owned by the current user) get owner Administrators and a protected SYSTEM + Administrators DACL.
+/// Another administrator of this computer counts like the user himself, see <see cref="AdministratorAccounts"/>.
 ///
 /// The HyperV project has its own SecureStateRootCheck for the ssh-key folder, which also
 /// validates the DACL; it cannot reference this assembly, so keep the two in step.
@@ -98,19 +99,20 @@ public static class SecureStateRoot
     ///
     /// Everything this app creates is owned by Administrators from the moment it exists (see
     /// <see cref="CreateNewFile"/>), because an object owned by the user's own SID could be
-    /// re-secured by a non-elevated process of the same user. <paramref name="migrateFromOwnerSid"/>
-    /// exists only for the one-time start-up migration of entries an older version created: such an entry
-    /// is kept so that <see cref="SecureChildren"/> re-owns it. Run-time checks must pass null.
+    /// re-secured by a non-elevated process of the same user. <paramref name="administrators"/>
+    /// exists only for the check at the start: an entry that an older version created, or that one of them
+    /// has given himself rights on, is kept so that <see cref="SecureChildren"/> secures it. Run-time checks must pass null.
     /// </summary>
+    /// <param name="administrators">The user himself and the other administrators, as SIDs.</param>
     public static bool ShouldKeepChild(
-        bool isReparsePoint, string? ownerSid, string? migrateFromOwnerSid = null, int linkCount = 1, IReadOnlyList<string>? changedBy = null) =>
-        linkCount <= 1
-        && (Evaluate(exists: true, isReparsePoint, ownerSid) == Verdict.Trusted
-            || (!isReparsePoint && migrateFromOwnerSid is not null && ownerSid == migrateFromOwnerSid))
-        && (changedBy ?? []).All(sid => sid == migrateFromOwnerSid);
-
-    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private static string? CurrentUserSid() => WindowsIdentity.GetCurrent().User?.Value;
+        bool isReparsePoint, string? ownerSid, IReadOnlyCollection<string>? administrators = null, int linkCount = 1, IReadOnlyList<string>? changedBy = null)
+    {
+        administrators ??= [];
+        return linkCount <= 1
+            && (Evaluate(exists: true, isReparsePoint, ownerSid) == Verdict.Trusted
+                || (!isReparsePoint && ownerSid is not null && administrators.Contains(ownerSid)))
+            && (changedBy ?? []).All(administrators.Contains);
+    }
 
     /// <summary>
     /// Who can change an entry besides Administrators and Windows, as SIDs, its owner included. The rules of the lab store
@@ -193,7 +195,7 @@ public static class SecureStateRoot
                 throw new InvalidOperationException($"'{root}' could not be secured: it is not owned by Administrators or SYSTEM.");
 
             if (vetChildren) quarantinedChildren = SecureChildren(
-                root, InspectNative, SecureNative, CurrentUserSid(), () => CreateQuarantineFolder(root), out childQuarantine);
+                root, InspectNative, SecureNative, AdministratorAccounts.Read(), () => CreateQuarantineFolder(root), out childQuarantine);
         }
 
         // Someone may have raced us between the checks: never trust without re-checking.
@@ -231,32 +233,32 @@ public static class SecureStateRoot
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public static void AssertTrusted(string path)
     {
-        if (IsTrusted(path, out var isOpenToUser) || (isOpenToUser && TakeBack(path))) return;
+        if (IsTrusted(path, out var canTakeBack) || (canTakeBack && TakeBack(path))) return;
 
         throw new InvalidOperationException(
             $"Refusing to use '{path}': it is a link, is hard-linked, is not owned by Administrators or SYSTEM, or others can change it.");
     }
 
-    /// <param name="isOpenToUser">All that is wrong with it is a right of the user himself.</param>
+    /// <param name="canTakeBack">All that is wrong with it is a right of the user himself, or of another administrator.</param>
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private static bool IsTrusted(string path, out bool isOpenToUser)
+    private static bool IsTrusted(string path, out bool canTakeBack)
     {
         using var info = InspectNative(path)
             ?? throw new InvalidOperationException($"Refusing to use '{path}': it cannot be opened or does not exist.");
 
         var isReal = ShouldKeepChild(info.IsReparsePoint, info.OwnerSid, linkCount: info.LinkCount);
-        isOpenToUser = isReal && info.ChangedBy.Count > 0 && info.ChangedBy.All(sid => sid == CurrentUserSid());
+        canTakeBack = isReal && info.ChangedBy.Count > 0 && !info.ChangedBy.Except(AdministratorAccounts.Read()).Any();
         return isReal && info.ChangedBy.Count == 0;
     }
 
     private static readonly object TakingBack = new();
 
     /// <summary>
-    /// Takes the rights of the user himself away again, in the whole state folder and as at start-up. Explorer gives him
-    /// full control of everything in it when he looks into the folder and chooses Continue. Without this, nothing that
-    /// needs the folder would work until the next start.
+    /// Takes the rights of an administrator himself away again, in the whole state folder and as at start-up. Explorer
+    /// gives him full control of everything in it when he looks into the folder and chooses Continue. Without this,
+    /// nothing that needs the folder would work until the next start.
     /// </summary>
-    /// <returns>False when it is not in a state folder that this process has checked, or not only he can change that one.</returns>
+    /// <returns>False when it is not in a state folder that this process has checked, or somebody else can change that one.</returns>
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static bool TakeBack(string path)
     {
@@ -265,8 +267,8 @@ public static class SecureStateRoot
 
         lock (TakingBack)
         {
-            if (IsTrusted(path, out var isOpenToUser)) return true; // another thread was faster
-            if (!isOpenToUser || Inspect(root) != Verdict.Trusted) return false;
+            if (IsTrusted(path, out var canTakeBack)) return true; // another thread was faster
+            if (!canTakeBack || Inspect(root) != Verdict.Trusted) return false;
 
             if (Ensure(root).ChildQuarantineMessage() is { } message) throw new InvalidOperationException(message);
             return IsTrusted(path, out _);
@@ -313,15 +315,14 @@ public static class SecureStateRoot
     /// hard-linked alias can never change the ACL of a file elsewhere (those are quarantined).
     /// An entry that fails <see cref="ShouldKeepChild"/> is moved (never deleted, never followed)
     /// into a quarantine folder next to the root, which is created only when first needed.
-    /// Returns the original paths that were moved. An entry owned by <paramref name="migrateFromOwnerSid"/>
-    /// (the current user: what an older version created) is re-owned to Administrators by <paramref name="secure"/>
-    /// rather than moved.
+    /// Returns the original paths that were moved. An entry that one of <paramref name="administrators"/> owns or has
+    /// rights on is given to Administrators by <paramref name="secure"/> rather than moved.
     /// </summary>
     public static IReadOnlyList<string> SecureChildren(
         string root,
         Func<string, EntryInfo?> inspect,
         Action<EntryInfo> secure,
-        string? migrateFromOwnerSid,
+        IReadOnlyCollection<string>? administrators,
         Func<string> createQuarantine,
         out string? quarantinePath)
     {
@@ -335,7 +336,7 @@ public static class SecureStateRoot
                 var info = inspect(path);
                 if (info is null && !System.IO.Path.Exists(path)) continue; // gone since: files come and go while the app runs
 
-                if (info is not null && ShouldKeepChild(info.IsReparsePoint, info.OwnerSid, migrateFromOwnerSid, info.LinkCount, info.ChangedBy))
+                if (info is not null && ShouldKeepChild(info.IsReparsePoint, info.OwnerSid, administrators, info.LinkCount, info.ChangedBy))
                 {
                     try
                     {
@@ -408,9 +409,9 @@ public static class SecureStateRoot
         var rights = new RawSecurityDescriptor(info.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access).GetSecurityDescriptorBinaryForm(), 0);
 
         // This has to be known before the root is locked: then its children lose the rights that they had from it. A right
-        // of the user himself is taken away and no reason to start again, as for the children.
-        var others = OthersWhoCanChange(rights, isDirectory: true).Where(sid => sid != CurrentUserSid());
-        return Evaluate(exists: true, reparse, rights.Owner?.Value, others.Any());
+        // of an administrator himself is taken away and no reason to start again, as for the children.
+        var others = OthersWhoCanChange(rights, isDirectory: true);
+        return Evaluate(exists: true, reparse, rights.Owner?.Value, isOpen: others.Count > 0 && others.Except(AdministratorAccounts.Read()).Any());
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
