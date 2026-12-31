@@ -145,6 +145,38 @@ jobs:
         if: ${{ !cancelled() }}
         run: .github/scripts/live.ps1 -ShowOutput
 
+  first-start:
+    name: First start of the app
+    if: contains(github.event.head_commit.message, '[first-start]')
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/live.ps1 -AddAutomatedLab
+      - run: .github/scripts/live.ps1 -AddStateOf 1509e1f3af3af268cb54fb0720d47eb0911ddb03
+      - run: .github/scripts/build.ps1 -Build src/LabManager.App
+      - name: Open the app
+        run: |
+          $state = "$env:ProgramData\LabManager"
+          function Read-Lock { try { Get-Content "$state\worker.lock" -Raw -ErrorAction Stop | ConvertFrom-Json } catch { } }
+          $exe = Get-ChildItem src\LabManager.App\bin -Recurse -Filter LabManager.exe | Sort-Object LastWriteTime | Select-Object -Last 1
+          $old = Read-Lock
+          $before = @(Get-ChildItem $state -Recurse -Force | ForEach-Object FullName)
+          $app = Start-Process $exe.FullName -PassThru
+          $end = (Get-Date).AddMinutes(4)
+          do { Start-Sleep 2; $app.Refresh(); $now = Read-Lock } while (-not $app.HasExited -and ($app.MainWindowHandle -eq 0 -or -not $now -or $now.pid -eq $old.pid) -and (Get-Date) -lt $end)
+          Start-Sleep 20
+          $app.Refresh()
+          "Exited: $($app.HasExited). Window: '$($app.MainWindowTitle)'."
+          "Worker: $($old.pid) $($old.pipeName) -> $($now.pid) $($now.pipeName). The old one runs: $([bool](Get-Process -Id $old.pid -ErrorAction SilentlyContinue))"
+          "Moved: $(Get-ChildItem $env:ProgramData -Filter 'LabManager.untrusted-*' | ForEach-Object Name)"
+          "Gone: $($before | Where-Object { -not (Test-Path -LiteralPath $_) })"
+          "==== log"; Get-Content (Join-Path $exe.DirectoryName labmanager-diagnostics.log) -ErrorAction SilentlyContinue
+          "==== state folder"; icacls $state /t
+          if (-not $app.HasExited) { $app.Kill($true) }
+
   sample:
     name: Sample build
     runs-on: windows-2025
