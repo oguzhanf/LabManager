@@ -62,7 +62,13 @@ internal sealed class NewLabViewModel
     /// <summary>Everything that is wrong, the errors first.</summary>
     public IReadOnlyList<ValidationIssue> Issues { get; private set; } = [];
 
-    public bool CanSubmit => !Issues.Any(i => i.Severity == IssueSeverity.Error) && (Plan is { } plan ? plan.CanApply : Validation.CanDeploy);
+    /// <summary>
+    /// Whether a job makes what is built here, or has made it. The lab appears on this host then, and that it is there is no
+    /// problem. Another name makes it another lab.
+    /// </summary>
+    public bool IsHandedOver { get; set; }
+
+    public bool CanSubmit => !IsHandedOver && !Issues.Any(i => i.Severity == IssueSeverity.Error) && (Plan is { } plan ? plan.CanApply : Validation.CanDeploy);
 
     /// <summary>Never copied into the draft or the script. It goes to the job only.</summary>
     public string Password { get; set; } = "";
@@ -122,7 +128,7 @@ internal sealed class NewLabViewModel
             Validation = LabDraftValidator.Validate(Draft, Host, Password);
         }
 
-        Issues = [.. (Plan?.Issues ?? Validation.Issues).Concat(CheckSizes()).OrderByDescending(i => i.Severity)];
+        Issues = IsHandedOver ? [] : [.. (Plan?.Issues ?? Validation.Issues).Concat(CheckSizes()).OrderByDescending(i => i.Severity)];
 
         _selection.RemoveWhere(id => Draft.FindMachine(id) is null);
         if (SelectedNetwork is { } name && Draft.FindNetwork(name) is null) SelectedNetwork = null;
@@ -266,7 +272,7 @@ internal sealed class NewLabViewModel
         _switches = SwitchFacts.From(host);
 
         // A network of this lab that somebody has made on this host meanwhile is one of its switches now.
-        if (before is not null && !IsModify)
+        if (before is not null && !IsModify && !IsHandedOver)
             foreach (var made in host.Network.Switches.Where(s => !before.Any(b => b.Name.Equals(s.Name, StringComparison.OrdinalIgnoreCase))))
                 if (Draft.FindNetwork(made.Name) is { IsExisting: false } network)
                     (network.IsExisting, network.SwitchType, network.AddressSpace) = (true, TypeOf(made.Type), "");
@@ -327,6 +333,7 @@ internal sealed class NewLabViewModel
     {
         var domain = DomainFor(Draft.Name);
         Draft.Name = name;
+        IsHandedOver = false;
 
         var automatic = Draft.Machines.Where(m => !m.IsExisting && !_ownNames.Contains(m.Id)).ToList();
         foreach (var machine in automatic) machine.Name = "";

@@ -1,7 +1,12 @@
 using LabManager.App.Design;
+using LabManager.App.Features;
+using LabManager.App.Services;
 using LabManager.App.ViewModels;
+using LabManager.Azure;
 using LabManager.Azure.Prices;
 using LabManager.Core.Builder;
+using LabManager.Core.Capabilities;
+using LabManager.Core.Networking;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -41,6 +46,7 @@ public sealed partial class LabCheck : UserControl
         var errors = model.Issues.Count(i => i.Severity == IssueSeverity.Error);
         var warnings = model.Issues.Count - errors;
         IssueTitle.Text = errors + warnings > 0 ? string.Join(", ", new[] { errors > 0 ? Format.Count(errors, "problem") : "", warnings > 0 ? Format.Count(warnings, "warning") : "" }.Where(t => t.Length > 0))
+            : model.IsHandedOver ? model.IsModify ? "AutomatedLab has the change now" : "AutomatedLab has the lab now"
             : model.Plan is { HasChanges: false } ? "Nothing has changed yet"
             : model.IsModify ? "The changes can be reviewed" : "The lab can be deployed";
 
@@ -49,13 +55,20 @@ public sealed partial class LabCheck : UserControl
             .. model.Issues.Select(i => new LabIssueRow(new StatusLook(i.Severity == IssueSeverity.Error ? StatusKind.Critical : StatusKind.Caution, ""), i.Message, i.Subject)),
 
             // A range that is called free can still be in use in a network nobody could look at.
-            .. model.IsModify ? [] : (model.Addresses?.Problems ?? []).Select(p => new LabIssueRow(new StatusLook(StatusKind.Info, ""), $"Not compared with the addresses of the lab: {p}", null)),
+            .. model.IsModify || model.IsHandedOver ? [] : (model.Addresses?.Problems ?? []).Where(p => UsesAzure || !p.StartsWith(AddressPlanner.GapIn(CapabilityArea.Azure), StringComparison.Ordinal))
+                .Select(p => Note($"Not compared with the addresses of the lab: {p}")),
+            .. model.IsHandedOver && !model.IsModify ? [Note("Give it another name to build a second lab like this one.")] : Array.Empty<LabIssueRow>(),
         ];
         if (IssueList.ItemsSource is not List<LabIssueRow> shown || !shown.SequenceEqual(rows)) IssueList.ItemsSource = rows;
 
         if (model.IsAzure) ShowAzure(model);
         else ShowHost(model);
     }
+
+    private static LabIssueRow Note(string text) => new(new StatusLook(StatusKind.Info, ""), text, null);
+
+    /// <summary>Whether somebody has signed in to Azure. All others would be told about networks that they do not have.</summary>
+    private static bool UsesAzure => AppServices.Access.CanView(CapabilityArea.Azure) && AzureFeature.Session.Current.State != AzureSessionState.SignedOut;
 
     private void ShowHost(NewLabViewModel model)
     {

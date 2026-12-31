@@ -82,13 +82,16 @@ public sealed class AddressPlanner
             .Concat(overview.LabProblem is { } labs ? [labs] : Array.Empty<string>())
             .Concat(overview.Host.Labs.Where(l => l.Definition.ParseError is not null).Select(l => $"The networks of lab '{l.Name}' are missing: {l.Definition.ParseError}"))
             .Concat(_sources.Zip(answers).Where(x => x.Second.Problem is not null)
-                .Select(x => $"The networks of {AreaCatalog.Get(x.First.Contributor.Area).Title} are missing: {x.Second.Problem}"));
+                .Select(x => $"{GapIn(x.First.Contributor.Area)}: {x.Second.Problem}"));
 
         return new AddressPlan([HostAddresses.From(overview), .. answers.Select(a => a.Networks)], problems.ToList())
         {
             IsWaiting = _sources.Any(s => s.IsBusy && _access.CanView(s.Contributor.Area)),
         };
     }
+
+    /// <summary>How a problem of the plan begins when the networks of an area are not in it.</summary>
+    public static string GapIn(CapabilityArea area) => $"The networks of {AreaCatalog.Get(area).Title} are missing";
 
     private async Task AnnounceAsync(Task asking)
     {

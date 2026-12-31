@@ -42,6 +42,9 @@ public sealed partial class LabBuilderView : UserControl
 
     /// <summary>The job that makes a network of the lab.</summary>
     private string? _networkJob;
+
+    /// <summary>The lab that was deployed from here last. The user can go on with another name.</summary>
+    private string _deployed = "";
     private LabSourcesInfo? _sources;
 
     /// <summary>The reading of Azure that says which machines of the lab exist.</summary>
@@ -378,7 +381,8 @@ public sealed partial class LabBuilderView : UserControl
     {
         var errors = _model.Issues.Count(i => i.Severity == IssueSeverity.Error);
         var isEmpty = _model.IsModify ? _model.Plan is { HasChanges: false } : _model.Draft.Machines.Count == 0;
-        StatePill.Look = isEmpty ? new StatusLook(StatusKind.Neutral, _model.IsModify ? "No change yet" : "Empty")
+        StatePill.Look = _model.IsHandedOver ? App.Jobs.Find(Progress.JobId) is { IsRunning: false } ? new StatusLook(StatusKind.Success, "Deployed") : new StatusLook(StatusKind.Progress, _model.IsModify ? "Changing" : "Deploying")
+            : isEmpty ? new StatusLook(StatusKind.Neutral, _model.IsModify ? "No change yet" : "Empty")
             : errors > 0 ? new StatusLook(StatusKind.Critical, Format.Count(errors, "problem"))
             : new StatusLook(StatusKind.Success, "Ready");
 
@@ -452,17 +456,33 @@ public sealed partial class LabBuilderView : UserControl
         MessageBar.IsOpen = false;
         Progress.JobId = jobId;
         JobCard.Visibility = Visibility.Visible;
-        ShowState();
+        if (jobId == _networkJob)
+        {
+            ShowState();
+            return;
+        }
+
+        _deployed = _model.Draft.Name;
+        _model.Edit(() => _model.IsHandedOver = true);
     }
 
     private void OnJobFinished(object? sender, JobSnapshot job) => Start(async cancellationToken =>
     {
-        if (!_model.IsModify)
+        if (job.JobId == _networkJob)
         {
             ShowState();
-            if (job.Status != JobStatus.Succeeded || job.JobId == _networkJob) return;
+            return;
+        }
 
-            var name = _model.Draft.Name;
+        if (!_model.IsModify)
+        {
+            // What a failed job has made is there, and in the way of another try.
+            var isDone = job.Status == JobStatus.Succeeded;
+            if (!isDone) _model.SetHost(await App.Inventory.LoadAsync(cancellationToken), _sources);
+            _model.Edit(() => _model.IsHandedOver &= isDone);
+            if (!isDone) return;
+
+            var name = _deployed;
             var open = new Button { Content = "Open the lab" };
             open.Click += (_, _) => App.NavigateTo("LabDetail", name);
             MessageBar.ActionButton = open;
@@ -472,6 +492,7 @@ public sealed partial class LabBuilderView : UserControl
 
         // A change that failed can have changed a part. The lab is shown as it is now, and new machines stay in the draft.
         await App.Host.RefreshAllAsync();
+        _model.IsHandedOver = false;
         if (!await ReadLabAsync(cancellationToken)) return;
         await ReadAzureAsync(cancellationToken);
         if (job.Status == JobStatus.Succeeded && _model.Plan is { Add.Count: > 0 } rest && _model.Draft.Machines.Any(m => !m.IsExisting))
