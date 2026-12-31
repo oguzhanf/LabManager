@@ -154,6 +154,17 @@ function Save-Screen([string] $Machine) {
     } -args $Machine, (Join-Path $results "$Machine.png") | Out-Host
 }
 
+<# What Windows says about the roles that are installed, for when an installation does not end. #>
+$showInstallation = {
+    "clock $((Get-Date).ToUniversalTime().ToString('HH:mm:ss')), started $((Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('HH:mm:ss'))"
+    Get-WindowsFeature | Where-Object { $_.InstallState -notin 'Available', 'Removed' } | Group-Object InstallState | ForEach-Object { "$($_.Name): $($_.Group.Name -join ', ')" }
+    Get-WinEvent -FilterHashtable @{ LogName = 'Setup' } -MaxEvents 60 -ErrorAction SilentlyContinue | Sort-Object TimeCreated |
+        ForEach-Object { "setup $($_.TimeCreated.ToUniversalTime().ToString('HH:mm:ss')) $($_.Id): $("$($_.Message)" -replace '\s+', ' ')" }
+    Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 12, 13, 41, 1074, 6008 } -MaxEvents 30 -ErrorAction SilentlyContinue | Sort-Object TimeCreated |
+        ForEach-Object { "system $($_.TimeCreated.ToUniversalTime().ToString('HH:mm:ss')) $($_.Id): $("$($_.Message)" -replace '\s+', ' ')" }
+    Select-String C:\Windows\Logs\CBS\CBS.log -Pattern 'Startup:|roll(ing)?.?back|HRESULT = 0x8|Reboot(ing)? |TrustedInstaller' | Select-Object -Last 60 | ForEach-Object { "cbs $($_.Line)" }
+}
+
 <# Gives each adapter of a machine its address. Windows only knows them by their MAC address. #>
 function Set-Addresses([string] $Machine) {
     $wanted = @{}
@@ -253,6 +264,46 @@ try {
         if ($download.ExitCode -ne 0) { throw "Windows could not be downloaded (code $($download.ExitCode))." }
     }
     Part 'Disk with Windows' { New-WindowsDisk "$work\base.vhdx" }
+
+    if ($Scenario -eq 'Basic') {
+        # Temporary: finds out why the installation of a role can get lost with the restart after it.
+        $wanted = @{ Name = 'DirectAccess-VPN', 'Routing', 'RSAT-RemoteAccess-PowerShell' }
+        $probes = 1..6 | ForEach-Object { "probe-$_" }
+        function Say([string] $Text) { Write-Host ('{0:mm\:ss}  {1}  {2}' -f $clock.Elapsed, (Get-Date).ToUniversalTime().ToString('HH:mm:ss'), $Text) }
+        function State([string] $Name) { try { Invoke-Guest $Name { param($Wanted) (Get-WindowsFeature $Wanted | ForEach-Object { "$($_.Name) $($_.InstallState)" }) -join ', ' } (, $wanted.Name) } catch { "no answer: $("$_".Split("`n")[0])" } }
+        foreach ($name in $probes) {
+            New-VHD -Path "$work\$name.vhdx" -ParentPath "$work\base.vhdx" -Differencing | Out-Null
+            New-VM -Name $name -Generation 2 -MemoryStartupBytes 1.5GB -VHDPath "$work\$name.vhdx" | Out-Null
+            Set-VM -Name $name -ProcessorCount 2 -StaticMemory -AutomaticCheckpointsEnabled $false
+        }
+        Start-VM -Name $probes
+        foreach ($name in $probes) { Wait-Guest $name; Say "$name answers" }
+
+        function Try-Installation([string[]] $Names, [string[]] $Asked, [string[]] $Late) {
+            $before = @{}
+            foreach ($name in $Names) { $before[$name] = Get-StartOf $name }
+            $jobs = foreach ($name in $Names) { Invoke-Command -VMName $name -Credential $account -AsJob -ArgumentList $wanted { param($Wanted) $r = Install-WindowsFeature @Wanted -WarningAction SilentlyContinue; "$($r.Success) $($r.RestartNeeded) $($r.ExitCode)" } }
+            foreach ($job in $jobs) { Say "$($job.Location): $($job | Receive-Job -Wait)" }
+            foreach ($name in $Names | Where-Object { $_ -notin $Late }) { Invoke-Guest $name { shutdown.exe /r /t 1 }; Say "$name restarts" }
+            $until = $clock.Elapsed.Add([timespan]::FromMinutes(4)); $said = @{}; $lateAt = $clock.Elapsed.Add([timespan]::FromSeconds(60)); $waiting = $true
+            while ($clock.Elapsed -lt $until) {
+                foreach ($name in $Asked) { $now = State $name; if ($now -ne $said[$name]) { Say "$name`: $now"; $said[$name] = $now } }
+                if ($waiting -and $clock.Elapsed -gt $lateAt) { $waiting = $false; foreach ($name in $Names | Where-Object { $_ -in $Late }) { Invoke-Guest $name { shutdown.exe /r /t 1 }; Say "$name restarts, a minute later" } }
+                Start-Sleep -Seconds 1
+            }
+            foreach ($name in $Names) { Say "at the end, $name (started $((Get-StartOf $name).ToUniversalTime().ToString('HH:mm:ss')), before $($before[$name].ToUniversalTime().ToString('HH:mm:ss'))): $(State $name)" }
+        }
+        Say '==== first attempt: 1 and 2 are asked all the time, 3 and 4 are left alone, 5 and 6 restart a minute later'
+        Try-Installation $probes $probes[0, 1] $probes[4, 5]
+        foreach ($name in $probes) { Say "---- $name"; Invoke-Guest $name $showInstallation | ForEach-Object { Write-Host $_ } }
+
+        $lost = @($probes | Where-Object { (State $_) -match 'Available' })
+        if ($lost) {
+            Say "==== second attempt with $($lost -join ', '), which are left alone"
+            Try-Installation $lost @() @()
+        }
+        exit 1
+    }
     if ($Scenario -eq 'Router') { Part 'Disk with Windows and its desktop' { New-WindowsDisk "$work\desktop.vhdx" -Image 2 } }
 
     Part 'Networks and machines' {
