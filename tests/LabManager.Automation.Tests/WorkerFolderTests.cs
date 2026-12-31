@@ -32,7 +32,12 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
         Directory.CreateDirectory(_programData);
     }
 
-    public void Dispose() => Directory.Delete(_programData, recursive: true);
+    public void Dispose()
+    {
+        // A folder with a junction in it cannot be deleted at once.
+        foreach (var link in Directory.EnumerateDirectories(_programData, "*", SearchOption.AllDirectories).Where(d => new DirectoryInfo(d).LinkTarget is not null).ToList()) Directory.Delete(link);
+        Directory.Delete(_programData, recursive: true);
+    }
 
     private Task<string[]> RunAsync(string script)
     {
