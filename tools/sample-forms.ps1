@@ -88,7 +88,7 @@ $table = [ordered]@{
     'lab-signed-out' = @{ Page = 'NewLab:azure:domain'; With = '--azure', 'out'; Shows = 'Nobody is signed in to Azure*' }
 
     # ---- The lab builder ----
-    'lab'            = @{ Page = 'NewLab:domain'; Fill = [ordered]@{ 'Name of the lab' = 'lab4'; 'Password of the administrator' = $password }; Then = 'Deploy' }
+    'lab'            = @{ Page = 'NewLab:domain'; Fill = [ordered]@{ 'Name of the lab' = 'lab6'; 'Password of the administrator' = $password }; Then = 'Deploy' }
     'lab-azure'      = @{ Page = 'NewLab:azure:domain'; Fill = [ordered]@{ 'Name of the lab' = 'azlab2'; 'Password of the administrator' = $password; 'Public addresses' = '203.0.113.10' }; Then = 'Deploy' }
     'lab-change'     = @{ Page = 'ModifyLab:lab1:+Routing'; Fill = @{}; Then = 'Review changes' }
     'lab-azure-change' = @{ Page = 'ModifyLab:azlab1:+WebServer'; Button = 'Add a network adapter'; Fill = @{}; Then = 'Review changes' }

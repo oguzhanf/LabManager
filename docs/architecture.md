@@ -229,7 +229,14 @@ switch, `SwitchFacts` has what this host knows, and the draft uses it:
 - On an external network and on the Default Switch, somebody else gives out the addresses.
 
 AutomatedLab puts each Windows on a base image and makes the machines from it. It does not notice when an image has no
-boot files, so a job looks at the images before it goes on (`Worker/images.ps1`).
+boot files, so a job looks at the images before it goes on (`Worker/images.ps1`). `worker.ps1` also finishes other things
+that AutomatedLab leaves:
+
+- The answer file of the Windows setup has the password of the administrator in it. A job removes it from new machines.
+- `Remove-Lab` reports errors on its way and counts on going on. So the job lets it, and then looks whether the machines
+  and the definition are gone.
+- At the start of a new lab, AutomatedLab would download LabSources and the tools of Sysinternals again. This is off.
+- Its tests of a deployment only work with Pester 5. A job makes them work with Pester 6 as well.
 
 ## Cleanup
 

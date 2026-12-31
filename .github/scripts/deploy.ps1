@@ -44,6 +44,7 @@ $clock = [Diagnostics.Stopwatch]::StartNew()
 $report = [Collections.Generic.List[string]]::new()
 $failed = [Collections.Generic.List[string]]::new()
 $pictures = 0
+$roots = (Get-ChildItem Cert:\LocalMachine\Root).Count
 $seenJobs = [Collections.Generic.HashSet[string]]::new()
 
 # ---- Parts ----
@@ -61,6 +62,8 @@ function Step([string] $What, [scriptblock] $Do, [switch] $IsNeeded) {
         Save-Desktop "failed-$What"
         if ($window) { try { Get-Contents | Set-Content (Join-Path $results ('{0:00}-window.txt' -f $pictures)) } catch { Write-Host "The window cannot be read: $_" } }
     }
+    $now = (Get-ChildItem Cert:\LocalMachine\Root).Count
+    if ($now -ne $roots) { Write-Host "Root certificates that this computer trusts: $roots before, $now now"; $script:roots = $now }
     Write-Host '::endgroup::'
 
     $line = '{0}: {1}, {2:n0} s' -f $What, ($problem ? 'FAILED' : 'works'), ($clock.Elapsed.TotalSeconds - $before)
@@ -120,6 +123,9 @@ function Open-Page([string] $Title) {
     $selection.Select()
     Start-Sleep -Seconds 3
 }
+
+<# Agrees to the question that is open. By its place, because a large window has a button named 'Restore' as well. #>
+function Confirm-Question { Press-Element (Wait-For { Get-Elements Button | Where-Object { $_.Current.AutomationId -eq 'PrimaryButton' } | Select-Object -First 1 } 'Nothing is asked.') }
 
 <# Agrees to the plan that is shown, and waits for its job. #>
 function Approve([string] $What, [int] $Minutes, [string] $Typed) {
@@ -206,8 +212,8 @@ function Show-NewTraces($Before) {
         $new = @($now[$kind] | Where-Object { $Before[$kind] -notcontains $_ })
         $gone = @($Before[$kind] | Where-Object { $now[$kind] -notcontains $_ })
         Write-Host "${kind}: $($new.Count) new, $($gone.Count) gone"
-        $new | ForEach-Object { Write-Host "  + $_" }
-        $gone | ForEach-Object { Write-Host "  - $_" }
+        $new | Select-Object -First 25 | ForEach-Object { Write-Host "  + $_" }
+        $gone | Select-Object -First 25 | ForEach-Object { Write-Host "  - $_" }
         $new | Where-Object { $_ -match '\blab\d|LabNet' }
     }
     if ($ofLab) { throw "The lab has left something: $($ofLab -join ', ')." }
@@ -275,7 +281,7 @@ function Remove-AppLab([string] $Name) {
     (Get-Pattern (Find-Element Edit $Name, '') Value).SetValue($Name) # the field has no heading
     Start-Sleep -Seconds 1
     Save-Desktop 'remove-lab'
-    Press-Element (Find-Element Button 'Remove')
+    Confirm-Question
     Wait-AppJob "Remove $Name" 20
 }
 
@@ -325,7 +331,7 @@ function Test-Drag {
     Press-Element (Find-Element Button 'New network')
     Start-Sleep -Seconds 10 # until the page has read everything
 
-    $x, $y = Get-Center @(Get-Elements Text | Where-Object { $_.Current.Name -eq 'LabNet' })[-1]
+    $x, $y = Get-Center @(Get-Elements Text | Where-Object { $_.Current.Name -eq 'LabNet' })[0] # in the picture, before the pane
     Invoke-Drag (Get-Center (Find-Element Text 'Member server')) @($x, ($y + 25))
     $made = @(Get-Cards)
     if ($made.Count -ne 1) { throw "After the first drag, the lab has $($made.Count) machines." }
@@ -394,8 +400,8 @@ try {
             Step 'The internet from a machine' { Test-Internet $server }
             Step 'Certificates that this computer trusts' {
                 $new = @((Get-Traces).Certificates | Where-Object { $before.Certificates -notcontains $_ })
-                $new | ForEach-Object { "new: $_" }
-                if ($new -match 'lab1') { throw 'This computer trusts a certificate of the lab.' }
+                "$($new.Count) are new."
+                if ($ofLab = $new -match '\blab1') { throw "This computer trusts a certificate of the lab: $($ofLab -join ', ')" }
             }
             Step 'Live tests with running machines' {
                 $env:LABMANAGER_LIVE_GUESTS = 1
@@ -449,7 +455,7 @@ try {
                 Open-Page 'Labs'
                 Use-Menu 'Create checkpoint'
                 Set-Field 'Checkpoint name' 'before' | Out-Null
-                Press-Element (Find-Element Button 'Create')
+                Confirm-Question
                 Wait-AppJob 'Checkpoint of lab1' 15
                 Get-VMSnapshot -VMName * | Format-Table VMName, Name, SnapshotType
                 Invoke-Guest $server { New-Item C:\later.txt | Out-Null }
@@ -457,7 +463,7 @@ try {
                 Open-Page 'Labs'
                 Use-Menu 'Restore checkpoint'
                 Set-Field 'Checkpoint name' 'before' | Out-Null
-                Press-Element (Find-Element Button 'Restore')
+                Confirm-Question
                 Wait-AppJob 'Restore the checkpoint of lab1' 15
                 Get-VM | Format-Table Name, State
                 Get-VM | Where-Object State -ne 'Running' | Start-VM
@@ -514,6 +520,12 @@ try {
     }
 
     Step 'What is left' { Show-NewTraces $before }
+    Step 'What Capabilities says' {
+        Open-Page 'Capabilities'
+        Start-Sleep -Seconds 20
+        Save-Desktop 'capabilities'
+        Get-Contents | Set-Content "$results\capabilities.txt"
+    }
     Step 'What Cleanup finds' {
         Open-Page 'Cleanup'
         Start-Sleep -Seconds 40

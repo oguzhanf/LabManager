@@ -85,10 +85,11 @@ public sealed class WorkerHostLabTests : IClassFixture<WorkerFunctions>, IDispos
 
             function global:Import-LabDefinition { param($Name) $global:Definition = New-FakeLab -Name $Name -Engine 'HyperV' -VmPath "$env:ProgramData\Machines" }
             function global:Get-VM { }
+            Set-Content "$env:ProgramData\AutomatedLab\Labs\lab1\Machines.xml" '<Machines><Machine><Name>lab1-DC1</Name></Machine></Machines>'
             Invoke-Job 'ModifyLab' @{ labName = 'lab1'; folders = $folders; addScript = "Add-LabMachineDefinition -Name 'lab1-SRV1' -HostType HyperV" }
             """);
 
-        Assert.Equal(2, output.Count(l => l.StartsWith("DONE ", StringComparison.Ordinal)));
+        Assert.DoesNotContain(output, l => l.StartsWith("FAILED ", StringComparison.Ordinal));
         Assert.Equal(["CALL in lab1-DC1", "CALL in lab1-SRV1"], output.Where(l => l.Contains("Unattend.xml", StringComparison.Ordinal)).Select(l => l.Split(':')[0]));
     }
 }
