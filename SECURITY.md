@@ -60,7 +60,8 @@ believes:
 - **ssh** reads no settings of the user or the computer, and knows only the host keys that the app has pinned.
   A session opens in the console window of Windows, not in Windows Terminal, which has its settings in the
   profile.
-- **The map** takes its browser from the installation for all users.
+- **The map** takes its browser only from the installation for all users. When there is none, the app draws a
+  simpler map.
 - **Settings and conversations of the assistant, the update setting and the list of ISOs** are in the state
   folder, separately for each user. Version 0.1 kept them in `%LOCALAPPDATA%\LabManager`. They are copied
   once, at the first start of a newer version. After that you can delete the old folder.

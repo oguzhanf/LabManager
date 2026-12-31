@@ -68,6 +68,9 @@ public sealed partial class MorphoGraphView : UserControl
 
         try
         {
+            if (!Backend.IsSample && !BrowserEngine.IsInstalledForAllUsers())
+                return Fail("Microsoft Edge WebView2 is not installed for all users of this computer.");
+
             await Web.EnsureCoreWebView2Async(await CoreWebView2Environment.CreateWithOptionsAsync(
                 browserExecutableFolder: null, userDataFolder: Backend.BrowserDirectory, options: new CoreWebView2EnvironmentOptions()));
 

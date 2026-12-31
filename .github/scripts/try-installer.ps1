@@ -284,6 +284,25 @@ switch ($PSCmdlet.ParameterSetName) {
             Start-Sleep -Seconds 5
             Save-Picture 'map'
         }
+        Step 'the map uses no browser that belongs to the user' {
+            $client = 'Microsoft\EdgeUpdate\ClientState\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+            $ofAll, $ofThisUser = "HKLM:\SOFTWARE\WOW6432Node\$client", "HKCU:\SOFTWARE\$client"
+            $folder = (Get-ItemProperty $ofAll).EBWebView
+            $null = New-Item $ofThisUser -Force
+            Set-ItemProperty $ofThisUser EBWebView $folder
+            Remove-ItemProperty $ofAll EBWebView
+            try {
+                Open-Page $window 'Home'
+                Open-Page $window 'Map'
+                Wait-For 'simple map' 30 { Select-String -Path $log -Pattern 'not installed for all users' -Quiet }
+                Start-Sleep -Seconds 3
+                Save-Picture 'map-without-browser'
+            }
+            finally {
+                Set-ItemProperty $ofAll EBWebView $folder
+                Remove-Item $ofThisUser -Recurse
+            }
+        }
         Step 'Capabilities offers AutomatedLab, and the app installs it' {
             Open-Page $window 'Capabilities'
             $offer = Wait-For "button 'Install AutomatedLab'" 120 { Find-Ui $window Button 'Install AutomatedLab' }

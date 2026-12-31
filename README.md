@@ -62,7 +62,7 @@ community and is released under the MIT license. Lab Manager is not affiliated w
 - Administrator rights (the app requests elevation)
 - Windows PowerShell 5.1
 - [AutomatedLab](https://github.com/AutomatedLab/AutomatedLab), installed for all users (the app can install or update it)
-- Microsoft Edge WebView2 Runtime (included with current Windows 11)
+- Microsoft Edge WebView2 Runtime, installed for all users (included with current Windows 11). Without it, the map is simpler
 
 ## Install
 
