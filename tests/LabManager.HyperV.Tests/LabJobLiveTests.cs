@@ -93,6 +93,7 @@ public sealed class LabJobLiveTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.Equal([ProtectStore, TakeOver], await FixDefinitionsAsync());
 
         await AssertJobsWorkAsync();
+        AssertTheNextStartKeepsTheProfile();
     }
 
     [ThrowawayHostFact]
@@ -124,6 +125,7 @@ public sealed class LabJobLiveTests(ITestOutputHelper output) : IAsyncLifetime
         output.WriteLine($"The password is in: {string.Join(", ", logs)}");
         Assert.NotEmpty(logs); // otherwise the next line proves nothing
         Assert.Empty(FindIn(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)));
+        AssertTheNextStartKeepsTheProfile();
     }
 
     private static bool Contains(string file, string text)
@@ -180,6 +182,7 @@ public sealed class LabJobLiveTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.False(Directory.Exists(folder));
         Assert.False(File.Exists(Path.Combine(Definition, "Lab.xml")));
         Assert.Empty(await RealHost.AskAsync($"(Get-VM | Where-Object {{ $_.Name -eq '{Machine}' }}).Name"));
+        AssertTheNextStartKeepsTheProfile();
     }
 
     /// <summary>
@@ -208,6 +211,21 @@ public sealed class LabJobLiveTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.All(Directory.GetDirectories(Path.GetDirectoryName(State)!, $"{Path.GetFileName(State)}.untrusted-*"),
             aside => Assert.Equal([WorkProfile.FolderName], Directory.GetFileSystemEntries(aside).Select(Path.GetFileName)));
         Assert.All(WorkProfile.FoldersIn(Path.Combine(State, WorkProfile.FolderName)), folder => Assert.True(Directory.Exists(folder), folder));
+    }
+
+    /// <summary>
+    /// AutomatedLab and its modules write into the profile of the jobs. If the user could change one of these files, the app would
+    /// make the profile again at every start, and say so.
+    /// </summary>
+    private void AssertTheNextStartKeepsTheProfile()
+    {
+        var written = Directory.GetFiles(Path.Combine(State, WorkProfile.FolderName), "*", SearchOption.AllDirectories);
+        output.WriteLine($"In the profile of the jobs: {string.Join(", ", written)}");
+        Assert.NotEmpty(written); // otherwise the rest proves nothing
+
+        var start = SecureStateRoot.Ensure();
+        Assert.Null(start.QuarantinedPath);
+        Assert.Empty(start.QuarantinedChildren);
     }
 
     /// <summary>What in a folder an account owns or has a right on.</summary>

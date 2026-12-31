@@ -114,6 +114,7 @@ switch ($PSCmdlet.ParameterSetName) {
         Show 'Networks of containers and WSL' {
             Get-HnsNetwork | Format-Table Name, Type, ID, @{ n = 'Ranges'; e = { $_.Subnets.AddressPrefix -join ', ' } }
             docker network ls
+            $global:LASTEXITCODE = 0   # Docker does not run on every one of these machines, and that is no error here
         }
         Show 'How this machine is connected' {
             Get-NetTCPConnection -State Established | Where-Object { $_.RemoteAddress -notmatch '^(127\.|::1)' } |
@@ -290,7 +291,7 @@ switch ($PSCmdlet.ParameterSetName) {
     'ShowOutput' {
         if (Test-Path D:\guard.log) { Show 'What the guard of the connection saw' { Get-Content D:\guard.log } }
 
-        foreach ($file in Get-ChildItem TestResults -Filter *.trx) {
+        foreach ($file in Get-ChildItem TestResults -Filter *.trx -ErrorAction Ignore) { # none when an earlier step failed
             foreach ($test in ([xml] (Get-Content $file -Raw)).TestRun.Results.UnitTestResult | Where-Object { $_.Output.StdOut } | Sort-Object testName) {
                 Write-Host "::group::$($test.outcome): $($test.testName)"
                 Write-Host "From $(Get-Date $test.startTime -Format T) to $(Get-Date $test.endTime -Format T)"
