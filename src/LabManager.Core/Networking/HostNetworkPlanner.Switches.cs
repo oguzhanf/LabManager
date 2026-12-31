@@ -433,7 +433,7 @@ public static partial class HostNetworkPlanner
         var ignored = view.Host.DistinctMachines
             .Where(m => view.FindDistrust(m.LabName) is not null && m.Definition!.NetworkAdapters.Any(a =>
                 a.Ipv4Address == own.Address.ToString() && string.Equals(a.SwitchName, network.SwitchName, StringComparison.OrdinalIgnoreCase)))
-            .GroupBy(m => m.LabName).Select(g => $"Lab '{g.Key}' gives {own.Address} to {List(g.Select(m => m.Name).ToList())}. This does not count, because other people can change that lab.");
+            .GroupBy(m => m.LabName).Select(g => $"Lab '{g.Key}' gives {own.Address} to {List(g.Select(m => m.Name).ToList())}. This does not count, because somebody besides administrators can change that lab.");
         part = part with { Warnings = [.. part.Warnings, .. ignored] };
 
         return network.Definition.UseNat ? part.Then(ShareNat(view.Network, range)) : part;

@@ -262,7 +262,7 @@ public class LabInventoryBuilderTests
         Assert.Equal(2, overview.UnmanagedMachines.Count);
     }
 
-    // ---- labs that other people can change ----
+    // ---- labs that others can change ----
 
     private static Lab Lab(string name, params LabMachine[] machines) => new() { Name = name, DirectoryPath = name, Machines = machines };
 
@@ -278,8 +278,8 @@ public class LabInventoryBuilderTests
         var lab = Assert.Single(overview.Labs);
 
         Assert.Equal(LabHealth.NotTrusted, lab.Health);
-        Assert.Equal("The definition of lab 'guest' is not used, because other people can change it. Lab.xml: it is owned by S-1-5-21-1-2-3-1001. "
-            + "If it is your lab, take it over on the Capabilities page.", lab.HealthDetail);
+        Assert.Equal("The definition of lab 'guest' is not used, because somebody besides administrators can change it. Lab.xml: it is owned by S-1-5-21-1-2-3-1001. "
+            + "Open Capabilities, 'Lab definitions', to see what can be done.", lab.HealthDetail);
         Assert.Null(Places.WhyNotManaged(lab.Definition));
         Assert.True(lab.Machines[0].IsDeployed);
     }

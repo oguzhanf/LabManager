@@ -3,7 +3,7 @@ using LabManager.Core.Models;
 namespace LabManager.Core.LabStore;
 
 /// <summary>
-/// Every lab of this computer, and which of them other people can change.
+/// Every lab of this computer, and which of them others can change.
 ///
 /// A lab that passes the check is read from the same open files that were checked. Any other lab stays visible, with a
 /// <see cref="Lab.TrustProblem"/> and without a <see cref="LabMachine.FriendlyName"/> for its machines.

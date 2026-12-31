@@ -250,7 +250,7 @@ public class BuiltInToolTests
     {
         var tool = TestTools.CreateRegistry(new FakeHost { OtherLabs = [Foreign("guest")] }).Find(name)!;
 
-        Assert.Contains("because other people can change it", await tool.PreCheck!(ToolArgs.Parse(arguments), default));
+        Assert.Contains("because somebody besides administrators can change it", await tool.PreCheck!(ToolArgs.Parse(arguments), default));
         Assert.Null(await tool.PreCheck!(ToolArgs.Parse(arguments.Replace("guest", "DemoLab")), default));
     }
 

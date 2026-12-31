@@ -107,7 +107,7 @@ public class AddressPlanTests
         Assert.Equal("azure:vnet", Assert.Single(plan.Claims, c => c.Range == P("10.10.0.0/16")).Network);
     }
 
-    // ---- labs that other people can change ----
+    // ---- labs that others can change ----
 
     [Fact]
     public void ALabThatOthersCanChange_KeepsItsNetworks_AndHidesNothingOfAnotherLab()
@@ -124,7 +124,7 @@ public class AddressPlanTests
 
         Assert.Equal(["lab1"], overview.Trusted.LabNetworks.Select(n => n.Lab.Name));
         Assert.Null(overview.FindDistrust("lab1"));
-        Assert.Contains("lab 'guest' is not used, because other people can change it. Lab.xml", overview.FindDistrust("GUEST"));
+        Assert.Contains("lab 'guest' is not used, because somebody besides administrators can change it. Lab.xml", overview.FindDistrust("GUEST"));
     }
 
     [Theory]

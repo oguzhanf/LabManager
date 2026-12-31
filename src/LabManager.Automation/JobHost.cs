@@ -63,7 +63,7 @@ public sealed class JobHost
     // A log only grows, so what was read from it holds until it does. Several readers use this at once.
     private readonly ConcurrentDictionary<string, (long Length, JobSnapshot Snapshot)> _read = new();
 
-    /// <param name="labs">Marks the labs whose definition other people can change. No job starts for one of them.</param>
+    /// <param name="labs">Marks the labs whose definition others can change. No job starts for one of them.</param>
     /// <param name="planRunner">Starts plan jobs. Without it, plans cannot be started from here.</param>
     public JobHost(
         WorkerHost host,
@@ -98,7 +98,7 @@ public sealed class JobHost
     // ---- start ----
 
     /// <exception cref="AccessDeniedException">An area the command changes is not at Manage.</exception>
-    /// <exception cref="InvalidOperationException">Among others: the definition of the lab is gone, or other people can change it.</exception>
+    /// <exception cref="InvalidOperationException">For example, the definition of the lab is gone, or others can change it.</exception>
     public async Task<string> StartJobAsync(
         string command,
         IReadOnlyDictionary<string, object?> parameters,

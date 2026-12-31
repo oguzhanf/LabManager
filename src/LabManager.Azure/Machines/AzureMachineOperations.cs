@@ -76,7 +76,7 @@ public sealed class AzureMachineOperations
     /// The machines of a lab that are in Azure, in the order they start: domain controllers first, because the
     /// others look for them. The controller of a root domain comes before those of its child domains.
     /// </summary>
-    /// <exception cref="InvalidOperationException">The definition names the machines, and other people can change it.</exception>
+    /// <exception cref="InvalidOperationException">The definition names the machines, and others can change it.</exception>
     public static IReadOnlyList<IReadOnlyList<AzureMachine>> StartOrder(LabOverview lab)
     {
         if (TrustedDefinition.WhyNot(lab.Definition) is { } distrust) throw new InvalidOperationException(distrust);

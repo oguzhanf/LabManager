@@ -68,9 +68,9 @@ is not known who owns a network, it is left alone too.
 
 Name rules of other programs, routes from DHCP or a VPN, and rules from Group Policy are also only shown.
 
-## Labs that other people can change
+## Labs that others can change
 
-A lab whose definition other people can change is shown, and nothing acts on it: see
+A lab whose definition somebody besides administrators can change is shown, and nothing acts on it: see
 [State and trust](architecture.md#state-and-trust). It keeps its networks in the lists, on the map and in the address plan.
 
 - **The values in a plan** come from `NetworkOverview.Trusted`, the same host with only the labs that pass: addresses,
@@ -207,7 +207,7 @@ the assistant.
 | A port mapping or a route that leads nowhere | Delete it |
 | Lab names this host cannot resolve | Add or correct the name rule |
 
-A repair uses the values of a lab only when nobody else [can change that lab](#labs-that-other-people-can-change).
+A repair uses the values of a lab only when nobody else [can change that lab](#labs-that-others-can-change).
 
 ## Tests
 

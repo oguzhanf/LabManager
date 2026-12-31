@@ -425,7 +425,7 @@ public sealed partial class AzureLabReviewTests : IDisposable
         var lab = await LabAsync();
 
         foreach (var decide in new Func<Task>[] { () => reviews.RemoveAsync("azlab1"), () => plans.ChangeAsync(lab, ["azlab1-WEB1"], []) })
-            Assert.Contains("is not used, because other people can change it", (await Assert.ThrowsAsync<InvalidOperationException>(decide)).Message);
+            Assert.Contains("is not used, because somebody besides administrators can change it", (await Assert.ThrowsAsync<InvalidOperationException>(decide)).Message);
     }
 
     // ---- Deleting and resizing machines of a lab ----

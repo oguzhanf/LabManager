@@ -102,7 +102,7 @@ public sealed class LabDefinitionEditorTests : IDisposable
                      () => editor.SetAzureSize("azlab1", "azlab1-DC1", "Standard_D8s_v5"),
                      () => editor.HasMachine("azlab1", "azlab1-DC1"),
                  })
-            Assert.StartsWith("The definition of lab 'azlab1' is not used, because other people can change it. Disks.xml: it is owned by S-1-5-21-1-2-3-1001. ",
+            Assert.StartsWith("The definition of lab 'azlab1' is not used, because somebody besides administrators can change it. Disks.xml: it is owned by S-1-5-21-1-2-3-1001. ",
                 Assert.Throws<InvalidOperationException>(use).Message);
 
         Assert.Equal(before, files.Select(Text));

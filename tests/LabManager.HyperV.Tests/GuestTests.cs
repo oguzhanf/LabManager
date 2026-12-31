@@ -782,7 +782,7 @@ public class GuestCredentialStoreTests
         Assert.Equal("lab1", GuestCredentialStore.LabOf([foreign, Define("lab1")], "VM1"));
 
         var s = NewStore();
-        Assert.Contains("because other people can change it", Assert.Throws<InvalidOperationException>(() => s.ImportLabCredential(foreign)).Message);
+        Assert.Contains("because somebody besides administrators can change it", Assert.Throws<InvalidOperationException>(() => s.ImportLabCredential(foreign)).Message);
         Assert.Null(s.Read(GuestCredentialScope.Lab, "a"));
     }
 

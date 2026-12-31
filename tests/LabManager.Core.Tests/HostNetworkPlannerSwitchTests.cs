@@ -411,7 +411,7 @@ public class HostNetworkPlannerSwitchTests
         Assert.Equal("Update address:vEthernet (lab1), Create nat", Outcome(Prepare(Lab1, now)));
         Assert.Equal("NoChange address:vEthernet (lab1), Create nat", Outcome(Prepare(Lab1, Host.WithSwitch("lab1", "192.168.100.77/24"))));
 
-        Assert.Contains("other people can change it. Lab.xml", Outcome(Prepare(Untrusted(Lab1), now)));
+        Assert.Contains("somebody besides administrators can change it. Lab.xml", Outcome(Prepare(Untrusted(Lab1), now)));
     }
 
     [Fact]
@@ -423,6 +423,6 @@ public class HostNetworkPlannerSwitchTests
         var part = HostNetworkPlanner.PrepareLab(view, view.LabNetworks.Single(n => n.Lab.Name == "lab1"));
 
         Assert.Equal("192.168.100.1/24", ((Ipv4Change)part.Changes["address:vEthernet (lab1)"]).After.ToString());
-        Assert.Contains("Lab 'guest' gives 192.168.100.1 to ROGUE. This does not count, because other people can change that lab.", part.Warnings);
+        Assert.Contains("Lab 'guest' gives 192.168.100.1 to ROGUE. This does not count, because somebody besides administrators can change that lab.", part.Warnings);
     }
 }

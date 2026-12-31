@@ -340,7 +340,7 @@ public static class SystemPrompt
             sb.AppendLine($"- lab \"{ApprovalText.Line(lab.Name)}\": {lab.Health}, {lab.RunningCount}/{lab.DefinedCount} running");
 
         if (labs.Count > 30) sb.AppendLine($"- ...and {labs.Count - 30} more labs");
-        if (labs.Count < o.Labs.Count) sb.AppendLine($"- {o.Labs.Count - labs.Count} not named here, because other people can change the definition: see list_labs");
+        if (labs.Count < o.Labs.Count) sb.AppendLine($"- {o.Labs.Count - labs.Count} not named here, because somebody besides administrators can change the definition: see list_labs");
         if (snapshot.Warning is not null) sb.AppendLine($"Note: {snapshot.Warning}");
         return sb.ToString().TrimEnd();
     }

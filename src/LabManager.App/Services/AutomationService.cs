@@ -119,7 +119,7 @@ public sealed class AutomationService : IAsyncDisposable
     /// Starts a long-running command in its own detached job process and returns
     /// its job id once the process has registered itself. The job outlives the app;
     /// its log is the source of truth. Refused unless the area it changes is at Manage, and
-    /// for a lab whose definition other people can change.
+    /// for a lab whose definition others can change.
     /// </summary>
     public async Task<string> StartJobAsync(
         string command,

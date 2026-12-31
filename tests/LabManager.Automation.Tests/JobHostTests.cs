@@ -384,7 +384,7 @@ public class JobHostTests : IDisposable
     {
         const string owner = "it is owned by S-1-5-21-1-2-3-1001";
 
-        Assert.StartsWith($"The definition of lab 'lab1' is not used, because other people can change it. Lab.xml: {owner}. If it is your lab",
+        Assert.StartsWith($"The definition of lab 'lab1' is not used, because somebody besides administrators can change it. Lab.xml: {owner}. Open Capabilities",
             await RefusalAsync(command, Lab1($"Lab.xml: {owner}; Machines.xml: {owner}")));
         Assert.Contains(OnlyTheStateFolder, await RefusalAsync(command, Lab1()));
     }

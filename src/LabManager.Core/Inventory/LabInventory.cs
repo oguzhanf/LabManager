@@ -349,7 +349,7 @@ public static class LabInventoryBuilder
     /// always wins; between identical sets the lab that does not look like a backup,
     /// then the shorter name, then the name in ordinal order wins.
     ///
-    /// A lab that other people can change is never the original of one that they cannot.
+    /// A lab that others can change is never the original of one that they cannot.
     /// </summary>
     private static Dictionary<string, IReadOnlyList<string>> FindDuplicates(IReadOnlyList<Lab> labs)
     {

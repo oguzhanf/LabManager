@@ -71,7 +71,7 @@ public sealed class NetworkOverview
     /// A lab can have machines and networks in Azure. Neither their names nor their addresses mean anything here: a
     /// virtual network with the name of a switch is another network. The Azure feature adds them to the address plan.
     ///
-    /// Of two labs with a network on the same switch, the first one counts. One that other people can change comes last.
+    /// Of two labs with a network on the same switch, the first one counts. One that others can change comes last.
     /// </summary>
     private static HostOverview OnThisHost(HostOverview host) => host with
     {
@@ -156,7 +156,7 @@ public sealed class NetworkOverview
     /// The address of a machine for a plan: as the machine reports it, or else as its lab plans it. Null when there is no
     /// machine with this name.
     /// </summary>
-    /// <exception cref="InvalidOperationException">It is not known, or only from a lab that other people can change.</exception>
+    /// <exception cref="InvalidOperationException">It is not known, or only from a lab that others can change.</exception>
     public Ipv4Address? FindAddressOf(string machineName)
     {
         MachineOverview? Find(NetworkOverview view) => view.Host.DistinctMachines.FirstOrDefault(m => string.Equals(m.Name, machineName, StringComparison.OrdinalIgnoreCase));

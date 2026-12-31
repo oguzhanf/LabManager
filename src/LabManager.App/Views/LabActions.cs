@@ -1,4 +1,5 @@
 using LabManager.App.Design;
+using LabManager.App.Features;
 using LabManager.App.Services;
 using LabManager.Core.Builder;
 using LabManager.Core.Capabilities;
@@ -34,7 +35,7 @@ internal static class LabActions
 
         // Everything else works with the definition.
         if (lab.Health == LabHealth.NotTrusted)
-            return new ResourceActions(OpenJobOf(lab) ?? ResourceAction.OpenPage("Open Capabilities", "\uE9D9", "Capabilities", CapabilityArea.Labs.ToString()), more);
+            return new ResourceActions(OpenJobOf(lab) ?? ResourceAction.OpenPage("Open Capabilities", "\uE9D9", "Capabilities", LabCapabilities.Definitions), more);
 
         // LabFacts.ProblemOf says why the others have no more than this.
         return lab.Definition.IsHyperVOnly ? ForHyperV(lab, root, more)

@@ -33,7 +33,7 @@ internal static class Backend
     public static IAccessLevelStore AccessLevels { get; } = new SecureAccessLevelStore();
 
     /// <summary>
-    /// For everything that shows labs. It marks those that other people can change: see <see cref="TrustedDefinition"/>.
+    /// For everything that shows labs. It marks those that others can change: see <see cref="TrustedDefinition"/>.
     /// </summary>
     public static ILabStore LabStore { get; } =
         new CheckedLabStore(LabStoreReader.DefaultStorePath, LabTrustChecker.CreateOpener(LabStoreReader.DefaultStorePath));

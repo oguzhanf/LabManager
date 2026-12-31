@@ -151,7 +151,7 @@ public static class BuiltInTools
                 }));
             }) { Area = CapabilityArea.Labs });
 
-        // The jobs behind these tools act on Hyper-V. They refuse any other lab, and one that other people can change.
+        // The jobs behind these tools act on Hyper-V. They refuse any other lab, and one that others can change.
         // Say so before asking for approval.
         async Task<string?> RequireLab(ToolArgs a, CancellationToken ct) =>
             FindLab((await host.GetInventoryAsync(ct)).Overview, a.GetString("labName")) switch

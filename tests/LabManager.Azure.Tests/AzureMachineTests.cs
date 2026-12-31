@@ -80,7 +80,7 @@ public class AzureMachineTests
         var lab = LabInventoryBuilder.Build(store.ReadAllLabs(), [], azure: (await ReadAsync()).ToMachineView()).Labs.Single();
 
         Assert.Contains(lab.Machines, m => m.Azure is not null);
-        Assert.Contains("because other people can change it", Assert.Throws<InvalidOperationException>(() => AzureMachineOperations.StartOrder(lab)).Message);
+        Assert.Contains("because somebody besides administrators can change it", Assert.Throws<InvalidOperationException>(() => AzureMachineOperations.StartOrder(lab)).Message);
     }
 
     // ---- Size ----

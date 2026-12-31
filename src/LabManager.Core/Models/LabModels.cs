@@ -30,7 +30,7 @@ public enum LabHealth
     /// </summary>
     Unknown,
 
-    /// <summary>Other people can change the definition. The lab is shown as its files describe it, and nothing uses them.</summary>
+    /// <summary>Not only administrators can change the definition. The lab is shown as its files describe it, and nothing uses them.</summary>
     NotTrusted,
 }
 
