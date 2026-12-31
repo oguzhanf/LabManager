@@ -475,6 +475,10 @@ try {
                 Find-Element Text 'Windows Server 20*' -Seconds 120 | Out-Null
                 Press-Element (Find-Element Button 'Member server')
                 Start-Sleep -Seconds 1
+                # The new machine is selected now, and gets the role.
+                Set-Field 'Find a system or role' 'Routing' | Out-Null
+                Press-Element (Find-Element Button 'Routing and Remote Access')
+                Start-Sleep -Seconds 1
                 Save-Desktop 'modify-add'
                 Press-Element (Find-Element Button 'Review changes')
                 Approve 'Add a machine to lab1' 60 | Format-List
@@ -483,6 +487,11 @@ try {
                 Wait-Guest $added
                 Show-Machine $added 'lab1.local'
                 Test-Internet $added
+                Invoke-Guest $added {
+                    "routing: $((Get-WindowsFeature Routing).InstallState), $((Get-Service RemoteAccess).Status)"
+                    if (-not (Get-WindowsFeature Routing).Installed) { throw 'Its role was not installed.' }
+                    if ((Get-LocalUser Administrator).PasswordExpires) { throw 'The password of its administrator expires.' }
+                }
             }
             Step 'Change a machine' {
                 Stop-VM $added
