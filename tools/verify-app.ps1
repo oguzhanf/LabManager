@@ -49,6 +49,22 @@ function Start-App([string[]] $Arguments, [hashtable] $Variables = @{}) {
     [pscustomobject]@{ Code = $process.ExitCode; Text = $text.Result.Trim() }
 }
 
+<# Nobody sees what the worker says before it can answer the app. This starts it once more, and does. #>
+function Get-WorkerMessage([string] $State) {
+    $windows = "$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+    $start = [Diagnostics.ProcessStartInfo]::new("$windows\powershell.exe")
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $start.RedirectStandardError = $true
+    $start.Environment['PSModulePath'] = "$windows\Modules;$env:ProgramFiles\WindowsPowerShell\Modules;"
+    foreach ($argument in '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Folder 'Worker\worker.ps1'),
+        '-PipeName', "LabManager.Check.$PID", '-StateDirectory', $State) { $start.ArgumentList.Add($argument) }
+
+    $process = [Diagnostics.Process]::Start($start)
+    $errors, $output = $process.StandardError.ReadToEndAsync(), $process.StandardOutput.ReadToEndAsync()
+    if (-not $process.WaitForExit(120000)) { $process.Kill($true); return 'Started by hand, it goes on running.' }
+    "Started by hand, it ends with $($process.ExitCode): $($errors.Result.Trim()) $($output.Result.Trim())"
+}
+
 Test-App '.NET loads no startup hook' {
     # It would end the app before its first line, because this file does not exist. With 2 the app itself refuses the arguments.
     $end = Start-App '--apply-plan' @{ DOTNET_STARTUP_HOOKS = 'C:\Elsewhere\hook.dll' }
@@ -118,7 +134,7 @@ if ($WithStart) {
         $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         if (-not (Test-Path "$state\Users\$user\app-update-settings.json")) { 'the settings were not copied' }
         if (-not (Test-Path "$state\Profiles\Temp")) { 'there is no folder for temporary files' }
-        if ($withWorker -and -not (Test-Path "$state\worker.lock")) { 'the worker did not load AutomatedLab' }
+        if ($withWorker -and -not (Test-Path "$state\worker.lock")) { "the worker did not load AutomatedLab. $(Get-WorkerMessage $state)" }
         $wrong = if ($withWorker) { 'exception|cannot secure|worker did not start' } else { 'exception|cannot secure' }
         if (Test-Path $log) { Get-Content $log | Select-String $wrong | Select-Object -First 5 | ForEach-Object Line }
     }
