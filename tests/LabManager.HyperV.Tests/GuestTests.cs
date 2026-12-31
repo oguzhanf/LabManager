@@ -358,25 +358,25 @@ public class SshTests : IDisposable
         Assert.Equal(["--", "admin@10.0.0.9"], start.ArgumentList.TakeLast(2));
     }
 
-    /// <summary>Only on GitHub, because a window opens. Nobody answers at this address, so ssh waits.</summary>
+    /// <summary>Only on GitHub, because a window opens. The other side says nothing, so ssh waits.</summary>
     [Fact]
     public async Task Interactive_session_really_starts_ssh_with_all_arguments()
     {
         if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true") return;
 
-        using var window = System.Diagnostics.Process.Start(SshLauncher.BuildInteractive(Keys("192.0.2.1"), "192.0.2.1", "admin"))!;
+        const string address = "127.0.0.77";
+        using var guest = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Parse(address), 22);
+        guest.Start();
+
+        using var window = System.Diagnostics.Process.Start(SshLauncher.BuildInteractive(Keys(address), address, "admin"))!;
         try
         {
-            string? started = null;
-            for (var tries = 0; started is null && tries < 100; tries++)
-            {
-                await Task.Delay(100);
-                using var search = new System.Management.ManagementObjectSearcher($"SELECT CommandLine FROM Win32_Process WHERE Name = 'ssh.exe' AND ParentProcessId = {window.Id}");
-                started = search.Get().Cast<System.Management.ManagementObject>().Select(p => (string?)p["CommandLine"]).FirstOrDefault();
-            }
+            using var connection = await guest.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromMinutes(1));
 
-            Assert.StartsWith(SshLauncher.SshPath + " -F none ", started);
-            Assert.EndsWith(" -- admin@192.0.2.1", started);
+            using var search = new System.Management.ManagementObjectSearcher($"SELECT CommandLine FROM Win32_Process WHERE Name = 'ssh.exe' AND ParentProcessId = {window.Id}");
+            var ssh = Assert.Single(search.Get().Cast<System.Management.ManagementObject>().Select(p => (string)p["CommandLine"]));
+            Assert.StartsWith(SshLauncher.SshPath + " -F none ", ssh);
+            Assert.EndsWith($" -- admin@{address}", ssh);
         }
         finally
         {
