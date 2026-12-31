@@ -30,6 +30,11 @@ public sealed class AssistantFeature : FeatureModule
     private static async Task<CapabilityReport> CheckModelAsync(CancellationToken cancellationToken)
     {
         var assistant = AssistantService.Instance;
+        if (assistant.Offered is { } offered)
+            return CapabilityReport.NeedsSetup("Version 0.1 used a model server, and you have not said yet whether to go on with it.",
+                    new CapabilityEvidence("Address", offered.Address, EvidenceOutcome.Warning, "Settings of version 0.1"))
+                with { ManualAction = "Open the assistant and answer the question at the top." };
+
         var address = assistant.Settings.OverrideBaseUrl.Length > 0 ? assistant.Settings.OverrideBaseUrl : assistant.Settings.SetupUrl;
 
         if (address.Length == 0)

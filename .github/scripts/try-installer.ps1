@@ -358,6 +358,7 @@ switch ($PSCmdlet.ParameterSetName) {
         $ofOldVersion = Join-Path $env:LOCALAPPDATA 'LabManager'
         $chat = 'Which labs do I have?'
         $password = "Aa1!$([guid]::NewGuid())"
+        $server = 'http://127.0.0.1:8231' # nobody answers there
 
         Step 'install version 0.1.0' {
             Invoke-Installer '/i', "`"$old`""
@@ -371,6 +372,9 @@ switch ($PSCmdlet.ParameterSetName) {
                 id = $id; title = $chat; created = '2026-12-05T10:00:00+00:00'; updated = '2026-12-05T10:01:00+00:00'
                 messages = @(@{ role = 'user'; content = $chat }, @{ role = 'assistant'; content = 'There is no lab on this computer yet.' })
             } | ConvertTo-Json -Depth 4 | Set-Content "$ofOldVersion\Assistant\$id.json"
+
+            @{ SetupUrl = "$server/setup"; OverrideBaseUrl = ''; OverrideModel = ''; EnableThinking = $false } |
+                ConvertTo-Json | Set-Content "$ofOldVersion\assistant-settings.json"
 
             # There is no guest either, so this is the account for every machine as this version saves it.
             $null = cmdkey.exe /generic:LabManager:guest:default /user:Administrator "/pass:$password"
@@ -413,6 +417,16 @@ switch ($PSCmdlet.ParameterSetName) {
             $entry | Use-Ui
             $null = Wait-For 'text of the chat' 10 { Find-Ui $window Text $chat }
             Save-Picture 'chat'
+        }
+        Step 'it asks before it uses the model server of version 0.1.0' {
+            $settings = "$ofUser\assistant-settings.json"
+            $null = Wait-For "question that names $server" 10 { Find-Ui $window Text "*$server*" }
+            if (Test-Path $settings) { throw 'It uses the server before there is an answer.' }
+
+            Find-Ui $window Button 'Use it' | Use-Ui
+            $null = Wait-For 'setting with the server' 10 { (Test-Path $settings) -and (Select-String $settings -SimpleMatch "$server/setup" -Quiet) }
+            if (Get-ChildItem "$ofUser\Offered" -File) { throw 'It would ask again.' }
+            Save-Picture 'question-answered'
         }
         Step 'the account for guests has left the Credential Manager' {
             if (cmdkey.exe /list | Select-String 'LabManager:guest' -Quiet) { throw 'It is still there.' }

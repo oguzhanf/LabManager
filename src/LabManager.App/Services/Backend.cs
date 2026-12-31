@@ -1,4 +1,5 @@
 using System.Security.Principal;
+using LabManager.Agent.Strata;
 using LabManager.App.Features;
 using LabManager.Automation;
 using LabManager.Core.Capabilities;
@@ -111,7 +112,9 @@ internal static class Backend
         var old = wasHere && state.QuarantinedPath is null
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LabManager")
             : null;
-        var copied = UserFiles.TakeOver(old, "app-update-settings.json", "assistant-settings.json", "assistant-key.dpapi", "assistant-endpoint-pin.json", @"Assistant\*.json");
+        var copied = UserFiles.TakeOver(old,
+            ("app-update-settings.json", ""), (@"Assistant\*.json", ""),
+            (AssistantFiles.Settings, OfferedServer.Folder), (AssistantFiles.Key, OfferedServer.Folder));
         if (copied > 0) App.Log($"{copied} files with settings and conversations were copied from {old} to {UserFiles.PathOf("")}. The old ones are not used any more.");
 
         TakeOverGuestAccounts();

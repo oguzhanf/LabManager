@@ -46,17 +46,20 @@ public sealed class SecureUserFilesTests : IDisposable
     {
         WriteInProfile("settings.json", "of 0.1");
         WriteInProfile(@"Assistant\1.json", "a chat");
+        WriteInProfile("server.json", "to ask about");
         WriteInProfile("other.json", "not asked for");
 
-        Assert.Equal(2, Files().TakeOver(_profile, "settings.json", "missing.json", @"Assistant\*.json"));
+        Assert.Equal(3, Files().TakeOver(_profile, ("settings.json", ""), ("missing.json", ""), (@"Assistant\*.json", ""), ("server.json", "Offered")));
         Assert.Equal("of 0.1", TextOf(Files().Read("settings.json")));
         Assert.Equal(["1.json"], Files().List("Assistant"));
+        Assert.Null(Files().Read("server.json"));
+        Assert.Equal("to ask about", TextOf(Files().Read(@"Offered\server.json")));
         Assert.Null(Files().Read("other.json"));
 
         WriteInProfile("settings.json", "of another program");
         Files().Delete("settings.json");
 
-        Assert.Equal(0, Files().TakeOver(_profile, "settings.json"));
+        Assert.Equal(0, Files().TakeOver(_profile, ("settings.json", "")));
         Assert.Null(Files().Read("settings.json"));
     }
 
@@ -65,8 +68,8 @@ public sealed class SecureUserFilesTests : IDisposable
     {
         WriteInProfile("settings.json", "of another program");
 
-        Assert.Equal(0, Files().TakeOver(null, "settings.json"));
-        Assert.Equal(0, Files().TakeOver(_profile, "settings.json"));
+        Assert.Equal(0, Files().TakeOver(null, ("settings.json", "")));
+        Assert.Equal(0, Files().TakeOver(_profile, ("settings.json", "")));
         Assert.Null(Files().Read("settings.json"));
     }
 
@@ -82,7 +85,7 @@ public sealed class SecureUserFilesTests : IDisposable
         File.CreateSymbolicLink(Path.Combine(_profile, "settings.json"), secret);
         WriteInProfile("key.dat", "of 0.1");
 
-        Assert.Equal(1, files.TakeOver(_profile, "settings.json", "key.dat"));
+        Assert.Equal(1, files.TakeOver(_profile, ("settings.json", ""), ("key.dat", "")));
         Assert.Null(files.Read("settings.json"));
         SecureStateRoot.AssertTrusted(files.PathOf(""));
         SecureStateRoot.AssertTrusted(files.PathOf("key.dat"));

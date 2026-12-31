@@ -31,6 +31,14 @@
 
         <StackPanel Grid.Row="1" Spacing="8">
             <design:AccessNotice Area="Assistant" />
+            <InfoBar x:Name="OfferBar" IsOpen="True" IsClosable="False" Severity="Warning" Title="Go on with the model server of version 0.1?" Visibility="Collapsed">
+                <InfoBar.Content>
+                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,14">
+                        <Button Content="Use it" Click="OnUseOfferClick" />
+                        <Button Content="Do not use it" Click="OnDropOfferClick" />
+                    </StackPanel>
+                </InfoBar.Content>
+            </InfoBar>
             <InfoBar x:Name="OfflineBar" IsOpen="True" IsClosable="False" Severity="Warning" Title="The model does not answer" Visibility="Collapsed">
                 <InfoBar.ActionButton>
                     <Button Content="Connection" Click="OnConnectionClick" />

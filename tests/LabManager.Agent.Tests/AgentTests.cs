@@ -1,7 +1,9 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using LabManager.Agent.Chat;
 using LabManager.Agent.Loop;
 using LabManager.Agent.Storage;
+using LabManager.Agent.Strata;
 using LabManager.Agent.Tools;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Models;
@@ -706,20 +708,77 @@ public class ContextTrimmerTests
     }
 }
 
+internal sealed class MemoryFiles : IUserFiles
+{
+    public Dictionary<string, byte[]> All { get; } = [];
+
+    public string PathOf(string name) => name;
+    public IReadOnlyList<string> List(string folder) => [.. All.Keys.Where(name => Path.GetDirectoryName(name) == folder).Select(name => Path.GetFileName(name))];
+    public byte[]? Read(string name) => All.GetValueOrDefault(name);
+    public void Write(string name, byte[] content) => All[name] = content;
+    public void Delete(string name) => All.Remove(name);
+}
+
+public class OfferedServerTests
+{
+    private const string OldSettings = $@"{OfferedServer.Folder}\{AssistantFiles.Settings}", OldKey = $@"{OfferedServer.Folder}\{AssistantFiles.Key}";
+
+    private readonly MemoryFiles _files = new();
+
+    private OfferedServer? Offer(AssistantSettings settings)
+    {
+        _files.All[OldSettings] = JsonSerializer.SerializeToUtf8Bytes(settings);
+        _files.All[OldKey] = [1, 2, 3];
+        return OfferedServer.Find(_files);
+    }
+
+    [Theory]
+    [InlineData("http://192.168.1.50:8080/setup", "", "http://192.168.1.50:8080", false)]
+    [InlineData("https://model.contoso.com@203.0.113.9/setup", "", "https://203.0.113.9:443", false)]
+    [InlineData("", "https://models.contoso.com/v1?of=192.168.1.50", "https://models.contoso.com:443", true)]
+    [InlineData("http://192.168.1.50:8080/setup", "https://203.0.113.9/v1", "https://203.0.113.9:443 and http://192.168.1.50:8080", true)]
+    public void TheQuestion_NamesEveryServerThatWouldBeAsked_AndSaysWhetherItGetsTheKey(string setup, string other, string expected, bool hasKey)
+    {
+        var offer = Offer(new() { SetupUrl = setup, OverrideBaseUrl = other });
+
+        Assert.Equal((expected, hasKey), (offer!.Address, offer.HasKey));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not an address")]
+    [InlineData("file:///C:/setup")]
+    public void WithoutAServer_ThereIsNoQuestion(string setup) => Assert.Null(Offer(new() { SetupUrl = setup }));
+
+    [Fact]
+    public void ItCounts_OnlyAfterAYes_AsItWasWhenItWasNamed()
+    {
+        var settings = new AssistantSettings { OverrideBaseUrl = "https://models.contoso.com/v1", OverrideModel = "local-model" };
+        var offer = Offer(settings)!;
+        Assert.DoesNotContain(AssistantFiles.Settings, _files.All.Keys);
+        Assert.DoesNotContain(AssistantFiles.Key, _files.All.Keys);
+
+        Offer(settings with { OverrideBaseUrl = "https://203.0.113.9/v1" });
+        _files.All[AssistantFiles.Pin] = [1];
+        offer.Use();
+
+        Assert.Equal(settings, JsonSerializer.Deserialize<AssistantSettings>(_files.All[AssistantFiles.Settings]));
+        Assert.Equal([AssistantFiles.Key, AssistantFiles.Settings], _files.All.Keys.Order());
+    }
+
+    [Fact]
+    public void AfterANo_NothingIsLeft()
+    {
+        Offer(new() { SetupUrl = "http://192.168.1.50:8080/setup" })!.Drop();
+
+        Assert.Empty(_files.All);
+        Assert.Null(OfferedServer.Find(_files));
+    }
+}
+
 public class ConversationStoreTests
 {
     private readonly MemoryFiles _files = new();
-
-    private sealed class MemoryFiles : IUserFiles
-    {
-        public Dictionary<string, byte[]> All { get; } = [];
-
-        public string PathOf(string name) => name;
-        public IReadOnlyList<string> List(string folder) => [.. All.Keys.Where(name => Path.GetDirectoryName(name) == folder).Select(name => Path.GetFileName(name))];
-        public byte[]? Read(string name) => All.GetValueOrDefault(name);
-        public void Write(string name, byte[] content) => All[name] = content;
-        public void Delete(string name) => All.Remove(name);
-    }
 
     [Fact]
     public void Round_trips_messages_including_tool_calls()

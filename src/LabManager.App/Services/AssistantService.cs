@@ -24,10 +24,6 @@ namespace LabManager.App.Services;
 /// </summary>
 public sealed class AssistantService
 {
-    private const string SettingsFile = "assistant-settings.json";
-    private const string KeyFile = "assistant-key.dpapi";
-    private const string PinFile = "assistant-endpoint-pin.json";
-
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     private readonly IUserFiles _files = Backend.UserFiles;
@@ -40,6 +36,7 @@ public sealed class AssistantService
     private AssistantService()
     {
         _settings = LoadSettings();
+        Offered = FindOffer();
         Host = new AppAgentHost();
         Connection = new StrataConnectionProvider(new StrataSetupClient(_http), () => _settings, LoadOverrideKey, LoadPin, SavePin);
         Chat = new ChatClient(_http, Connection);
@@ -47,12 +44,16 @@ public sealed class AssistantService
     }
 
     public AssistantSettings Settings => _settings;
+
+    /// <summary>The server of version 0.1, until the user has said whether to use it.</summary>
+    public OfferedServer? Offered { get; private set; }
+
     public StrataConnectionProvider Connection { get; }
     public IChatClient Chat { get; }
     public ConversationStore Store { get; }
     public AppAgentHost Host { get; }
 
-    public bool HasOverrideKey => File.Exists(_files.PathOf(KeyFile));
+    public bool HasOverrideKey => File.Exists(_files.PathOf(AssistantFiles.Key));
 
     public AgentLoop CreateLoop(IApprovalHandler approvals)
     {
@@ -70,16 +71,29 @@ public sealed class AssistantService
 
     public void Save(AssistantSettings settings, string? newApiKey, bool clearKey)
     {
-        _files.Write(SettingsFile, JsonSerializer.SerializeToUtf8Bytes(settings, JsonOptions));
+        _files.Write(AssistantFiles.Settings, JsonSerializer.SerializeToUtf8Bytes(settings, JsonOptions));
 
         // Saving a different setup URL is the user choosing a new endpoint: forget the old pin.
-        if (!string.Equals(settings.SetupUrl, _settings.SetupUrl, StringComparison.OrdinalIgnoreCase)) _files.Delete(PinFile);
+        if (!string.Equals(settings.SetupUrl, _settings.SetupUrl, StringComparison.OrdinalIgnoreCase)) _files.Delete(AssistantFiles.Pin);
         _settings = settings;
 
-        if (clearKey) _files.Delete(KeyFile);
+        if (clearKey) _files.Delete(AssistantFiles.Key);
         else if (!string.IsNullOrWhiteSpace(newApiKey))
-            _files.Write(KeyFile, ProtectedData.Protect(Encoding.UTF8.GetBytes(newApiKey.Trim()), null, DataProtectionScope.CurrentUser));
+            _files.Write(AssistantFiles.Key, ProtectedData.Protect(Encoding.UTF8.GetBytes(newApiKey.Trim()), null, DataProtectionScope.CurrentUser));
 
+        Offered?.Drop();
+        Offered = null;
+        Connection.Invalidate();
+    }
+
+    /// <summary>What the user has decided about <see cref="Offered"/>.</summary>
+    public void AnswerOffer(bool use)
+    {
+        if (use) Offered?.Use();
+        else Offered?.Drop();
+
+        Offered = null;
+        _settings = LoadSettings();
         Connection.Invalidate();
     }
 
@@ -126,7 +140,7 @@ public sealed class AssistantService
     {
         try
         {
-            if (_files.Read(SettingsFile) is { } content) return JsonSerializer.Deserialize<AssistantSettings>(content) ?? new();
+            if (_files.Read(AssistantFiles.Settings) is { } content) return JsonSerializer.Deserialize<AssistantSettings>(content) ?? new();
         }
         catch (Exception ex) when (ex is JsonException or IOException or InvalidOperationException or UnauthorizedAccessException)
         {
@@ -136,11 +150,24 @@ public sealed class AssistantService
         return new AssistantSettings();
     }
 
+    private OfferedServer? FindOffer()
+    {
+        try
+        {
+            return OfferedServer.Find(_files);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            App.Log($"The model server of version 0.1 cannot be offered: {ex.Message}");
+            return null;
+        }
+    }
+
     private EndpointPin? LoadPin()
     {
         try
         {
-            return _files.Read(PinFile) is { } content ? JsonSerializer.Deserialize<EndpointPin>(content) : null;
+            return _files.Read(AssistantFiles.Pin) is { } content ? JsonSerializer.Deserialize<EndpointPin>(content) : null;
         }
         catch (JsonException)
         {
@@ -153,13 +180,13 @@ public sealed class AssistantService
         }
     }
 
-    private void SavePin(EndpointPin pin) => _files.Write(PinFile, JsonSerializer.SerializeToUtf8Bytes(pin, JsonOptions));
+    private void SavePin(EndpointPin pin) => _files.Write(AssistantFiles.Pin, JsonSerializer.SerializeToUtf8Bytes(pin, JsonOptions));
 
     private string? LoadOverrideKey()
     {
         try
         {
-            return _files.Read(KeyFile) is { } content
+            return _files.Read(AssistantFiles.Key) is { } content
                 ? Encoding.UTF8.GetString(ProtectedData.Unprotect(content, null, DataProtectionScope.CurrentUser))
                 : null;
         }

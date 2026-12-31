@@ -292,7 +292,8 @@ machine that runs writes the files of a checkpoint itself. Each can change what 
 
 The assistant speaks to an OpenAI-compatible endpoint that the user configures, either through a setup URL
 that returns the base URL, key and model, or through explicit override values. The endpoint is pinned; a
-change needs confirmation. Tools are classified as read-only, mutating (approval) or destructive (typed
+change needs confirmation. The server that version 0.1 was set to waits as an `OfferedServer` until the user has said on
+the Assistant page whether it counts. Tools are classified as read-only, mutating (approval) or destructive (typed
 confirmation). Every tool that changes something names its area, and the access levels decide which tools the model
 gets to see. They are checked again when it calls one.
 

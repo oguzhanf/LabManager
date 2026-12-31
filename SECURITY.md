@@ -67,7 +67,8 @@ believes:
   A newer version takes them over at its first start and deletes them there.
 - **Settings and conversations of the assistant, the update setting and the list of ISOs** are in the state
   folder, separately for each user. Version 0.1 kept them in `%LOCALAPPDATA%\LabManager`. They are copied
-  once, at the first start of a newer version. After that you can delete the old folder.
+  once, at the first start of a newer version. After that you can delete the old folder. The model server of that
+  version only counts when you say so: the Assistant page names its address and asks.
 - **The worker.** The app only talks to a worker that has administrator rights as well.
 - **Plan jobs** work only with the state folder of the app, whatever their command line says.
 

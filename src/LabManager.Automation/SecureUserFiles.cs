@@ -59,9 +59,12 @@ public sealed class SecureUserFiles : IUserFiles
     /// a link could lead a deletion to other files.
     /// </summary>
     /// <param name="folder">The old folder, or null when no earlier version was on this computer.</param>
-    /// <param name="names">What to look for in it. The last part can have a wildcard: "Assistant\*.json".</param>
+    /// <param name="files">
+    /// What to look for in it, and the folder here that gets it: "" for the same place, another one for what does not count
+    /// yet. The last part of a name can have a wildcard: "Assistant\*.json".
+    /// </param>
     /// <returns>How many files were copied.</returns>
-    public int TakeOver(string? folder, params string[] names)
+    public int TakeOver(string? folder, params (string Name, string To)[] files)
     {
         if (Directory.Exists(_folder)) return 0;
 
@@ -71,11 +74,11 @@ public sealed class SecureUserFiles : IUserFiles
         _files.PrepareDirectory(_root, unfinished._folder);
 
         var copied = 0;
-        foreach (var name in folder is null ? [] : names.SelectMany(wanted => Find(folder, wanted)))
+        foreach (var (name, to) in folder is null ? [] : files.SelectMany(file => Find(folder, file.Name).Select(name => (name, file.To))))
         {
             try
             {
-                unfinished.Write(name, File.ReadAllBytes(Path.Combine(folder!, name)));
+                unfinished.Write(Path.Combine(to, name), File.ReadAllBytes(Path.Combine(folder!, name)));
                 copied++;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

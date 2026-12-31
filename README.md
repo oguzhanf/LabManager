@@ -72,7 +72,8 @@ community and is released under the MIT license. Lab Manager is not affiliated w
    `.sha256` published next to it.
 
 The installer puts the app in `%ProgramFiles%\Lab Manager` and adds a Start menu shortcut. A newer version replaces the
-one that is installed, and keeps settings, conversations and jobs.
+one that is installed, and keeps settings, conversations and jobs. After version 0.1, the Assistant page asks once whether
+to go on with its model server.
 
 Uninstalling removes only the app. Your labs, machines and networks, AutomatedLab and its folders stay as they are. What
 Lab Manager has saved stays in `%ProgramData%\LabManager` for the next installation: settings, conversations, job logs,

@@ -59,6 +59,16 @@ public sealed partial class AssistantPage : Page, IApprovalHandler
 
     private async Task CheckModelAsync()
     {
+        OfferBar.Visibility = Show.If(_assistant.Offered is not null);
+        if (_assistant.Offered is { } offered)
+        {
+            OfferBar.Message = $"That version was set to {offered.Address}, and every program of yours could change this. The server gets " +
+                $"{(offered.HasKey ? "your API key, " : "")}your questions, and what the assistant finds out about your labs. Only use it when you know this address.";
+            ModelPill.Look = new(StatusKind.Caution, "Waits for your answer");
+            OfflineBar.Visibility = Show.If(false);
+            return;
+        }
+
         ConnectionStatus status;
         try
         {
@@ -77,6 +87,25 @@ public sealed partial class AssistantPage : Page, IApprovalHandler
         };
         OfflineBar.Visibility = Show.If(status.State == ConnectionState.Offline);
         OfflineBar.Message = status.Detail;
+    }
+
+    private async void OnUseOfferClick(object sender, RoutedEventArgs e) => await AnswerOfferAsync(use: true);
+
+    private async void OnDropOfferClick(object sender, RoutedEventArgs e) => await AnswerOfferAsync(use: false);
+
+    private async Task AnswerOfferAsync(bool use)
+    {
+        try
+        {
+            _assistant.AnswerOffer(use);
+        }
+        catch (Exception ex)
+        {
+            App.Log($"Saving the answer about the server of version 0.1 failed: {ex}");
+            App.Notify(InfoBarSeverity.Error, "Your answer was not saved", ex.Message);
+        }
+
+        await CheckModelAsync();
     }
 
     private async void OnConnectionClick(object sender, RoutedEventArgs e)
