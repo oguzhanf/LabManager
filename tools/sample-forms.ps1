@@ -73,17 +73,23 @@ $table = [ordered]@{
     'machine-delete' = @{ Page = 'AzureMachines'; Row = 'Azure machine, azlab1-WEB1,*'; Menu = 'Delete' }
     'leftover'       = @{ Page = 'AzureLeftovers'; Row = 'Rest of a lab, azlab-old,*'; Button = 'Remove' }
 
+    # ---- What is selected ----
+    'pane-network'   = @{ Page = "AzureNetworks:$inHub/virtualNetworks/hub"; Shows = 'Connected networks' }
+    'pane-rules'     = @{ Page = "AzureNetworks:$inLab/networkSecurityGroups/nsg"; Shows = 'NecessaryPorts' }
+    'pane-machine'   = @{ Page = "AzureMachines:$groups/azlab1/providers/Microsoft.Compute/virtualMachines/azlab1-WEB1"; Shows = 'Ways to connect' }
+    'pane-leftover'  = @{ Page = "AzureLeftovers:$groups/azlab-old"; Shows = 'What is there' }
+
     # ---- Without a sign-in to Azure ----
     'signed-out'     = @{ Page = 'Azure'; With = '--azure', 'out'; Shows = 'Sign in to Azure' }
     'confirm'        = @{ Page = 'Azure'; With = '--azure', 'confirm'; Shows = 'Azure asks you to confirm who you are*' }
-    'networks-expired' = @{ Page = 'AzureNetworks'; With = '--azure', 'expired'; Shows = 'The Azure sign-in has expired*' }
+    'expired'        = @{ Page = 'AzureNetworks'; With = '--azure', 'expired'; Shows = 'The Azure sign-in has expired*' }
     'lab-signed-out' = @{ Page = 'NewLab:azure:domain'; With = '--azure', 'out'; Shows = 'Nobody is signed in to Azure*' }
 
     # ---- The lab builder ----
     'lab'            = @{ Page = 'NewLab:domain'; Fill = [ordered]@{ 'Name of the lab' = 'lab4'; 'Password of the administrator' = $password }; Then = 'Deploy' }
     'lab-azure'      = @{ Page = 'NewLab:azure:domain'; Fill = [ordered]@{ 'Name of the lab' = 'azlab2'; 'Password of the administrator' = $password; 'Public addresses' = '203.0.113.10' }; Then = 'Deploy' }
     'lab-change'     = @{ Page = 'ModifyLab:lab1:+Routing'; Fill = @{}; Then = 'Review changes' }
-    'lab-azure-change' = @{ Page = 'ModifyLab:azlab1:+WebServer'; Fill = @{}; Then = 'Review changes' }
+    'lab-azure-change' = @{ Page = 'ModifyLab:azlab1:+WebServer'; Button = 'Add a network adapter'; Fill = @{}; Then = 'Review changes' }
 }
 
 $names = @($table.Keys | Where-Object { $name = $_; -not $Forms -or ($Forms | Where-Object { $name -like $_ }) })

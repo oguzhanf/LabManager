@@ -224,8 +224,8 @@ public sealed partial class AzureLabReviewTests : IDisposable
     {
         var draft = NewLab();
         _azure.AddGroup("azlab2", SampleAzure.Region, (AzureTags.AutomatedLab, "azlab2"), (AzureTags.Lab, draft.Azure!.LabId.ToString()));
-        var subnets = string.Join(',', draft.Networks.Select(n => $$"""{"name":"{{n.Name}}","properties":{"addressPrefix":"{{n.AddressSpace}}"}}"""));
-        _azure.Add(InMemoryArm.Id("azlab2", ArmTypes.VirtualNetworks, "azlab2"), $$"""{"location":"westeurope","tags":{"AutomatedLab":"azlab2"},"properties":{"subnets":[{{subnets}}]}}""");
+        var subnets = string.Join(',', draft.Networks.Select(n => $$$"""{"name":"{{{n.Name}}}","properties":{"addressPrefix":"{{{n.AddressSpace}}}"}}"""));
+        _azure.Add(InMemoryArm.Id("azlab2", ArmTypes.VirtualNetworks, "azlab2"), $$$"""{"location":"westeurope","tags":{"AutomatedLab":"azlab2"},"properties":{"subnets":[{{{subnets}}}]}}""");
         _azure.Providers["Microsoft.DevTestLab"] = "NotRegistered";
 
         var job = await _reviews.DeployAsync(draft);

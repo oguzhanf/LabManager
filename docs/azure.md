@@ -133,7 +133,8 @@ stages again.
 Modify lab adds machines, removes them and changes their size. The lab keeps its networks and domains.
 
 - **New machines** are a job of AutomatedLab. It always describes the whole lab, which would undo what was changed since:
-  delete the subnet of a VPN gateway, or reset DNS servers and rules. So the job leaves out everything that exists.
+  delete the subnet of a VPN gateway, or reset DNS servers and rules. So the job leaves out everything that exists. The
+  review checks that the network still has the subnet of each new machine, with the range that the lab defines.
 - **Removals and new sizes** are a plan of Lab Manager, which also updates the definition of the lab.
 - A change with both has two reviews: first removals and sizes, then the new machines.
 
