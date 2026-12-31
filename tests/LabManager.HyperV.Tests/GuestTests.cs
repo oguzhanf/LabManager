@@ -78,9 +78,14 @@ public class GuestInvocationTests
             """;
         const string after = """
 
-            Start-Sleep -Seconds 1
-            $logged = @(Get-WinEvent -FilterHashtable @{ LogName = 'Windows PowerShell'; Id = 800; StartTime = $start } | Where-Object { $_.Message.Contains("HostId=$($Host.InstanceId)") })
-            [Console]::Out.WriteLine("Logged: $($logged.Count -gt 0). With the password: $(@($logged | Where-Object { $_.Message.Contains($req.password) }).Count)")
+            function Test-Log {
+                Start-Sleep -Seconds 1
+                @(Get-WinEvent -FilterHashtable @{ LogName = 'Windows PowerShell'; Id = 800; StartTime = $start } |
+                    Where-Object { $_.Message.Contains("HostId=$($Host.InstanceId)") -and $_.Message.Contains($req.password) }).Count -gt 0
+            }
+            $before = Test-Log
+            $null = ConvertTo-Json -InputObject $req.password
+            [Console]::Out.WriteLine("In the log: $before. After a command got it: $(Test-Log)")
             """;
         var request = new GuestRequest { VmName = "vm", UserName = "Administrator", Password = "S3cr3tOfThisTest", Script = "Get-Date" };
         var spec = GuestInvocation.Build(GuestInvocation.DefaultPowerShell, request);
@@ -91,7 +96,7 @@ public class GuestInvocationTests
             output.Add, TimeSpan.FromSeconds(60), CancellationToken.None);
 
         Assert.Contains(output, l => l.Contains("The password has 16 letters."));
-        Assert.Equal("Logged: True. With the password: 0", output[^1]);
+        Assert.Equal("In the log: False. After a command got it: True", output[^1]);
     }
 
     [Fact]
