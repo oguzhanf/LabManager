@@ -54,6 +54,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'   # nobody sees a bar here, and drawing one makes downloads many times slower
 
 function Get-UntrustedModuleFolders {
     <#
@@ -450,6 +451,22 @@ function Import-AutomatedLab {
     foreach ($module in Get-Module -All -Name 'AutomatedLab*' | Where-Object { $_.ModuleType -eq 'Script' }) {
         & $module { param($Value) $PSDefaultParameterValues['Start-Job:InitializationScript'] = $Value } $default
     }
+
+    # Without this, the definition of a lab begins with a download of LabSources and of the tools of Sysinternals. That takes
+    # minutes, no lab needs them, and no review says so.
+    Set-PSFConfig -Module AutomatedLab -Name SkipSysInternals -Value $true
+
+    # AutomatedLab's tests of a deployment have empty lists for roles that a lab does not have. Pester 6 takes these for
+    # mistakes, and AutomatedLab then says that the deployment has failed.
+    foreach ($module in Get-Module -All -Name AutomatedLabTest) {
+        & $module {
+            function script:Invoke-Pester {
+                param($Configuration)
+                if ($Configuration.Run.PSObject.Properties['FailOnNullOrEmptyForEach']) { $Configuration.Run.FailOnNullOrEmptyForEach = $false }
+                Pester\Invoke-Pester -Configuration $Configuration
+            }
+        }
+    }
 }
 
 function Get-ChildDirectoryNames {
@@ -714,6 +731,35 @@ function Invoke-InstallPhases {
     @($phases | ForEach-Object { $_.Name })
 }
 
+function Get-InstalledMachineNames {
+    <#
+    .SYNOPSIS
+        The machines with Windows that AutomatedLab has installed: all of the lab, except those that it leaves out.
+    #>
+    , [string[]]@(Get-LabVM | Where-Object { -not $_.SkipDeployment } | ForEach-Object { "$($_.Name)" })
+}
+
+function Remove-AnswerFiles {
+    <#
+    .SYNOPSIS
+        Removes the answer file of the Windows setup from new machines. The password of the administrator is in it, and
+        everybody who signs in to the machine can read it.
+    .DESCRIPTION
+        AutomatedLab only does this for a new lab whose tests pass, in a background job that ends with this process.
+    #>
+    param([string[]]$Machines)
+
+    if (-not $Machines) { return }
+    try {
+        $null = Invoke-LabCommand -ComputerName $Machines -ActivityName 'Removing the answer file of the setup' -NoDisplay -ScriptBlock {
+            Remove-Item -Path C:\Unattend.xml -Force -ErrorAction SilentlyContinue
+        }
+    }
+    catch {
+        Send-Log -Level 'Warning' -Message "C:\Unattend.xml could not be removed from $($Machines -join ', '). Delete it there, because the password of the administrator is in it. $($_.Exception.Message)"
+    }
+}
+
 function Invoke-DeployLabCommand {
     <#
     .SYNOPSIS
@@ -785,6 +831,7 @@ function Invoke-DeployLabCommand {
     $null = Import-Lab -Path (Get-LabDefinition).LabFilePath -NoDisplay
 
     $run = Invoke-InstallPhases -Wanted $Parameters['phases'] -StageOffset 2 -ExtraStages 2
+    if (-not $Parameters['phases']) { Remove-AnswerFiles -Machines (Get-InstalledMachineNames) }
 
     Set-CommandResult @{ labName = $labName; scriptPath = $scriptPath; phasesRun = @($run) }
 }
@@ -803,6 +850,7 @@ function Invoke-InstallLabCommand {
     }
 
     $run = Invoke-InstallPhases -Wanted $Parameters['phases']
+    if (-not $Parameters['phases']) { Remove-AnswerFiles -Machines (Get-InstalledMachineNames) }
 
     Set-CommandResult @{ labName = $labName; phasesRun = @($run) }
 }
@@ -982,6 +1030,57 @@ function Assert-OwnDiskFolder {
     }
 }
 
+function Remove-HyperVLab {
+    <#
+    .SYNOPSIS
+        Removes a lab with its machines, and makes sure that nothing of it is left.
+    .DESCRIPTION
+        Remove-Lab goes on after an error, and depends on it. When the first error stops it, the machines are gone, and the
+        definition, the entries in the hosts file and the switches stay.
+    #>
+    param([string]$LabName, [string[]]$Machines)
+
+    $switches = @((Get-Lab).VirtualNetworks | ForEach-Object { "$($_.ResourceName)" })
+
+    # Remove-Lab loads the lab, but not its definition. It asks for that one too, and gets an error of .NET when nobody has
+    # loaded it. Such an error ends a job, whatever the preference says.
+    $null = Import-LabDefinition -Name $LabName
+
+    $errors = New-Object System.Collections.ArrayList
+    $before = $global:ErrorActionPreference
+    $global:ErrorActionPreference = 'Continue'
+    try {
+        Remove-Lab -Name $LabName -Confirm:$false *>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) { $null = $errors.Add("$_") } else { $_ }
+        }
+    }
+    finally { $global:ErrorActionPreference = $before }
+
+    # It says this about every switch that it did not make, although nothing is wrong then.
+    foreach ($name in $switches | Where-Object { Test-VMSwitch -Name $_ }) { Send-Log -Message "The virtual switch '$name' stays: this lab did not make it, or other machines use it." }
+    $errors = @($errors | Where-Object { $_ -notlike 'Cannot remove virtual network *' })
+    $reason = if ($errors) { " AutomatedLab says: $($errors[0])" }
+
+    $left = @($Machines | Where-Object { Get-VM -Name $_ -ErrorAction SilentlyContinue })
+    if ($left) { throw "These machines of '$LabName' are still there: $($left -join ', ').$reason" }
+    $folder = Get-LabStorePath -LabName $LabName
+    if (Test-Path -LiteralPath (Join-Path $folder 'Lab.xml')) { throw "The machines of '$LabName' are gone, but its definition is still there.$reason" }
+
+    # A switch that the lab made is gone with it, and the note about it stays. The folder would look like a lab that was
+    # never finished.
+    foreach ($note in Get-ChildItem -LiteralPath $folder -Filter 'Network_*.xml' -ErrorAction SilentlyContinue) {
+        if (-not (Test-VMSwitch -Name $note.BaseName.Substring('Network_'.Length))) { Remove-Item -LiteralPath $note.FullName }
+    }
+    if ((Test-Path -LiteralPath $folder) -and -not (Get-ChildItem -LiteralPath $folder -Force)) { Remove-Item -LiteralPath $folder }
+
+    foreach ($message in $errors) { Send-Log -Level 'Warning' -Message $message }
+}
+
+function Test-VMSwitch {
+    param([string]$Name)
+    [bool](Get-VMSwitch -Name ([WildcardPattern]::Escape($Name)) -ErrorAction SilentlyContinue)
+}
+
 function Get-LabMachineOrThrow {
     param([string]$MachineName)
 
@@ -1006,7 +1105,8 @@ function Invoke-LabLifecycleCommand {
 
     if ($Command -eq 'RemoveLab') {
         Assert-LabCanBeRemoved -LabName $labName
-        foreach ($name in Get-MachineNamesFromLabDirectory -Directory (Get-LabStorePath -LabName $labName)) {
+        $machines = Get-MachineNamesFromLabDirectory -Directory (Get-LabStorePath -LabName $labName)
+        foreach ($name in $machines) {
             foreach ($vm in @(Get-VM -Name $name -ErrorAction SilentlyContinue)) { Assert-OwnDiskFolder -Vm $vm -Name $name -ResourceName $name }
         }
     }
@@ -1014,6 +1114,7 @@ function Invoke-LabLifecycleCommand {
     $null = Import-Lab -Name $labName -NoValidation -NoDisplay -ErrorAction Stop
 
     switch ($Command) {
+        'RemoveLab' { Remove-HyperVLab -LabName $labName -Machines $machines }
         'StartLab' { $null = Start-LabVM -All -Wait }
         'StopLab' { $null = Stop-LabVM -All -Wait }
         'StartLabVM' {
@@ -1024,7 +1125,6 @@ function Invoke-LabLifecycleCommand {
             $machine = Get-LabMachineOrThrow -MachineName $Parameters['machineName']
             $null = Stop-LabVM -ComputerName $machine.Name -Wait
         }
-        'RemoveLab' { $null = Remove-Lab -Name $labName -Confirm:$false }
         'CheckpointLab' {
             Assert-CheckpointName -Name $Parameters['checkpointName']
             $null = Checkpoint-LabVM -All -SnapshotName $Parameters['checkpointName']
@@ -1383,6 +1483,7 @@ function Invoke-ModifyLabCommand {
 
         Send-Progress -Stage 'Start' -Message 'Starting the new machines' -StageIndex ($step + 2 + @($phases).Count) -StageCount ($step + 2 + @($phases).Count)
         $null = Start-LabVM -ComputerName $added -Wait
+        Remove-AnswerFiles -Machines $added
     }
 
     if ($problems.Count -gt 0) {

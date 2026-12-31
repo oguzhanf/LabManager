@@ -68,6 +68,26 @@ public sealed class WorkerSettingsTests : IDisposable
         Assert.Equal(["loaded: 5.61.0", @"used: 'D:\LabSources' and 'D:\Machines'", @"used: '' and 'D:\Machines'"], answers);
     }
 
+    /// <summary>AutomatedLab tests a deployment with empty lists for roles that the lab does not have. Pester 6 refuses these by itself.</summary>
+    [Theory]
+    [InlineData("FailOnNullOrEmptyForEach = $true", """{"FailOnNullOrEmptyForEach":false}""")]
+    [InlineData("", "{}")] // Pester 5 has no such setting
+    public async Task TheTestsOfAutomatedLab_MayHaveEmptyLists(string setting, string used)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var answers = await RunAsync($$"""
+            foreach ($name in 'Pester', 'AutomatedLabTest') { $null = New-Item -ItemType Directory -Force "$folder\$name" }
+            Set-Content "$folder\Pester\Pester.psm1" 'function Invoke-Pester { param($Configuration) ConvertTo-Json $Configuration.Run -Compress }'
+            Set-Content "$folder\AutomatedLabTest\AutomatedLabTest.psm1" 'function Invoke-LabPester { Invoke-Pester -Configuration ([pscustomobject]@{ Run = [pscustomobject]@{ {{setting}} } }) }'
+            Set-Content "$folder\AutomatedLab\AutomatedLab.psd1" "@{ ModuleVersion = '5.61.0'; RequiredModules = 'AutomatedLabCore', 'PSFramework', 'AutomatedLab.Recipe', 'AutomatedLabTest', 'Pester' }"
+            Import-AutomatedLab
+            Invoke-LabPester
+            """);
+
+        Assert.Equal(used, Assert.Single(answers));
+    }
+
     [Fact]
     public async Task AnAutomatedLabThatCannotBeLoaded_SaysWhereAndWhy()
     {

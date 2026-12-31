@@ -105,6 +105,7 @@ function Get-TrustedHosts { if ($global:Fail['trusted hosts']) { $global:Fail['t
 
 # The lab: machines as name -> size, and what AutomatedLab knows about them.
 $global:Machines = New-Object System.Collections.ArrayList
+$global:Definition = $null
 function global:Get-LabSourcesLocation { '\\automatedlabsourcesabcde.file.core.windows.net\labsources' }
 function global:New-FakeLab {
     param([string]$Name, [object[]]$Groups = @(), [string]$Engine = 'Azure', [string]$VmPath)
@@ -173,7 +174,7 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
     }
     function Add-LabMachineDefinition { [CmdletBinding()] param($Name, $Size, $Role, $HostType = 'Azure')
         $port = 5000 + 4 * $global:Machines.Count
-        $null = $global:Machines.Add([pscustomobject]@{ Name = $Name; ResourceName = $Name; HostType = $HostType; Size = $Size; Disks = @(); Roles = @([pscustomobject]@{ Name = $Role }); LoadBalancerRdpPort = $port; InstallationUser = [pscustomobject]@{ Password = 'Example "Passw0rd' }; OperatingSystem = [pscustomobject]@{ BaseDiskPath = $null } }) }
+        $null = $global:Machines.Add([pscustomobject]@{ Name = $Name; ResourceName = $Name; HostType = $HostType; Size = $Size; SkipDeployment = $false; Disks = @(); Roles = @([pscustomobject]@{ Name = $Role }); LoadBalancerRdpPort = $port; InstallationUser = [pscustomobject]@{ Password = 'Example "Passw0rd' }; OperatingSystem = [pscustomobject]@{ BaseDiskPath = $null } }) }
     function Get-LabMachineDefinition { [CmdletBinding()] param([string[]]$ComputerName, [switch]$All) $global:Machines | Where-Object { -not $ComputerName -or $ComputerName -contains $_.Name } }
     function Get-LabDefinition { [CmdletBinding()] param() $global:Definition }
     function Export-LabDefinition { [CmdletBinding()] param([switch]$Force, [switch]$ExportDefaultUnattendedXml)
@@ -186,6 +187,7 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
     function Get-LabVM { [CmdletBinding()] param([string[]]$ComputerName, [string[]]$Role, [switch]$All)
         $global:Machines | Where-Object { (-not $ComputerName -or $ComputerName -contains $_.Name) -and (-not $Role -or @($_.Roles | Where-Object { $Role -contains $_.Name }).Count) } }
     function Start-LabVM { [CmdletBinding()] param([string[]]$ComputerName, [switch]$All, [switch]$Wait) Note "Start-LabVM $($ComputerName -join ', ')" }
+    function Invoke-LabCommand { [CmdletBinding()] param([string[]]$ComputerName, $ActivityName, [scriptblock]$ScriptBlock, [switch]$NoDisplay) Note "in $($ComputerName -join ', '): $("$ScriptBlock".Trim())" }
     function Sync-LabAzureLabSources { [CmdletBinding()] param($Filter, [switch]$NoDisplay) Note "upload $Filter" }
     function Install-Lab {
         [CmdletBinding()] param([switch]$NetworkSwitches, [switch]$BaseImages, [switch]$VMs, [switch]$AzureServices, [switch]$Domains, [switch]$Routing, [switch]$DHCP, [switch]$AdTrusts, [switch]$SQLServers, [switch]$WebServers, [switch]$StartRemainingMachines, [switch]$PostInstallations, [switch]$InstallRdsCertificates, [switch]$InstallSshKnownHosts, [switch]$PostDeploymentTests)
@@ -205,12 +207,26 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
     function Remove-Lab {
         [CmdletBinding(SupportsShouldProcess)] param($Name)
         $lab = Get-Lab
+        if ($lab.DefaultVirtualizationEngine -eq 'HyperV') { Remove-HostLab; return }
         $doomed = @($lab.AzureSettings.ResourceGroups | Where-Object { $_.Tags.AutomatedLab -eq $lab.Name })
         if (-not $doomed) { $doomed = @($lab.AzureSettings.DefaultResourceGroup) }
         foreach ($g in $doomed) { Remove-AzResourceGroup -Name $g.ResourceGroupName -Force | Out-Null }
         foreach ($s in Get-VMSwitch | Where-Object Name -in $lab.VirtualNetworks.Name) { Remove-VMSwitch -Name $s.Name }
         Note 'Remove-Lab deleted the definition'
         Remove-Item -Recurse -Force (Join-Path $env:ProgramData "AutomatedLab\Labs\$($lab.Name)")
+    }
+    # On this host: the machines, then the switches that the lab made, and the definition. The note about a switch stays.
+    function Remove-HostLab {
+        [CmdletBinding()] param()
+        $lab = Get-Lab; $folder = Join-Path $env:ProgramData "AutomatedLab\Labs\$($lab.Name)"
+        if ($global:Fail['machine']) { Write-Error $global:Fail['machine'] } else { $global:Vms = @($global:Vms | Where-Object { $_ -notlike "$($lab.Name)-*" }) }
+        if (-not $global:Definition) { (New-Object System.Collections.ArrayList).AddRange($null) }   # Get-LabVHDX asks for the machines of the definition
+        foreach ($s in $lab.VirtualNetworks) {
+            if (Test-Path "$folder\Network_$($s.Name).xml") { $global:Switches = @($global:Switches | Where-Object { $_ -ne $s.Name }) }
+            else { Write-Error "Cannot remove virtual network '$($s.Name)' because it does not belong to this lab" }
+        }
+        Remove-Item "$folder\Lab.xml", "$folder\Machines.xml"
+        if (-not (Get-ChildItem $folder)) { Remove-Item $folder }
     }
     Export-ModuleMember -Function *
 } | Import-Module

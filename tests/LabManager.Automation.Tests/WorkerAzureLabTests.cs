@@ -82,8 +82,9 @@ public sealed class WorkerAzureLabTests : IClassFixture<WorkerFunctions>, IDispo
             function Assert-LabRemoting { }
             function Set-PSFConfig { }
             Set-Item function:global:Get-VM { } # the machine is not on this host any more
+            Set-Item function:global:Get-Lab { [pscustomobject]@{ VirtualNetworks = @() } }
             Set-Item function:global:Start-LabVM { [Console]::WriteLine('CALL Start-LabVM') }
-            Set-Item function:global:Remove-Lab { [Console]::WriteLine('CALL Remove-Lab') }
+            Set-Item function:global:Remove-Lab { [Console]::WriteLine('CALL Remove-Lab'); Remove-Item -Recurse "$env:ProgramData\AutomatedLab\Labs\lab1" }
             Invoke-LongCommand -Command 'StartLab' -Parameters @{ labName = 'lab1' }
             Invoke-LongCommand -Command 'RemoveLab' -Parameters @{ labName = 'lab1' }
             """, AutomatedLab);
