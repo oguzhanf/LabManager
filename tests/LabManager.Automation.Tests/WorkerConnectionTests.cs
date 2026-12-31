@@ -6,7 +6,7 @@ namespace LabManager.Automation.Tests;
 /// </summary>
 public class WorkerConnectionTests
 {
-    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
 
     /// <summary>Hands out one fake worker per connect, remembering them in order.</summary>
     private sealed class Farm

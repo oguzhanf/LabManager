@@ -11,7 +11,7 @@ namespace LabManager.Automation.Tests;
 /// </summary>
 public class WorkerClientFakePipeTests
 {
-    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
 
     /// <summary>It has found out the name of the pipe and was faster than the worker.</summary>
     [ElevatedFact]

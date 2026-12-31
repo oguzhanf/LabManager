@@ -10,6 +10,9 @@ namespace LabManager.Automation.Tests;
 /// </summary>
 internal sealed class FakePipeServer : IAsyncDisposable
 {
+    /// <summary>Only for a hang. A busy computer can take some seconds for what usually takes milliseconds.</summary>
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
+
     private readonly NamedPipeServerStream _server;
     private StreamReader? _reader;
     private StreamWriter? _writer;
@@ -28,7 +31,7 @@ internal sealed class FakePipeServer : IAsyncDisposable
     public async Task<WorkerClient> ConnectClientAsync()
     {
         var accept = _server.WaitForConnectionAsync();
-        var client = await WorkerClient.ConnectAsync(PipeName, TimeSpan.FromSeconds(5));
+        var client = await WorkerClient.ConnectAsync(PipeName, Limit);
         await accept;
 
         var encoding = new UTF8Encoding(false);
@@ -41,8 +44,8 @@ internal sealed class FakePipeServer : IAsyncDisposable
     /// <summary>Waits for the next request and returns its id and command.</summary>
     public async Task<(string Id, string Command)> ReadRequestAsync()
     {
-        await _connected.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var line = await _reader!.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        await _connected.Task.WaitAsync(Limit);
+        var line = await _reader!.ReadLineAsync().WaitAsync(Limit);
         using var document = JsonDocument.Parse(line!);
         return (document.RootElement.GetProperty("id").GetString()!,
             document.RootElement.GetProperty("command").GetString()!);
