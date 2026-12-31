@@ -1,5 +1,6 @@
 using LabManager.Core.Capabilities;
 using LabManager.Core.Models;
+using LabManager.Core.PowerShell;
 
 namespace LabManager.HyperV.Readiness;
 
