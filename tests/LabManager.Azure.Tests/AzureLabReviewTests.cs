@@ -224,7 +224,8 @@ public sealed partial class AzureLabReviewTests : IDisposable
     {
         var draft = NewLab();
         _azure.AddGroup("azlab2", SampleAzure.Region, (AzureTags.AutomatedLab, "azlab2"), (AzureTags.Lab, draft.Azure!.LabId.ToString()));
-        _azure.Add(InMemoryArm.Id("azlab2", ArmTypes.VirtualNetworks, "azlab2"), """{"location":"westeurope","tags":{"AutomatedLab":"azlab2"},"properties":{}}""");
+        var subnets = string.Join(',', draft.Networks.Select(n => $$"""{"name":"{{n.Name}}","properties":{"addressPrefix":"{{n.AddressSpace}}"}}"""));
+        _azure.Add(InMemoryArm.Id("azlab2", ArmTypes.VirtualNetworks, "azlab2"), $$"""{"location":"westeurope","tags":{"AutomatedLab":"azlab2"},"properties":{"subnets":[{{subnets}}]}}""");
         _azure.Providers["Microsoft.DevTestLab"] = "NotRegistered";
 
         var job = await _reviews.DeployAsync(draft);
@@ -283,6 +284,20 @@ public sealed partial class AzureLabReviewTests : IDisposable
         Assert.Equal(SampleAzure.LabId, job.Parameters["labId"]);
         Assert.Equal(("0200", "W. Europe Standard Time"), (job.Parameters["shutdownTime"], job.Parameters["shutdownTimeZone"])); // like the other machines
         Assert.DoesNotContain(job.Review.Warnings, w => w.Contains("stopped automatically"));
+    }
+
+    [Fact]
+    public async Task ANewMachine_NeedsItsSubnetTheWayTheLabDefinesIt()
+    {
+        var lab = await LabAsync();
+        var change = Change(lab, d => AddTo(d, "azlab1-WEB2"));
+        var subnet = $"{Id(ArmTypes.VirtualNetworks, "azlab1")}/subnets/servers";
+
+        _azure.Add(subnet, """{"properties":{"addressPrefix":"10.20.9.0/24"}}""");
+        Assert.Contains("has the range 10.20.9.0/24 by now, and 'azlab1-WEB2' gets", Assert.Single((await _reviews.AddAsync(lab, change)).Review.Blockers));
+
+        _azure.Remove(subnet);
+        Assert.Contains("has no subnet 'servers' for 'azlab1-WEB2'. Create it on the Azure networks page first, with the range 10.20.1.0/24.", Assert.Single((await _reviews.AddAsync(lab, change)).Review.Blockers));
     }
 
     [Theory]

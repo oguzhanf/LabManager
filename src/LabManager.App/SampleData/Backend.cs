@@ -346,7 +346,8 @@ internal sealed class SampleLabs(string storePath) : ILabStore
                 SubscriptionId = InMemoryArm.Subscription, SubscriptionName = "Contoso labs", TenantId = InMemoryArm.Tenant,
                 Location = SampleAzure.Region, ResourceGroup = name, ResourceGroups = [new AzureLabResourceGroup(name, SampleAzure.Region, name)],
             },
-            Networks = [new VirtualNetworkDefinition { Name = name, HostType = "Azure", Platform = LabPlatform.Azure, Subnets = ["10.20.0.0/16"], AddressSpace = "10.20.0.0/16" }],
+            Networks = [new VirtualNetworkDefinition { Name = name, HostType = "Azure", Platform = LabPlatform.Azure, AddressSpace = "10.20.0.0/16",
+                Subnets = ["10.20.1.0/24", "10.20.2.0/24"], AzureSubnets = [new("servers", "10.20.1.0/24"), new("clients", "10.20.2.0/24")] }],
             Machines =
             [
                 Machine("DC1", "Standard_D2s_v5", "10.20.1.10", SampleWorld.Server, "RootDC"),
