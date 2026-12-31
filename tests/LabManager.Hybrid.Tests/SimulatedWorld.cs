@@ -42,6 +42,10 @@ internal sealed class SimulatedMachine(MachineRef machine, string? switchId, str
     public bool HasVpnRole { get; set; }
     public bool RoleNeedsRestart { get; set; }
     public bool WaitsForRestart { get; set; }
+
+    /// <summary>How often somebody can look after the restart before Windows has finished the installation.</summary>
+    public int LooksUntilInstalled { get; set; }
+
     public bool HasSiteToSite { get; set; }
     public bool IsServiceStopped { get; set; }
     public bool IsDnsServer { get; init; }
@@ -300,7 +304,8 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
         {
             os = "Microsoft Windows Server 2022 Datacenter", build = 20348, isServer = true,
             adapters = m.Adapters.Select((a, i) => new { name = i == 0 ? "Ethernet" : $"Ethernet {i + 1}", index = 5 + i, mac = a.Mac, addresses = a.Addresses, dns = Array.Empty<string>() }),
-            gateway = m.DefaultGateway, missing = m.HasVpnRole ? [] : new[] { "DirectAccess-VPN", "Routing" }, needsRestart = m.WaitsForRestart,
+            gateway = m.DefaultGateway, missing = m.HasVpnRole ? [] : new[] { "DirectAccess-VPN", "Routing" },
+            needsRestart = m.WaitsForRestart || (m.HasVpnRole && m.LooksUntilInstalled-- > 0),
             siteToSite = m.HasSiteToSite, service = m.HasVpnRole ? runs ? "Running" : "Stopped" : null, startType = m.HasVpnRole ? runs ? "Automatic" : "Disabled" : null,
             interfaces = !runs ? [] : m.Interfaces.Select(i => (i.Key, i.Value, IsTrying: i.Value.LooksUntilResult-- > 0)).Select(i => new
             {

@@ -206,6 +206,7 @@ public class LinkPlanExecutorTests : IDisposable
     public async Task AMachineThatRestarts_IsWaitedFor()
     {
         _world.Gateway.RoleNeedsRestart = true;
+        _world.Gateway.LooksUntilInstalled = 3;
         var isDown = 0;
         _world.BeforeScript = script =>
         {

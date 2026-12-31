@@ -17,6 +17,7 @@ public sealed partial class LinkPlanExecutor
 
     private static readonly TimeSpan Pause = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan RestartLimit = TimeSpan.FromMinutes(20);
+    private static readonly TimeSpan FinishLimit = TimeSpan.FromMinutes(10);
 
     // --- Looking -----------------------------------------------------------------------------
 
@@ -35,7 +36,8 @@ public sealed partial class LinkPlanExecutor
                 return StepCheck.Applied($"Seen on the internet as {seen.Single}");
 
             case InstallVpnRole:
-                return Judge((await ReadServiceAsync(operation, ct)) is { MissingFeatures.Count: 0, NeedsRestart: false });
+                var installed = await ReadServiceAsync(operation, ct);
+                return installed.NeedsRestart ? StepCheck.NotApplied($"Windows has not finished the installation in '{operation.Machine.Name}'.") : Judge(installed.MissingFeatures.Count == 0);
 
             case TurnOnVpn:
                 return Judge((await ReadServiceAsync(operation, ct)) is { IsSiteToSiteOn: true, IsRunning: true, StartsByItself: true });
@@ -131,7 +133,11 @@ public sealed partial class LinkPlanExecutor
 
             case InstallVpnRole install:
                 _report($"Installing Routing and Remote Access in '{install.Machine.Name}'");
-                if (await _machines.InstallRoleAsync(install.Machine, ct)) await RestartAsync(install.Machine, ct);
+                if (await _machines.InstallRoleAsync(install.Machine, ct))
+                {
+                    await RestartAsync(install.Machine, ct);
+                    await WaitForRoleAsync(install, ct);
+                }
                 break;
 
             case TurnOnVpn turnOn:
@@ -271,6 +277,25 @@ public sealed partial class LinkPlanExecutor
         }
 
         throw new TimeoutException($"'{machine.Name}' did not come back within {RestartLimit.TotalMinutes:0} minutes after its restart. Make a new plan when it is running, which continues from there.");
+    }
+
+    /// <summary>A machine answers before Windows has finished an installation. Until then its features can be missing from the list, or it restarts once more.</summary>
+    private async Task WaitForRoleAsync(InstallVpnRole install, CancellationToken ct)
+    {
+        for (var waited = TimeSpan.Zero; waited < FinishLimit; waited += Pause)
+        {
+            try
+            {
+                if (!(await ReadServiceAsync(install, ct)).NeedsRestart) return;
+            }
+            catch (GuestException)
+            {
+                // Not back yet.
+            }
+
+            _report($"Windows finishes the installation in '{install.Machine.Name}'");
+            await _services.Delay(Pause, ct);
+        }
     }
 
     // --- This host's machines ---------------------------------------------------------------------------
