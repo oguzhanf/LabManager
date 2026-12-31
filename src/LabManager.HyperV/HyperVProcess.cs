@@ -147,7 +147,8 @@ public sealed class PowerShellProcessRunner(string? stateDirectory = null) : IHy
         if (profile is null) ModuleFolders.Restrict(psi);
         else CleanProfile.Apply(psi, profile.Path);
 
-        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-NoLogo", "-ExecutionPolicy", "Bypass", "-EncodedCommand" })
+        // Without a format, PowerShell writes errors as XML when the command is encoded.
+        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-NoLogo", "-OutputFormat", "Text", "-ExecutionPolicy", "Bypass", "-EncodedCommand" })
             psi.ArgumentList.Add(arg);
 
         psi.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(invocation.Script)));

@@ -84,6 +84,8 @@ public static class CleanupHostScanner
         ModuleFolders.Restrict(info);
         info.ArgumentList.Add("-NoProfile");
         info.ArgumentList.Add("-NonInteractive");
+        info.ArgumentList.Add("-OutputFormat"); // or errors are XML
+        info.ArgumentList.Add("Text");
         info.ArgumentList.Add("-EncodedCommand");
         info.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(Script)));
 

@@ -22,6 +22,9 @@ public sealed record SetupItem(
     /// of the job show it, and the process that installs it gets a <see cref="CleanProfile"/>.
     /// </summary>
     public Func<ModuleSource, string>? From { get; init; }
+
+    /// <summary>How often it is tried before it counts as failed.</summary>
+    public int Attempts { get; init; } = 1;
 }
 
 /// <summary>What a fix achieves: the items it needs, in order.</summary>
@@ -247,6 +250,10 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
             new("Computers WinRM connects to without knowing them", "As set now", "All"), new("CredSSP, which passes credentials on", "As set now", "On"),
             new("Policies for sending credentials", "As set now", "To every computer"), new("CredSSP with computers that lack the fix for CVE-2018-0886", "As set now", "Allowed"),
         ],
+
+        // Each change makes Windows read the policies again. When it does so during the next change, access is denied, and
+        // AutomatedLab ends the whole process. What was set until then stays.
+        Attempts = 3,
     };
 
     private const string RestartNote =
@@ -438,16 +445,31 @@ public sealed class HostSetupExecutor(IHyperVProcessRunner runner) : IPlanExecut
 {
     private readonly HostSetup _setup = new(runner);
 
+    /// <summary>Between two attempts.</summary>
+    internal TimeSpan Pause { get; init; } = TimeSpan.FromSeconds(5);
+
     public Task<StepCheck> CheckAsync(ChangeStep step, PlanContext context, CancellationToken cancellationToken) =>
         _setup.CheckAsync(HostSetup.Find(step.Id), PayloadOf(context), cancellationToken);
 
-    public Task ApplyAsync(ChangeStep step, StepCheck check, PlanContext context, CancellationToken cancellationToken)
+    public async Task ApplyAsync(ChangeStep step, StepCheck check, PlanContext context, CancellationToken cancellationToken)
     {
         var item = HostSetup.Find(step.Id);
         if (HostSetup.AddressOf(item, context.GetPayload<SetupPayload>()) is { } address) context.Log($"{item.Name} comes from {address}.");
 
         context.ReportProgress($"{step.Title}. This can take some minutes.");
-        return _setup.ApplyAsync(item, PayloadOf(context), cancellationToken);
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await _setup.ApplyAsync(item, PayloadOf(context), cancellationToken);
+                return;
+            }
+            catch (InvalidOperationException ex) when (attempt < item.Attempts)
+            {
+                context.Log($"This is tried again. {ex.Message}", PlanLogLevel.Warning);
+                await Task.Delay(Pause, cancellationToken);
+            }
+        }
     }
 
     private static JsonElement PayloadOf(PlanContext context) =>

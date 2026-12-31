@@ -138,7 +138,7 @@ public sealed class GuestPrerequisites(string? powerShellPath = null) : IGuestCh
     {
         var spec = new GuestProcessSpec(
             _powerShell,
-            ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            ["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-ExecutionPolicy", "Bypass",
              "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(CollectScript))],
             vmName);
 

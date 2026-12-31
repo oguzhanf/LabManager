@@ -159,11 +159,15 @@ public class ReadinessTests
 
         public List<string> Applied { get; } = [];
 
+        /// <summary>How many times PowerShell ends in the middle of the work.</summary>
+        public int Deaths { get; set; }
+
         public Task<HyperVProcessOutput> RunAsync(HyperVInvocation invocation, CancellationToken cancellationToken)
         {
             // Only the check assigns a result with "applied".
             if (!invocation.Script.Contains("applied =", StringComparison.Ordinal))
             {
+                if (Deaths-- > 0) return Task.FromResult(new HyperVProcessOutput(5, "", "Access is denied.", false));
                 Applied.Add(invocation.Operation);
                 _present.Add(invocation.Operation);
             }
@@ -189,6 +193,37 @@ public class ReadinessTests
         Assert.Equal(PlanOutcome.Succeeded, (await Run()).Outcome);
         Assert.Equal(PlanOutcome.Succeeded, (await Run()).Outcome);
         Assert.Equal(["module:automatedlab"], runner.Applied);
+    }
+
+    /// <summary>AutomatedLab ends the process when Windows reads the policies while they are changed.</summary>
+    [Theory]
+    [InlineData(2, PlanOutcome.Succeeded)]
+    [InlineData(3, PlanOutcome.Failed)]
+    public async Task LabRemoting_IsTriedTwiceMore_WhenPowerShellDies(int deaths, PlanOutcome expected)
+    {
+        var runner = new SetupRunner { Deaths = deaths };
+        var plan = await new HostSetup(runner).BuildPlanAsync(HostSetup.AllowLabRemoting);
+        var log = new List<string>();
+
+        var result = await new PlanRunner(new FixedAccess(AccessLevel.Manage)).RunAsync(plan, new PlanApproval(plan.Id), new HostSetupExecutor(runner) { Pause = TimeSpan.Zero },
+            onEvent: e => { if (e is PlanEvent.Log line) log.Add(line.Message); });
+
+        Assert.Equal(expected, result.Outcome);
+        Assert.Equal(2, log.Count(l => l.Contains("PowerShell exited with code 5: Access is denied.", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task WhenPowerShellEndsWithoutAResult_ItsErrorsAreReadable()
+    {
+        var script = HyperVScripts.ComposeWithoutHyperV("""
+            Write-Warning 'This is no error.'
+            [Console]::Error.WriteLine('Access is denied.')
+            [Environment]::Exit(5)
+            """);
+
+        var output = await new PowerShellProcessRunner().RunAsync(new HyperVInvocation("ends", script, "{}", TimeSpan.FromMinutes(1)), CancellationToken.None);
+
+        Assert.Equal("PowerShell exited with code 5: Access is denied.", HyperVOperationResult.FromOutput("ends", output).Error);
     }
 
     [Fact]
