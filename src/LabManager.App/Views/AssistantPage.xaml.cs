@@ -105,6 +105,7 @@ public sealed partial class AssistantPage : Page, IApprovalHandler
             App.Notify(InfoBarSeverity.Error, "Your answer was not saved", ex.Message);
         }
 
+        ModelPill.Look = new(StatusKind.Progress, "Looking for the model");
         await CheckModelAsync();
     }
 
