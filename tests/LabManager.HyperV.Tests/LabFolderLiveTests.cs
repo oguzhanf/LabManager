@@ -50,7 +50,7 @@ public sealed partial class LabFolderLiveTests(ITestOutputHelper output) : IAsyn
         $ErrorActionPreference = 'Continue'
         Get-VM | Where-Object { $_.Name -like 'live-*' } | ForEach-Object { if ($_.State -ne 'Off') { Stop-VM -VM $_ -TurnOff -Force }; Remove-VM -VM $_ -Force }
         Get-LocalUser | Where-Object { $_.Name -like 'live-*' } | Remove-LocalUser
-        Remove-Item '{{_root}}' -Recurse -Force
+        Remove-Item '{{_root}}', '{{HolderScript}}' -Recurse -Force -ErrorAction SilentlyContinue
         exit 0
         """);
 
@@ -216,6 +216,8 @@ public sealed partial class LabFolderLiveTests(ITestOutputHelper output) : IAsyn
         AssertProtected(Sources, LabFolderKind.Sources);
     }
 
+    private const string HolderScript = @"C:\Users\Public\live-open.ps1";
+
     /// <summary>
     /// Windows checks rights when something is opened and not again. So a program of somebody else that may change the rights
     /// of a folder could give them back to him after the plan. One that only shows the folder changes nothing.
@@ -237,13 +239,16 @@ public sealed partial class LabFolderLiveTests(ITestOutputHelper output) : IAsyn
             WorkingDirectory = workingDirectory, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
         })!;
 
-        // One is only in the folder, and one has the folder and the file open to change their rights.
-        using var viewer = Start("ping.exe", folder, "-n", "600", "127.0.0.1");
-        using var holder = Start("powershell.exe", @"C:\", "-NoProfile", "-EncodedCommand", Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes($$"""
+        // A file, because Windows takes no more than 1024 characters to start a program as somebody else.
+        await File.WriteAllTextAsync(HolderScript, $$"""
             Add-Type -Namespace Held -Name File -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr CreateFileW(string name, uint access, uint share, System.IntPtr security, uint disposition, uint flags, System.IntPtr template);'
             $open = foreach ($path in '{{folder}}', '{{file}}') { [Held.File]::CreateFileW($path, 0x40000, 7, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero) }
             [Console]::Out.WriteLine("open: $open"); Start-Sleep -Seconds 600
-            """)));
+            """);
+
+        // One is only in the folder, and one has the folder and the file open to change their rights.
+        using var viewer = Start("ping.exe", folder, "-n", "600", "127.0.0.1");
+        using var holder = Start("powershell.exe", @"C:\", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", HolderScript);
         try
         {
             string? said = "";
