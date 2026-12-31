@@ -935,7 +935,7 @@ function Assert-LabRules {
     $reasons = @($said | Where-Object {
         $_ -notlike '*does not have at least 2 network interfaces for routing' -and $_ -notlike '*The DNS server client address * does not point to a valid DNS server in the lab'
     })
-    if (@($isGood)[-1] -or ($said -and -not $reasons)) {
+    if (($isGood | Select-Object -Last 1) -or ($said -and -not $reasons)) {
         foreach ($reason in $reasons) { Send-Log -Level 'Warning' -Message $reason }
         return
     }
@@ -1012,7 +1012,7 @@ function Disable-PasswordExpiry {
         }
     }
     catch {
-        Send-Log -Level 'Warning' -Message "The password of the local administrator of $($members -join ', ') expires after some weeks. $($_.Exception.Message)"
+        Send-Log -Level 'Warning' -Message "The password of the local administrator of $($members -join ', ') will expire after some weeks, because that could not be changed: $($_.Exception.Message)"
     }
 }
 
@@ -1870,7 +1870,9 @@ function Invoke-LongCommand {
 
     # A 'break' outside of a loop ends every function up to the next loop or switch, such as the one above, and it is no
     # error. AutomatedLab has some of these. Each command says at its end what it has done, so without that it did not get there.
-    if ($null -eq $script:CommandResult) { throw 'AutomatedLab stopped in the middle of this job and did not say why. The last lines of the log can help.' }
+    if ($null -eq $script:CommandResult) {
+        throw "$(if ($Command -eq 'RunScript') { 'The script' } else { 'AutomatedLab' }) stopped in the middle and did not say why. The last lines of the log can help."
+    }
 }
 
 function ConvertTo-Hashtable {
