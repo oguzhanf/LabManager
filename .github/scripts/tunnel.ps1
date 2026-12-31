@@ -279,41 +279,51 @@ try {
         Start-VM -Name $probes
         foreach ($name in $probes) { Wait-Guest $name; Say "$name answers" }
 
-        $watch = {
-            param($Seconds, $Sign, $Wanted)
-            $cbs = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing'
-            $clock = [Diagnostics.Stopwatch]::StartNew(); $last = ''; $asked = 0; $seen = $false
-            function Say($Text) { "    $([int]$clock.Elapsed.TotalSeconds) s, up for $([int]([Environment]::TickCount / 1000)) s: $Text" }
-            while ($clock.Elapsed.TotalSeconds -lt $Seconds) {
-                $keys = @('RebootPending', 'RebootInProgress', 'PackagesPending' | Where-Object { Test-Path "$cbs\$_" })
-                $sessions = Get-ItemProperty "$cbs\SessionsPending" -ErrorAction SilentlyContinue
-                $installer = "$((Get-Service TrustedInstaller).Status)"
-                if ($installer -eq 'Running') { $seen = $true }
-                $now = "keys [$($keys -join ' ')], sessions $($sessions.Exclusive)/$($sessions.TotalSessionPhases), TrustedInstaller $installer, TiWorker $([bool](Get-Process TiWorker -ErrorAction SilentlyContinue)), module $(Test-Path C:\Windows\System32\WindowsPowerShell\v1.0\Modules\RemoteAccess\RemoteAccess.psd1)"
-                if ($now -ne $last) { Say $now; $last = $now }
-                $isDone = switch ($Sign) { 'keys' { -not $keys } 'installer' { $seen -and $installer -eq 'Stopped' } default { $false } }
-                if ($isDone -and $asked -lt 8) { $asked++; Say "asked $asked, sign '$Sign': $((Get-WindowsFeature $Wanted | ForEach-Object { "$($_.Name) $($_.InstallState)" }) -join ', ')" }
-                Start-Sleep -Milliseconds 300
-            }
+        $failures = {
+            Get-Content C:\Windows\Logs\CBS\CBS.log | Where-Object { $_ -match '\(F\)|, Error|fail|Startup: |Generic Command|installer' -and $_ -notmatch 'Startup: (Package|Changing)|CbsArmAfterReboot|Failed to get|not found in' } |
+                Select-Object -Last 110 | ForEach-Object { $_.Substring(0, [Math]::Min(420, $_.Length)) }
         }
-        foreach ($round in 1..3) {
-            Say "==== round ${round}: 1 and 2 are only watched, 3 and 4 are asked as soon as the keys are gone, 5 and 6 when TrustedInstaller has stopped"
+        $kinds = [ordered]@{
+            'left alone' = $null
+            'left alone, too' = $null
+            'only connected' = { 1 }
+            'asked for its start with CIM' = { (Get-CimInstance Win32_OperatingSystem).LastBootUpTime }
+            'read in the registry' = { $s = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing'; ('RebootPending', 'RebootInProgress', 'PackagesPending' | Where-Object { Test-Path "$s\$_" }) -join ' ' }
+            'asked for its roles, but only 100 s after the start' = { (Get-WindowsFeature Routing).InstallState }
+        }
+
+        foreach ($name in $probes) { Invoke-Guest $name { shutdown.exe /s /t 1 } }
+        foreach ($name in $probes) { Wait-Until "The end of $name" 5 { (Get-VM $name).State -eq 'Off' }; Checkpoint-VM -Name $name -SnapshotName fresh }
+        foreach ($round in 0..2) {
+            Say "==== round $round"
+            $probes | ForEach-Object { if ((Get-VM $_).State -ne 'Off') { Stop-VM $_ -TurnOff -Force }; Restore-VMSnapshot -VMName $_ -Name fresh -Confirm:$false; Start-VM $_ }
+            foreach ($name in $probes) { Wait-Guest $name }
+            Say 'all answer'
             $jobs = foreach ($name in $probes) { Invoke-Command -VMName $name -Credential $account -AsJob -ArgumentList $wanted { param($Wanted) "$((Install-WindowsFeature @Wanted -WarningAction SilentlyContinue).ExitCode)" } }
             foreach ($job in $jobs) { Say "$($job.Location): $($job | Receive-Job -Wait)" }
-            Restart-Guest $probes
-            $signs = @{ 'probe-3' = 'keys'; 'probe-4' = 'keys'; 'probe-5' = 'installer'; 'probe-6' = 'installer' }
-            $jobs = foreach ($name in $probes) { Invoke-Command -VMName $name -Credential $account -AsJob -ArgumentList 150, "$($signs[$name])", $wanted.Name $watch }
-            foreach ($job in $jobs) { $lines = $job | Receive-Job -Wait -ErrorAction Continue 2>&1; Say "---- $($job.Location)"; $lines | ForEach-Object { Write-Host "$_" } }
-            foreach ($name in $probes) { Say "at the end, $name (started $((Get-StartOf $name).ToUniversalTime().ToString('HH:mm:ss'))): $(State $name)" }
-            if ($round -lt 3) {
-                $jobs = foreach ($name in $probes) { Invoke-Command -VMName $name -Credential $account -AsJob -ArgumentList $wanted { param($Wanted) "$((Uninstall-WindowsFeature -Name RemoteAccess, RSAT-RemoteAccess-PowerShell -WarningAction SilentlyContinue).ExitCode)" } }
-                foreach ($job in $jobs) { Say "$($job.Location), removed: $($job | Receive-Job -Wait)" }
-                Restart-Guest $probes
-                Start-Sleep -Seconds 120
-                foreach ($name in $probes) { Say "without the role, $name`: $(State $name)" }
+            foreach ($name in $probes) { Invoke-Guest $name { shutdown.exe /r /t 1 } }
+            Say 'all restart'
+
+            $kindOf = @{}; foreach ($i in 0..5) { $kindOf[$probes[$i]] = @($kinds.Keys)[($i + $round) % 6] }
+            $start = $clock.Elapsed; $said = @{}; $count = @{}
+            while (($clock.Elapsed - $start).TotalSeconds -lt 270) {
+                foreach ($name in $probes) {
+                    $ask = $kinds[$kindOf[$name]]
+                    if (-not $ask -or ($kindOf[$name] -match '100 s' -and ($clock.Elapsed - $start).TotalSeconds -lt 115)) { continue }
+                    $now = try { "$(Invoke-Guest $name $ask)" } catch { 'no answer' }
+                    $count[$name]++
+                    if ($now -ne $said[$name]) { Say "$name, $($kindOf[$name]): $now"; $said[$name] = $now }
+                }
+                Start-Sleep -Milliseconds 500
             }
-        }
-        exit 1
+            $lost = @()
+            foreach ($name in $probes) {
+                $state = State $name
+                if ($state -notmatch 'Routing Installed') { $lost += $name }
+                Say "RESULT round ${round}: $(if ($state -match 'Routing Installed') { 'kept' } else { 'LOST' }), $($kindOf[$name]) ($name, $($count[$name]) times, started $((Get-StartOf $name).ToUniversalTime().ToString('HH:mm:ss')))"
+            }
+            foreach ($name in $lost | Select-Object -First 2) { Say "---- $name, $($kindOf[$name])"; Invoke-Guest $name $failures | ForEach-Object { Write-Host $_ } }
+        }        exit 1
     }
     if ($Scenario -eq 'Router') { Part 'Disk with Windows and its desktop' { New-WindowsDisk "$work\desktop.vhdx" -Image 2 } }
 
