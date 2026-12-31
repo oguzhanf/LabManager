@@ -241,13 +241,15 @@ public class LabScriptGeneratorTests
         Assert.DoesNotContain("-AsPlainText", script);
     }
 
+    /// <summary>Without a folder, AutomatedLab measures every drive with a program from LabSources.</summary>
     [Fact]
-    public void VmPath_is_emitted_only_when_set()
+    public void VmPath_is_the_folder_of_the_draft_or_else_the_one_of_the_app()
     {
         var draft = SimpleDraft();
-        Assert.DoesNotContain("-VmPath", LabScriptGenerator.Generate(draft));
+        Assert.Contains("-VmPath 'E:\\AutomatedLab-VMs'", LabScriptGenerator.Generate(draft, "E:\\AutomatedLab-VMs"));
+        Assert.Contains("-VmPath 'E:\\AutomatedLab-VMs'", LabScriptGenerator.GeneratePreview(draft, "E:\\AutomatedLab-VMs"));
 
         draft.VmPath = "D:\\Lab VMs";
-        Assert.Contains("-VmPath 'D:\\Lab VMs'", LabScriptGenerator.Generate(draft));
+        Assert.Contains("-VmPath 'D:\\Lab VMs'", LabScriptGenerator.Generate(draft, "E:\\AutomatedLab-VMs"));
     }
 }

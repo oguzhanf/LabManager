@@ -16,9 +16,9 @@ public sealed class AzureLabProtectionTests : IDisposable
 {
     private const string VmRoot = @"D:\AutomatedLab-VMs";
 
-    /// <summary>A writable lab store holding the Azure fixture.</summary>
     private static readonly IAccessPolicy Allowed = MemoryAccessStore.Policy();
 
+    /// <summary>A writable lab store holding the Azure fixture.</summary>
     private readonly string _store = Path.Combine(Path.GetTempPath(), "azurelabs-" + Guid.NewGuid().ToString("N"));
 
     public AzureLabProtectionTests() => CopyAzureLab("azlab1");
@@ -157,6 +157,18 @@ public sealed class AzureLabProtectionTests : IDisposable
         Assert.Contains("Azure", lab.HealthDetail);
         Assert.All(lab.Machines, m => Assert.True(m.HostStateUnknown && !m.IsMissing));
         Assert.Empty(lab.SwitchNames);
+    }
+
+    [Fact]
+    public void ALabThatNamesNoSubscription_SaysWhereToLookForIt()
+    {
+        WriteLab("nowhere", "<Lab><DefaultVirtualizationEngine>Azure</DefaultVirtualizationEngine></Lab>", "<Machines><Machine><Name>m1</Name></Machine></Machines>");
+
+        var lab = LabInventoryBuilder.Build([Read("nowhere")], [], azure: new AzureMachineView { SubscriptionId = "sub1", Machines = [], ResourceGroups = [] }).Labs.Single();
+
+        Assert.Equal(LabHealth.Unknown, lab.Health);
+        Assert.Contains("does not say which Azure subscription", lab.HealthDetail);
+        Assert.Contains("'AutomatedLab: nowhere'", lab.HealthDetail);
     }
 
     [Fact]

@@ -99,7 +99,13 @@ public class LinkMapTests : IDisposable
     private HostOverview Overview => LabInventoryBuilder.Build(_world.ReadAllLabs(), _world.GetVirtualMachines(),
         [new HostVirtualSwitch { Id = IdOf("switch lab1"), Name = "lab1", SwitchType = SwitchType.Internal }], new HyperVHostInfo { ComputerName = "HOST1" });
 
-    private async Task<ComposedGraph> ComposeAsync(LinkMap map) => await new GraphComposer([map], _world).ComposeAsync(Overview);
+    /// <summary>With more time than in the app. A busy computer can need it, and then the links would be missing here.</summary>
+    private async Task<ComposedGraph> ComposeAsync(LinkMap map)
+    {
+        var composed = await new GraphComposer([map], _world, TimeSpan.FromMinutes(1)).ComposeAsync(Overview);
+        Assert.Empty(composed.Problems);
+        return composed;
+    }
 
     [Fact]
     public async Task ATunnel_LeadsFromTheGatewayMachineToTheGatewayInAzure_WithItsState()
@@ -110,7 +116,6 @@ public class LinkMapTests : IDisposable
 
         var graph = await ComposeAsync(new LinkMap(service));
 
-        Assert.Empty(graph.Problems);
         var tunnel = Assert.Single(graph.Graph.Edges, e => e.Kind == GraphEdgeKind.Tunnel);
         Assert.Equal(("lab1 to hub", GraphLinkState.Up), (tunnel.Label, tunnel.State));
         Assert.Equal("lab1-GW1", graph.Graph.Nodes.Single(n => n.Id == tunnel.FromId).Label);

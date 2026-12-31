@@ -162,6 +162,20 @@ public class AzureLabDefinitionTests
         Assert.Contains(Errors(draft, host), e => e.Contains(expected));
     }
 
+    [Fact]
+    public void WithoutAnAnswerFromAzure_OneProblemStandsForAllThatCannotBeChosen()
+    {
+        var signedOut = new HostCapacity { AzureGap = "Nobody is signed in to Azure" };
+        Assert.Empty(Errors(Draft(), signedOut)); // Everything is chosen already.
+
+        var draft = Draft();
+        (draft.Azure!.SubscriptionId, draft.Azure.Region, draft.Machines[0].AzureSize) = ("", "", "");
+        Assert.Equal(["Nobody is signed in to Azure, so there is no region or size to choose yet."], Errors(draft, signedOut));
+
+        // The region comes first, because the sizes depend on it.
+        Assert.Equal(["Choose the subscription the lab goes to.", "Choose a region."], Errors(draft));
+    }
+
     [Theory]
     [InlineData("alllowercase1", "upper case letter")]
     [InlineData("P@ssw0rd", "one of the most common")]
@@ -286,5 +300,41 @@ public class AzureLabDefinitionTests
 
         Assert.False(plan.CanApply);
         Assert.Contains("Read Azure again first", plan.Errors.First().Message);
+
+        plan = LabModifyPlanner.Plan(baseline, draft, new HostCapacity { AzureGap = "The Azure sign-in has expired" }, ModifyContext.From(lab));
+        Assert.Equal(["The Azure sign-in has expired, so it is not known which machines of 'azlab1' exist."], plan.Errors.Select(e => e.Message));
+    }
+
+    [Fact]
+    public void WhenAzureAnswersLate_ChangesStay_AndNothingElseIsPlanned()
+    {
+        var unread = Existing();
+        var (before, draft) = (LabDraftFromDefinition.Create(unread), LabDraftFromDefinition.Create(unread));
+        draft.Machines.Single(m => m.Name == "azlab1-WEB1").AzureSize = "Standard_B4ms";
+
+        // The builder fills in what a size has. This is the size of the definition, and the machine really has another one.
+        var dc = draft.Machines.Single(m => m.Name == "azlab1-DC1");
+        (dc.Processors, dc.MemoryMb) = (4, 16384);
+
+        var lab = Existing(Deployed);
+        var plan = LabModifyPlanner.Plan(LabDraftFromDefinition.Create(lab), LabDraftFromDefinition.Refresh(lab, draft, before), new HostCapacity(), ModifyContext.From(lab));
+
+        Assert.Equal(["Resize azlab1-WEB1: Standard_B2ms to Standard_B4ms"], LabModifyPlanner.Describe(plan));
+    }
+
+    [Fact]
+    public void EveryMachineOfAChangeNeedsASize()
+    {
+        var lab = Existing(Deployed);
+        var (baseline, draft) = (LabDraftFromDefinition.Create(lab), LabDraftFromDefinition.Create(lab));
+        draft.Machines.Single(m => m.Name == "azlab1-DC1").AzureSize = "";
+        var added = Add(draft, "azlab1-WEB2");
+        added.AzureSize = "";
+        draft.AttachToNetwork(added, "servers");
+
+        var plan = LabModifyPlanner.Plan(baseline, draft, new HostCapacity(), ModifyContext.From(lab));
+
+        Assert.Equal(["azlab1-WEB2 has no size. Choose one.", "'azlab1-DC1' has no size. Choose one."], plan.Errors.Select(e => e.Message));
+        Assert.Empty(plan.Resize);
     }
 }

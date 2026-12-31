@@ -49,7 +49,8 @@ public static class LabScriptGenerator
 {
     private const string PasswordVariable = "$LabManagerInstallationPassword";
 
-    public static string Generate(LabDraft draft)
+    /// <param name="machineFolder">Where the machines go when the draft names no folder. Without it, the job decides.</param>
+    public static string Generate(LabDraft draft, string machineFolder = "")
     {
         var s = new StringBuilder();
         void Line(string text = "") => s.Append(text).Append('\n');
@@ -65,7 +66,8 @@ public static class LabScriptGenerator
         {
             var newLab = $"New-LabDefinition -Name {PowerShellText.Quote(draft.Name)} -DefaultVirtualizationEngine HyperV"
                 + $" -ReferenceDiskSizeInGB {PowerShellText.Number(draft.OsDiskGb)}";
-            if (draft.VmPath.Length > 0) newLab += $" -VmPath {PowerShellText.Quote(draft.VmPath)}";
+            var folder = draft.VmPath.Length > 0 ? draft.VmPath : machineFolder;
+            if (folder.Length > 0) newLab += $" -VmPath {PowerShellText.Quote(folder)}";
             Line(newLab);
             Line();
 
@@ -188,8 +190,8 @@ public static class LabScriptGenerator
     }
 
     /// <summary>The definition plus a closing note about what the job does next. For display only.</summary>
-    public static string GeneratePreview(LabDraft draft) =>
-        Generate(draft)
+    public static string GeneratePreview(LabDraft draft, string machineFolder = "") =>
+        Generate(draft, machineFolder)
         + Environment.NewLine
         + "# The deployment job then runs Export-LabDefinition -Force and Install-Lab, one phase at a time."
         + Environment.NewLine;

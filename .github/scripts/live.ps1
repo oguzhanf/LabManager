@@ -12,6 +12,10 @@
   .github/scripts/live.ps1 -AddComputer
 .EXAMPLE
   .github/scripts/live.ps1 -GuardConnection
+.EXAMPLE
+  .github/scripts/live.ps1 -AddAutomatedLab
+.EXAMPLE
+  .github/scripts/live.ps1 -AddStateOf 1509e1f3af3af268cb54fb0720d47eb0911ddb03
 #>
 [CmdletBinding()]
 param(
@@ -31,6 +35,12 @@ param(
 
     # The guard itself. It writes down what it sees and does.
     [Parameter(ParameterSetName = 'Guard', Mandatory)] [switch] $Guard,
+
+    # Adds only AutomatedLab, for tests that make a lab themselves.
+    [Parameter(ParameterSetName = 'AddAutomatedLab', Mandatory)] [switch] $AddAutomatedLab,
+
+    # Builds an older version, and lets it use its state folder. Its worker and a job go on afterwards.
+    [Parameter(ParameterSetName = 'AddStateOf', Mandatory)] [string] $AddStateOf,
 
     # Prints what the tests wrote, which build.ps1 only shows for those that failed.
     [Parameter(ParameterSetName = 'ShowOutput', Mandatory)] [switch] $ShowOutput
@@ -61,6 +71,12 @@ function Start-EmptyMachine {
         Stop-VM -Name empty -TurnOff -Force -ErrorAction SilentlyContinue
         Remove-VM -Name empty -Force
     }
+}
+
+<# In Windows PowerShell, as the app does: PowerShell 7 would install it where the app does not look. #>
+function Install-AutomatedLab {
+    powershell.exe -NoProfile -Command "`$ProgressPreference = 'SilentlyContinue'; Install-Module AutomatedLab -Scope AllUsers -AllowClobber -SkipPublisherCheck -Force; (Get-Module AutomatedLab -ListAvailable).Version.ToString()"
+    if ($LASTEXITCODE -ne 0) { throw "AutomatedLab could not be installed (code $LASTEXITCODE)." }
 }
 
 switch ($PSCmdlet.ParameterSetName) {
@@ -117,23 +133,15 @@ switch ($PSCmdlet.ParameterSetName) {
             "Free space: $($space -join ', ')")
     }
 
-    'AddLab' {
-        # In Windows PowerShell, as the app does: PowerShell 7 would install it where the app does not look.
-        powershell.exe -NoProfile -Command "`$ProgressPreference = 'SilentlyContinue'; Install-Module AutomatedLab -Scope AllUsers -AllowClobber -SkipPublisherCheck -Force; (Get-Module AutomatedLab -ListAvailable).Version.ToString()"
-        if ($LASTEXITCODE -ne 0) { throw "AutomatedLab could not be installed (code $LASTEXITCODE)." }
+    'AddAutomatedLab' { Install-AutomatedLab }
 
-        # While AutomatedLab loads, it looks into LabSources. Without that folder, this gives an error.
-        $create = 'Import-Module AutomatedLab; New-LabSourcesFolder -DriveLetter D -Force'
-        $ways = [ordered]@{
-            'Without LabSources: load it like the worker of the app' = 'Import-Module AutomatedLab -ErrorAction Stop'
-            'Without LabSources: create the folder like the app'     = "`$ErrorActionPreference = 'Stop'; $create"
-            'Without LabSources: create the folder and go on after errors' = $create
-            'With LabSources: load it like the worker of the app'    = 'Import-Module AutomatedLab -ErrorAction Stop'
-        }
-        foreach ($way in $ways.Keys) {
-            Show $way { powershell.exe -NoProfile -NonInteractive -Command "try { $($ways[$way]) | Out-Null; 'It works.' } catch { `"It does not work: `$_`"; `$_.ScriptStackTrace }; `"D:\LabSources is there: `$(Test-Path D:\LabSources)`"" }
-        }
-        New-Item D:\LabSources\ISOs -ItemType Directory -Force | Out-Null
+    'AddLab' {
+        Install-AutomatedLab
+
+        # There is no LabSources, as on every new computer. The app has to load AutomatedLab all the same.
+
+        # AutomatedLab reads the snippets of the user when it loads. The app must not stop because one of them is broken.
+        New-Item "$HOME\automatedlab\snippets\AutomatedLab.Snippet.Broken.psd1" -Value 'not PowerShell data' -Force | Out-Null
 
         $store = New-Item (Join-Path $env:ProgramData 'AutomatedLab\Labs') -ItemType Directory -Force
         Copy-Item tests\LabManager.Core.Tests\Fixtures\lab2 $store -Recurse
@@ -208,6 +216,50 @@ switch ($PSCmdlet.ParameterSetName) {
             }
             Start-Sleep -Seconds 3
         }
+    }
+
+    'AddStateOf' {
+        # That version does not load AutomatedLab without this folder.
+        New-Item D:\LabSources -ItemType Directory -Force | Out-Null
+
+        $old = Join-Path $env:RUNNER_TEMP 'older'
+        git fetch --quiet --depth 1 origin $AddStateOf
+        git worktree add --quiet --detach $old $AddStateOf
+        foreach ($project in 'Automation', 'HyperV') {
+            dotnet publish "$old\src\LabManager.$project" --output "$old\out" -v quiet -clp:NoSummary
+            if ($LASTEXITCODE -ne 0) { throw "LabManager.$project of $AddStateOf could not be built (code $LASTEXITCODE)." }
+        }
+
+        # The same calls as in its app. PowerShell would turn $null into an empty text.
+        Set-Content "$old\use.ps1" @"
+            `$ErrorActionPreference = 'Stop'
+            Add-Type -Path '$old\out\LabManager.Automation.dll', '$old\out\LabManager.HyperV.dll'
+            `$default = [NullString]::Value
+            `$null = [LabManager.Automation.SecureStateRoot]::Ensure(`$default, `$true)
+            `$worker = [LabManager.Automation.WorkerHost]::new(`$default, '$old\out\Worker\worker.ps1')
+            `$jobs = [LabManager.Automation.JobHost]::new(`$worker, `$null)
+            foreach (`$script in "'works'", 'Start-Sleep -Seconds 1800') {
+                `$parameters = [Collections.Generic.Dictionary[string, object]]::new()
+                `$parameters['description'] = 'Live check'
+                `$parameters['script'] = [string] `$script
+                `$id = `$jobs.StartJobAsync('RunScript', `$parameters, [Threading.CancellationToken]::None, `$null).GetAwaiter().GetResult()
+                while (`$script -eq "'works'" -and `$jobs.GetSnapshot(`$id).IsRunning) { Start-Sleep -Milliseconds 200 }
+            }
+            `$null = `$worker.EnsureWorker()
+
+            # Any key serves as the one of a machine.
+            `$keys = [LabManager.HyperV.Guest.SshKeyStore]::new(`$default, `$null)
+            `$key = `$keys.EnsureKeyAsync([Threading.CancellationToken]::None).GetAwaiter().GetResult()
+            `$keys.PinHostKey([guid]::NewGuid(), [string[]] '192.168.100.10', '192.168.100.10', (`$key -split ' ')[0..1] -join ' ')
+"@
+
+        # What a step starts ends with the step. So Windows starts it, and it ends before the new version starts.
+        $program = "`"$PSHOME\pwsh.exe`" -NoProfile -Command `"`$problem = 'none'; try { & '$old\use.ps1' } catch { `$problem = `$_ }; Set-Content '$old\problem.txt' `$problem`""
+        $started = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $program }
+        for ($i = 0; $i -lt 180 -and -not (Test-Path "$old\problem.txt"); $i++) { Start-Sleep -Seconds 1 }
+        $problem = Get-Content "$old\problem.txt" -Raw -ErrorAction SilentlyContinue
+        if ("$problem".Trim() -ne 'none') { throw "Version $AddStateOf did not work (code $($started.ReturnValue)): $problem" }
+        icacls "$env:ProgramData\LabManager" /t
     }
 
     'ShowOutput' {

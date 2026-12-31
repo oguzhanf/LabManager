@@ -2,6 +2,8 @@ using System.Net;
 using LabManager.App.SampleData;
 using LabManager.Azure.Arm;
 using LabManager.Azure.Limits;
+using LabManager.Azure.Prices;
+using LabManager.Core.Builder;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Plans;
 
@@ -51,6 +53,47 @@ public class AzureLimitsTests
             """);
 
         Assert.True(Assert.Single(await _limits.GetSizesAsync(Region)).IsUsable);
+    }
+
+    [Theory]
+    [InlineData(2, 2048, "Windows 11 Enterprise", "Standard_B2ms")] // the cheapest one
+    [InlineData(2, 12288, "Windows 11 Enterprise", "Standard_B4ms")] // it also has the memory, for less than the smaller E2s
+    [InlineData(4, 32768, "Windows 11 Enterprise", "Standard_E4s_v5")]
+    [InlineData(64, 2048, "Windows 11 Enterprise", null)]
+    public async Task AMachine_GetsTheCheapestSizeThatIsLargeEnough(int processors, int memoryMb, string os, string? expected)
+    {
+        var offer = await RegionOffer.ReadAsync(_limits, new AzurePrices(new SamplePrices()), Region);
+        var machine = new MachineDraft { Os = os, Processors = processors, MemoryMb = memoryMb };
+
+        Assert.Equal(expected, offer.Suggest(machine, "StandardSSD_LRS")?.Name);
+        Assert.Equal(76.65m, offer.MonthlyPriceOf("standard_b2ms"));
+
+        Assert.Contains("needs 12 of the quota", Assert.Single(offer.Check("West Europe", Machines("Standard_D4s_v5", 3))));
+        Assert.Empty(offer.Check("West Europe", Machines("Standard_D4s_v5", 3), released: Enumerable.Repeat("Standard_D2s_v5", 3).ToList()));
+
+        var sizes = offer.FindFor(machine, "StandardSSD_LRS");
+        Assert.DoesNotContain(sizes, s => s.NeedsSpecialImage || s.Restriction is not null);
+        Assert.Equal(sizes.OrderBy(s => offer.MonthlyPriceOf(s.Name)), sizes);
+    }
+
+    [Fact]
+    public async Task ASizeWithoutRoom_IsOnlyProposedWhenThereIsNoOther()
+    {
+        var offer = await RegionOffer.ReadAsync(_limits, new AzurePrices(new SamplePrices()), Region);
+        AzureQuota Full(string family) => new(family, family, 10, 10);
+        var machine = new MachineDraft { Os = "Windows 11 Enterprise" };
+
+        Assert.Equal("Standard_D2s_v5", (offer with { Quotas = [Full("standardBSFamily"), Full("standardFSv2Family")] }).Suggest(machine, "Premium_LRS")?.Name);
+        Assert.Equal("Standard_B2ms", (offer with { Quotas = [.. offer.Sizes.Select(s => Full(s.Family)).Distinct()] }).Suggest(machine, "Premium_LRS")?.Name);
+    }
+
+    [Fact]
+    public async Task WithoutPrices_TheSizesAreStillThere()
+    {
+        var offer = await RegionOffer.ReadAsync(_limits, new AzurePrices(new SamplePrices { Offline = true }), Region);
+
+        Assert.Null(offer.MonthlyPriceOf("Standard_B2ms"));
+        Assert.NotNull(offer.Suggest(new MachineDraft { Os = "Windows 11 Enterprise" }, "StandardSSD_LRS"));
     }
 
     // ---- Checking machines ----

@@ -15,6 +15,7 @@ internal static class AzureCapabilities
     public const string SignIn = "azure.signin";
     public const string Permissions = "azure.permissions";
     public const string Providers = "azure.providers";
+    public const string Quota = "azure.quota";
     public const string Networks = "azure.networks";
     public const string Modules = "azure.modules";
 
@@ -32,7 +33,7 @@ internal static class AzureCapabilities
         Provider(Providers, "Services of the subscription", 30, "A subscription has to turn on a service before it can create its resources.", [SignIn], async cancellationToken =>
             AzureReadiness.Providers(await AzureFeature.Limits.GetProvidersAsync(AzureProviders.All, cancellationToken), ct => AzureReadiness.PlanRegistrationAsync(AzureFeature.Session, AzureFeature.Limits, ct))),
 
-        Provider("azure.quota", "Room for machines", 40, "How many processors the subscription may use in the regions where it has something.", [SignIn], CheckQuotaAsync),
+        Provider(Quota, "Room for machines", 40, "How many processors the subscription may use in the regions where it has something.", [SignIn], CheckQuotaAsync),
 
         Provider(Networks, "Network health", 50, "Looks for ports open to everyone, broken peerings, and networks without a way out.", [SignIn], async cancellationToken =>
         {
@@ -47,7 +48,7 @@ internal static class AzureCapabilities
             Task.FromResult(AzureReadiness.Modules(AzureBackend.FindModules(), HostReadiness.Setup.FixFor(HostSetup.InstallAzureModules)))),
 
         Provider("azure.deploy", "Deploy labs in Azure", 80, "Create a lab in Azure in the builder, change it and remove it.",
-            [SignIn, Permissions, Providers, LabCapabilities.AutomatedLab, LabCapabilities.Remoting, Modules], _ =>
+            [SignIn, Permissions, Providers, LabCapabilities.AutomatedLab, LabCapabilities.Definitions, LabCapabilities.Sources, LabCapabilities.Remoting, Modules], _ =>
             {
                 var state = HostReadiness.StateFolder();
                 return Task.FromResult(state.Outcome == EvidenceOutcome.Fail

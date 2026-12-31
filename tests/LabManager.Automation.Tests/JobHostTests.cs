@@ -181,7 +181,8 @@ public class JobHostTests : IDisposable
     {
         const string secret = "S3cret-Pa55-word!";
 
-        // The job logs its start and then ends at the name of the lab, or before that where AutomatedLab is not installed.
+        // The job logs its start and then ends at the name of the lab. Before that, where AutomatedLab is not installed or
+        // may not connect to machines.
         var jobId = await _jobs.StartJobAsync("StartLab", new Dictionary<string, object?>
         {
             ["labName"] = "not a valid name!",
@@ -194,7 +195,7 @@ public class JobHostTests : IDisposable
         Assert.DoesNotContain(secret, log);
         Assert.False(records[0].Parameters!.Value.TryGetProperty("installationPassword", out _));
         Assert.Equal(WorkerRecordType.Error, records[^1].Type);
-        Assert.Matches("not a valid lab name|AutomatedLab is not installed", records[^1].Message);
+        Assert.Matches("not a valid lab name|AutomatedLab is not installed|remoting to lab machines is not set up", records[^1].Message);
     }
 
     [ElevatedFact]

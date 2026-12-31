@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using LabManager.Core.Folders;
 using LabManager.Core.PowerShell;
 using Microsoft.Win32.SafeHandles;
 
@@ -15,13 +16,15 @@ namespace LabManager.Automation;
 /// elevated process, reading request secrets or planting files the worker runs. So
 /// the root must be owned by Administrators or SYSTEM, must not be a reparse point,
 /// and carries a protected DACL (SYSTEM and Administrators only) that every
-/// subfolder inherits.
+/// subfolder inherits. The owner alone says too little: a folder that an administrator
+/// made at the root of a drive can be changed, and moved here, by every user.
 ///
 /// An earlier version created the folder without hardening, so planted children may
 /// already exist. After the root is locked, every child is inspected by handle without
-/// following links: links, hard-linked files and entries owned by anyone else are moved
+/// following links: links, hard-linked files and entries that anyone else owns or can change are moved
 /// into a quarantine folder (never followed or deleted); the rest (including entries an older
 /// version left owned by the current user) get owner Administrators and a protected SYSTEM + Administrators DACL.
+/// Another administrator of this computer counts like the user himself, see <see cref="AdministratorAccounts"/>.
 ///
 /// The HyperV project has its own SecureStateRootCheck for the ssh-key folder, which also
 /// validates the DACL; it cannot reference this assembly, so keep the two in step.
@@ -42,14 +45,17 @@ public static class SecureStateRoot
         /// <summary>Owned by someone else: content may have been planted.</summary>
         UntrustedOwner,
 
+        /// <summary>The owner is right, but others can change what is in it: the same.</summary>
+        OpenToOthers,
+
         /// <summary>A junction or symlink: the real directory is somewhere else.</summary>
         ReparsePoint,
     }
 
     /// <param name="Path">The secured root.</param>
     /// <param name="QuarantinedPath">Where an untrusted root directory was moved, or null.</param>
-    /// <param name="QuarantinedChildren">Entries inside the root that were links, hard-linked, or not owned
-    /// by a trusted SID and were moved to <paramref name="ChildQuarantinePath"/>. Empty when none.</param>
+    /// <param name="QuarantinedChildren">Entries inside the root that were links, hard-linked, or that others own or can
+    /// change, and were moved to <paramref name="ChildQuarantinePath"/>. Empty when none.</param>
     /// <param name="ChildQuarantinePath">The <c>LabManager.untrusted-...</c> folder next to the root, or null.</param>
     public sealed record EnsureResult(
         string Path, string? QuarantinedPath,
@@ -62,14 +68,14 @@ public static class SecureStateRoot
             QuarantinedChildren.Count == 0 || ChildQuarantinePath is null
                 ? null
                 : $"{QuarantinedChildren.Count} {(QuarantinedChildren.Count == 1 ? "entry" : "entries")} in {Path} " +
-                  $"{(QuarantinedChildren.Count == 1 ? "was" : "were")} a link, hard-linked, or owned by someone else, " +
+                  $"{(QuarantinedChildren.Count == 1 ? "was" : "were")} a link, hard-linked, or open to changes by someone else, " +
                   $"so {(QuarantinedChildren.Count == 1 ? "it was" : "they were")} moved to {ChildQuarantinePath}. " +
                   "Inspect the folder, then delete it.";
     }
 
     /// <summary>What the walk learned about one entry, by handle, without following links.</summary>
     public sealed class EntryInfo(
-        string path, bool isDirectory, bool isReparsePoint, int linkCount, string? ownerSid, SafeFileHandle? handle)
+        string path, bool isDirectory, bool isReparsePoint, int linkCount, string? ownerSid, SafeFileHandle? handle, IReadOnlyList<string>? changedBy = null)
         : IDisposable
     {
         public string Path { get; } = path;
@@ -77,6 +83,10 @@ public static class SecureStateRoot
         public bool IsReparsePoint { get; } = isReparsePoint;
         public int LinkCount { get; } = linkCount;
         public string? OwnerSid { get; } = ownerSid;
+
+        /// <summary>Who can change it besides Administrators and Windows, as SIDs.</summary>
+        public IReadOnlyList<string> ChangedBy { get; } = changedBy ?? [];
+
         internal SafeFileHandle? Handle { get; } = handle;
 
         public void Dispose() => Handle?.Dispose();
@@ -84,31 +94,44 @@ public static class SecureStateRoot
 
     /// <summary>
     /// Pure decision for one entry below the root: keep it only when it is not a link, is not
-    /// a hard-linked file (its ACL would change the file elsewhere), and is owned by
-    /// Administrators or SYSTEM.
+    /// a hard-linked file (its ACL would change the file elsewhere), is owned by
+    /// Administrators or SYSTEM, and nobody else can change it.
     ///
     /// Everything this app creates is owned by Administrators from the moment it exists (see
     /// <see cref="CreateNewFile"/>), because an object owned by the user's own SID could be
-    /// re-secured by a non-elevated process of the same user. <paramref name="migrateFromOwnerSid"/>
-    /// exists only for the one-time start-up migration of entries an older version created: such an entry
-    /// is kept so that <see cref="SecureChildren"/> re-owns it. Run-time checks must pass null.
+    /// re-secured by a non-elevated process of the same user. <paramref name="administrators"/>
+    /// exists only for the check at the start: an entry that an older version created, or that one of them
+    /// has given himself rights on, is kept so that <see cref="SecureChildren"/> secures it. Run-time checks must pass null.
     /// </summary>
+    /// <param name="administrators">The user himself and the other administrators, as SIDs.</param>
     public static bool ShouldKeepChild(
-        bool isReparsePoint, string? ownerSid, string? migrateFromOwnerSid = null, int linkCount = 1) =>
-        linkCount <= 1
-        && (Evaluate(exists: true, isReparsePoint, ownerSid) == Verdict.Trusted
-            || (!isReparsePoint && migrateFromOwnerSid is not null && ownerSid == migrateFromOwnerSid));
+        bool isReparsePoint, string? ownerSid, IReadOnlyCollection<string>? administrators = null, int linkCount = 1, IReadOnlyList<string>? changedBy = null)
+    {
+        administrators ??= [];
+        return linkCount <= 1
+            && (Evaluate(exists: true, isReparsePoint, ownerSid) == Verdict.Trusted
+                || (!isReparsePoint && ownerSid is not null && administrators.Contains(ownerSid)))
+            && (changedBy ?? []).All(administrators.Contains);
+    }
 
+    /// <summary>
+    /// Who can change an entry besides Administrators and Windows, as SIDs, its owner included. The rules of the lab store
+    /// fit here: by default everybody may add something to a folder in %ProgramData%, which changes nothing that is there.
+    /// </summary>
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private static string? CurrentUserSid() => WindowsIdentity.GetCurrent().User?.Value;
+    private static IReadOnlyList<string> OthersWhoCanChange(RawSecurityDescriptor rights, bool isDirectory) =>
+        new FolderRules(LabFolderKind.Definitions).OthersWhoCanChange(rights, isDirectory);
 
     /// <summary>Pure decision, so it can be tested without touching a file system.</summary>
-    public static Verdict Evaluate(bool exists, bool isReparsePoint, string? ownerSid)
+    /// <param name="isOpen">Others can change what is in it.</param>
+    public static Verdict Evaluate(bool exists, bool isReparsePoint, string? ownerSid, bool isOpen = false)
     {
         if (!exists) return Verdict.Missing;
         if (isReparsePoint) return Verdict.ReparsePoint;
 
-        return ownerSid is AdministratorsSid or SystemSid ? Verdict.Trusted : Verdict.UntrustedOwner;
+        return ownerSid is not (AdministratorsSid or SystemSid) ? Verdict.UntrustedOwner
+            : isOpen ? Verdict.OpenToOthers
+            : Verdict.Trusted;
     }
 
     public static string DefaultRoot => WorkerHost.DefaultStateDirectory;
@@ -150,7 +173,7 @@ public static class SecureStateRoot
         IReadOnlyList<string> quarantinedChildren = [];
         string? childQuarantine = null;
 
-        if (verdict is Verdict.UntrustedOwner or Verdict.ReparsePoint)
+        if (verdict is Verdict.UntrustedOwner or Verdict.OpenToOthers or Verdict.ReparsePoint)
         {
             quarantined = NewQuarantineName(root);
 
@@ -172,7 +195,7 @@ public static class SecureStateRoot
                 throw new InvalidOperationException($"'{root}' could not be secured: it is not owned by Administrators or SYSTEM.");
 
             if (vetChildren) quarantinedChildren = SecureChildren(
-                root, InspectNative, SecureNative, CurrentUserSid(), () => CreateQuarantineFolder(root), out childQuarantine);
+                root, InspectNative, SecureNative, AdministratorAccounts.Read(), () => CreateQuarantineFolder(root), out childQuarantine);
         }
 
         // Someone may have raced us between the checks: never trust without re-checking.
@@ -204,18 +227,52 @@ public static class SecureStateRoot
 
     /// <summary>
     /// Throws unless <paramref name="path"/> is a real file or directory (not a link, not a
-    /// hard-linked file) owned by Administrators or SYSTEM. Call before changing
-    /// the ACL of, or writing into, a state subfolder.
+    /// hard-linked file) owned by Administrators or SYSTEM that nobody else can change. Call
+    /// before changing the ACL of, or writing into, a state subfolder.
     /// </summary>
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public static void AssertTrusted(string path)
     {
+        if (IsTrusted(path, out var canTakeBack) || (canTakeBack && TakeBack(path))) return;
+
+        throw new InvalidOperationException(
+            $"Refusing to use '{path}': it is a link, is hard-linked, is not owned by Administrators or SYSTEM, or others can change it.");
+    }
+
+    /// <param name="canTakeBack">All that is wrong with it is a right of the user himself, or of another administrator.</param>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static bool IsTrusted(string path, out bool canTakeBack)
+    {
         using var info = InspectNative(path)
             ?? throw new InvalidOperationException($"Refusing to use '{path}': it cannot be opened or does not exist.");
 
-        if (!ShouldKeepChild(info.IsReparsePoint, info.OwnerSid, migrateFromOwnerSid: null, info.LinkCount))
-            throw new InvalidOperationException(
-                $"Refusing to use '{path}': it is a link, is hard-linked, or is not owned by Administrators or SYSTEM.");
+        var isReal = ShouldKeepChild(info.IsReparsePoint, info.OwnerSid, linkCount: info.LinkCount);
+        canTakeBack = isReal && info.ChangedBy.Count > 0 && !info.ChangedBy.Except(AdministratorAccounts.Read()).Any();
+        return isReal && info.ChangedBy.Count == 0;
+    }
+
+    private static readonly object TakingBack = new();
+
+    /// <summary>
+    /// Takes the rights of an administrator himself away again, in the whole state folder and as at start-up. Explorer
+    /// gives him full control of everything in it when he looks into the folder and chooses Continue. Without this,
+    /// nothing that needs the folder would work until the next start.
+    /// </summary>
+    /// <returns>False when it is not in a state folder that this process has checked, or somebody else can change that one.</returns>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static bool TakeBack(string path)
+    {
+        var full = System.IO.Path.GetFullPath(path).TrimEnd('\\') + "\\";
+        if (Vetted.Keys.FirstOrDefault(r => full.StartsWith(r + "\\", StringComparison.OrdinalIgnoreCase)) is not { } root) return false;
+
+        lock (TakingBack)
+        {
+            if (IsTrusted(path, out var canTakeBack)) return true; // another thread was faster
+            if (!canTakeBack || Inspect(root) != Verdict.Trusted) return false;
+
+            if (Ensure(root).ChildQuarantineMessage() is { } message) throw new InvalidOperationException(message);
+            return IsTrusted(path, out _);
+        }
     }
 
     /// <summary>
@@ -258,15 +315,14 @@ public static class SecureStateRoot
     /// hard-linked alias can never change the ACL of a file elsewhere (those are quarantined).
     /// An entry that fails <see cref="ShouldKeepChild"/> is moved (never deleted, never followed)
     /// into a quarantine folder next to the root, which is created only when first needed.
-    /// Returns the original paths that were moved. An entry owned by <paramref name="migrateFromOwnerSid"/>
-    /// (the current user: what an older version created) is re-owned to Administrators by <paramref name="secure"/>
-    /// rather than moved.
+    /// Returns the original paths that were moved. An entry that one of <paramref name="administrators"/> owns or has
+    /// rights on is given to Administrators by <paramref name="secure"/> rather than moved.
     /// </summary>
     public static IReadOnlyList<string> SecureChildren(
         string root,
         Func<string, EntryInfo?> inspect,
         Action<EntryInfo> secure,
-        string? migrateFromOwnerSid,
+        IReadOnlyCollection<string>? administrators,
         Func<string> createQuarantine,
         out string? quarantinePath)
     {
@@ -278,7 +334,9 @@ public static class SecureStateRoot
             foreach (var path in Directory.EnumerateFileSystemEntries(dir).ToList())
             {
                 var info = inspect(path);
-                if (info is not null && ShouldKeepChild(info.IsReparsePoint, info.OwnerSid, migrateFromOwnerSid, info.LinkCount))
+                if (info is null && !System.IO.Path.Exists(path)) continue; // gone since: files come and go while the app runs
+
+                if (info is not null && ShouldKeepChild(info.IsReparsePoint, info.OwnerSid, administrators, info.LinkCount, info.ChangedBy))
                 {
                     try
                     {
@@ -348,10 +406,12 @@ public static class SecureStateRoot
         if (!info.Exists) return Verdict.Missing;
 
         var reparse = info.Attributes.HasFlag(FileAttributes.ReparsePoint);
-        var owner = info.GetAccessControl(AccessControlSections.Owner)
-            .GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        var rights = new RawSecurityDescriptor(info.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access).GetSecurityDescriptorBinaryForm(), 0);
 
-        return Evaluate(exists: true, reparse, owner?.Value);
+        // This has to be known before the root is locked: then its children lose the rights that they had from it. A right
+        // of an administrator himself is taken away and no reason to start again, as for the children.
+        var others = OthersWhoCanChange(rights, isDirectory: true);
+        return Evaluate(exists: true, reparse, rights.Owner?.Value, isOpen: others.Count > 0 && others.Except(AdministratorAccounts.Read()).Any());
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
@@ -405,6 +465,9 @@ public static class SecureStateRoot
         SafeFileHandle handle, int type, uint info, out IntPtr owner, out IntPtr group, out IntPtr dacl, out IntPtr sacl, out IntPtr descriptor);
 
     [DllImport("advapi32.dll")]
+    private static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
+
+    [DllImport("advapi32.dll")]
     private static extern uint SetSecurityInfo(
         SafeFileHandle handle, int type, uint info, IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl);
 
@@ -432,15 +495,23 @@ public static class SecureStateRoot
             if (!GetFileInformationByHandle(handle, out var info)) throw new Win32Exception();
 
             var attributes = (FileAttributes)info.FileAttributes;
-            string? owner = null;
-            if (GetSecurityInfo(handle, SeFileObject, OwnerInfo, out var sid, out _, out _, out _, out var descriptor) == 0)
+            var isDirectory = attributes.HasFlag(FileAttributes.Directory);
+
+            // Without its rights, an entry has no owner here, and is not trusted.
+            RawSecurityDescriptor? rights = null;
+            if (GetSecurityInfo(handle, SeFileObject, OwnerInfo | DaclInfo, out _, out _, out _, out _, out var descriptor) == 0)
             {
-                try { owner = sid == IntPtr.Zero ? null : new SecurityIdentifier(sid).Value; }
+                try
+                {
+                    var bytes = new byte[GetSecurityDescriptorLength(descriptor)];
+                    Marshal.Copy(descriptor, bytes, 0, bytes.Length);
+                    rights = new RawSecurityDescriptor(bytes, 0);
+                }
                 finally { LocalFree(descriptor); }
             }
 
-            return new EntryInfo(path, attributes.HasFlag(FileAttributes.Directory),
-                attributes.HasFlag(FileAttributes.ReparsePoint), (int)info.NumberOfLinks, owner, handle);
+            return new EntryInfo(path, isDirectory, attributes.HasFlag(FileAttributes.ReparsePoint), (int)info.NumberOfLinks,
+                rights?.Owner?.Value, handle, rights is null ? null : OthersWhoCanChange(rights, isDirectory));
         }
         catch
         {

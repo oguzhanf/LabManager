@@ -1,0 +1,84 @@
+using LabManager.Core.Capabilities;
+using LabManager.Core.Folders;
+using LabManager.HyperV.Folders;
+
+namespace LabManager.HyperV.Tests;
+
+/// <summary>Which folders labs use, and which ones the user may choose.</summary>
+public sealed class LabFolderServiceTests : IDisposable
+{
+    private readonly RightsFolder _folder = new();
+    private readonly Store _store = new();
+
+    public void Dispose() => _folder.Dispose();
+
+    private sealed class Store : ILabFolderStore
+    {
+        public LabFolderSettings Settings { get; private set; } = new();
+
+        public LabFolderSettings Load() => Settings;
+
+        public void Save(LabFolderSettings settings) => Settings = settings;
+    }
+
+    private sealed class Computer(LabFolderSettings? own = null) : ILabFolderProbe
+    {
+        /// <summary>The system drive holds the temporary folder of a test.</summary>
+        public IReadOnlyList<LabDrive> GetDrives() => [new(Path.GetTempPath()[..2].ToUpperInvariant(), 100L << 30)];
+
+        public LabFolderSettings GetOwn() => own ?? new();
+    }
+
+    private LabFolderService Service(AccessLevel level = AccessLevel.Manage, LabFolderSettings? own = null) => new(_store, new FixedAccess(level), new Computer(own));
+
+    [Fact]
+    public void AChoice_IsUsed_AndCanBeTakenBack()
+    {
+        var service = Service();
+        var found = service.Current.Machines;
+        Assert.EndsWith(@"\AutomatedLab-VMs", found);
+
+        service.Save(new LabFolderSettings(Machines: _folder["VMs"] + "\\"));
+        Assert.Equal(_folder["VMs"], service.Current.Machines);
+
+        service.Save(service.Chosen with { Machines = null });
+        Assert.Equal(found, service.Current.Machines);
+    }
+
+    [Fact]
+    public void TheChoice_NeedsManage()
+    {
+        Assert.Throws<AccessDeniedException>(() => Service(AccessLevel.View).Save(new LabFolderSettings(Machines: _folder["VMs"])));
+        Assert.Null(_store.Settings.Machines);
+    }
+
+    /// <summary>Other programs can change the settings of AutomatedLab. They are offered to the user and not followed.</summary>
+    [Fact]
+    public void WhatIsSetInAutomatedLab_IsShown_AndNotUsed()
+    {
+        var service = Service(own: new LabFolderSettings(@"C:\Own\LabSources", @"C:\Own\VMs"));
+
+        Assert.Equal(@"C:\Own\VMs", service.Own.Machines);
+        Assert.Null(service.Current.Sources);
+        Assert.DoesNotContain("Own", service.Current.Machines);
+    }
+
+    [Fact]
+    public void AFolderThatCannotBeProtected_IsRefused_WithTheReason()
+    {
+        Directory.CreateDirectory(_folder[@"shared\labs"]);
+        _folder.Allow("shared", System.Security.AccessControl.FileSystemRights.Modify);
+
+        void Refused(LabFolderSettings wanted, string because)
+        {
+            Assert.Contains(because, Assert.Throws<InvalidOperationException>(() => Service().Save(wanted)).Message);
+            Assert.Equal(new LabFolderSettings(), _store.Settings);
+        }
+
+        Refused(new(Sources: _folder[@"shared\labs\LabSources"]), $"every user of this computer can rename '{_folder[@"shared\labs"]}'");
+        Refused(new(Sources: @"\\server\share\LabSources"), "is not the full path of a folder on a drive");
+        Refused(new(Machines: @"Q:\VMs"), "Use a drive that is built into this computer");
+        Refused(new(Machines: Environment.GetFolderPath(Environment.SpecialFolder.Windows)), "belongs to Windows");
+        Refused(new(Sources: _folder["LabSources"], Machines: _folder[@"LabSources\VMs"]), "are in one another");
+    }
+}

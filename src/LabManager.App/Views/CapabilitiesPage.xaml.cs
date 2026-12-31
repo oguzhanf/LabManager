@@ -138,7 +138,8 @@ public sealed partial class CapabilitiesPage : Page
 
     private async void OnFixClick(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.Tag is not CapabilityItem { Fix: { } fix }) return;
+        var tag = (sender as FrameworkElement)?.Tag;
+        if (((tag as CapabilityItem)?.Fix ?? (tag as FixItem)?.Fix) is not { } fix) return;
 
         if (await PlanFlow.ReviewAndApplyAsync(XamlRoot, fix.Title, fix.BuildPlanAsync) is not { } jobId) return;
         JobCard.Visibility = Visibility.Visible;

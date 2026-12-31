@@ -84,6 +84,7 @@ public sealed class LabStoreReader : ILabStore
                 CreatedSwitches = switches,
                 TrustProblem = problems.Count == 0 ? null : string.Join("; ", problems),
                 ParseError = damaged.Count == 0 ? null : string.Join("; ", damaged),
+                IsOtherFolder = labDoc is null && machines.Count == 0 && switches.Count == 0 && Directory.EnumerateFileSystemEntries(labDirectory).Any(),
                 VmPath = labDoc?.Root?.Element("Target")?.Attribute("Path")?.Value ?? "",
                 DefaultVirtualizationEngine = engine,
                 Azure = ReadAzureSettings(labDoc),

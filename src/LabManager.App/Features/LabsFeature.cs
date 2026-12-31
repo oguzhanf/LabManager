@@ -1,9 +1,12 @@
 using LabManager.Agent.Tools;
 using LabManager.App.Design;
+using LabManager.App.Services;
 using LabManager.App.Shell;
 using LabManager.App.Views;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Features;
+using LabManager.Core.Plans;
+using LabManager.HyperV.Folders;
 
 namespace LabManager.App.Features;
 
@@ -24,7 +27,13 @@ public sealed class LabsFeature : FeatureModule
         },
     ];
 
+    public override IReadOnlyList<SettingsSection> SettingsSections =>
+        [new() { Key = "labs.folders", Title = "Lab folders", ViewType = typeof(LabFoldersView), Area = CapabilityArea.Labs, Order = 10 }];
+
     public override IReadOnlyList<ICapabilityProvider> CreateCapabilityProviders() => LabCapabilities.Create();
+
+    public override IReadOnlyList<PlanExecutorRegistration> PlanExecutors =>
+        [new(FolderPlans.PlanKind, () => new FolderPlanExecutor(Backend.HyperVRunner))];
 
     public override void AddAssistantTools(ToolRegistry registry, IAgentHost host) =>
         BuiltInTools.AddLabTools(registry, host);

@@ -2,6 +2,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using LabManager.Core.Folders;
 using LabManager.Core.Models;
 using LabManager.HyperV.Guest;
 
@@ -648,11 +649,29 @@ public class SshTests : IDisposable
     }
 
     [Fact]
+    public void State_root_that_others_can_change_is_refused_not_repaired()
+    {
+        var open = KeyAcl.NewDirectorySecurity();
+        open.AddAccessRule(new FileSystemAccessRule(Users, FileSystemRights.Modify, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None, AccessControlType.Allow));
+
+        var (verdict, problem) = SecureStateRootCheck.Evaluate(open, false);
+
+        Assert.Equal(StateRootVerdict.Refuse, verdict);
+        Assert.Contains("every user of this computer can change", problem);
+    }
+
+    [Fact]
     public void State_root_with_trusted_owner_but_loose_acl_needs_a_fix()
     {
         var extra = KeyAcl.NewDirectorySecurity();
         extra.AddAccessRule(new FileSystemAccessRule(Users, FileSystemRights.Read, AccessControlType.Allow));
         Assert.Equal(StateRootVerdict.NeedsFix, SecureStateRootCheck.Evaluate(extra, false).Verdict);
+
+        // Explorer gives one to an administrator who looks into the folder.
+        var ofAdministrator = KeyAcl.NewDirectorySecurity();
+        ofAdministrator.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(AdministratorAccounts.ReadMembers().First()), FileSystemRights.FullControl, AccessControlType.Allow));
+        Assert.Equal(StateRootVerdict.NeedsFix, SecureStateRootCheck.Evaluate(ofAdministrator, false).Verdict);
 
         var inherited = new DirectorySecurity();
         inherited.SetOwner(Admins);

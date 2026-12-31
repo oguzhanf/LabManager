@@ -11,7 +11,8 @@ namespace LabManager.Core.Cleanup;
 /// </summary>
 public interface ICleanupHyperV
 {
-    Task RemoveVmAsync(string name, bool deleteDisks, CancellationToken cancellationToken = default);
+    /// <returns>The disks that should have been deleted and are still there, each with the reason.</returns>
+    Task<IReadOnlyList<string>> RemoveVmAsync(string name, bool deleteDisks, CancellationToken cancellationToken = default);
     Task RemoveSwitchAsync(string name, CancellationToken cancellationToken = default);
     Task ConnectNicAsync(string vm, string adapter, string switchName, CancellationToken cancellationToken = default);
 }
@@ -23,7 +24,7 @@ public sealed class UnavailableCleanupHyperV : ICleanupHyperV
         $"Cannot {what}: Hyper-V operations are not connected to Cleanup in this build. " +
         "Nothing was changed.");
 
-    public Task RemoveVmAsync(string name, bool deleteDisks, CancellationToken cancellationToken = default) =>
+    public Task<IReadOnlyList<string>> RemoveVmAsync(string name, bool deleteDisks, CancellationToken cancellationToken = default) =>
         throw Unsupported($"remove VM '{name}'");
 
     public Task RemoveSwitchAsync(string name, CancellationToken cancellationToken = default) =>
@@ -115,8 +116,8 @@ public sealed class CleanupExecutor(
                     ? "File deleted." : "Already gone.");
 
             case CleanupActionKind.RemoveVm:
-                await hyperV.RemoveVmAsync(action.Target, action.DeleteDisks, ct);
-                return new ActionResult(action, true, "VM removed.");
+                var kept = await hyperV.RemoveVmAsync(action.Target, action.DeleteDisks, ct);
+                return new ActionResult(action, true, kept.Count == 0 ? "VM removed." : $"VM removed. Kept: {string.Join("; ", kept)}");
 
             case CleanupActionKind.RemoveSwitch:
                 await hyperV.RemoveSwitchAsync(action.Target, ct);

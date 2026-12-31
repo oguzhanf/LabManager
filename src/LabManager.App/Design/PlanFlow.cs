@@ -94,6 +94,7 @@ public static class PlanFlow
                 var plan = await Task.Run(() => build(closed.Token), closed.Token);
 
                 review = new PlanReview(plan);
+                if (start is not null) review.StepsNote = "AutomatedLab does this, in an order of its own.";
                 review.InputChanged += Update;
                 review.LevelRequested += area =>
                 {

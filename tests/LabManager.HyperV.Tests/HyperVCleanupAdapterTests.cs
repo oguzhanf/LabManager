@@ -40,7 +40,7 @@ public class HyperVCleanupAdapterTests
         var call = Assert.Single(runner.Calls);
         Assert.Equal("RemoveVm", call.Operation);
         Assert.Contains(VmId, call.ParametersJson, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("\"DeleteVhds\":false", call.ParametersJson);
+        Assert.Contains("\"VhdPaths\":[]", call.ParametersJson);
     }
 
     [Fact]
@@ -55,9 +55,11 @@ public class HyperVCleanupAdapterTests
                 new { path = @"D:\vm\shared.vhdx", sharedWithOtherVm = true },
             },
         };
-        var runner = new Runner(op => op == "GetRemovalPlan" ? Ok(plan) : Ok());
+        var runner = new Runner(op => op == "GetRemovalPlan" ? Ok(plan) : Ok(new { FreeVhds = Array.Empty<string>(), SkippedVhds = new[] { new { Path = @"D:\vm\own.vhdx", Reason = "Still used by another VM." } } }));
 
-        await Adapter(runner, Vm("old-vm")).RemoveVmAsync("old-vm", deleteDisks: true);
+        var kept = await Adapter(runner, Vm("old-vm")).RemoveVmAsync("old-vm", deleteDisks: true);
+
+        Assert.Equal([@"D:\vm\own.vhdx (Still used by another VM.)"], kept); // the script looks again
 
         Assert.Equal(["GetRemovalPlan", "RemoveVm"], runner.Calls.Select(c => c.Operation));
         Assert.Contains("own.vhdx", runner.Calls[1].ParametersJson);

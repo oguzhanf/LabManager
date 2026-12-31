@@ -216,7 +216,8 @@ $script:LongCommands = @(
     'DeployAzureLab', 'InstallAzureLab', 'ModifyAzureLab', 'RemoveAzureLab'
 )
 
-# Labs in Azure.
+# The folders of the labs, and labs in Azure.
+. (Join-Path $PSScriptRoot 'folders.ps1')
 . (Join-Path $PSScriptRoot 'azure.ps1')
 
 # Values that must never leave this process. AutomatedLab repeats a password in some of its messages.
@@ -400,15 +401,54 @@ function Get-InstalledAutomatedLab {
         Select-Object -First 1
 }
 
+function Get-SettingsModule {
+    # PSFramework keeps the settings of AutomatedLab.
+    Get-Module -ListAvailable -Name PSFramework | Sort-Object Version -Descending | Select-Object -First 1
+}
+
+function Disable-StoredSettings {
+    <#
+    .SYNOPSIS
+        Makes PSFramework start without the settings stored on this computer. Returns the script that does so.
+    .DESCRIPTION
+        The settings decide, among other things, in which folders AutomatedLab works. They are stored in places that other
+        people or programs of the user can change. PSFramework reads them once, when it is loaded, and this tells it that
+        it has done so. Settings that are made afterwards count as usual.
+    #>
+    param($Module)
+
+    $library = (Join-Path $Module.ModuleBase 'bin\PSFramework.dll').Replace("'", "''")
+    $text = "Add-Type -Path '$library'; [PSFramework.Configuration.ConfigurationHost]::ImportFromRegistryDone = `$true"
+    try { $null = & ([scriptblock]::Create($text)) }
+    catch { throw "AutomatedLab was not loaded, because PSFramework $($Module.Version) would use settings that others can change: $($_.Exception.Message)" }
+    $text
+}
+
 function Import-AutomatedLab {
     <#
     .SYNOPSIS
-        Loads AutomatedLab, or says what to do when it is missing.
+        Loads AutomatedLab without the settings stored for it, or says what to do when it is missing.
     #>
-    if (-not (Get-InstalledAutomatedLab)) {
+    $settings = Get-SettingsModule
+    if (-not (Get-InstalledAutomatedLab) -or -not $settings) {
         throw 'AutomatedLab is not installed for all users of this computer. Open Capabilities to install it.'
     }
-    Import-Module AutomatedLab -ErrorAction Stop
+
+    $prepare = Disable-StoredSettings -Module $settings
+    Import-Module -Name $settings.Path -ErrorAction Stop
+
+    # While it loads, AutomatedLab reads the samples in LabSources, and it stops when there is no such folder. So it gets one
+    # without samples. Set-LabFolders names the right one before each command.
+    Set-PSFConfig -Module AutomatedLab -Name LabSourcesLocation -Value $settings.ModuleBase
+    try { Import-Module AutomatedLab -ErrorAction Stop }
+    catch { throw "AutomatedLab could not be loaded. It stopped $("$($_.ScriptStackTrace)".Split("`n")[0].Trim()). $($_.Exception.Message)" }
+
+    # AutomatedLab starts processes that load it again. A default is needed in each module, because modules do not see
+    # those of the session, and in braces, because PowerShell runs a plain script block and takes its result.
+    $default = [scriptblock]::Create("{ $prepare }")
+    foreach ($module in Get-Module -All -Name 'AutomatedLab*' | Where-Object { $_.ModuleType -eq 'Script' }) {
+        & $module { param($Value) $PSDefaultParameterValues['Start-Job:InitializationScript'] = $Value } $default
+    }
 }
 
 function Get-ChildDirectoryNames {
@@ -427,11 +467,6 @@ function Get-ChildNames {
     param([string]$Path)
     if (-not (Test-Path $Path)) { return @() }
     @(Get-ChildItem -Path $Path -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
-}
-
-function Get-LabSourcesLocationInternal {
-    try { return Get-LabSourcesLocation -ErrorAction Stop }
-    catch { return $null }
 }
 
 function Get-DriveReport {
@@ -495,16 +530,13 @@ function Invoke-GetModuleInfoCommand {
     Set-CommandResult @{
         installedVersion = if ($installed) { $installed.Version.ToString() } else { $null }
         loadedVersion    = (Get-Module AutomatedLab).Version.ToString()
-        labSourcesPath   = (Get-LabSourcesLocationInternal)
+        labSourcesPath   = $script:Folders.labSources
     }
 }
 
 function Invoke-GetLabSourcesCommand {
-    $root = Get-LabSourcesLocationInternal
-
-    $vmPath = $null
-    try { $vmPath = (Get-VMHost -ErrorAction Stop).VirtualMachinePath } catch { }
-
+    $root = $script:Folders.labSources
+    $vmPath = $script:Folders.machines
     $drives = Get-DriveReport -Holds @{ 'LabSources' = $root; 'VM path' = $vmPath }
 
     if (-not $root -or -not (Test-Path $root)) {
@@ -587,7 +619,8 @@ function Invoke-GetHostVirtualSwitchesCommand {
 # Derived from the Install-Lab parameters of AutomatedLab 5.61, in the order
 # Install-Lab runs its own blocks. Not phases: NoValidation and
 # DelayBetweenComputers (modifiers) and CreateCheckPoints (only modifies the
-# domain stage).
+# domain stage). InstallRdsCertificates is left out: it makes this computer trust
+# whatever certificate a lab machine hands over, as a root and for everything.
 #
 # Domains, Routing, DHCP and AdTrusts are ONE stage on purpose: inside Install-Lab
 # the order is root DC, routing, DHCP, child DCs, other DCs, trusts. Run alone,
@@ -624,7 +657,6 @@ $script:InstallPhases = @(
     @{ Name = 'StartRemainingMachines'; Switches = @('StartRemainingMachines'); Label = 'Starting remaining machines' }
     @{ Name = 'PostInstallations'; Switches = @('PostInstallations'); Label = 'Running post-installation activities' }
     @{ Name = 'AzureServices'; Switches = @('AzureServices'); Label = 'Configuring Azure services' }
-    @{ Name = 'InstallRdsCertificates'; Switches = @('InstallRdsCertificates'); Label = 'Installing RDS certificates' }
     @{ Name = 'InstallSshKnownHosts'; Switches = @('InstallSshKnownHosts'); Label = 'Registering SSH known hosts' }
     @{ Name = 'PostDeploymentTests'; Switches = @('PostDeploymentTests'); Label = 'Running post-deployment tests' }
 )
@@ -705,10 +737,11 @@ function Invoke-DeployLabCommand {
     if (-not $password) { throw 'installationPassword is required.' }
     Add-Secret -Value $password
 
-    $existing = Get-OtherPlatform -Directory (Join-Path (Join-Path $env:ProgramData 'AutomatedLab\Labs') $labName)
+    $existing = Get-OtherPlatform -Directory (Get-LabStorePath -LabName $labName)
     if ($existing) {
         throw "A lab named '$labName' already exists on $existing. Deploying over it would replace its definition and leave its machines without a lab."
     }
+    Assert-LabSources
 
     # A copy for the record, so what ran is recoverable. It holds no password.
     $scriptDirectory = Use-StateSubdirectory -Name 'Scripts'
@@ -741,9 +774,10 @@ function Invoke-DeployLabCommand {
         @(Get-LabVirtualNetworkDefinition | ForEach-Object { "$($_.HostType)" })
     $other = $platforms | Where-Object { $_ -and $_ -ne 'HyperV' } | Select-Object -First 1
     if ($other) { throw "The definition script places part of the lab on $other. DeployLab only deploys to Hyper-V." }
+    Assert-MachineFolder -Path "$($definition.Target.Path)" -Machines @(Get-LabMachineDefinition -All | ForEach-Object { $_.ResourceName })
 
     Send-Progress -Stage 'Export' -Message 'Saving the lab definition' -StageIndex 2 -StageCount 0
-    $null = Export-LabDefinition -Force -ExportDefaultUnattendedXml
+    Save-NewLab -LabName $labName
 
     # Import what was just exported, exactly as Install-Lab would, so the lab is
     # registered before the stages are chosen from its machines.
@@ -760,12 +794,50 @@ function Invoke-InstallLabCommand {
     $labName = $Parameters['labName']
     Assert-LabName -Name $labName
     Assert-HyperVLab -LabName $labName -Command 'InstallLab'
+    Assert-LabSources -LabName $labName
 
     $null = Import-Lab -Name $labName -NoValidation -NoDisplay -ErrorAction Stop
+    if (@(Get-RequestedPhases -Wanted $Parameters['phases'] | Where-Object { $_.Name -in 'BaseImages', 'VMs' }).Count -gt 0) {
+        Assert-MachineFolder -Path "$((Get-Lab).Target.Path)" -Machines @(Get-LabVM -All | ForEach-Object { $_.ResourceName })
+    }
 
     $run = Invoke-InstallPhases -Wanted $Parameters['phases']
 
     Set-CommandResult @{ labName = $labName; phasesRun = @($run) }
+}
+
+function Read-LabFile {
+    <#
+    .SYNOPSIS
+        Reads an XML file of a lab.
+    .DESCRIPTION
+        AutomatedLab writes no document type. One could name other files and addresses, and Windows PowerShell would open them.
+    #>
+    param([string]$Path)
+
+    $settings = New-Object System.Xml.XmlReaderSettings
+    $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+    $settings.XmlResolver = $null
+
+    $xml = New-Object System.Xml.XmlDocument
+    $xml.XmlResolver = $null
+    $stream = $null
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        $xml.Load([System.Xml.XmlReader]::Create($stream, $settings))
+    }
+    catch { throw "'$Path' cannot be read: $($_.Exception.GetBaseException().Message)" }
+    finally { if ($stream) { $stream.Dispose() } }
+    , $xml
+}
+
+function Get-NodeText {
+    <#
+    .SYNOPSIS
+        The text of an element or an attribute. PowerShell cannot read InnerText of an attribute.
+    #>
+    param([System.Xml.XmlNode]$Node)
+    "$(if ($Node -is [System.Xml.XmlAttribute]) { $Node.Value } else { $Node.InnerText })".Trim()
 }
 
 function Get-OtherPlatform {
@@ -782,11 +854,9 @@ function Get-OtherPlatform {
         $path = Join-Path $Directory $file
         if (-not (Test-Path -LiteralPath $path)) { continue }
 
-        $xml = New-Object System.Xml.XmlDocument
-        $xml.Load($path)
-
+        $xml = Read-LabFile -Path $path
         foreach ($node in $xml.SelectNodes('/Lab/DefaultVirtualizationEngine | /Lab/VirtualNetworks/VirtualNetwork/@HostType | /*/Machine/HostType')) {
-            $name = "$($node.InnerText)".Trim()
+            $name = Get-NodeText -Node $node
             if ($name -and $name -ne 'HyperV') { return $name }
         }
         if ($xml.SelectSingleNode('/Lab/AzureSettings')) { return 'Azure' }
@@ -805,9 +875,26 @@ function Assert-HyperVLab {
     #>
     param([string]$LabName, [string]$Command)
 
-    $platform = Get-OtherPlatform -Directory (Join-Path (Join-Path $env:ProgramData 'AutomatedLab\Labs') $LabName)
+    $platform = Get-OtherPlatform -Directory (Get-LabStorePath -LabName $LabName)
     if ($platform) {
         throw "'$LabName' is not a Hyper-V lab: it has parts on $platform. $Command only works on Hyper-V labs, so nothing was changed."
+    }
+}
+
+function Get-OtherLabs {
+    <#
+    .SYNOPSIS
+        The folders of all labs except one. Without those that somebody else can change: everybody may add a lab to the
+        store, and could otherwise stop the removal of a real one by naming its machines.
+    #>
+    param([string]$LabName)
+
+    $store = Split-Path -Path (Get-LabStorePath -LabName $LabName) -Parent
+    if (-not (Test-Path -LiteralPath $store)) { return }
+    foreach ($lab in Get-ChildItem -LiteralPath $store -Directory -Force) {
+        if ($lab.Name -ieq $LabName) { continue }
+        $problem = Find-ProblemInFolder -Path $lab.FullName -Kind 'Definitions' -AlsoOwnUser
+        if ($problem) { Send-Log -Level 'Warning' -Message "The lab '$($lab.Name)' is ignored: $problem" } else { $lab }
     }
 }
 
@@ -821,9 +908,7 @@ function Get-HyperVMachinesFromLabDirectory {
     $file = Join-Path $Directory 'Machines.xml'
     if (-not (Test-Path -LiteralPath $file)) { return @() }
 
-    $xml = New-Object System.Xml.XmlDocument
-    $xml.Load($file)
-
+    $xml = Read-LabFile -Path $file
     @($xml.DocumentElement.SelectNodes('Machine') | ForEach-Object {
         $platform = $_.SelectSingleNode('HostType')
         if ($platform -and $platform.InnerText.Trim() -and $platform.InnerText.Trim() -ne 'HyperV') { return }
@@ -859,16 +944,11 @@ function Assert-LabCanBeRemoved {
     #>
     param([string]$LabName)
 
-    $labsRoot = Join-Path $env:ProgramData 'AutomatedLab\Labs'
-    if (-not (Test-Path -LiteralPath $labsRoot)) { return }
-
-    $own = @(Get-MachineNamesFromLabDirectory -Directory (Join-Path $labsRoot $LabName))
+    $own = @(Get-MachineNamesFromLabDirectory -Directory (Get-LabStorePath -LabName $LabName))
     if ($own.Count -eq 0) { return }
 
     $conflicts = @()
-    foreach ($other in Get-ChildItem -LiteralPath $labsRoot -Directory) {
-        if ($other.Name -ieq $LabName) { continue }
-
+    foreach ($other in Get-OtherLabs -LabName $LabName) {
         $shared = @(Get-MachineNamesFromLabDirectory -Directory $other.FullName |
             Where-Object { $own -contains $_ })   # -contains is case-insensitive
 
@@ -881,6 +961,23 @@ function Assert-LabCanBeRemoved {
         throw ("Refusing to remove '$LabName': its virtual machines are also defined by " +
             ($conflicts -join ', ') +
             ". Removing it would delete those machines. Delete the duplicate lab definition first.")
+    }
+}
+
+function Assert-OwnDiskFolder {
+    <#
+    .SYNOPSIS
+        Refuses to remove a machine when more than the machine would be deleted: AutomatedLab deletes the whole folder that
+        holds its first disk.
+    #>
+    param($Vm, [string]$Name, [string]$ResourceName)
+
+    $disk = @(Get-VMHardDiskDrive -VM $Vm | Select-Object -First 1)
+    if ($disk.Count -eq 0) { return }
+
+    $folder = Split-Path -Path $disk[0].Path -Parent
+    if ((Split-Path -Path $folder -Leaf) -ine $ResourceName) {
+        throw "Refusing to remove '$Name': its disk is in '$folder', which is not a folder named after the VM, so deleting it could delete other files."
     }
 }
 
@@ -906,7 +1003,12 @@ function Invoke-LabLifecycleCommand {
     Assert-LabName -Name $labName
     Assert-HyperVLab -LabName $labName -Command $Command
 
-    if ($Command -eq 'RemoveLab') { Assert-LabCanBeRemoved -LabName $labName }
+    if ($Command -eq 'RemoveLab') {
+        Assert-LabCanBeRemoved -LabName $labName
+        foreach ($name in Get-MachineNamesFromLabDirectory -Directory (Get-LabStorePath -LabName $labName)) {
+            foreach ($vm in @(Get-VM -Name $name -ErrorAction SilentlyContinue)) { Assert-OwnDiskFolder -Vm $vm -Name $name -ResourceName $name }
+        }
+    }
 
     $null = Import-Lab -Name $labName -NoValidation -NoDisplay -ErrorAction Stop
 
@@ -1031,14 +1133,12 @@ function Assert-ModifiableLab {
     #>
     param([string]$LabName, [string[]]$Remove)
 
-    $labsRoot = Join-Path $env:ProgramData 'AutomatedLab\Labs'
-    $machines = @(Get-HyperVMachinesFromLabDirectory -Directory (Join-Path $labsRoot $LabName))
+    $machines = @(Get-HyperVMachinesFromLabDirectory -Directory (Get-LabStorePath -LabName $LabName))
     $own = @($machines | ForEach-Object { $_.ResourceName })
     if ($own.Count -eq 0) { throw "Lab '$LabName' defines no machines, so there is nothing to modify." }
 
     $sharedWith = @{}
-    foreach ($other in Get-ChildItem -LiteralPath $labsRoot -Directory) {
-        if ($other.Name -ieq $LabName) { continue }
+    foreach ($other in Get-OtherLabs -LabName $LabName) {
         foreach ($name in @(Get-MachineNamesFromLabDirectory -Directory $other.FullName)) {
             if ($own -contains $name) { $sharedWith["$name"] = $other.Name }
         }
@@ -1062,7 +1162,7 @@ function Backup-LabDefinitionFiles {
     #>
     param([string]$LabName)
 
-    $source = Join-Path (Join-Path $env:ProgramData 'AutomatedLab\Labs') $LabName
+    $source = Get-LabStorePath -LabName $LabName
     $root = Use-StateSubdirectory -Name 'LabBackups'
     $target = Join-Path $root ('{0}-{1}' -f $LabName, (Get-Date -Format 'yyyyMMdd-HHmmss'))
     (New-Object System.IO.DirectoryInfo($target)).Create((New-StateSecurity -Directory))
@@ -1143,6 +1243,7 @@ function Invoke-ModifyLabCommand {
 
     Assert-HyperVLab -LabName $labName -Command 'ModifyLab'
     Assert-ModifiableLab -LabName $labName -Remove $remove
+    if ($addScript.Trim()) { Assert-LabSources -LabName $labName }
 
     $backup = Backup-LabDefinitionFiles -LabName $labName
     Send-Log -Message "Saved a copy of the lab definition to $backup."
@@ -1158,6 +1259,7 @@ function Invoke-ModifyLabCommand {
     if ($addScript.Trim()) {
         $added = @(Invoke-ModifyAddScript -Text $addScript)
         if ($added.Count -eq 0) { throw 'The add script did not define a machine.' }
+        Assert-MachineFolder -Path "$((Get-LabDefinition).Target.Path)" -Machines @(Get-LabMachineDefinition -All | ForEach-Object { $_.ResourceName })
     }
 
     foreach ($name in $remove) {
@@ -1183,16 +1285,7 @@ function Invoke-ModifyLabCommand {
             throw "More than one VM is named '$resource'. Rename one in Hyper-V Manager before removing it."
         }
 
-        if ($hvVm.Count -eq 1) {
-            # Remove-LabVM deletes the whole folder that holds the VM's first disk. It must be this VM's own folder.
-            $disk = @(Get-VMHardDiskDrive -VM $hvVm[0] | Select-Object -First 1)
-            if ($disk.Count -gt 0) {
-                $folder = Split-Path -Path $disk[0].Path -Parent
-                if ((Split-Path -Path $folder -Leaf) -ine $resource) {
-                    throw "Refusing to remove '$name': its disk is in '$folder', which is not a folder named after the VM, so deleting it could delete other files."
-                }
-            }
-        }
+        if ($hvVm.Count -eq 1) { Assert-OwnDiskFolder -Vm $hvVm[0] -Name $name -ResourceName $resource }
 
         $doomed += @{ Name = $name; Resource = $resource; HasVm = ($hvVm.Count -eq 1) }
     }
@@ -1281,6 +1374,7 @@ function Invoke-ModifyLabCommand {
     # ---- D: install what the new machines need ----
     # Note: the VMs phase also creates any OTHER machine the lab defines but has not deployed.
     if ($problems.Count -eq 0 -and $added.Count -gt 0) {
+        Assert-TrustedLab -LabName $labName -Again   # by default everybody may add a file while AutomatedLab replaces one
         $null = Import-Lab -Path (Get-LabDefinition).LabFilePath -NoValidation -NoDisplay -ErrorAction Stop
 
         $wanted = Get-ModifyPhaseNames -AddedNames $added
@@ -1355,6 +1449,7 @@ function Invoke-RunScriptCommand {
 function Invoke-QuickCommand {
     param([string]$Command, [hashtable]$Parameters)
 
+    Set-LabFolders -Parameters $Parameters
     switch ($Command) {
         'Ping' { Invoke-PingCommand }
         'GetModuleInfo' { Invoke-GetModuleInfoCommand }
@@ -1386,7 +1481,11 @@ function Invoke-LongCommand {
     param([string]$Command, [hashtable]$Parameters)
 
     # All others load a lab.
-    if ($Command -ne 'RunScript') { Assert-LabRemoting }
+    if ($Command -ne 'RunScript') {
+        Assert-LabRemoting
+        Assert-TrustedLab -LabName "$($Parameters['labName'])"
+        Set-LabFolders -Parameters $Parameters
+    }
 
     switch ($Command) {
         'DeployLab' { Invoke-DeployLabCommand -Parameters $Parameters }
@@ -1452,6 +1551,25 @@ function Invoke-Request {
     }
 }
 
+function New-WorkerPipe {
+    <#
+    .SYNOPSIS
+        The pipe the app talks to the worker through. Without rights of its own, everybody on this computer could connect
+        and keep its only connection busy.
+    #>
+    param([string]$Name)
+
+    $security = New-Object System.IO.Pipes.PipeSecurity
+    foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') {   # SYSTEM, Administrators
+        $security.AddAccessRule((New-Object System.IO.Pipes.PipeAccessRule(
+            (New-Object System.Security.Principal.SecurityIdentifier($sid)), 'FullControl', 'Allow')))
+    }
+
+    New-Object System.IO.Pipes.NamedPipeServerStream(
+        $Name, [System.IO.Pipes.PipeDirection]::InOut, 1, [System.IO.Pipes.PipeTransmissionMode]::Byte,
+        [System.IO.Pipes.PipeOptions]::None, 0, 0, $security)
+}
+
 function Start-WorkerServer {
     Import-AutomatedLab
 
@@ -1470,11 +1588,7 @@ function Start-WorkerServer {
 
     try {
         while ($true) {
-            $script:Pipe = New-Object System.IO.Pipes.NamedPipeServerStream(
-                $PipeName, [System.IO.Pipes.PipeDirection]::InOut, 1,
-                [System.IO.Pipes.PipeTransmissionMode]::Byte,
-                [System.IO.Pipes.PipeOptions]::None)
-
+            $script:Pipe = New-WorkerPipe -Name $PipeName
             $script:Pipe.WaitForConnection()
 
             $encoding = New-Object System.Text.UTF8Encoding $false
@@ -1506,6 +1620,20 @@ function Start-WorkerServer {
     }
     finally {
         Remove-Item -Path $lockFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Start-Worker {
+    <#
+    .SYNOPSIS
+        Serves the app. When that is not possible, it leaves the reason in a file, because the app reads no output of this
+        process: the worker outlives it.
+    #>
+    try { Start-WorkerServer }
+    catch {
+        $problem = $_
+        try { Write-NewFile -Path (Join-Path $StateDirectory 'worker.error') -Text $problem.Exception.Message } catch { }
+        throw $problem
     }
 }
 
@@ -1553,6 +1681,26 @@ function Read-JobRequest {
     }
 }
 
+function Import-JobModules {
+    <#
+    .SYNOPSIS
+        Loads AutomatedLab for the commands that need it.
+    #>
+    param([string]$Command, [hashtable]$Parameters)
+
+
+    # A script only gets it when it asks.
+    if ($Command -ne 'RunScript' -or ($Parameters.ContainsKey('importAutomatedLab') -and [bool]$Parameters['importAutomatedLab'])) {
+        Import-AutomatedLab
+        Set-LabFolders -Parameters $Parameters
+        return
+    }
+
+    # It can still call AutomatedLab, and PowerShell then loads it.
+    $settings = Get-SettingsModule
+    if ($settings) { $null = Disable-StoredSettings -Module $settings }
+}
+
 function Invoke-JobMain {
     if ($RunJob -notmatch '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') {
         [Console]::Error.WriteLine("'$RunJob' is not a job id.")
@@ -1592,16 +1740,7 @@ function Invoke-JobMain {
             throw "'$command' is not a job command."
         }
 
-        # RunScript imports the module only when asked.
-        $needsModule = $true
-        if ($command -eq 'RunScript') {
-            $needsModule = $parameters.ContainsKey('importAutomatedLab') -and [bool]$parameters['importAutomatedLab']
-        }
-
-        if ($needsModule) {
-            $null = Invoke-Streamed -Body { Import-AutomatedLab }
-        }
-
+        $null = Invoke-Streamed -Body { Import-JobModules -Command $command -Parameters $parameters }
         $data = Invoke-Streamed -Body { Invoke-LongCommand -Command $command -Parameters $parameters }
         Send-Result -Data $data
         $script:ExitCode = 0
@@ -1620,5 +1759,5 @@ if ($PSCmdlet.ParameterSetName -eq 'Job') {
     exit $script:ExitCode
 }
 else {
-    Start-WorkerServer
+    Start-Worker
 }

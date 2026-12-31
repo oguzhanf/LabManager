@@ -221,6 +221,16 @@ public sealed class AzureNetworkTests
     }
 
     [Fact]
+    public void AFormSaysAtOnce_ThatARuleIsTooOpen()
+    {
+        Assert.Contains("Port 22 (SSH), 3389 (Remote Desktop) must not be open to everyone", NetworkRules.CheckExposure(Rdp("Internet") with { Ports = ["22", "3000-4000"] }));
+
+        Assert.Null(NetworkRules.CheckExposure(Rdp("203.0.113.10")));
+        Assert.Null(NetworkRules.CheckExposure(Rdp("*") with { Allows = false }));
+        Assert.Null(NetworkRules.CheckExposure(Rdp("*") with { Ports = ["443"] }));
+    }
+
+    [Fact]
     public async Task ASubnet_DoesNotGetAGroupThatLetsEveryoneIn()
     {
         _azure.Add($"{HubGroup}/securityRules/open", """{"properties":{"priority":100,"direction":"Inbound","access":"Allow","protocol":"Tcp","sourceAddressPrefix":"*","sourcePortRange":"*","destinationAddressPrefix":"*","destinationPortRange":"22"}}""");

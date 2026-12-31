@@ -4,7 +4,9 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using LabManager.Core.Cleanup;
+using LabManager.Core.Folders;
 using LabManager.Core.LabStore;
+using LabManager.HyperV.Folders;
 using Microsoft.Win32.SafeHandles;
 
 namespace LabManager.HyperV;
@@ -13,10 +15,11 @@ namespace LabManager.HyperV;
 /// Reads real permissions and applies <see cref="AclTrust"/> to a lab folder and its files.
 /// Everything is decided on handles: the lab folder is opened without following links,
 /// verified, and each file is then opened relative to that folder handle, so the path cannot
-/// be redirected between the check and the read.
+/// be redirected between the check and the read. The folder with all labs is checked as well.
 /// </summary>
 public static class LabTrustChecker
 {
+    private static readonly FolderRules StoreRules = new(LabFolderKind.Definitions);
     /// <summary>A reader gate bound to a lab store root. See <see cref="OpenTrusted"/>.</summary>
     public static LabFileOpener CreateOpener(string storeRoot) => path => OpenTrusted(path, storeRoot);
 
@@ -94,8 +97,7 @@ public static class LabTrustChecker
     /// </summary>
     private static SafeFileHandle? OpenVerifiedDirectory(string labDirectory, string storeRoot, bool checkAcl, out string? problem)
     {
-        var handle = CreateFileW(labDirectory.TrimEnd('\\'), GenericRead, ShareReadWrite, IntPtr.Zero, OpenExisting,
-            FileFlagBackupSemantics | FileFlagOpenReparsePoint, IntPtr.Zero);
+        var handle = OpenDirectory(labDirectory);
         if (handle.IsInvalid)
         {
             var error = Marshal.GetLastWin32Error();
@@ -112,7 +114,9 @@ public static class LabTrustChecker
                 problem = "folder: is a link (reparse point), not a real folder";
             else if ((info.FileAttributes & AttributeDirectory) == 0)
                 problem = "folder: is not a folder";
-            else if (!IsDirectChildOf(handle, storeRoot))
+            else if (FindStoreProblem(storeRoot, checkAcl, out var store) is { } storeProblem)
+                problem = $"folder: {storeProblem}";
+            else if (!string.Equals(Path.GetDirectoryName(FinalPath(handle)), store, StringComparison.OrdinalIgnoreCase))
                 problem = "folder: is not directly inside the lab store";
             else
             {
@@ -130,17 +134,32 @@ public static class LabTrustChecker
         return null;
     }
 
-    private static bool IsDirectChildOf(SafeFileHandle dir, string storeRoot)
+    /// <summary>
+    /// The folder with all labs, and the one it is in. Whoever can change these can put another folder in the place of a
+    /// lab, or a link in the place of all. What only other programs of the same user can change does not count, as in the
+    /// jobs: Capabilities shows it.
+    /// </summary>
+    /// <param name="real">Where the folder is.</param>
+    private static string? FindStoreProblem(string storeRoot, bool checkAcl, out string real)
     {
-        using var root = CreateFileW(storeRoot.TrimEnd('\\'), GenericRead, ShareReadWrite, IntPtr.Zero, OpenExisting,
-            FileFlagBackupSemantics, IntPtr.Zero);
-        if (root.IsInvalid) return false;
+        real = "";
+        try { real = SafeDelete.RequireRealFolder(storeRoot.TrimEnd('\\')); }
+        catch (IOException ex) { return $"the lab store cannot be used ({ex.Message})"; }
 
-        var parent = Path.GetDirectoryName(FinalPath(dir));
-        var store = FinalPath(root);
-        return parent is not null
-            && string.Equals(parent.TrimEnd('\\'), store.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+        if (!checkAcl) return null;
+        foreach (var folder in new[] { Path.GetDirectoryName(real)!, real })
+        {
+            using var handle = OpenDirectory(folder);
+            if (handle.IsInvalid) return $"'{folder}' could not be opened ({new Win32Exception().Message})";
+            if (StoreRules.OthersWhoCanChange(ReadSecurity(handle), isDirectory: true).FirstOrDefault(o => o != Accounts.Own) is { } who)
+                return $"'{folder}' can be changed by {Accounts.Describe([who])}";
+        }
+
+        return null;
     }
+
+    private static SafeFileHandle OpenDirectory(string path) => CreateFileW(
+        path.TrimEnd('\\'), GenericRead, ShareReadWrite, IntPtr.Zero, OpenExisting, FileFlagBackupSemantics | FileFlagOpenReparsePoint, IntPtr.Zero);
 
     private static string FinalPath(SafeFileHandle handle)
     {
@@ -207,7 +226,7 @@ public static class LabTrustChecker
             (uint)a.AccessMask,
             (a.AceFlags & AceFlags.InheritOnly) != 0));
 
-        return AclTrust.Evaluate(descriptor.Owner?.Value, aces, isDirectory);
+        return AclTrust.Evaluate(descriptor.Owner?.Value, aces, isDirectory, sid => Accounts.Describe([sid]));
     }
 
     private const uint GenericRead = 0x80000000;

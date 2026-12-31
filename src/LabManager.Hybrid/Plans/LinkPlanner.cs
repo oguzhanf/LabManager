@@ -144,7 +144,14 @@ public sealed partial class LinkPlanner
         }
 
         _networkRanges = [.. network.AddressSpace];
-        _azureRanges = [.. network.LinkedRanges];
+        // Nobody can say now whether these networks use the gateway, so what the link does for them already stays as it is.
+        var routed = _facts.Machine.Value?.FindInterface(_link.HyperV.InterfaceName)?.Routes ?? [];
+        _azureRanges =
+        [
+            .. network.LinkedRanges,
+            .. network.Peerings.Where(p => p.GatewayUse == GatewayUse.Unknown).SelectMany(p => p.RemoteAddressSpace)
+                .Where(r => routed.Contains(r) || _owned.Any(o => o.Kind == OwnedKind.MachineRoute && o.Id == $"{r}")),
+        ];
 
         // Taking over a link that something else made: what belongs to it has to be known before any of it changes.
         if (_request.Known is null && !IsNew)
@@ -243,6 +250,8 @@ public sealed partial class LinkPlanner
     /// <summary>Ranges that overlap send traffic the wrong way, so a plan that puts them to use is blocked.</summary>
     private void CheckRanges(NetworkFacts network)
     {
+        if (IsNew) foreach (var obstacle in network.Peerings.Select(p => p.Obstacle).OfType<string>()) _draft.Warn(obstacle);
+
         var usesRanges = IsNew || _draft.Has<SetLocalGateway>() || _draft.Has<SetVpnInterface>() || _draft.Has<SetMachineRoutes>();
         if (!usesRanges) return;
 

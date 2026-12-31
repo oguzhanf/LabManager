@@ -46,7 +46,7 @@
         <StackPanel x:Name="ProblemPanel" Spacing="8" />
 
         <StackPanel Spacing="8">
-            <design:SectionHeader Title="What happens" Description="In this order. Each step is checked before and after it runs." />
+            <design:SectionHeader x:Name="StepHeader" Title="What happens" Description="In this order. Each step is checked before and after it runs." />
             <ItemsControl x:Name="StepList">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>

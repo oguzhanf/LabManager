@@ -83,17 +83,30 @@ public sealed class AutomationService : IAsyncDisposable
     /// Sends a QUICK command to the warm worker. Long commands are refused by the
     /// worker: use <see cref="StartJobAsync"/>.
     /// </summary>
-    public Task<T?> SendAsync<T>(
+    public async Task<T?> SendAsync<T>(
         string command,
         IReadOnlyDictionary<string, object?>? parameters = null,
         CancellationToken cancellationToken = default)
     {
         if (Backend.WorkerAnswers is { } answer)
-            return Task.FromResult(JsonSerializer.SerializeToElement(answer(command), WebJson).Deserialize<T>(WebJson));
+            return JsonSerializer.SerializeToElement(answer(command), WebJson).Deserialize<T>(WebJson);
 
         GuardStateRoot();
-        return _connection.SendAsync<T>(command, parameters, cancellationToken);
+        return await _connection.SendAsync<T>(command, await WithFoldersAsync(parameters), cancellationToken);
     }
+
+    /// <summary>
+    /// Tells AutomatedLab which folders to use. It gets them with every command, so a choice in Settings counts at once,
+    /// and it never looks for others by itself. A drive that sleeps takes seconds to answer, so not on the UI thread.
+    /// </summary>
+    private static Task<Dictionary<string, object?>> WithFoldersAsync(IReadOnlyDictionary<string, object?>? parameters) => Task.Run(() =>
+    {
+        var folders = FolderBackend.Folders.Current;
+        return new Dictionary<string, object?>(parameters ?? new Dictionary<string, object?>())
+        {
+            ["folders"] = new { labSources = folders.Sources, machines = folders.Machines },
+        };
+    });
 
     /// <summary>
     /// Stops the warm worker and starts a new one, which loads whatever AutomatedLab
@@ -127,7 +140,7 @@ public sealed class AutomationService : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         GuardStateRoot();
-        var jobId = await _jobs.StartJobAsync(command, parameters, AppServices.Access, cancellationToken);
+        var jobId = await _jobs.StartJobAsync(command, await WithFoldersAsync(parameters), AppServices.Access, cancellationToken);
         JobsChanged?.Invoke();
         return jobId;
     }
@@ -144,7 +157,7 @@ public sealed class AutomationService : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         GuardStateRoot();
-        var jobId = await _jobs.StartReviewedJobAsync(command, parameters, review, approval, AppServices.Access, cancellationToken);
+        var jobId = await _jobs.StartReviewedJobAsync(command, await WithFoldersAsync(parameters), review, approval, AppServices.Access, cancellationToken);
         JobsChanged?.Invoke();
         return jobId;
     }

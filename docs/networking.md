@@ -75,6 +75,8 @@ Name rules of other programs, routes from DHCP or a VPN, and rules from Group Po
 
 A lab whose definition somebody besides administrators can change is shown, and nothing acts on it: see
 [State and trust](architecture.md#state-and-trust). It keeps its networks in the lists, on the map and in the address plan.
+Until the lab store of AutomatedLab is protected, every user of this computer may add a folder to it, so a definition can
+come from anyone: see [Folders of labs](architecture.md#folders-of-labs).
 
 - **The values in a plan** come from `NetworkOverview.Trusted`, the same host with only the labs that pass: addresses,
   VLANs, domains, DNS servers, and which port mappings go with a switch. What needs another lab is refused, with the

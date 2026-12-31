@@ -404,6 +404,18 @@ public static class LabInventoryBuilder
         azure is not null && lab.Azure is { SubscriptionId.Length: > 0 } settings
         && settings.SubscriptionId.Equals(azure.SubscriptionId, StringComparison.OrdinalIgnoreCase);
 
+    private static string WhyNotRead(AzureMachineView? azure, Lab lab)
+    {
+        if (lab.Azure is not { SubscriptionId.Length: > 0 } settings)
+            return "The definition of this lab does not say which Azure subscription it is in, so it is not known which machines exist. " +
+                $"Look for a resource group with the tag 'AutomatedLab: {lab.Name}' in the Azure portal before you delete the definition.";
+
+        return azure is null
+            ? "This lab is in Azure, which has not been read, so it is not known which machines exist. The Azure page shows what is missing."
+            : $"This lab is in the Azure subscription '{(settings.SubscriptionName.Length > 0 ? settings.SubscriptionName : settings.SubscriptionId)}', and another one is selected. " +
+              "Choose it on the Azure page to see which machines exist.";
+    }
+
     private static bool UsesOtherPlatform(Lab lab) =>
         lab.Platform == LabPlatform.Other || lab.Machines.Any(m => m.Platform == LabPlatform.Other)
         || lab.Networks.Any(n => n.Platform == LabPlatform.Other);
@@ -424,12 +436,7 @@ public static class LabInventoryBuilder
             if (UsesOtherPlatform(lab))
                 return (LabHealth.Unknown, "This lab uses a platform Lab Manager does not manage, so it is not known which machines exist.");
 
-            if (!Covers(azure, lab))
-                return (LabHealth.Unknown,
-                    (azure is null
-                        ? "This lab uses Azure, and Azure has not been read, so it is not known which machines exist. "
-                        : $"This lab is in the Azure subscription '{lab.Azure?.SubscriptionName}', and another one is selected. ") +
-                    "Nothing is reported as missing until that subscription answers.");
+            if (!Covers(azure, lab)) return (LabHealth.Unknown, WhyNotRead(azure, lab));
 
             if (machines.Count == 0)
                 return azure!.ResourceGroups.Contains(lab.Azure!.ResourceGroup, StringComparer.OrdinalIgnoreCase)

@@ -101,14 +101,15 @@ public sealed class AzureJobTests : IClassFixture<WorkerFunctions>, IDisposable
         Assert.Equal(
         [
             "New-LabDefinition azlab1", "1 images for the definition", "Export-LabDefinition", "deploy 6 resources to azlab1", "New-LabVM went on for azlab1-DC1",
-            "Install-Lab AdTrusts, DHCP, Domains, Routing", "Install-Lab StartRemainingMachines", "Install-Lab PostInstallations", "Install-Lab InstallRdsCertificates",
-            "Install-Lab InstallSshKnownHosts", "Install-Lab PostDeploymentTests",
+            "Install-Lab AdTrusts, DHCP, Domains, Routing", "Install-Lab StartRemainingMachines", "Install-Lab PostInstallations",
+            "Install-Lab InstallSshKnownHosts", "Install-Lab PostDeploymentTests", // and no certificate of a machine becomes a trusted root here
             "PUT /resourceGroups/azlab1/providers/Microsoft.DevTestLab/schedules/shutdown-computevm-azlab1-DC1",
         ], outcome.Calls.SkipWhile(c => c != "PUT /resourceGroups/azlab1").Skip(1).Where(c => !c.StartsWith("connect", StringComparison.Ordinal)));
 
         // Before that: nothing of the sign-in is kept, nothing asks, and the group carries the proof of whose it is.
-        Assert.Equal("autosave off for Process", outcome.Calls[0]);
-        Assert.Equal("connect admin@contoso.com for Process", outcome.Calls[1]);
+        var signIn = Array.IndexOf(outcome.Calls, "autosave off for Process");
+        Assert.All(outcome.Calls[..signIn], c => Assert.StartsWith("setting ", c));
+        Assert.Equal("connect admin@contoso.com for Process", outcome.Calls[signIn + 1]);
         Assert.Contains("setting DoNotPrompt = True", outcome.Calls);
         Assert.Contains("setting OverridePowerPlan = False", outcome.Calls); // this computer keeps its power plan
 

@@ -47,6 +47,14 @@ internal static class AzureBackend
         return id;
     }
 
+    /// <summary>Opens a page in the user's browser, without the rights of this program.</summary>
+    public static void Open(Uri page) => new ShellBrowser().Open(page);
+
+    /// <summary>Starts a program of Windows for the user, also without them.</summary>
+    /// <param name="program">A name without a folder: "mstsc.exe".</param>
+    public static void StartProgram(string program, string arguments) =>
+        ShellBrowser.Start(Path.Combine(Environment.SystemDirectory, program), arguments);
+
     /// <summary>One file per user: each administrator of this computer has a sign-in of his own.</summary>
     private sealed class SignInFile : ISignInFile
     {

@@ -15,9 +15,10 @@
   </PropertyGroup>
 
   <!-- The worker script ships beside the assembly; WorkerHost resolves it from
-       AppContext.BaseDirectory. It loads azure.ps1 from its own folder. -->
+       AppContext.BaseDirectory. It loads the other two from its own folder. -->
   <ItemGroup>
     <None Include="Worker\worker.ps1" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Worker\folders.ps1" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Worker\azure.ps1" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

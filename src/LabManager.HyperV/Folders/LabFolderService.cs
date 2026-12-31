@@ -1,0 +1,102 @@
+using System.Security;
+using LabManager.Core.Capabilities;
+using LabManager.Core.Cleanup;
+using LabManager.Core.Folders;
+using Microsoft.Win32;
+
+namespace LabManager.HyperV.Folders;
+
+/// <summary>What this computer has for the folders of labs.</summary>
+public interface ILabFolderProbe
+{
+    /// <summary>The drives that can hold labs.</summary>
+    IReadOnlyList<LabDrive> GetDrives();
+
+    /// <summary>
+    /// The folders that somebody set in AutomatedLab itself. Other programs can change these settings, so they are only
+    /// offered to the user.
+    /// </summary>
+    LabFolderSettings GetOwn();
+}
+
+public sealed class LabFolderProbe : ILabFolderProbe
+{
+    /// <summary>Where AutomatedLab keeps its settings, for one user and for all.</summary>
+    private const string Settings = @"SOFTWARE\Microsoft\WindowsPowerShell\PSFramework\Config\Default";
+
+    /// <summary>Not those that can be taken out, and not those that keep no rights for files.</summary>
+    public IReadOnlyList<LabDrive> GetDrives()
+    {
+        var found = new List<LabDrive>();
+        foreach (var drive in DriveInfo.GetDrives())
+        {
+            try
+            {
+                if (drive is not { DriveType: DriveType.Fixed, IsReady: true, DriveFormat: "NTFS" or "ReFS" }) continue;
+                found.Add(new LabDrive(drive.Name[..2], drive.AvailableFreeSpace,
+                    Directory.Exists(drive.Name + LabFolderFinder.SourcesName), Directory.Exists(drive.Name + LabFolderFinder.MachinesName)));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* taken away, or locked */ }
+        }
+
+        return found;
+    }
+
+    public LabFolderSettings GetOwn() => new(ReadOwn("AutomatedLab.LabSourcesLocation"), ReadOwn("AutomatedLab.VmPath"));
+
+    private static string? ReadOwn(string name)
+    {
+        foreach (var root in new[] { Registry.CurrentUser, Registry.LocalMachine })
+        {
+            try
+            {
+                using var key = root.OpenSubKey(Settings);
+                if (LabFolderSettings.ParseOwn(key?.GetValue(name) as string) is { } folder) return folder;
+            }
+            catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException) { /* like one that is not set */ }
+        }
+
+        return null;
+    }
+}
+
+/// <summary>The folders that labs are built from and in: those that the user chose, or else what Lab Manager finds.</summary>
+public sealed class LabFolderService(ILabFolderStore store, IAccessPolicy access, ILabFolderProbe computer)
+{
+    /// <summary>What the user chose. Nothing for a folder that Lab Manager finds.</summary>
+    public LabFolderSettings Chosen => store.Load();
+
+    /// <summary>What is set in AutomatedLab itself.</summary>
+    public LabFolderSettings Own => computer.GetOwn();
+
+    /// <summary>What labs use now.</summary>
+    public LabFolders Current => LabFolderFinder.Find(store.Load(), computer.GetDrives());
+
+    /// <exception cref="InvalidOperationException">The access level does not allow it, or a folder cannot be used.</exception>
+    public void Save(LabFolderSettings wanted)
+    {
+        access.RequireManage(CapabilityArea.Labs, "Choosing the folders for labs");
+        if (FindProblem(wanted) is { } problem) throw new InvalidOperationException(problem);
+        store.Save(new LabFolderSettings(CleanupRoots.Normalize(wanted.Sources), CleanupRoots.Normalize(wanted.Machines)));
+    }
+
+    /// <summary>
+    /// Why a choice cannot be used, or null. Rights that a folder has now are no reason, because a plan can protect it. But
+    /// nothing protects a folder when somebody else can put another one in its place.
+    /// </summary>
+    public string? FindProblem(LabFolderSettings wanted)
+    {
+        var drives = computer.GetDrives();
+        foreach (var (folder, kind) in new[] { (wanted.Sources, LabFolderKind.Sources), (wanted.Machines, LabFolderKind.Machines) })
+        {
+            if (folder is null) continue;
+            if (LabFolderFinder.FindProblem(folder) is { } problem) return problem;
+            if (!drives.Any(d => folder.StartsWith(d.Name + "\\", StringComparison.OrdinalIgnoreCase)))
+                return $"The drive of '{folder}' cannot hold labs. Use a drive that is built into this computer and has NTFS or ReFS, because only these keep rights for files.";
+            if (new FolderTree(kind).FindReplaceableParent(folder, except: Accounts.Own) is (var above, var who))
+                return $"'{folder}' cannot be protected: {Accounts.Describe([who])} can rename '{above}' and put another folder in its place. Choose a folder directly on a drive.";
+        }
+
+        return LabFolderFinder.FindOverlap(LabFolderFinder.Find(wanted, drives));
+    }
+}

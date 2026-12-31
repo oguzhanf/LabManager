@@ -77,13 +77,19 @@ public sealed class WorkerFunctions : IDisposable
             Set-StrictMode -Version Latest
             $ErrorActionPreference = 'Stop'
             $StateDirectory = Join-Path $env:ProgramData 'LabManager'
-            foreach ($file in 'worker.ps1', 'azure.ps1') {
+            foreach ($file in 'worker.ps1', 'folders.ps1', 'azure.ps1') {
                 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path '{{Scripts}}' $file), [ref]$null, [ref]$null)
                 foreach ($part in $ast.EndBlock.Statements) {
                     $isVariable = $part -is [System.Management.Automation.Language.AssignmentStatementAst] -and
                         $part.Left.Extent.Text -like '$script:*' -and $part.Left.Extent.Text -ne '$script:JobDirectory'
                     if ($isVariable -or $part -is [System.Management.Automation.Language.FunctionDefinitionAst]) { . ([scriptblock]::Create($part.Extent.Text)) }
                 }
+            }
+            # The folders of a test belong to whoever runs it, and that account stands in for Administrators.
+            $testAccount = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            $script:Administrators += $testAccount
+            foreach ($kind in @($script:FolderRights.Keys)) {
+                $script:FolderRights[$kind] = $script:FolderRights[$kind].Replace('O:BAG:BA', "O:${testAccount}G:$testAccount").Replace(';;;BA)', ";;;$testAccount)")
             }
             foreach ($name in @({{names}})) {
                 Set-Item -Path "function:global:$name" -Value ([scriptblock]::Create("Write-Output 'CALL $name'"))

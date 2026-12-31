@@ -150,7 +150,7 @@ public class WorkerLiveTests(ITestOutputHelper output) : IDisposable
         var data = record.Data!.Value;
         var installed = data.GetProperty("installedVersion").GetString();
 
-        output.WriteLine($"installed {installed}, latest {data.GetProperty("latestVersion")}");
+        output.WriteLine($"installed {installed}, loaded {data.GetProperty("loadedVersion")}");
 
         Assert.False(string.IsNullOrWhiteSpace(installed));
     }

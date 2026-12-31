@@ -250,7 +250,7 @@ public sealed partial class MachineDisksTab : MachineCardsTab
                 $"The disk is detached from '{Machine.Name}' and its file {disk.Path} is deleted. " +
                 "It is refused if another machine uses it. This cannot be undone.", name, "Delete"))
             await RunAsync("Deleting a disk", $"{name} was deleted", $"{name} was not deleted",
-                id => Ops.DetachVhdAsync(id, disk.ControllerType ?? "SCSI", disk.ControllerNumber, disk.ControllerLocation, deleteFile: true));
+                id => Ops.DetachVhdAsync(id, disk.ControllerType ?? "SCSI", disk.ControllerNumber, disk.ControllerLocation, deletePath: disk.Path));
     }
 }
 

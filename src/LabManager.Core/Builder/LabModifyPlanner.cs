@@ -34,7 +34,7 @@ public sealed record PlannedResize(
     public string Describe()
     {
         var parts = new List<string>();
-        if (ToAzureSize.Length > 0) parts.Add($"{FromAzureSize} to {ToAzureSize}");
+        if (ToAzureSize.Length > 0) parts.Add(FromAzureSize.Length > 0 ? $"{FromAzureSize} to {ToAzureSize}" : ToAzureSize);
         else if (FromProcessors != ToProcessors) parts.Add($"{FromProcessors} to {ToProcessors} vCPU");
         if (ToAzureSize.Length == 0 && FromMemoryMb != ToMemoryMb) parts.Add($"{FromMemoryMb} MB to {ToMemoryMb} MB memory");
 
@@ -160,7 +160,9 @@ public static class LabModifyPlanner
             Error($"'{baseline.Name}' has parts that are neither on this host nor in one resource group in Azure, so it cannot be modified here.", "lab");
 
         if (context.IsStateUnknown)
-            Error($"It is not known which machines of '{baseline.Name}' exist. {(baseline.Azure is null ? "Hyper-V did not answer." : "Read Azure again first.")}", "lab");
+            Error(baseline.Azure is not null && host.AzureGap is { } gap
+                ? $"{gap}, so it is not known which machines of '{baseline.Name}' exist."
+                : $"It is not known which machines of '{baseline.Name}' exist. {(baseline.Azure is null ? "Hyper-V did not answer." : "Read Azure again first.")}", "lab");
 
         var baselineByName = baseline.Machines.ToDictionary(m => m.ExistingName, StringComparer.OrdinalIgnoreCase);
         var kept = draft.Machines.Where(m => m.IsExisting).ToList();
@@ -183,6 +185,12 @@ public static class LabModifyPlanner
             var inAzure = baseline.Azure is not null;
             if (inAzure ? machine.AzureSize.Equals(original.AzureSize, StringComparison.OrdinalIgnoreCase)
                 : machine.Processors == original.Processors && machine.MemoryMb == original.MemoryMb) continue;
+
+            if (inAzure && machine.AzureSize.Length == 0)
+            {
+                Error($"'{original.ExistingName}' has no size. Choose one.", original.ExistingName);
+                continue;
+            }
 
             resize.Add(new PlannedResize(
                 original.ExistingName, original.Processors, machine.Processors, original.MemoryMb, machine.MemoryMb,
