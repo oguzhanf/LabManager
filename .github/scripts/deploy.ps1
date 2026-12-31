@@ -306,6 +306,14 @@ function Test-Features([string] $Machine, [string[]] $Names) {
     "Installed in $($Machine): $($Names -join ', ')"
 }
 
+<# When Windows installed features in a machine, and when it started. #>
+function Show-Setup([string] $Machine) {
+    Invoke-Guest $Machine {
+        Get-WinEvent -FilterHashtable @{ LogName = 'Setup' }, @{ LogName = 'System'; ProviderName = 'EventLog'; Id = 6005, 6006 } -ErrorAction SilentlyContinue | Sort-Object TimeCreated |
+            ForEach-Object { '{0:HH:mm:ss} {1} {2}' -f $_.TimeCreated, $_.Id, "$($_.Message)".Split("`n")[0].Trim() } | Select-Object -Last 90
+    }
+}
+
 <# Says whether a machine reaches the internet by name. #>
 function Test-Internet([string] $Machine) {
     Invoke-Guest $Machine {
@@ -513,6 +521,7 @@ try {
                 Test-Features $added 'Routing'
                 if (Invoke-Guest $added { (Get-LocalUser Administrator).PasswordExpires }) { throw 'The password of its administrator expires.' }
             }
+            Step 'How Windows installed its role' { Show-Setup $added }
             Step 'Change a machine' {
                 Stop-VM $added
                 Open-Page 'Labs'
@@ -550,20 +559,7 @@ try {
             $server = (Get-VM | Select-Object -First 1).Name
             Step 'Look at the machine' { Wait-Guest $server; Show-Machine $server; Test-Internet $server }
             Step 'The roles' { Test-Features $server 'Routing', 'Web-Server', 'FS-FileServer' }
-            Step 'What Windows says to the commands of AutomatedLab' {
-                Invoke-Guest $server {
-                    $iso = "$(@(Get-CimInstance Win32_CDRomDrive)[-1].Drive)\sources\sxs"
-                    "ISO: $iso, there: $(Test-Path $iso)"
-                    "Not complete: $((Get-WindowsFeature | Where-Object { $_.InstallState -notin 'Installed', 'Available' } | ForEach-Object { "$($_.Name) $($_.InstallState)" }) -join ', ')"
-                    foreach ($try in @{ Name = 'RSAT', 'Routing', 'RSAT-RemoteAccess'; Source = $iso }, @{ Name = 'RSAT', 'Routing', 'RSAT-RemoteAccess' }, @{ Name = 'Routing', 'RSAT-RemoteAccess'; Source = $iso },
-                                      @{ Name = 'Web-Server'; Source = $iso }, @{ Name = 'Web-Server' }) {
-                        $what = "$($try.Name -join ', ')$(if ($try.Source) { ', with the ISO' })"
-                        if ((Get-WindowsFeature $try.Name | Where-Object { -not $_.Installed }).Count -eq 0) { "${what}: all there"; continue }
-                        try { $result = Install-WindowsFeature @try -IncludeAllSubFeature -WarningAction SilentlyContinue -ErrorAction Stop; "${what}: $($result.Success), $($result.ExitCode), restart $($result.RestartNeeded)" }
-                        catch { "${what}: $_" }
-                    }
-                }
-            }
+            Step 'How Windows installed the roles' { Show-Setup $server }
             Step 'Remove the lab' { Remove-AppLab 'lab3' }
         }
     }
