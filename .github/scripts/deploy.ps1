@@ -255,6 +255,7 @@ function Get-Cards { Get-Elements Button | Where-Object { $_.Current.Name -match
 
 <# Adds machines to the lab in the builder. A role goes to the one that was added last, because that is selected. #>
 function Add-Parts([string[]] $Titles) {
+    Wait-For { (Find-Element Edit 'Find a system or role').Current.IsEnabled } 'The page does not come to an end with reading the lab.' 90 | Out-Null
     foreach ($title in $Titles) {
         Set-Field 'Find a system or role' $title | Out-Null
         Press-Element (Find-Element Button $title)
