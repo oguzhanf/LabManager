@@ -47,6 +47,9 @@ public class HyperVInventoryPerformanceTests(ITestOutputHelper output)
             $"fast pass {fast.ElapsedMilliseconds} ms vs guest addresses {guest.ElapsedMilliseconds} ms " +
             $"for {addresses.Count} machines");
 
+        // Without a running machine, there is nobody to ask.
+        if (addresses.Count == 0) return;
+
         // Documents why the two are separate. If this ever stops holding, the
         // split has lost its purpose and should be revisited.
         Assert.True(guest.Elapsed > fast.Elapsed,

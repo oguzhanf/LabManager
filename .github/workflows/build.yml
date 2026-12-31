@@ -63,6 +63,28 @@ jobs:
           LABMANAGER_INSTALL_TESTS: 1
         run: .github/scripts/build.ps1 -Tests HyperV -Named ModuleInstallTests
 
+  # Needs a real Hyper-V host and changes it, so only when the last commit asks for it.
+  live:
+    name: Live checks
+    if: contains(github.event.head_commit.message, '[live]')
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Say what this machine can do
+        run: .github/scripts/live.ps1 -Describe
+      - name: Add a lab for the tests
+        run: .github/scripts/live.ps1 -AddLab
+      - name: Run the tests that need a real host
+        env:
+          LABMANAGER_LIVE_TESTS: 1
+        run: .github/scripts/build.ps1 -Tests HyperV, Automation
+      - name: Show what these tests wrote
+        if: ${{ !cancelled() }}
+        run: .github/scripts/live.ps1 -ShowOutput
+
   sample:
     name: Sample build
     runs-on: windows-2025
