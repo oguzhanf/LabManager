@@ -56,13 +56,18 @@ internal static class GuestInvocation
         function Emit([hashtable]$o) { [Console]::Out.WriteLine(($o | ConvertTo-Json -Compress -Depth 4)); [Console]::Out.Flush() }
         function Fail([string]$code, [string]$msg) { Emit @{ t = 'fail'; code = $code; message = $msg }; exit 1 }
         try {
-            $req = [Console]::In.ReadToEnd() | ConvertFrom-Json
+            # PowerShell can write the parameters of commands into its log, so no command gets the password.
+            Add-Type -AssemblyName System.Web.Extensions
+            $json = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+            $json.MaxJsonLength = [int]::MaxValue
+            $req = $json.DeserializeObject([Console]::In.ReadToEnd())
             $found = @(Get-VM -Name ([WildcardPattern]::Escape($req.vmName)) -ErrorAction SilentlyContinue)
             if ($found.Count -eq 0) { Fail 'VmNotFound' ("No virtual machine named '" + $req.vmName + "' on this host.") }
             if ($found.Count -gt 1) { Fail 'VmAmbiguous' ("More than one virtual machine is named '" + $req.vmName + "'.") }
             $vm = $found[0]
             if ($vm.State -ne 'Running') { Fail 'VmNotRunning' ("'" + $vm.Name + "' is " + $vm.State + ", not Running.") }
-            $secure = ConvertTo-SecureString -String $req.password -AsPlainText -Force
+            $secure = New-Object System.Security.SecureString
+            foreach ($letter in $req.password.ToCharArray()) { $secure.AppendChar($letter) }
             $cred = New-Object System.Management.Automation.PSCredential($req.userName, $secure)
             if ($req.op -eq 'run') {
                 $block = {

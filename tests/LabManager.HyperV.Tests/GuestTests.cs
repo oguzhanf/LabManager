@@ -60,8 +60,38 @@ public class GuestInvocationTests
         // Request values are only ever read as properties of $req, never spliced into strings that are executed.
         Assert.DoesNotContain("Invoke-Expression", GuestInvocation.Bootstrap);
         Assert.DoesNotContain("iex ", GuestInvocation.Bootstrap);
-        Assert.Contains("ConvertTo-SecureString -String $req.password -AsPlainText -Force", GuestInvocation.Bootstrap);
+        Assert.Contains("$req.password.ToCharArray()", GuestInvocation.Bootstrap);
         Assert.Contains("[scriptblock]::Create($code)", GuestInvocation.Bootstrap);
+    }
+
+    [Fact]
+    public async Task The_password_is_in_no_log_when_PowerShell_logs_the_parameters_of_all_commands()
+    {
+        // A host with a machine, and what a policy for module logging sets.
+        const string before = """
+            function Get-VM { New-Object psobject -Property @{ Name = 'vm'; State = 'Running'; Id = [guid]::Empty } }
+            function Invoke-Command { param($VMId, $Credential) "The password has $($Credential.Password.Length) letters." }
+            Import-Module Microsoft.PowerShell.Utility, Microsoft.PowerShell.Security, Microsoft.PowerShell.Management
+            foreach ($module in @(Get-Module) + @(Get-PSSnapin)) { $module.LogPipelineExecutionDetails = $true }
+            $start = Get-Date
+
+            """;
+        const string after = """
+
+            Start-Sleep -Seconds 1
+            $logged = @(Get-WinEvent -FilterHashtable @{ LogName = 'Windows PowerShell'; Id = 800; StartTime = $start } | Where-Object { $_.Message.Contains("HostId=$($Host.InstanceId)") })
+            [Console]::Out.WriteLine("Logged: $($logged.Count -gt 0). With the password: $(@($logged | Where-Object { $_.Message.Contains($req.password) }).Count)")
+            """;
+        var request = new GuestRequest { VmName = "vm", UserName = "Administrator", Password = "S3cr3tOfThisTest", Script = "Get-Date" };
+        var spec = GuestInvocation.Build(GuestInvocation.DefaultPowerShell, request);
+        var output = new List<string>();
+
+        await GuestProcess.RunAsync(
+            spec with { Arguments = [.. spec.Arguments.SkipLast(1), Convert.ToBase64String(Encoding.Unicode.GetBytes(before + GuestInvocation.Bootstrap + after))] },
+            output.Add, TimeSpan.FromSeconds(60), CancellationToken.None);
+
+        Assert.Contains(output, l => l.Contains("The password has 16 letters."));
+        Assert.Equal("Logged: True. With the password: 0", output[^1]);
     }
 
     [Fact]
