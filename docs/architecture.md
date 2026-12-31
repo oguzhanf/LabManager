@@ -268,7 +268,18 @@ machine that runs writes the files of a checkpoint itself. Each can change what 
   machines in it. The rights of before are saved in the state folder, and the review has the command that sets them
   again. A disk gets its new rights in one step, with an entry for its machine, so that the machine can still open it.
 - What is in the folder is used after the plan, also when other people could change it until then. So the review says what
-  to look at first, and that a file which somebody has open stays open until the computer restarts.
+  to look at first. The plan that takes over the lab of somebody else only uses what was in it during the review.
+- Windows checks rights when something is opened, and not again. Whoever has it open could go on changing it after the plan.
+  So the plan does more than set rights:
+  - In the lab store, copies take the place of what others could change, and the old files are deleted.
+  - A file in the lab sources or a base image is not protected while another program can write it.
+  - Nothing is protected while a program without administrator rights could still change its rights. `OtherPrograms` asks
+    Windows for these programs. One that only shows a folder does not count.
+
+  What is not protected keeps the rights of before, so no job uses it. The plan names it with the program, and works once
+  that program is closed.
+- A file can have a second name in another place (a hard link). Its rights would change there as well, so the plan does not
+  start.
 - An item can refuse administrators. The plan turns on the privileges for backup and restore, with which they can set its
   rights all the same.
 - What somebody besides administrators can change stops the jobs that use it. Every job on a lab uses its definition. Only

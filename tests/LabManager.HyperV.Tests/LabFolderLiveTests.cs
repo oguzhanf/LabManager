@@ -48,7 +48,9 @@ public sealed partial class LabFolderLiveTests(ITestOutputHelper output) : IAsyn
     public Task DisposeAsync() => RealHost.AskAsync($$"""
         $ErrorActionPreference = 'Continue'
         Get-VM | Where-Object { $_.Name -like 'live-*' } | ForEach-Object { if ($_.State -ne 'Off') { Stop-VM -VM $_ -TurnOff -Force }; Remove-VM -VM $_ -Force }
-        Remove-Item '{{_root}}' -Recurse -Force
+        Get-Process -IncludeUserName | Where-Object { $_.UserName -like '*\live-*' } | Stop-Process -Force
+        Get-LocalUser | Where-Object { $_.Name -like 'live-*' } | Remove-LocalUser
+        Remove-Item '{{_root}}', 'C:\Users\Public\live-open.txt' -Recurse -Force
         exit 0
         """);
 
@@ -212,6 +214,48 @@ public sealed partial class LabFolderLiveTests(ITestOutputHelper output) : IAsyn
         await StartAsync("live-saved");
 
         AssertProtected(Sources, LabFolderKind.Sources);
+    }
+
+    /// <summary>
+    /// Windows checks rights when something is opened and not again. So a program of somebody else that may change the rights
+    /// of a folder could give them back to him after the plan. One that only shows the folder changes nothing.
+    /// </summary>
+    [ThrowawayHostFact]
+    public async Task WhatAnotherUserCouldStillOpenUp_IsNotProtected_UntilHisProgramEnds()
+    {
+        var (folder, file) = (Path.Combine(Sources, "Tools"), Path.Combine(Sources, "SoftwarePackages", "setup.exe"));
+        var started = Assert.Single(await RealHost.AskAsync($$"""
+            $null = New-Item '{{folder}}' -ItemType Directory; $null = New-Item '{{file}}' -Value x -Force
+            $password = ConvertTo-SecureString "Aa1!$([guid]::NewGuid())" -AsPlainText -Force
+            $null = New-LocalUser -Name live-other -Password $password
+            foreach ($path in '{{folder}}', '{{file}}') { $null = icacls $path /grant 'live-other:F' }
+
+            $script = @'
+            Add-Type -Namespace Held -Name File -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr CreateFileW(string name, uint access, uint share, System.IntPtr security, uint disposition, uint flags, System.IntPtr template);'
+            $open = foreach ($path in '{{folder}}', '{{file}}') { [Held.File]::CreateFileW($path, 0x40000, 7, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero) }
+            Set-Content C:\Users\Public\live-open.txt "$open"
+            Start-Sleep -Seconds 900
+            '@
+            $user = @{ Credential = New-Object Management.Automation.PSCredential 'live-other', $password; WindowStyle = 'Hidden'; PassThru = $true }
+            $null = Start-Process cmd.exe @user -WorkingDirectory '{{folder}}' -ArgumentList '/c ping.exe -n 900 127.0.0.1'
+            $holder = Start-Process powershell.exe @user -WorkingDirectory C:\ -ArgumentList '-NoProfile', '-EncodedCommand', ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script)))
+            for ($i = 0; $i -lt 90 -and -not (Test-Path C:\Users\Public\live-open.txt); $i++) { Start-Sleep -Seconds 1 }
+            "$($holder.Id): $(Get-Content C:\Users\Public\live-open.txt)"
+            """));
+        output.WriteLine($"The other program and what it has open: {started}");
+        Assert.DoesNotContain("-1", started);
+
+        var plan = await new FolderPlans(Runner, Path.Combine(_root, "state")).ProtectAsync(Sources, LabFolderKind.Sources, []);
+        Assert.Empty(plan.Blockers);
+        var result = await new PlanRunner(new FixedAccess(AccessLevel.Manage)).RunAsync(plan, new PlanApproval(plan.Id), new FolderPlanExecutor(Runner));
+        output.WriteLine($"The plan says: {result.Error}");
+        Assert.Contains($"'{folder}' in powershell", result.Error);
+        Assert.Contains($"'{file}' in powershell", result.Error);
+        Assert.False(FolderTree.Inspect(Sources, LabFolderKind.Sources, CancellationToken.None).IsProtected);
+
+        await RealHost.AskAsync($"Stop-Process -Id {started.Split(':')[0]} -Force; Wait-Process -Id {started.Split(':')[0]} -ErrorAction SilentlyContinue; exit 0");
+        await ProtectAsync(Sources, LabFolderKind.Sources);
+        Assert.NotEmpty(await RealHost.AskAsync("Get-Process -IncludeUserName -Name cmd | Where-Object { $_.UserName -like '*\\live-other' } | ForEach-Object { $_.Id }"));
     }
 
     /// <summary>Writes a small ISO with the component of Windows that burns discs. It gives a COM stream, which only C# can read.</summary>

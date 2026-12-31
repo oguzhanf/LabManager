@@ -140,6 +140,51 @@ public sealed class FolderPlanTests : IDisposable
         Assert.True(_folder.Inspect("AutomatedLab", LabFolderKind.Definitions).IsProtected);
     }
 
+    /// <summary>The user agreed to what was in the lab during the review. Its owner can change it until it is taken over.</summary>
+    [Fact]
+    public async Task ALabThatWasChangedAfterTheReview_IsNotTakenOver()
+    {
+        var definition = _folder.Write(@"AutomatedLab\Labs\lab2\Lab.xml", "reviewed");
+        _folder.Allow(@"AutomatedLab\Labs\lab2", FileSystemRights.Modify);
+        var plan = Plans().TakeOver(_folder[@"AutomatedLab\Labs\lab2"]);
+
+        File.WriteAllText(definition, "changed");
+        var result = await RunAsync(plan);
+
+        Assert.True(result.NeedsNewPlan);
+        Assert.Contains("something in", result.Error);
+        Assert.Equal("changed", File.ReadAllText(definition));
+        Assert.Equal("lab2", Assert.Single(FolderReadiness.LabsOfOthers(_folder.Inspect("AutomatedLab", LabFolderKind.Definitions))).Name);
+        Assert.Equal(["Labs"], Directory.GetFileSystemEntries(_folder["AutomatedLab"]).Select(Path.GetFileName));
+
+        Assert.Equal(PlanOutcome.Succeeded, (await RunAsync(Plans().TakeOver(_folder[@"AutomatedLab\Labs\lab2"]))).Outcome);
+        Assert.Equal("changed", File.ReadAllText(definition));
+    }
+
+    [Theory]
+    [InlineData("AutomatedLab")]
+    [InlineData(@"AutomatedLab\Labs")]
+    public void ALab_CanOnlyBeTakenOver_WhenTheFoldersAroundItAreProtected(string open)
+    {
+        _folder.Write(@"AutomatedLab\Labs\lab2\Lab.xml");
+        Assert.Empty(Plans().TakeOver(_folder[@"AutomatedLab\Labs\lab2"]).Blockers);
+
+        _folder.Allow(open, FileSystemRights.Modify);
+
+        Assert.Equal("Every user of this computer can change the folder that this lab is in, and so put another one in its place. Protect the lab definitions first.",
+            Assert.Single(Plans().TakeOver(_folder[@"AutomatedLab\Labs\lab2"]).Blockers));
+    }
+
+    [Fact]
+    public async Task AFileThatIsInAnotherPlaceAsWell_StopsThePlan()
+    {
+        _folder.Write(@"elsewhere\x.txt");
+        _folder.HardLink(@"LabSources\Tools\x.txt", @"elsewhere\x.txt");
+
+        Assert.StartsWith($@"'Tools\x.txt' in it is the same file as '{_folder[@"elsewhere\x.txt"]}' (a hard link)",
+            Assert.Single((await Plans().ProtectAsync(_folder["LabSources"], LabFolderKind.Sources, [])).Blockers));
+    }
+
     /// <summary>The review and the job have to agree on whose labs are left out. The group of all users stands in for the user himself.</summary>
     [Fact]
     public async Task ALabThatOnlyTheUserHimselfCanChange_IsPartOfThePlanForTheStore()
@@ -172,7 +217,9 @@ public sealed class FolderPlanTests : IDisposable
         var warnings = (await Plans().ProtectAsync(_folder["folder"], kind, ["lab1"])).Warnings;
 
         Assert.Contains($"When you do not trust every user of this computer, {text}", warnings[0]);
-        Assert.Contains("restart this computer", warnings[1]); // a file that is open stays open
+
+        // What is open stays open. Labs are replaced by copies, which nobody has open.
+        Assert.Equal(kind != LabFolderKind.Definitions, warnings[1].Contains("Close the program or restart this computer", StringComparison.Ordinal));
     }
 
     /// <summary>Somebody who has a folder of labs from before needs to know what else changes for him.</summary>

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using LabManager.Core.Folders;
@@ -53,6 +54,17 @@ internal sealed class RightsFolder : IDisposable
         process.WaitForExit();
         Assert.True(Directory.Exists(this[path]));
     }
+
+    /// <summary>Gives a file another name.</summary>
+    public void HardLink(string path, string target)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(this[path])!);
+        Assert.True(CreateHardLinkW(this[path], this[target], 0));
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLinkW(string name, string target, nint security);
 
     /// <summary>Makes an empty folder of a person whom nobody else may look at, and administrators not either.</summary>
     public void WriteClosed(string path)
@@ -194,6 +206,114 @@ public sealed class FolderTreeTests : IDisposable
         new FolderTree(LabFolderKind.Definitions, RightsFolder.Me, own: RightsFolder.Users).Protect(_folder["AutomatedLab"], []);
 
         Assert.True(_folder.Inspect("AutomatedLab", LabFolderKind.Definitions).IsProtected);
+    }
+
+    private const string Lab1 = @"AutomatedLab\Labs\lab1";
+
+    /// <summary>A lab that the user himself could change. The group of all users stands in for him.</summary>
+    private FolderTree WriteLabOfUser()
+    {
+        _folder.Write($@"{Lab1}\Lab.xml", "definition");
+        _folder.Write($@"{Lab1}\Certificates\ca.cer", "certificate");
+        _folder.Allow(Lab1, FileSystemRights.FullControl);
+        return new(LabFolderKind.Definitions, RightsFolder.Me, own: RightsFolder.Users);
+    }
+
+    /// <summary>
+    /// Windows checks rights when something is opened and not again. A copy takes the place of the lab, so whoever has the
+    /// old one open changes nothing any more.
+    /// </summary>
+    [Fact]
+    public void WhoStillHasALabOpen_CannotGiveHimselfItsRightsBack()
+    {
+        var tree = WriteLabOfUser();
+        var written = File.GetLastWriteTimeUtc(_folder[$@"{Lab1}\Lab.xml"]);
+        using var open = FolderItem.Open(_folder[Lab1], toChange: true);
+        var before = open.Rights;
+
+        tree.Protect(_folder["AutomatedLab"], []);
+        open.Set(before);
+
+        Assert.True(_folder.Inspect("AutomatedLab", LabFolderKind.Definitions).IsProtected);
+        Assert.Equal(("definition", "certificate"), (File.ReadAllText(_folder[$@"{Lab1}\Lab.xml"]), File.ReadAllText(_folder[$@"{Lab1}\Certificates\ca.cer"])));
+        Assert.Equal(written, File.GetLastWriteTimeUtc(_folder[$@"{Lab1}\Lab.xml"]));
+        Assert.Equal(["Labs"], Directory.GetFileSystemEntries(_folder["AutomatedLab"]).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public void ALabThatAnotherProgramHasOpen_StaysAsItIs_UntilItIsClosed()
+    {
+        var tree = WriteLabOfUser();
+        using (File.Open(_folder[$@"{Lab1}\Lab.xml"], FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+        {
+            var problem = Assert.Throws<InvalidOperationException>(() => tree.Protect(_folder["AutomatedLab"], [])).Message;
+            Assert.StartsWith($"'{_folder[Lab1]}' is open in another program, which could still change it. So it stays as it is, and no job uses it.", problem);
+        }
+
+        Assert.Equal("definition", File.ReadAllText(_folder[$@"{Lab1}\Lab.xml"]));
+        Assert.Contains(_folder.Inspect("AutomatedLab", LabFolderKind.Definitions).Foreign, f => f.Who == RightsFolder.Users);
+        Assert.Equal(["Labs"], Directory.GetFileSystemEntries(_folder["AutomatedLab"]).Select(Path.GetFileName));
+
+        tree.Protect(_folder["AutomatedLab"], []);
+        Assert.True(_folder.Inspect("AutomatedLab", LabFolderKind.Definitions).IsProtected);
+    }
+
+    /// <summary>What somebody has open to write in LabSources would be run as administrator, with what he writes later.</summary>
+    [Fact]
+    public void AFileThatIsOpenToWrite_IsNotProtected_UntilItIsClosed()
+    {
+        var tool = _folder.Write(@"LabSources\Tools\tool.exe");
+        _folder.Write(@"LabSources\Tools\other.exe");
+        _folder.Allow("LabSources", FileSystemRights.Modify);
+
+        var tree = Tree(LabFolderKind.Sources);
+        using (File.Open(tool, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        {
+            var problem = Assert.Throws<InvalidOperationException>(() => tree.Protect(_folder["LabSources"], [])).Message;
+            Assert.StartsWith($"Another program could still change this, because it has it open: '{tool}'. It is not protected, and no job uses it.", problem);
+        }
+
+        // Everything else is, so a second try has less to do.
+        Assert.Equal(new ForeignItem(@"Tools\tool.exe", RightsFolder.Users), Assert.Single(_folder.Inspect("LabSources", LabFolderKind.Sources).Foreign));
+
+        tree.Protect(_folder["LabSources"], []);
+        Assert.True(_folder.Inspect("LabSources", LabFolderKind.Sources).IsProtected);
+    }
+
+    /// <summary>Hyper-V has the disks of a machine open while it runs, and Hyper-V Manager can put them beside the base images.</summary>
+    [Fact]
+    public void TheDiskOfAMachineThatRuns_IsProtected_AndABaseImageThatIsOpenIsNot()
+    {
+        var (image, disk) = (_folder.Write(@"Machines\BASE_Server.vhdx"), _folder.Write(@"Machines\top.vhdx"));
+        _folder.Allow("Machines", FileSystemRights.Modify);
+        MachineDisk[] disks = [new(Machine, "top", disk, IsOwn: true), new(Machine, "top", image, IsOwn: false)];
+
+        using (File.Open(disk, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+            Tree(LabFolderKind.Machines).Protect(_folder["Machines"], disks);
+        Assert.True(_folder.Inspect("Machines", LabFolderKind.Machines).IsProtected);
+
+        _folder.Allow("Machines", FileSystemRights.Modify);
+        using (File.Open(image, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+            Assert.Contains($"it has it open: '{image}'", Assert.Throws<InvalidOperationException>(() => Tree(LabFolderKind.Machines).Protect(_folder["Machines"], disks)).Message);
+    }
+
+    /// <summary>A file with several names has its rights only once. Those of a file in another place do not change.</summary>
+    [Fact]
+    public void AFileThatIsInAnotherPlaceAsWell_IsReported_AndKeepsItsRights()
+    {
+        _folder.Write(@"elsewhere\x.txt");
+        _folder.HardLink(@"LabSources\Tools\x.txt", @"elsewhere\x.txt");
+        _folder.Write(@"LabSources\Tools\tool.exe");
+        _folder.HardLink(@"LabSources\Tools\same.exe", @"LabSources\Tools\tool.exe"); // both names are here
+        _folder.Allow("LabSources", FileSystemRights.Modify);
+        var before = _folder.Rights(@"elsewhere\x.txt");
+
+        Tree(LabFolderKind.Sources).Protect(_folder["LabSources"], []);
+
+        var found = _folder.Inspect("LabSources", LabFolderKind.Sources).Foreign;
+        Assert.Contains(new ForeignItem(@"Tools\x.txt", "", OtherName: _folder[@"elsewhere\x.txt"]), found);
+        Assert.All(found, f => Assert.Equal(@"Tools\x.txt", f.Path));
+        Assert.Equal(before, _folder.Rights(@"elsewhere\x.txt"));
     }
 
     /// <summary>A machine may only be able to open its disk because everybody can. It must not lose it.</summary>

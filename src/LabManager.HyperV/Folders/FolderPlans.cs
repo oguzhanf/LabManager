@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Cleanup;
@@ -19,6 +20,9 @@ public sealed record FolderPayload
     /// <summary>Who had something in it in the review. When somebody else has something now, the user reviews it again.</summary>
     public IReadOnlyList<string> Others { get; init; } = [];
 
+    /// <summary>For one lab: what was in it in the review, see <see cref="FolderTree.Fingerprint"/>. The user agreed to that.</summary>
+    public string? Content { get; init; }
+
     /// <summary>The file with the rights of before.</summary>
     public required string Backup { get; init; }
 }
@@ -27,17 +31,21 @@ public sealed record FolderPayload
 public delegate FolderReport FolderInspector(string path, LabFolderKind kind, CancellationToken cancellationToken);
 
 /// <summary>
-/// Plans that let only administrators change a folder of the labs. Nothing is moved or deleted, and the rights of before
-/// are saved, because a mistake here could keep a machine from its disks.
+/// Plans that let only administrators change a folder of the labs. The rights of before are saved, because a mistake here
+/// could keep a machine from its disks. In the lab store, copies take the place of what somebody else could change. In the
+/// other folders nothing is moved or deleted.
 /// </summary>
 /// <param name="stateDirectory">Where the rights of before are saved.</param>
 /// <param name="inspector">Another one only for tests and sample data.</param>
 /// <param name="own">The account of the user. Another one only in tests.</param>
-public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirectory, FolderInspector? inspector = null, string? own = null)
+/// <param name="fingerprint">See <see cref="FolderTree.Fingerprint"/>. Another one only for sample data.</param>
+public sealed class FolderPlans(
+    IHyperVProcessRunner runner, string stateDirectory, FolderInspector? inspector = null, string? own = null, Func<string, string>? fingerprint = null)
 {
     public const string PlanKind = "host.folders";
 
     private readonly FolderInspector _inspect = inspector ?? FolderTree.Inspect;
+    private readonly Func<string, string> _fingerprint = fingerprint ?? FolderTree.Fingerprint;
     private readonly string _own = own ?? Accounts.Own;
 
     /// <summary>Protects a folder.</summary>
@@ -86,11 +94,13 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
         var taken = report.Foreign.Where(f => !left.Any(l => FolderTree.IsBelow(f.Path, l.Path) || f.Path == l.Path)).ToList();
         if (taken.FirstOrDefault(f => f.IsLink) is { } link)
             blockers.Add($"'{link.Path}' in it is a link to another place, and Lab Manager does not change what is behind a link. Remove the link, or choose another folder in Settings.");
+        if (taken.FirstOrDefault(f => f.OtherName is not null) is { } shared)
+            blockers.Add($"'{shared.Path}' in it is the same file as '{shared.OtherName}' (a hard link), so its rights would change there as well. Delete one of the two, or put a copy in its place.");
 
         List<PropertyChange> changes = [new("Belongs to", Accounts.NameOf(report.Owner), Accounts.NameOf(AclTrust.Administrators))];
         changes.Add(new("Can change it", Others(report.ChangedBy), "Administrators and Windows"));
         if (kind != LabFolderKind.Sources) changes.Add(new(kind == LabFolderKind.Machines ? "Can read the disks" : "Can read passwords and add labs", Others(report.SeenBy), "Administrators and Windows"));
-        changes.AddRange(taken.GroupBy(f => f.Who).Select(g => new PropertyChange("Not of administrators", $"{Count(g.Count(), "item")} of {Accounts.NameOf(g.Key)}, such as '{g.First().Path}'", "Administrators")));
+        changes.AddRange(taken.Where(f => !f.IsElsewhere).GroupBy(f => f.Who).Select(g => new PropertyChange("Not of administrators", $"{Count(g.Count(), "item")} of {Accounts.NameOf(g.Key)}, such as '{g.First().Path}'", "Administrators")));
         if (labs.Count > 0) changes.Add(new("Labs in it", string.Join(", ", labs), string.Join(", ", labs)));
         if (machines.Count > 0) changes.Add(new("Machines with disks in it", string.Join(", ", machines), "Each keeps the right to its own disks, or gets it"));
 
@@ -100,8 +110,10 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
         warnings.AddRange(left.Select(l => $"The lab '{l.Name}' stays as it is, and Lab Manager does not use it, because {Accounts.Describe([l.Who])} can change it. You can take it over afterwards."));
 
         return ToPlan(path, new FolderPayload { Path = path, Kind = kind, Others = others, Backup = NewBackup(path) },
-            $"Protect '{path}'", $"Lets only administrators and Windows {WhatIsLimited(kind)} this folder and what is in it. Nothing in it is moved or deleted.", changes, warnings, blockers);
+            $"Protect '{path}'", $"Lets only administrators and Windows {WhatIsLimited(kind)} this folder and what is in it. {(kind == LabFolderKind.Definitions ? Copies : "Nothing in it is moved or deleted.")}", changes, warnings, blockers);
     }
+
+    private const string Copies = "What somebody else could change is replaced by a copy with the same content, because a program that has a file open can go on changing it. No other job can run at the same time.";
 
     /// <summary>Everybody can still read lab sources. The other folders have passwords and disks in them.</summary>
     private static string WhatIsLimited(LabFolderKind kind) => kind == LabFolderKind.Sources ? "change" : "read and change";
@@ -115,17 +127,35 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
         var blockers = new List<string>();
         if (report.Obstacle is not null) blockers.Add(report.Obstacle);
         if (report.Foreign.FirstOrDefault(f => f.IsLink) is { } link) blockers.Add($"'{link.Path}' in it is a link to another place. Remove the link first.");
+        if (FindProblemAround(path, cancellationToken) is { } problem) blockers.Add(problem);
+
+        string? content = null;
+        if (blockers.Count == 0)
+        {
+            try { content = _fingerprint(path); }
+            catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException) { blockers.Add($"Not everything in it can be read. {ex.Message}"); }
+        }
 
         List<PropertyChange> changes = [new("Belongs to", Accounts.NameOf(report.Owner), Accounts.NameOf(AclTrust.Administrators)), new("Can change it", Others(others), "Administrators and Windows")];
         changes.AddRange(report.Foreign.Take(5).Select(f => new PropertyChange(f.Path, Accounts.NameOf(f.Who), "Administrators")));
 
-        return ToPlan(path, new FolderPayload { Path = path, Kind = LabFolderKind.Definitions, IsOneLab = true, Others = others, Backup = NewBackup(path) },
-            $"Take over the lab '{lab}'", $"Gives the definition of '{lab}' to administrators, so that Lab Manager uses it.", changes,
+        return ToPlan(path, new FolderPayload { Path = path, Kind = LabFolderKind.Definitions, IsOneLab = true, Others = others, Content = content, Backup = NewBackup(path) },
+            $"Take over the lab '{lab}'", $"Gives the definition of '{lab}' to administrators, so that Lab Manager uses it. {Copies}", changes,
             [
                 $"{Capital(Accounts.Describe(others))} decided what is in this lab. A definition can name scripts that AutomatedLab runs on this computer as administrator, and machines that it deletes. Only take it over when you know who made it and what is in it.",
                 "When you do not know it, delete its folder instead.",
-                .. OpenFiles(others),
             ], blockers);
+    }
+
+    /// <summary>Whoever can change the folders that a lab is in could put another one in its place right afterwards.</summary>
+    private string? FindProblemAround(string lab, CancellationToken cancellationToken)
+    {
+        var labs = Path.GetDirectoryName(lab)!;
+        var store = _inspect(Path.GetDirectoryName(labs)!, LabFolderKind.Definitions, cancellationToken);
+        if (store.Obstacle is not null) return store.Obstacle;
+
+        var others = store.ChangedBy.Concat(store.Foreign.Where(f => f.Path.Equals(Path.GetFileName(labs), StringComparison.OrdinalIgnoreCase)).Select(f => f.Who)).Take(1).ToList();
+        return others.Count == 0 ? null : $"{Capital(Accounts.Describe(others, _own))} can change the folder that this lab is in, and so put another one in its place. Protect the lab definitions first.";
     }
 
     private static ChangePlan ToPlan(
@@ -135,6 +165,7 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
         Kind = PlanKind,
         Areas = [CapabilityArea.Labs],
         Scope = HostSetup.Scope,
+        RunsAlone = payload.Kind == LabFolderKind.Definitions, // a job reads and writes the files that are replaced
         Title = title,
         Summary = summary,
         Steps =
@@ -171,7 +202,8 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
             };
         }
 
-        foreach (var warning in OpenFiles(others)) yield return warning;
+        if (others.Count > 0 && kind != LabFolderKind.Definitions)
+            yield return "When a program still has something in this folder open that it could change, that is not protected, and the plan says what it is. Close the program or restart this computer then, and protect the folder again.";
 
         yield return kind switch
         {
@@ -181,12 +213,6 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
         };
     }
 
-    /// <summary>Windows checks rights when a file is opened, and not again while it is open.</summary>
-    private IEnumerable<string> OpenFiles(IReadOnlyCollection<string> others) =>
-        FindPeople(others) is { } people
-            ? [$"Whoever has something in this folder open can change it until he closes it. When you do not trust {people}, restart this computer before you look at the folder and use it."]
-            : [];
-
     /// <summary>The names of those who are not the user himself. Null when there is nobody else.</summary>
     private string? FindPeople(IReadOnlyCollection<string> others) =>
         others.Where(o => o != _own).ToList() is { Count: > 0 } people ? Accounts.Describe(people) : null;
@@ -195,7 +221,7 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
 
     /// <summary>Everybody whom the plan takes something from.</summary>
     internal static IEnumerable<string> OthersIn(FolderReport report, IEnumerable<ForeignItem> items) =>
-        report.ChangedBy.Concat(items.Select(i => i.Who)).Distinct(StringComparer.Ordinal);
+        report.ChangedBy.Concat(items.Where(i => !i.IsElsewhere).Select(i => i.Who)).Distinct(StringComparer.Ordinal);
 
     private string Others(IReadOnlyCollection<string> sids) => sids.Count == 0 ? "Administrators and Windows" : $"Also {Accounts.Describe(sids, _own)}";
 
@@ -276,7 +302,7 @@ public sealed class FolderPlanExecutor(IHyperVProcessRunner runner, string admin
         var tree = new FolderTree(plan.Kind, administrators, own);
         if (plan.IsOneLab)
         {
-            await Task.Run(() => tree.TakeOver(plan.Path, cancellationToken), cancellationToken);
+            await Task.Run(() => tree.TakeOver(plan.Path, plan.Content, cancellationToken), cancellationToken);
             return;
         }
 

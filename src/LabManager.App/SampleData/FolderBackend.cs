@@ -28,7 +28,7 @@ internal static class FolderBackend
 
     public static string? FindProblemAbove(string machineFolder) => null;
 
-    public static FolderPlans Plans { get; } = new(Backend.HyperVRunner, Backend.StateDirectory, Inspect);
+    public static FolderPlans Plans { get; } = new(Backend.HyperVRunner, Backend.StateDirectory, Inspect, fingerprint: _ => "");
 
     public static void CreateLabStore() { }
 

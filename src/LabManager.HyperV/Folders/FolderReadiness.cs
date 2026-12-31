@@ -78,7 +78,7 @@ public static class FolderReadiness
     public static CapabilityReport Sources(FolderReport folder, int isos, int roles, FolderPlans plans, string? own = null)
     {
         own ??= Accounts.Own;
-        var others = FolderPlans.OthersIn(folder, folder.Foreign.Where(f => !f.IsLink)).ToList();
+        var others = FolderPlans.OthersIn(folder, folder.Foreign).ToList();
         var link = folder.Foreign.FirstOrDefault(f => f.IsLink);
         List<CapabilityEvidence> evidence =
         [
@@ -113,7 +113,7 @@ public static class FolderReadiness
             evidence.Add(new(labs.Count > 0 ? $"Machines of {string.Join(", ", labs)}" : "Machines of new labs", report.Path));
             if (report is { Exists: false, Obstacle: null }) continue;
 
-            var others = FolderPlans.OthersIn(report, report.Foreign.Where(f => !f.IsLink)).ToList();
+            var others = FolderPlans.OthersIn(report, report.Foreign).ToList();
             evidence.Add(report.Obstacle is null ? Who("Can change them", others, own) : new("Can be protected", "No", EvidenceOutcome.Fail));
             if (others.Count > 0 && LabFolderFinder.FindProblem(report.Path) is null) fixes.Add(plans.FixFor(report.Path, LabFolderKind.Machines, labs));
 
@@ -140,7 +140,7 @@ public static class FolderReadiness
         var problem = LabFolderFinder.FindProblem(report.Path) is { } wrong ? wrong + elsewhere : null;
 
         // New machines only use what is directly in the folder: the base images.
-        var blocks = FolderPlans.OthersIn(report, report.Foreign.Where(f => !f.IsLink && !f.Path.Contains('\\'))).Any();
+        var blocks = FolderPlans.OthersIn(report, report.Foreign.Where(f => !f.Path.Contains('\\'))).Any();
         return blocks
             ? new() { State = stopped, Summary = $"{stops}, because {Accounts.Describe(others, own)} can change what is in '{report.Path}'.", ManualAction = problem }
             : new() { State = ReadinessState.Limited, Summary = $"{Capital(Accounts.Describe(others, own))} can change some of the machines in '{report.Path}', so no job removes these.", ManualAction = problem };

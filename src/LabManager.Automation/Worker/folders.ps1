@@ -256,14 +256,15 @@ function Find-ProblemAbove {
         if (-not (Test-Path -LiteralPath $above)) { continue }
 
         $item = Get-Item -LiteralPath $above -Force
+        $isDrive = $null -eq $item.Parent
         try {
             if (Test-IsLink -Item $item) { return "'$above' is a link to another place." }
-            $other = Get-OthersWhoCanReplace -Sddl (Get-Sddl -Item $item) -Kind $Kind -Drive:($null -eq $item.Parent) -Missing:$isMissing | Select-Object -First 1
+            $other = Get-OthersWhoCanReplace -Sddl (Get-Sddl -Item $item) -Kind $Kind -Drive:$isDrive -Missing:$isMissing | Select-Object -First 1
         }
         catch { return "'$above' $(Get-UnreadableText -Problem $_ -Item $item)." }
 
         if ($other -and $isMissing) { return "'$Path' does not exist, and can be created by $(Get-AccountText -Sid $other)." }
-        if ($other) { return "'$above' can be renamed by $(Get-AccountText -Sid $other), and another folder put in its place." }
+        if ($other) { return "$(if ($isDrive) { 'What is on ' })'$above' can be renamed by $(Get-AccountText -Sid $other), and another folder put in its place." }
         $isMissing = $false
     }
     $null

@@ -10,8 +10,13 @@ namespace LabManager.HyperV.Folders;
 
 /// <summary>Something in a folder that belongs to somebody else, gives somebody else rights, or leads somewhere else.</summary>
 /// <param name="Path">From the folder on: "ISOs\server.iso".</param>
-/// <param name="Who">The account, as a SID. Empty when that cannot be read.</param>
-public sealed record ForeignItem(string Path, string Who, bool IsLink = false);
+/// <param name="Who">The account, as a SID. Empty when that cannot be read, or when it is not about an account.</param>
+/// <param name="OtherName">Where the same file is as well, outside of the folder: a hard link. Its rights count there too.</param>
+public sealed record ForeignItem(string Path, string Who, bool IsLink = false, string? OtherName = null)
+{
+    /// <summary>A change of it would also be one in another place.</summary>
+    public bool IsElsewhere => IsLink || OtherName is not null;
+}
 
 /// <summary>What was found about the rights of a folder and everything in it.</summary>
 public sealed record FolderReport(string Path, LabFolderKind Kind)
@@ -48,10 +53,10 @@ public sealed record MachineDisk(Guid Id, string Name, string Path, bool IsOwn);
 /// </summary>
 /// <param name="administrators">Who may do everything, besides Windows. Another account only in tests.</param>
 /// <param name="own">The account of the user. Another one only in tests.</param>
-public sealed class FolderTree(LabFolderKind kind, string administrators = AclTrust.Administrators, string? own = null)
+public sealed partial class FolderTree(LabFolderKind kind, string administrators = AclTrust.Administrators, string? own = null)
 {
     /// <summary>Where the lab store keeps the labs.</summary>
-    private const string Labs = @"Labs\";
+    private const string Labs = "Labs";
 
     private readonly FolderRules _rules = new(kind, administrators);
     private readonly string _own = own ?? Accounts.Own;
@@ -119,6 +124,7 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
                 using (item)
                 {
                     if (item.IsLink) { foreign.Add(new(name, "", IsLink: true)); continue; }
+                    if (_rules.Kind != LabFolderKind.Definitions && item.FindNameOutside(root.Path) is { } otherName) foreign.Add(new(name, "", OtherName: otherName));
 
                     // What everything in the folder has is said about the folder, not about each item. And of two people, the
                     // one who is not the user counts.
@@ -140,6 +146,7 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
     /// else. In the lab store, labs of other people stay as they are: they would count as checked otherwise.
     /// </summary>
     /// <param name="disks">The disks of all machines. Each machine can open its own afterwards.</param>
+    /// <exception cref="InvalidOperationException">Another program has something open that it could still change. That stays as it was.</exception>
     public void Protect(string path, IEnumerable<MachineDisk> disks, CancellationToken cancellationToken = default)
     {
         using var privileges = new FilePrivileges();
@@ -148,8 +155,34 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
 
         var here = DisksIn(root.Path, disks);
         var rights = _rules.Protect(root.Rights);
-        root.Set(rights);
-        CleanBelow(root.Path, rights, here, leavesOthersInLabs: _rules.Kind == LabFolderKind.Definitions, cancellationToken);
+        var open = new List<string>();
+        if (TakeControl(root, root.Rights, rights, open))
+        {
+            if (_rules.Kind == LabFolderKind.Definitions) ProtectStore(root.Path, rights, open, cancellationToken);
+            else CleanBelow(root.Path, rights, here, open, cancellationToken);
+        }
+
+        if (open.Count == 0) return;
+        throw new InvalidOperationException(
+            $"Another program could still change this, because it has it open: {string.Join("; ", open.Take(3))}{(open.Count > 3 ? $"; and {open.Count - 3} more" : "")}. It is not protected, and no job uses it. " +
+            $"Close that program, or restart this computer. Then protect '{path}' again.");
+    }
+
+    /// <summary>
+    /// Sets the rights of an item. Windows checks rights when something is opened and not again. So a program of somebody
+    /// else that has it open, and could change its rights, could give them back to him later. The item keeps its rights then,
+    /// and nobody takes it for a protected one.
+    /// </summary>
+    /// <param name="open">Gets what is said about it.</param>
+    private bool TakeControl(FolderItem item, RawSecurityDescriptor now, RawSecurityDescriptor? next, List<string> open)
+    {
+        if (next is null) return true;
+        item.Set(next);
+        if (_rules.OthersInControl(now).Count == 0 || OtherPrograms.Describe(item.FindUsers(), _rules.IsOther, couldChangeRights: true) is not { } programs) return true;
+
+        item.Set(now);
+        open.Add($"'{item.Path}' in {programs}");
+        return false;
     }
 
     /// <summary>
@@ -164,23 +197,9 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
             .ToLookup(d => d.Path!, d => d.Disk, StringComparer.OrdinalIgnoreCase);
     }
 
-    /// <summary>Gives administrators one lab of somebody else, or what somebody else has in a lab.</summary>
-    /// <param name="path">The folder of the lab.</param>
-    public void TakeOver(string path, CancellationToken cancellationToken = default)
-    {
-        using var privileges = new FilePrivileges();
-        using var store = FolderItem.Open(Path.GetDirectoryName(path)!, toChange: false);
-        using var lab = FolderItem.Open(path, toChange: true);
-        if (lab.IsLink || !IsBelow(lab.Path, store.Path)) throw new InvalidOperationException($"'{path}' is a link, so it stays as it is.");
-
-        var now = lab.Rights;
-        var next = _rules.Clean(now, store.Rights, isDirectory: true);
-        if (next is not null) lab.Set(next);
-        CleanBelow(lab.Path, next ?? now, DisksIn(lab.Path, []), leavesOthersInLabs: false, cancellationToken);
-    }
-
     /// <summary>From the top down: nobody can add something to a folder any more when its content is looked at.</summary>
-    private void CleanBelow(string root, RawSecurityDescriptor rootRights, ILookup<string, MachineDisk> disks, bool leavesOthersInLabs, CancellationToken cancellationToken)
+    /// <param name="open">Gets what stays as it was, because another program has it open.</param>
+    private void CleanBelow(string root, RawSecurityDescriptor rootRights, ILookup<string, MachineDisk> disks, List<string> open, CancellationToken cancellationToken)
     {
         var folders = new Stack<(string Path, RawSecurityDescriptor Rights)>([(root, rootRights)]);
         while (folders.TryPop(out var folder))
@@ -189,39 +208,42 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                // It is only looked at first, because an item of somebody else can refuse administrators.
-                var staysWithOther = leavesOthersInLabs && Path.GetRelativePath(root, found).StartsWith(Labs, StringComparison.OrdinalIgnoreCase);
-                if (staysWithOther && IsOfOther(found)) continue;
-
                 FolderItem item;
                 try { item = FolderItem.Open(found, toChange: true); }
                 catch (Win32Exception ex) when (FolderItem.IsGone(ex)) { continue; }
 
                 using (item)
                 {
-                    if (item.IsLink || !IsBelow(item.Path, root)) continue; // the check afterwards says so
+                    // The check afterwards says so. What is changed here would change in the other place as well.
+                    if (item.IsLink || !IsBelow(item.Path, root) || item.FindNameOutside(root) is not null) continue;
 
                     var now = item.Rights;
-                    if (staysWithOther && _rules.FindOtherOn(now, except: _own) is not null) continue;
-
                     var next = _rules.Clean(now, folder.Rights, item.IsDirectory, disks[item.Path].Select(d => (d.Id, d.IsOwn)));
-                    if (next is not null) item.Set(next);
-                    if (item.IsDirectory) folders.Push((item.Path, next ?? now));
+
+                    // Nobody can open it to write while this is open, and with the new rights nobody can afterwards.
+                    using var alone = IsRunFromHere(item, root, disks) && _rules.OthersWhoCanChange(now, isDirectory: false).Count > 0 ? item.OpenWithoutWriters() : item;
+                    if (alone is null)
+                    {
+                        open.Add($"'{item.Path}'{(OtherPrograms.Describe(item.FindUsers(), _rules.IsOther) is { } programs ? $" in {programs}" : "")}");
+                        continue;
+                    }
+
+                    if (TakeControl(alone, now, next, open) && item.IsDirectory) folders.Push((item.Path, next ?? now));
                 }
             }
         }
     }
 
-    /// <summary>Whether something in a lab stays as it is. A link does as well.</summary>
-    private bool IsOfOther(string path)
+    /// <summary>
+    /// A file that is run or installed as it is: everything in LabSources, and the base images, which are directly in the
+    /// folder for machines. The disk of a machine is open while it runs.
+    /// </summary>
+    private bool IsRunFromHere(FolderItem item, string root, ILookup<string, MachineDisk> disks) => !item.IsDirectory && _rules.Kind switch
     {
-        try
-        {
-            using var item = FolderItem.Open(path, toChange: false);
-            return item.IsLink || _rules.FindOtherOn(item.Rights, except: _own) is not null;
-        }
-        catch (Win32Exception ex) { return !FolderItem.IsGone(ex); }
-    }
+        LabFolderKind.Sources => true,
+        LabFolderKind.Machines => Path.GetDirectoryName(item.Path) == root && !disks[item.Path].Any(d => d.IsOwn),
+        _ => false,
+    };
 
     /// <summary>
     /// Says which folder above this one is a link or can be renamed by somebody else, and what helps. The path would then
@@ -236,10 +258,12 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
 
             using var item = FolderItem.Open(above, toChange: false);
             if (item.IsLink) return $"'{above}' is a link to another place. Use the folder that it leads to.";
-            if (_rules.OthersWhoCanReplace(item.Rights, isDrive: Path.GetPathRoot(above) == above, isMissing).FirstOrDefault() is { } who)
+
+            var isDrive = Path.GetPathRoot(above) == above;
+            if (_rules.OthersWhoCanReplace(item.Rights, isDrive, isMissing).FirstOrDefault() is { } who)
             {
                 return isMissing ? $"'{path}' does not exist, and can be created by {Accounts.Describe([who])}."
-                    : $"'{above}' can be renamed by {Accounts.Describe([who])}, and another folder put in its place. Let only administrators change it.";
+                    : $"{(isDrive ? "What is on " : "")}'{above}' can be renamed by {Accounts.Describe([who])}, and another folder put in its place. Let only administrators change it.";
             }
 
             isMissing = false;
@@ -280,8 +304,9 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
 /// <summary>One open file or folder. A link is opened itself, not what it leads to.</summary>
 internal sealed class FolderItem : IDisposable
 {
-    private const uint ReadControl = 0x20000, WriteDac = 0x40000, WriteOwner = 0x80000, ReadAttributes = 0x80;
-    private const uint ShareAll = 7, OpenExisting = 3, BackupSemantics = 0x02000000, OpenReparsePoint = 0x00200000;
+    private const uint ReadControl = 0x20000, WriteDac = 0x40000, WriteOwner = 0x80000, ReadAttributes = 0x80, ReadData = 0x1;
+    private const uint ShareAll = 7, ShareWithoutWriters = 5, OpenExisting = 3, BackupSemantics = 0x02000000, OpenReparsePoint = 0x00200000;
+    private const int InUse = 32, NoMoreItems = 38;
     private const uint Owner = 1, List = 4;
     private const uint AttributeDirectory = 0x10, AttributeReparsePoint = 0x400;
 
@@ -322,9 +347,26 @@ internal sealed class FolderItem : IDisposable
     }
 
     /// <exception cref="Win32Exception">It cannot be opened.</exception>
-    public static FolderItem Open(string path, bool toChange)
+    public static FolderItem Open(string path, bool toChange) => Open(path, toChange ? WriteDac | WriteOwner : 0, ShareAll);
+
+    /// <summary>To copy its content.</summary>
+    /// <exception cref="Win32Exception">It cannot be opened.</exception>
+    public static FolderItem OpenToRead(string path) => Open(path, ReadData, ShareAll);
+
+    /// <summary>
+    /// The same file again, to change its rights, so that nobody can open it to write meanwhile. Null when somebody has it
+    /// open to write already.
+    /// </summary>
+    public FolderItem? OpenWithoutWriters()
     {
-        var handle = CreateFileW(LongPath + path, ReadControl | ReadAttributes | (toChange ? WriteDac | WriteOwner : 0), ShareAll, 0, OpenExisting, BackupSemantics | OpenReparsePoint, 0);
+        // Without reading, Windows would not compare this with what others do.
+        try { return Open(Path, WriteDac | WriteOwner | ReadData, ShareWithoutWriters); }
+        catch (Win32Exception ex) when (IsInUse(ex)) { return null; }
+    }
+
+    private static FolderItem Open(string path, uint access, uint share)
+    {
+        var handle = CreateFileW(LongPath + path, ReadControl | ReadAttributes | access, share, 0, OpenExisting, BackupSemantics | OpenReparsePoint, 0);
         try
         {
             return handle.IsInvalid ? throw Failure(path) : new FolderItem(handle, path);
@@ -338,6 +380,63 @@ internal sealed class FolderItem : IDisposable
 
     /// <summary>Whether an item could not be opened because it is not there any more.</summary>
     public static bool IsGone(Win32Exception problem) => problem.NativeErrorCode is 2 or 3; // no such file, no such path
+
+    /// <summary>Whether an item could not be opened because another program has it open and lets nobody else do this.</summary>
+    public static bool IsInUse(Win32Exception problem) => problem.NativeErrorCode == InUse;
+
+    /// <summary>What is in the file. It has to be open to read, and is closed together with the stream.</summary>
+    public Stream Content => new FileStream(_handle, FileAccess.Read);
+
+    /// <summary>
+    /// Another name of the same file, outside of a folder. A file with several names has its rights and its content only once.
+    /// Null when there is none.
+    /// </summary>
+    /// <param name="folder">Where it really is.</param>
+    public string? FindNameOutside(string folder)
+    {
+        if (IsDirectory || !GetFileInformationByHandle(_handle, out var info) || info.Names < 2) return null;
+
+        var drive = System.IO.Path.GetPathRoot(Path)!.TrimEnd('\\');
+        var name = new StringBuilder(LongestPath);
+        var length = (uint)name.Capacity;
+        var search = FindFirstFileNameW(LongPath + Path, 0, ref length, name);
+        if (search == InvalidHandle) throw Failure(Path);
+        try
+        {
+            do
+            {
+                // From the drive on: "\LabSources\Tools\x.exe".
+                if (!FolderTree.IsBelow(drive + name, folder)) return drive + name;
+                length = (uint)name.Capacity;
+            }
+            while (FindNextFileNameW(search, ref length, name));
+
+            return Marshal.GetLastWin32Error() == NoMoreItems ? null : throw Failure(Path);
+        }
+        finally { FindClose(search); }
+    }
+
+    /// <summary>
+    /// The processes that have it open, or a view of it in their memory. This one is among them. Restart Manager of Windows
+    /// asks the same, but only for files. Empty when the drive does not tell.
+    /// </summary>
+    public IReadOnlyList<int> FindUsers()
+    {
+        for (var size = 1024; size <= 1 << 20; size *= 4)
+        {
+            // A count, and then the number of each process. All have the size of a pointer.
+            var answer = new byte[size];
+            var status = NtQueryInformationFile(_handle, out _, answer, (uint)size, 47 /* FileProcessIdsUsingFileInformation */);
+            if (status == 0) return [.. Enumerable.Range(1, BitConverter.ToInt32(answer)).Select(i => (int)BitConverter.ToInt64(answer, i * sizeof(long)))];
+            if (status != TooSmall) return [];
+        }
+
+        return [];
+    }
+
+    private const int LongestPath = 32767;
+    private const nint InvalidHandle = -1;
+    private const uint TooSmall = 0xC0000004;
 
     /// <summary>Where a file or folder really is, behind every link. Null when it is not there.</summary>
     public static string? FindRealPath(string path)
@@ -386,6 +485,30 @@ internal sealed class FolderItem : IDisposable
 
     [StructLayout(LayoutKind.Sequential)]
     private struct AttributeTag { public uint Attributes; public uint Tag; }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct FileInformation { public uint Attributes; public long Created, Used, Changed; public uint Drive, SizeHigh, SizeLow, Names, IdHigh, IdLow; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoStatus { public nint Status, Information; }
+
+    [DllImport("ntdll.dll", ExactSpelling = true)]
+    private static extern uint NtQueryInformationFile(SafeFileHandle file, out IoStatus status, byte[] information, uint length, int kind);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation info);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint FindFirstFileNameW(string path, uint flags, ref uint length, StringBuilder name);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FindNextFileNameW(nint search, ref uint length, StringBuilder name);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FindClose(nint search);
 
     [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFileW(string name, uint access, uint share, nint security, uint disposition, uint flags, nint template);

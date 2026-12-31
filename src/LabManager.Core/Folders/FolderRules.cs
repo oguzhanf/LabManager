@@ -67,6 +67,9 @@ public sealed class FolderRules(LabFolderKind kind, string administrators = AclT
             _ => "",
         };
 
+    /// <summary>The rights of a new file, as SDDL. It takes none from its folder, so it has them from the first moment.</summary>
+    public string NewFile => $"O:{administrators}G:{administrators}D:P(A;;FA;;;SY)(A;;FA;;;{administrators})";
+
     /// <summary>
     /// Who can change an item, besides administrators and Windows. The owner counts, because he can give himself every right.
     /// By default everybody may add something to the lab store. That changes no lab, so it does not count here.
@@ -75,6 +78,17 @@ public sealed class FolderRules(LabFolderKind kind, string administrators = AclT
     {
         var owner = item.Owner?.Value ?? Everyone;
         var others = OthersWith(item, kind == LabFolderKind.Definitions && isDirectory ? Change & ~Add : Change);
+        return IsOther(owner) ? [owner, .. others.Where(o => o != owner)] : others;
+    }
+
+    /// <summary>
+    /// Who else can give himself every right on an item: its owner, and whoever may change its rights. When he has it open, he
+    /// can do that also after he has lost the right.
+    /// </summary>
+    public IReadOnlyList<string> OthersInControl(RawSecurityDescriptor item)
+    {
+        var owner = item.Owner?.Value ?? Everyone;
+        var others = OthersWith(item, 0x40000 | 0x80000 | All);
         return IsOther(owner) ? [owner, .. others.Where(o => o != owner)] : others;
     }
 
@@ -120,7 +134,8 @@ public sealed class FolderRules(LabFolderKind kind, string administrators = AclT
             : [.. Entries(item).Where(e => e.AceQualifier == AceQualifier.AccessAllowed && (e.AccessMask & rights) != 0)
                 .Select(e => e.SecurityIdentifier.Value).Where(IsOther).Distinct()];
 
-    private bool IsOther(string sid) =>
+    /// <summary>Whether an account, as a SID, is somebody besides administrators and Windows.</summary>
+    public bool IsOther(string sid) =>
         sid != administrators && sid is not (AclTrust.System or AclTrust.Administrators or AclTrust.TrustedInstaller)
         && !IsOwnerOfNewItem(sid) && !IsSandbox(sid) && !IsOfHyperV(sid);
 
