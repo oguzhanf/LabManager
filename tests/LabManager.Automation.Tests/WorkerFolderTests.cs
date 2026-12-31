@@ -540,6 +540,65 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
         Assert.True(Directory.Exists(Path.Combine(_programData, "AutomatedLab", "Labs", "lab1")));
     }
 
+    /// <summary>
+    /// AutomatedLab deletes these folders by their path, as administrator. Whoever can change one could put a link to other
+    /// files in its place.
+    /// </summary>
+    [Theory]
+    [InlineData(@"Machines\lab1-DC1", FileSystemRights.Modify, "can be changed by every user")]
+    [InlineData(@"Machines\lab1-DC1\lab1-DC1.vhdx", FileSystemRights.Write, "can be changed by every user")]
+    [InlineData("Machines", FileSystemRights.DeleteSubdirectoriesAndFiles, "can be renamed by every user")]
+    [InlineData(@"Machines\Disks", FileSystemRights.Modify, "can be changed by every user", true)] // for additional disks, which only go with the lab
+    public async Task WhatOthersCanChange_IsNotDeletedWithAMachineOrALab(string open, FileSystemRights rights, string because, bool onlyWithLab = false)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var disk = Write(@"Machines\lab1-DC1\lab1-DC1.vhdx");
+        Write(@"Machines\Disks\data.vhdx");
+        WriteLab("lab1", "lab1-DC1");
+        Write(@"AutomatedLab\Labs\lab1\Lab.xml", $"""<Lab><Target Path="{_programData}\Machines" /></Lab>""");
+        Allow(open, rights, onlyHere: true);
+
+        var output = await RunAsync($$"""
+            function global:Get-VM { [CmdletBinding()] param($Name) [pscustomobject]@{ Name = 'lab1-DC1' } }
+            function global:Get-VMHardDiskDrive { param($VM) [pscustomobject]@{ Path = '{{disk}}' } }
+            function global:Remove-Lab { [CmdletBinding(SupportsShouldProcess)] param($Name) Note "remove $Name" }
+            function global:Remove-LabVM { [CmdletBinding()] param($ComputerName) Note "remove $ComputerName" }
+            $null = $global:Machines.Add([pscustomobject]@{ Name = 'lab1-DC1'; ResourceName = 'lab1-DC1'; Roles = @() })
+            Invoke-Job 'RemoveLab' @{ labName = 'lab1' }
+            Invoke-Job 'ModifyLab' @{ labName = 'lab1'; removeMachines = @('lab1-DC1') }
+            """);
+
+        var ends = output.Where(l => l.StartsWith("FAILED Refusing to remove '", StringComparison.Ordinal)).ToList();
+        Assert.Equal(onlyWithLab ? 1 : 2, ends.Count);
+        Assert.All(ends, end =>
+        {
+            Assert.Contains($"'{Path.Combine(_programData, open)}' {because}", end);
+            Assert.Contains("'Machine folder', to protect the folder", end);
+        });
+        Assert.DoesNotContain("CALL remove lab1", output);
+        Assert.Equal(onlyWithLab, output.Contains("CALL remove lab1-DC1"));
+    }
+
+    [Fact]
+    public async Task ALabInFoldersThatOnlyAdministratorsCanChange_IsRemoved()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var disk = Write(@"Machines\lab1-DC1\lab1-DC1.vhdx");
+        WriteLab("lab1", "lab1-DC1");
+        Write(@"AutomatedLab\Labs\lab1\Lab.xml", $"""<Lab><Target Path="{_programData}/Machines" /></Lab>""");
+
+        var output = await RunAsync($$"""
+            function global:Get-VM { [CmdletBinding()] param($Name) [pscustomobject]@{ Name = 'lab1-DC1' } }
+            function global:Get-VMHardDiskDrive { param($VM) [pscustomobject]@{ Path = '{{disk}}' } }
+            function global:Remove-Lab { [CmdletBinding(SupportsShouldProcess)] param($Name) Note "remove $Name" }
+            Invoke-Job 'RemoveLab' @{ labName = 'lab1' }
+            """);
+
+        Assert.Contains("CALL remove lab1", output);
+    }
+
     [Fact]
     public async Task ALabWithAPartOnVMware_IsNotLoaded()
     {

@@ -273,6 +273,8 @@ machine that runs writes the files of a checkpoint itself. Each can change what 
 - Whoever can rename a folder above the lab sources or the machine folder can put something else in its place. So the
   jobs, Capabilities, Settings and the builder check these as well, up to the drive, and accept no link among them. No plan
   changes them: they are not folders of labs. A folder directly on a drive is safe with the rights of Windows.
+- AutomatedLab deletes a machine with the folder that its first disk is in, and a lab with its additional disks, all by
+  their paths. So these are only removed while nobody else can change what is deleted, or a folder above it.
 - A definition keeps full paths, also of the day it was made. A job that installs something checks what it names outside
   the lab sources in the same way. Of what is on another computer, nobody can tell who may change it: only scripts that
   run on this computer stop the job then. A lab whose own files are in another folder is not used. It is a copy, and

@@ -147,7 +147,7 @@ public class FolderReadinessTests
         var report = Machines(new MachineFolder(Report(LabFolderKind.Machines), []), new MachineFolder(old, ["lab1", "lab2"]));
 
         Assert.Equal((ReadinessState.Limited, "folders.protect.machines"), Of(report));
-        Assert.StartsWith("lab1, lab2 cannot get more machines, because every user of this computer", report.Summary);
+        Assert.StartsWith("Machines of lab1, lab2 cannot be added or removed, because every user of this computer", report.Summary);
         Assert.Contains(report.Evidence, e => e is { Label: "Machines of lab1, lab2", Value: @"E:\Old" });
     }
 

@@ -123,6 +123,26 @@ public sealed class LabJobLiveTests(ITestOutputHelper output) : IAsyncLifetime
         AssertStateIsKept(account);
     }
 
+    /// <summary>AutomatedLab deletes the folder of a machine by its path, and everything that is in it.</summary>
+    [ThrowawayHostFact]
+    public async Task ALab_IsRemovedWithItsMachine_OnceOnlyAdministratorsCanChangeWhatIsDeleted()
+    {
+        Assert.Equal([ProtectStore], await FixDefinitionsAsync());
+        await RealHost.AskAsync($"$null = icacls '{Machines}' /grant '*S-1-5-32-545:(OI)(CI)M' /t");
+        var folder = Path.Combine(Machines, Machine);
+
+        var refused = await FinishAsync("RemoveLab", ("labName", Lab));
+        Assert.StartsWith($"Refusing to remove '{Machine}'. '{folder}' can be changed by every user of this computer.", refused.ErrorMessage);
+        Assert.True(Directory.Exists(folder));
+
+        await LabFolderLiveTests.ApplyAsync(await new FolderPlans(Runner, State).ProtectAsync(Machines, LabFolderKind.Machines, [Lab]), new FolderPlanExecutor(Runner), output);
+        await RunAsync("RemoveLab", ("labName", Lab));
+
+        Assert.False(Directory.Exists(folder));
+        Assert.False(File.Exists(Path.Combine(Definition, "Lab.xml")));
+        Assert.Empty(await RealHost.AskAsync($"(Get-VM | Where-Object {{ $_.Name -eq '{Machine}' }}).Name"));
+    }
+
     /// <summary>
     /// What Explorer does when an administrator looks into the folders and chooses Continue: his account gets every right on
     /// each folder, and on everything in it. Explorer itself does not ask here, because the account of the tests has every
@@ -230,14 +250,20 @@ public sealed class LabJobLiveTests(ITestOutputHelper output) : IAsyncLifetime
     /// <summary>Starts a job and waits until it has succeeded.</summary>
     private async Task<JobSnapshot> RunAsync(string command, params (string Name, string Value)[] parameters)
     {
+        var job = await FinishAsync(command, parameters);
+        Assert.True(job.Status == JobStatus.Succeeded, $"{job.Title}: {job.Status}. {job.ErrorMessage}");
+        return job;
+    }
+
+    /// <summary>Starts a job and waits until it ends.</summary>
+    private async Task<JobSnapshot> FinishAsync(string command, params (string Name, string Value)[] parameters)
+    {
         var id = await StartAsync(command, parameters);
         using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         await foreach (var _ in Jobs.FollowAsync(id, limit.Token)) { }
 
         WriteLog(id);
-        var job = Jobs.GetSnapshot(id);
-        Assert.True(job.Status == JobStatus.Succeeded, $"{job.Title}: {job.Status}. {job.ErrorMessage}");
-        return job;
+        return Jobs.GetSnapshot(id);
     }
 
     private void WriteLog(string id)

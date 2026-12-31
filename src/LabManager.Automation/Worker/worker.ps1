@@ -964,10 +964,24 @@ function Assert-LabCanBeRemoved {
     }
 }
 
+function Assert-DeletableFolder {
+    <#
+    .SYNOPSIS
+        Refuses to remove a machine or a lab when somebody else can change what is deleted. AutomatedLab deletes files by
+        their path, as administrator, and a link would lead it to other files.
+    #>
+    param([string]$Path, [string]$Name)
+
+    $problem = Find-ProblemAt -Path $Path -Kind 'Machines'
+    if ($problem) {
+        throw "Refusing to remove '$Name'. $problem AutomatedLab deletes '$Path' as administrator, so it could delete other files. Open Capabilities, 'Machine folder', to protect the folder, then try again. Nothing was changed."
+    }
+}
+
 function Assert-OwnDiskFolder {
     <#
     .SYNOPSIS
-        Refuses to remove a machine when more than the machine would be deleted: AutomatedLab deletes the whole folder that
+        Refuses to remove a machine when more than the machine could be deleted: AutomatedLab deletes the whole folder that
         holds its first disk.
     #>
     param($Vm, [string]$Name, [string]$ResourceName)
@@ -979,6 +993,7 @@ function Assert-OwnDiskFolder {
     if ((Split-Path -Path $folder -Leaf) -ine $ResourceName) {
         throw "Refusing to remove '$Name': its disk is in '$folder', which is not a folder named after the VM, so deleting it could delete other files."
     }
+    Assert-DeletableFolder -Path $folder -Name $Name
 }
 
 function Get-LabMachineOrThrow {
@@ -1005,8 +1020,20 @@ function Invoke-LabLifecycleCommand {
 
     if ($Command -eq 'RemoveLab') {
         Assert-LabCanBeRemoved -LabName $labName
-        foreach ($name in Get-MachineNamesFromLabDirectory -Directory (Get-LabStorePath -LabName $labName)) {
+        $directory = Get-LabStorePath -LabName $labName
+        $machines = @(Get-MachineNamesFromLabDirectory -Directory $directory)
+        foreach ($name in $machines) {
             foreach ($vm in @(Get-VM -Name $name -ErrorAction SilentlyContinue)) { Assert-OwnDiskFolder -Vm $vm -Name $name -ResourceName $name }
+        }
+
+        # AutomatedLab also deletes the additional disks of the lab, which are in the folder of a machine or in "Disks".
+        $file = Join-Path $directory 'Lab.xml'
+        $target = if (Test-Path -LiteralPath $file) { (Read-LabFile -Path $file).SelectSingleNode('/Lab/Target/@Path') }
+        if ($target -and $target.Value) {
+            foreach ($folder in @('Disks') + $machines) {
+                $path = [System.IO.Path]::GetFullPath((Join-Path $target.Value $folder))
+                if (Test-Path -LiteralPath $path) { Assert-DeletableFolder -Path $path -Name $labName }
+            }
         }
     }
 

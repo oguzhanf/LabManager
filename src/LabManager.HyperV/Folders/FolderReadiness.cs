@@ -130,7 +130,7 @@ public static class FolderReadiness
     {
         var (report, labs) = folder;
         var stopped = isForNew ? ReadinessState.NeedsSetup : ReadinessState.Limited;
-        var stops = isForNew ? "No new machine can be created" : $"{string.Join(", ", labs)} cannot get more machines";
+        var stops = isForNew ? "No machine can be created or removed" : $"Machines of {string.Join(", ", labs)} cannot be added or removed";
         var elsewhere = isForNew ? " You can choose another folder in Settings, under Lab folders." : "";
 
         if (report.Obstacle is { } obstacle)
@@ -143,7 +143,7 @@ public static class FolderReadiness
         var blocks = FolderPlans.OthersIn(report, report.Foreign.Where(f => !f.IsLink && !f.Path.Contains('\\'))).Any();
         return blocks
             ? new() { State = stopped, Summary = $"{stops}, because {Accounts.Describe(others, own)} can change what is in '{report.Path}'.", ManualAction = problem }
-            : new() { State = ReadinessState.Limited, Summary = $"{Capital(Accounts.Describe(others, own))} can change some of the machines in '{report.Path}'.", ManualAction = problem };
+            : new() { State = ReadinessState.Limited, Summary = $"{Capital(Accounts.Describe(others, own))} can change some of the machines in '{report.Path}', so no job removes these.", ManualAction = problem };
     }
 
     private static int Rank(ReadinessState state) => state switch { ReadinessState.NeedsSetup => 2, ReadinessState.Limited => 1, _ => 0 };
