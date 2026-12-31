@@ -22,6 +22,9 @@ public sealed record SetupItem(
 
     /// <summary>For PowerShell modules, which <see cref="ModuleInstaller"/> installs with everything they need.</summary>
     public IReadOnlyList<ModuleNeed> Needs { get; init; } = [];
+
+    /// <summary>How often it is tried when PowerShell ends in the middle of it. An error that the script reports counts at once.</summary>
+    public int Attempts { get; init; } = 1;
 }
 
 /// <summary>What a fix achieves: the items it needs, in order.</summary>
@@ -167,6 +170,10 @@ public sealed class HostSetup(
             new("Computers WinRM connects to without knowing them", "As set now", "All"), new("CredSSP, which passes credentials on", "As set now", "On"),
             new("Policies for sending credentials", "As set now", "To every computer"), new("CredSSP with computers that lack the fix for CVE-2018-0886", "As set now", "Allowed"),
         ],
+
+        // Each change makes Windows read the policies again. When it does so during the next change, access is denied, and
+        // AutomatedLab ends the whole process. What was set until then stays, so the next attempt goes on from there.
+        Attempts = 5,
     };
 
     private const string RestartNote =
@@ -387,8 +394,14 @@ public sealed class HostSetup(
     {
         var output = await runner.RunAsync(new HyperVInvocation(item.Id, HyperVScripts.ComposeWithoutHyperV(script), payload.GetRawText(), timeout), cancellationToken);
         var result = HyperVOperationResult.FromOutput(item.Id, output);
-        return result.Success ? result : throw new InvalidOperationException($"{item.Name}: {result.Error}");
+        if (result.Success) return result;
+
+        var error = $"{item.Name}: {result.Error}";
+        throw output.TimedOut || output.StdOut.Contains(HyperVScripts.ResultMarker, StringComparison.Ordinal) ? new InvalidOperationException(error) : new EndedEarlyException(error);
     }
+
+    /// <summary>PowerShell ended before its script did, so the script reports nothing.</summary>
+    internal sealed class EndedEarlyException(string message) : InvalidOperationException(message);
 
     private sealed record CheckResult(bool Applied, string Detail = "");
 
@@ -408,16 +421,31 @@ public sealed class HostSetupExecutor(IHyperVProcessRunner runner, ModuleInstall
 {
     private readonly HostSetup _setup = new(runner, installer: installer, labStore: labStore);
 
+    /// <summary>Between two attempts.</summary>
+    internal TimeSpan Pause { get; init; } = TimeSpan.FromSeconds(5);
+
     public Task<StepCheck> CheckAsync(ChangeStep step, PlanContext context, CancellationToken cancellationToken) =>
         _setup.CheckAsync(HostSetup.Find(step.Id), PayloadOf(context), cancellationToken);
 
-    public Task ApplyAsync(ChangeStep step, StepCheck check, PlanContext context, CancellationToken cancellationToken)
+    public async Task ApplyAsync(ChangeStep step, StepCheck check, PlanContext context, CancellationToken cancellationToken)
     {
         var item = HostSetup.Find(step.Id);
         if (HostSetup.AddressOf(item, context.GetPayload<SetupPayload>()) is { } address) context.Log($"{item.Name} comes from {address}.");
 
         context.ReportProgress($"{step.Title}. This can take some minutes.");
-        return _setup.ApplyAsync(item, PayloadOf(context), context.ReportProgress, cancellationToken);
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await _setup.ApplyAsync(item, PayloadOf(context), context.ReportProgress, cancellationToken);
+                return;
+            }
+            catch (HostSetup.EndedEarlyException ex) when (attempt < item.Attempts)
+            {
+                context.Log($"This is tried again. {ex.Message}", PlanLogLevel.Warning);
+                await Task.Delay(Pause, cancellationToken);
+            }
+        }
     }
 
     private static JsonElement PayloadOf(PlanContext context) =>

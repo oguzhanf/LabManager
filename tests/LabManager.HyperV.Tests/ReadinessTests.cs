@@ -158,10 +158,17 @@ public class ReadinessTests
     {
         public List<string> Applied { get; } = [];
 
+        /// <summary>What PowerShell does instead of applying an item, one after the other.</summary>
+        public Queue<HyperVProcessOutput> Failures { get; } = new();
+
         public Task<HyperVProcessOutput> RunAsync(HyperVInvocation invocation, CancellationToken cancellationToken)
         {
             // Only the check assigns a result with "applied".
-            if (!invocation.Script.Contains("applied =", StringComparison.Ordinal)) Applied.Add(invocation.Operation);
+            if (!invocation.Script.Contains("applied =", StringComparison.Ordinal))
+            {
+                if (Failures.TryDequeue(out var failure)) return Task.FromResult(failure);
+                Applied.Add(invocation.Operation);
+            }
 
             var data = $$"""{"applied":{{(Applied.Contains(invocation.Operation) ? "true" : "false")}},"detail":"x"}""";
             return Task.FromResult(new HyperVProcessOutput(0, "@@LM@@{\"ok\":true,\"data\":" + data + "}", "", false));
@@ -189,11 +196,40 @@ public class ReadinessTests
     }
 
     /// <summary>A step that loads AutomatedLab, with a lab store below a temporary folder.</summary>
-    private static async Task<PlanResult> AllowLabRemotingAsync(SetupRunner runner, RightsFolder folder)
+    private static async Task<PlanResult> AllowLabRemotingAsync(SetupRunner runner, RightsFolder folder, Action<PlanEvent>? onEvent = null)
     {
         var plan = await new HostSetup(runner).BuildPlanAsync(HostSetup.AllowLabRemoting);
-        return await new PlanRunner(new FixedAccess(AccessLevel.Manage))
-            .RunAsync(plan, new PlanApproval(plan.Id), new HostSetupExecutor(runner, labStore: new LabStoreFolder(folder["AutomatedLab"], RightsFolder.Me)), null, null, CancellationToken.None);
+        var executor = new HostSetupExecutor(runner, labStore: new LabStoreFolder(folder["AutomatedLab"], RightsFolder.Me)) { Pause = TimeSpan.Zero };
+        return await new PlanRunner(new FixedAccess(AccessLevel.Manage)).RunAsync(plan, new PlanApproval(plan.Id), executor, onEvent: onEvent);
+    }
+
+    /// <summary>AutomatedLab ends the process when Windows reads the policies while they are changed.</summary>
+    [Theory]
+    [InlineData(4, true)]
+    [InlineData(5, false)]
+    public async Task LabRemoting_IsTriedAgain_WhenPowerShellEndsInTheMiddle(int times, bool succeeds)
+    {
+        using var folder = new RightsFolder();
+        var (runner, log) = (new SetupRunner(), new List<string>());
+        for (var i = 0; i < times; i++) runner.Failures.Enqueue(new HyperVProcessOutput(5, "Enabling CredSSP", "Access is denied.", false));
+
+        var result = await AllowLabRemotingAsync(runner, folder, e => { if (e is PlanEvent.Log line) log.Add(line.Message); });
+
+        Assert.Equal(succeeds, result.Succeeded);
+        Assert.Equal(4, log.Count(l => l.StartsWith("This is tried again.", StringComparison.Ordinal) && l.EndsWith("PowerShell exited with code 5: Access is denied.", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task AnErrorThatTheScriptReports_CountsAtOnce()
+    {
+        using var folder = new RightsFolder();
+        var runner = new SetupRunner();
+        runner.Failures.Enqueue(new HyperVProcessOutput(1, HyperVScripts.ResultMarker + "{\"ok\":false,\"error\":\"AutomatedLab could not be loaded.\"}", "", false));
+
+        var result = await AllowLabRemotingAsync(runner, folder);
+
+        Assert.EndsWith("AutomatedLab could not be loaded.", result.Error);
+        Assert.Empty(runner.Applied);
     }
 
     [Fact]

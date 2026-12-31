@@ -39,8 +39,18 @@ public sealed class LabJobLiveTests(ITestOutputHelper output) : IAsyncLifetime
     private readonly string _root = $@"C:\live-{Guid.NewGuid():N}"[..16];
     private string Machines => Path.Combine(_root, "AutomatedLab-VMs");
 
-    /// <summary>A lab store with the rights that Windows gives it, as after using only AutomatedLab: everybody can read it and add a lab.</summary>
     public async Task InitializeAsync()
+    {
+        try { await PrepareAsync(); }
+        catch
+        {
+            await DisposeAsync(); // xUnit does not when this fails, and the next test would find a second machine with this name
+            throw;
+        }
+    }
+
+    /// <summary>A lab store with the rights that Windows gives it, as after using only AutomatedLab: everybody can read it and add a lab.</summary>
+    private async Task PrepareAsync()
     {
         new FolderTree(LabFolderKind.Machines).Create(Machines);
         WriteDefinition();
