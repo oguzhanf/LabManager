@@ -34,7 +34,7 @@ public sealed class LabJobLiveTests(ITestOutputHelper output) : IAsyncLifetime
     private static readonly WorkerHost Worker = new();
     private static readonly JobHost Jobs = new(Worker, Labs);
 
-    private readonly string _root = $@"D:\live-{Guid.NewGuid():N}"[..16];
+    private readonly string _root = $@"C:\live-{Guid.NewGuid():N}"[..16];
     private string Machines => Path.Combine(_root, "AutomatedLab-VMs");
 
     /// <summary>A lab store with the rights that Windows gives it, as after using only AutomatedLab: everybody can read it and add a lab.</summary>

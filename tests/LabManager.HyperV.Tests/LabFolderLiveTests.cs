@@ -18,7 +18,8 @@ public sealed partial class LabFolderLiveTests(ITestOutputHelper output) : IAsyn
     private static readonly PowerShellProcessRunner Runner = new();
 
     private readonly HyperVOperations _hyperV = new(new FixedAccess(AccessLevel.Manage), Runner);
-    private readonly string _root = $@"D:\live-{Guid.NewGuid():N}"[..16];
+    /// <summary>On the drive of Windows, which has the rights that Windows gives a drive. GitHub sets up the other one.</summary>
+    private readonly string _root = $@"C:\live-{Guid.NewGuid():N}"[..16];
 
     private string Machines => Path.Combine(_root, "AutomatedLab-VMs");
     private string Sources => Path.Combine(_root, "LabSources");
