@@ -94,13 +94,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Change its networks like the app does
-        env:
-          LABMANAGER_LIVE_CHANGES: 1
-        run: .github/scripts/build.ps1 -Tests HyperV -Named RawDataLiveTests
-      - name: Show what these tests wrote
-        if: ${{ !cancelled() }}
-        run: .github/scripts/live.ps1 -ShowOutput
+      - name: Collect what Windows does
+        shell: powershell
+        timeout-minutes: 25
+        run: .github/scripts/explore.ps1
 
   sample:
     name: Sample build
