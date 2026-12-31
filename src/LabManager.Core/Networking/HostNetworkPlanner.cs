@@ -467,7 +467,8 @@ public static partial class HostNetworkPlanner
             return NetworkPlanPart.For(change with { Notice = CutOffNotice.WillNotBeUndone }, [.. said, whyNot], blockers);
 
         said.Add($"If a connection does not come back within {NetworkChange.ConnectionReturnTime.TotalSeconds:0} seconds, the change is undone."
-            + (now.Platform.IsRemoteSession ? " That includes your own session, so stay connected during this time." : ""));
+            + (now.Platform.IsRemoteSession ? " That includes your own session, so stay connected during this time." : "")
+            + (change is RouteChange { After: { NextHop: { } router, Destination.Length: > 0 } } ? $" {router} has to answer for that. If it does not, the change is not made." : ""));
 
         var part = NetworkPlanPart.For(change with { Notice = CutOffNotice.WillBeUndone }, said, blockers);
 

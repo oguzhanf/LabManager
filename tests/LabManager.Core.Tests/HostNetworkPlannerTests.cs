@@ -362,6 +362,15 @@ public class HostNetworkPlannerTests
     }
 
     [Fact]
+    public void SomeoneWhoUsesThisHostFromALab_IsMentionedToo()
+    {
+        var part = RouteToALab(Lab1.WithPeer("192.168.100.40", remoteDesktop: true), "192.168.100.40/32");
+
+        Assert.Contains("covers 192.168.100.40, from where this host is used through Remote Desktop", part.Warnings[0]);
+        Assert.Equal(CutOffNotice.WillBeUndone, Change<RouteChange>(part).Notice);
+    }
+
+    [Fact]
     public void DeletingTheRouteThatLeadsToTheUser_IsARiskToo()
     {
         var now = Office with
@@ -583,6 +592,7 @@ public class HostNetworkPlannerTests
             .Then(HostNetworkPlanner.SetNameRule(Lab1, "contoso.com", [A("192.168.100.10")]))
             .Then(HostNetworkPlanner.SetPortMapping(Lab1.WithNat("lab1", "192.168.100.0/24"), Port(443, "192.168.100.41", 443)))
             .Then(HostAddress(Office.WithPeer("192.168.110.7", remoteDesktop: true), "lab1", "192.168.110.1/24"))
+            .Then(HostNetworkPlanner.DeleteLeftoverMappings(Lab1 with { LeftoverMappings = [Port(8081, "192.168.100.42", 80)] }))
             .Then(NetworkPlanPart.For(new SwitchChange { After = new SwitchSettings { Name = "lab2", Type = SwitchType.Internal, HostHasAccess = true } }))
             .Then(NetworkPlanPart.For(new HostAdapterChange { SwitchName = "lab2", After = new HostAdapterSettings { Name = "lab2", VlanId = 20 } }))
             .Then(NetworkPlanPart.For(new DnsClientChange

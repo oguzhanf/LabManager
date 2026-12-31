@@ -25,11 +25,18 @@ public class HostNetworkAssemblerTests
     private static string Reference(string className, string key, string value) =>
         $@"\\HOST\root\virtualization\v2:{className}.CreationClassName=""{className}"",{key}=""{value}""";
 
-    private static SwitchPortRow HostPort(string switchId, string port, string name, string mac = "") =>
-        new($@"Microsoft:{switchId}\{IdOf(port)}", name, mac, [Reference("Msvm_ComputerSystem", "Name", "HOST")]);
+    private static SwitchPortRow HostPort(string switchId, string port, string name) =>
+        new($@"Microsoft:{switchId}\{IdOf(port)}", name, [Reference("Msvm_ComputerSystem", "Name", "HOST")]);
 
     private static SwitchPortRow UplinkPort(string switchId, string deviceId) =>
-        new($@"Microsoft:{switchId}\{IdOf("uplink port")}", "External", "", [Reference("Msvm_ExternalEthernetPort", "DeviceID", deviceId)]);
+        new($@"Microsoft:{switchId}\{IdOf("uplink port")}", "External", [Reference("Msvm_ExternalEthernetPort", "DeviceID", deviceId)]);
+
+    private static string Endpoint(string name, string system, string systemClass) =>
+        $@"\\HOST\root\virtualization\v2:Msvm_LANEndpoint.CreationClassName=""Msvm_LANEndpoint"",Name=""Microsoft:{name}"",SystemCreationClassName=""{systemClass}"",SystemName=""{system}""";
+
+    /// <summary>An adapter of the host on a port of a switch.</summary>
+    private static SwitchConnectionRow Connection(string adapterId, string switchId, string port) =>
+        new(Endpoint(IdOf(port), switchId, "Msvm_VirtualEthernetSwitch"), Endpoint("{" + adapterId + "}", "HOST", "Msvm_ComputerSystem"));
 
     private static HostNetworkRows OneLab() => new()
     {
@@ -38,7 +45,8 @@ public class HostNetworkAssemblerTests
         Addresses = [new(5, "192.168.1.10", 24, 3, 3), new(20, "192.168.100.1", 24, 1, 1), new(1, "127.0.0.1", 8, 2, 2)],
         Switches = [new(Lab1Switch, "lab1")],
         SwitchPorts = [HostPort(Lab1Switch, "port1", "lab1")],
-        HostPorts = [new("Microsoft:{" + Lab1Id + "}", "lab1", "00155D000002")],
+        HostPorts = [new("Microsoft:{" + Lab1Id + "}", "lab1")],
+        SwitchConnections = [Connection(Lab1Id, Lab1Switch, "port1")],
     };
 
     // ---- adapters and switches ----
@@ -58,32 +66,23 @@ public class HostNetworkAssemblerTests
         Assert.Equal(["Ethernet", "vEthernet (lab1)"], network.Interfaces.Select(i => i.Name));
     }
 
-    [Theory]
-    [InlineData("Microsoft:{11111111-0000-4000-8000-000000000001}", "00155D000002")] // another id, the same MAC address
-    [InlineData("", "")] // only the name
-    public void WhenHyperVGivesAnotherId_TheAdapterIsFoundAllTheSame(string deviceId, string mac)
-    {
-        var rows = OneLab();
-        rows.HostPorts = [new(deviceId, "lab1", mac)];
-
-        Assert.Equal(Lab1Switch, HostNetworkAssembler.Assemble(rows).FindInterface(Lab1Id)!.SwitchId);
-    }
-
     [Fact]
-    public void TwoAdaptersWithOneName_AreToldApartByMacAddress_AndNotGuessedWithoutIt()
+    public void AdaptersWithOneName_AreToldApartByTheirConnection_WhateverTheirPortIsCalled()
     {
+        var second = IdOf("vEthernet (lab1) 2");
         var rows = OneLab();
-        rows.Adapters = [.. rows.Adapters, SwitchAdapter("vEthernet (lab1) 2", 21, mac: "00155D000003")];
-        rows.Switches = [.. rows.Switches, new(External, "lab1")];
-        rows.HostPorts = [.. rows.HostPorts, new("Microsoft:{" + IdOf("vEthernet (lab1) 2") + "}", "lab1", "00155D000003")];
-        rows.SwitchPorts = [HostPort(Lab1Switch, "port1", "lab1", "00155D000002"), HostPort(External, "port2", "lab1", "00155D000003")];
+        rows.Adapters = [.. rows.Adapters, SwitchAdapter("vEthernet (lab1) 2", 21)];
+        rows.Switches = [.. rows.Switches, new(External, "nat")];
+        rows.HostPorts = [.. rows.HostPorts, new("Microsoft:{" + second + "}", "lab1")];
+        rows.SwitchPorts = [.. rows.SwitchPorts, HostPort(External, "port2", "Host Vnic " + External)];
+
+        // The ends in the other order, and a machine on the same switch.
+        var other = Connection(second, External, "port2");
+        rows.SwitchConnections = [.. rows.SwitchConnections, new(other.Dependent, other.Antecedent), Connection(Vm, External, "port3")];
 
         var network = HostNetworkAssembler.Assemble(rows);
         Assert.Equal(Lab1Switch, network.FindInterface(Lab1Id)!.SwitchId);
-        Assert.Equal(External, network.FindInterface(IdOf("vEthernet (lab1) 2"))!.SwitchId);
-
-        rows.SwitchPorts = [HostPort(Lab1Switch, "port1", "lab1"), HostPort(External, "port2", "lab1")];
-        Assert.All(HostNetworkAssembler.Assemble(rows).Interfaces, i => Assert.Equal("", i.SwitchId));
+        Assert.Equal((External, "lab1"), (network.FindInterface(second)!.SwitchId, network.FindInterface(second)!.PortName));
     }
 
     [Fact]
@@ -97,9 +96,9 @@ public class HostNetworkAssemblerTests
             [
                 UplinkPort(External, device),
                 // A machine on the private switch does not make it an internal one.
-                new($@"Microsoft:{Vm}\{IdOf("nic")}\C", "Network Adapter", "", [Reference("Msvm_VirtualEthernetSwitch", "Name", IdOf("isolated"))]),
+                new($@"Microsoft:{Vm}\{IdOf("nic")}\C", "Network Adapter", [Reference("Msvm_VirtualEthernetSwitch", "Name", IdOf("isolated"))]),
             ],
-            ExternalPorts = [new(device, "Contoso Gigabit Ethernet Adapter", "")],
+            ExternalPorts = [new(device, "Contoso Gigabit Ethernet Adapter")],
         };
 
         var network = HostNetworkAssembler.Assemble(rows);
@@ -227,9 +226,9 @@ public class HostNetworkAssemblerTests
 
     /// <param name="type">Null for NAT: Windows leaves out what is the default.</param>
     private static string Document(string id, string name, string? type, string switchId) =>
-        $$"""
-        {"ID":"{{id.ToLowerInvariant()}}","Name":"{{name}}","Health":{"Extra":{"SwitchGuid":"{{switchId.ToLowerInvariant()}}"}},
-         "SchemaVersion":{"Major":2,"Minor":0},{{(type is null ? "" : $"\"Type\":\"{type}\",")}}"Ipams":[{"Subnets":[{"IpAddressPrefix":"172.22.32.0/20"}]}]}
+        $$$"""
+        {"ID":"{{{id.ToLowerInvariant()}}}","Name":"{{{name}}}","Health":{"Extra":{"SwitchGuid":"{{{switchId.ToLowerInvariant()}}}"}},
+         "SchemaVersion":{"Major":2,"Minor":0},{{{(type is null ? "" : $"\"Type\":\"{type}\",")}}}"Ipams":[{"Subnets":[{"IpAddressPrefix":"172.22.32.0/20"}]}]}
         """;
 
     [Theory]
@@ -282,7 +281,8 @@ public class HostNetworkAssemblerTests
         var rows = OneLab();
         rows.Switches = [new(DefaultSwitchId, "Default Switch")];
         rows.SwitchPorts = [HostPort(DefaultSwitchId, "port1", "Default Switch")];
-        rows.HostPorts = [new("Microsoft:{" + Lab1Id + "}", "Default Switch", "")];
+        rows.HostPorts = [new("Microsoft:{" + Lab1Id + "}", "Default Switch")];
+        rows.SwitchConnections = [Connection(Lab1Id, DefaultSwitchId, "port1")];
         rows.Addresses = [new(20, "172.28.80.1", 20, 1, 1)];
 
         var network = HostNetworkAssembler.Assemble(rows);

@@ -35,10 +35,13 @@ internal sealed record MappingRow(
 internal sealed record SwitchRow(string Id, string Name);
 
 /// <summary>One Msvm_EthernetPortAllocationSettingData row, seen from the switch.</summary>
-internal sealed record SwitchPortRow(string InstanceId, string Name, string Mac, string[]? HostResource);
+internal sealed record SwitchPortRow(string InstanceId, string Name, string[]? HostResource);
 
 /// <summary>One Msvm_InternalEthernetPort row (an adapter of the host) or Msvm_ExternalEthernetPort row (a physical one).</summary>
-internal sealed record EthernetPortRow(string DeviceId, string Name, string Mac);
+internal sealed record EthernetPortRow(string DeviceId, string Name);
+
+/// <summary>One Msvm_ActiveConnection row: references to an endpoint on a switch and one of an adapter, in any order.</summary>
+internal sealed record SwitchConnectionRow(string Antecedent, string Dependent);
 
 /// <summary>One name resolution rule in the registry.</summary>
 internal sealed record NameRuleRow(
@@ -69,6 +72,7 @@ internal sealed class HostNetworkRows
     public IReadOnlyList<SwitchPortRow> SwitchPorts { get; set; } = [];
     public IReadOnlyList<EthernetPortRow> HostPorts { get; set; } = [];
     public IReadOnlyList<EthernetPortRow> ExternalPorts { get; set; } = [];
+    public IReadOnlyList<SwitchConnectionRow> SwitchConnections { get; set; } = [];
     public IReadOnlyList<VlanRow> Vlans { get; set; } = [];
     public IReadOnlyList<NameRuleRow> NameRules { get; set; } = [];
 
@@ -95,7 +99,7 @@ internal static partial class HostNetworkAssembler
     public static HostNetwork Assemble(HostNetworkRows rows)
     {
         var switches = Switches(rows);
-        var interfaces = Interfaces(rows, switches);
+        var interfaces = Interfaces(rows);
 
         return new HostNetwork
         {
@@ -118,12 +122,12 @@ internal static partial class HostNetworkAssembler
 
     // ---- adapters of the host ----
 
-    private static List<HostInterface> Interfaces(HostNetworkRows rows, IReadOnlyList<HostSwitch> switches)
+    private static List<HostInterface> Interfaces(HostNetworkRows rows)
     {
         var ip = rows.IpInterfaces.DistinctBy(i => i.Index).ToDictionary(i => i.Index);
         var dns = rows.Dns.DistinctBy(d => d.Index).ToDictionary(d => d.Index);
         var addresses = rows.Addresses.ToLookup(a => a.Index);
-        var ports = FindPorts(rows, switches);
+        var ports = FindPorts(rows);
 
         // Windows hides dozens of adapters that are only parts of its own network stack. One that has an address,
         // such as the adapter of WSL, is of interest all the same.
@@ -254,13 +258,9 @@ internal static partial class HostNetworkAssembler
     private static bool IsHostPort(SwitchPortRow port) => IsReferenceTo(port, "Msvm_ComputerSystem");
 
     /// <summary>The switch and VLAN of every adapter of the host that is on a switch, by adapter id.</summary>
-    private static Dictionary<string, HostPort> FindPorts(HostNetworkRows rows, IReadOnlyList<HostSwitch> switches)
+    private static Dictionary<string, HostPort> FindPorts(HostNetworkRows rows)
     {
-        var switchIds = switches.Select(s => s.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var switchPorts = rows.SwitchPorts
-            .Where(p => p.HostResource is { Length: > 0 } && IsHostPort(p)
-                        && HyperVInventory.VmIdFromInstanceId(p.InstanceId) is { } owner && switchIds.Contains(owner))
-            .ToList();
+        var adapters = rows.HostPorts.DistinctBy(p => ExtractGuid(p.DeviceId)).ToDictionary(p => ExtractGuid(p.DeviceId), p => p.Name);
 
         var vlans = new Dictionary<string, VlanRow>(StringComparer.OrdinalIgnoreCase);
         foreach (var vlan in rows.Vlans)
@@ -268,38 +268,26 @@ internal static partial class HostNetworkAssembler
 
         var result = new Dictionary<string, HostPort>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var port in rows.HostPorts)
+        // Not by name: several adapters can have the same one, and Windows gives the port of a container network
+        // another name than its adapter.
+        foreach (var (antecedent, dependent) in rows.SwitchConnections)
         {
-            // Two adapters of the host can have the same name on different switches. Their MAC addresses then tell
-            // them apart. Without that the adapter is shown without a switch, because a guess could change the
-            // wrong one later.
-            var candidates = switchPorts.Where(p => string.Equals(p.Name, port.Name, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (candidates.Count > 1)
-                candidates = candidates.Where(p => NormalizeMac(p.Mac) is { Length: > 0 } mac && mac == NormalizeMac(port.Mac)).ToList();
+            var (onSwitch, atAdapter) = IsOnSwitch(antecedent) ? (antecedent, dependent) : (dependent, antecedent);
+            if (!IsOnSwitch(onSwitch) || !adapters.TryGetValue(NameOf(atAdapter), out var name)) continue;
 
-            if (candidates is not [var found] || FindAdapter(rows, port) is not { } adapter) continue;
-
+            var switchId = ExtractGuid(HyperVInventory.ExtractQuotedValue(onSwitch, "SystemName") ?? "");
             var (mode, vlanId, _) = NetworkAdapterAssembler.MapVlan(
-                NetworkAdapterAssembler.PortKey(found.InstanceId) is { } key ? vlans.GetValueOrDefault(key) : null);
+                NetworkAdapterAssembler.PortKey($@"Microsoft:{switchId}\{NameOf(onSwitch)}") is { } key ? vlans.GetValueOrDefault(key) : null);
 
-            result[adapter.Id] = new HostPort(
-                port.Name, HyperVInventory.VmIdFromInstanceId(found.InstanceId)!.ToUpperInvariant(), mode, vlanId);
+            result[NameOf(atAdapter)] = new HostPort(name, switchId, mode, vlanId);
         }
 
         return result;
-    }
 
-    /// <summary>The network adapter behind an adapter in Hyper-V: by id, else by MAC address, else by name.</summary>
-    private static AdapterRow? FindAdapter(HostNetworkRows rows, EthernetPortRow port)
-    {
-        var id = ExtractGuid(port.DeviceId);
-        if (rows.Adapters.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase)) is { } byId) return byId;
+        static bool IsOnSwitch(string endpoint) =>
+            HyperVInventory.ExtractQuotedValue(endpoint, "SystemCreationClassName") == "Msvm_VirtualEthernetSwitch";
 
-        var mac = NormalizeMac(port.Mac);
-        var byMac = rows.Adapters.Where(a => !a.IsHardware && mac.Length > 0 && NormalizeMac(a.Mac) == mac).ToList();
-        if (byMac is [var only]) return only;
-
-        return rows.Adapters.FirstOrDefault(a => string.Equals(a.Name, $"vEthernet ({port.Name})", StringComparison.OrdinalIgnoreCase));
+        static string NameOf(string endpoint) => ExtractGuid(HyperVInventory.ExtractQuotedValue(endpoint, "Name") ?? "");
     }
 
     // ---- routes ----

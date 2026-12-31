@@ -95,8 +95,25 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
             throw new PlanOutOfDateException("This change can interrupt a connection of this host by now, which the review did not say.");
 
         var contacts = await FindContactsAsync(change, now, cancellationToken);
+        if (change is RouteChange route) await RequireRouterAsync(route, now, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         await RunGuardedAsync(change, now, contacts, context);
+    }
+
+    /// <summary>
+    /// Windows uses a route only while its router answers. With a router that is off, a connection is lost when it
+    /// starts, long after the test. So a promised undo needs one that is there now. This is not asked while preparing,
+    /// because an earlier step of the plan can start the router.
+    /// </summary>
+    private async Task RequireRouterAsync(RouteChange change, HostNetwork now, CancellationToken cancellationToken)
+    {
+        // Another default route is judged at the end of the test: Windows may not even prefer it.
+        if (change is not { Notice: CutOffNotice.WillBeUndone, After: { NextHop: { } router, Destination.Length: > 0 } after }) return;
+
+        if (after.Interface.Find(now) is { } adapter && !await services.Connection.IsThereAsync(router, adapter.Index, cancellationToken))
+            throw new InvalidOperationException(
+                $"{router} does not answer. Windows would use this route only once it does, and by then nothing undoes the change when a connection is lost. " +
+                "It was not made. Start that computer, and then try again.");
     }
 
     /// <summary>What answers this host before a change, and so has to answer after it.</summary>
@@ -106,7 +123,9 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
     /// their connection ends when nothing of this host gets there any more.
     /// </param>
     /// <param name="HasRemoteUser">Whether the person who uses the app is connected. Null when that is not remote.</param>
-    private sealed record Contacts(ConnectionTest Network, IReadOnlyList<HostPeer> Servers, IReadOnlyList<HostPeer> RemoteUsers, bool? HasRemoteUser)
+    /// <param name="Router">The router of the default route.</param>
+    private sealed record Contacts(
+        ConnectionTest Network, IReadOnlyList<HostPeer> Servers, IReadOnlyList<HostPeer> RemoteUsers, bool? HasRemoteUser, Ipv4Address? Router)
     {
         /// <summary>
         /// A session looks connected for a while after its connection was cut, until Windows gives up sending. So
@@ -125,7 +144,8 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
         var answers = await Task.WhenAll(diverted.Select(p => services.Connection.AnswersAsync(p, cancellationToken)));
 
         var contacts = new Contacts(await network,
-            diverted.Where((_, i) => answers[i]).ToList(), diverted.Where(p => p.IsRemoteDesktop).ToList(), services.Connection.HasRemoteUser());
+            diverted.Where((_, i) => answers[i]).ToList(), diverted.Where(p => p.IsRemoteDesktop).ToList(), services.Connection.HasRemoteUser(),
+            now.FindDefaultRoute()?.NextHop);
         if (change.Notice != CutOffNotice.WillBeUndone) return contacts;
 
         // All of them are reached in the same new way, so one that answers is enough.
@@ -213,8 +233,14 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
         if (before.RemoteUsers.FirstOrDefault(u => !now.Peers.Any(p => p.IsRemoteDesktop && p.Address == u.Address)) is { } user)
             return $"The Remote Desktop session from {user.Address}";
 
-        return before.Servers.Where((_, i) => !answers[i]).FirstOrDefault() is { } server ? $"The connection with {server.Address}" : null;
+        if (before.Servers.Where((_, i) => !answers[i]).FirstOrDefault() is { } server) return $"The connection with {server.Address}";
+
+        // While a new router is silent, Windows uses the earlier one. Then all of this says nothing about the new one.
+        return now.FindDefaultRoute() is { NextHop: { } router } route && router != before.Router && now.FindInterface(route.InterfaceId) is { } adapter
+               && !await services.Connection.IsThereAsync(router, adapter.Index)
+            ? $"The connection with the router {router}" : null;
     }
+
     /// <summary>Makes the change and waits until Windows shows it. Returns whether it does.</summary>
     private async Task<bool> RunAsync(NetworkChange change, HostNetwork now)
     {

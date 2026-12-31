@@ -18,6 +18,12 @@ public interface IHostConnection
     Task<bool> AnswersAsync(HostPeer peer, CancellationToken cancellationToken = default) => Task.FromResult(false);
 
     /// <summary>
+    /// True when a computer on the network of this adapter says that it has the address (ARP). Every computer does,
+    /// also one that answers no ping. As long as nobody does, Windows does not use the address as a router.
+    /// </summary>
+    Task<bool> IsThereAsync(Ipv4Address address, int interfaceIndex, CancellationToken cancellationToken = default) => Task.FromResult(true);
+
+    /// <summary>
     /// True while someone is connected to the remote session that this process runs in, and false when that
     /// connection has ended. Null when the process does not run in a remote session.
     /// </summary>
@@ -61,6 +67,9 @@ public sealed class HostConnection : IHostConnection
             return false;
         }
     }
+
+    public Task<bool> IsThereAsync(Ipv4Address address, int interfaceIndex, CancellationToken cancellationToken = default) =>
+        Task.Run(() => AddressResolution.Answers(ToAddress(address), interfaceIndex), cancellationToken);
 
     private static async Task<bool> PingAsync(Ipv4Address? address)
     {

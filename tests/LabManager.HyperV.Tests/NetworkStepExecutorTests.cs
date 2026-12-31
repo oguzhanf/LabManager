@@ -250,6 +250,11 @@ public class NetworkStepExecutorTests
         /// <summary>Whether the user of the app is connected. Null for someone at this host.</summary>
         public Func<bool?> RemoteUser { get; init; } = () => null;
 
+        /// <summary>Whether a computer has the address. Only then Windows uses it as a router.</summary>
+        public Func<Ipv4Address, bool> IsThere { get; init; } = _ => true;
+
+        public Task<bool> IsThereAsync(Ipv4Address address, int interfaceIndex, CancellationToken cancellationToken = default) => Task.FromResult(IsThere(address));
+
         public bool? HasRemoteUser() => RemoteUser();
 
         public Task<ConnectionTest> TestAsync(HostNetwork now, CancellationToken cancellationToken = default) =>
@@ -687,6 +692,43 @@ public class NetworkStepExecutorTests
             Assert.Contains("The connection with 10.8.0.5".ToLowerInvariant(), result.Error!.ToLowerInvariant());
             Assert.EndsWith(error, result.Error);
         }
+    }
+
+    [Fact]
+    public async Task ARouterThatIsOff_StopsTheChange_BecauseTheLossWouldComeWhenItStarts()
+    {
+        var now = Lab1.WithPeer("10.7.0.21", remoteDesktop: true);
+        var route = HostNetworkPlanner.SetRoute(now, P("10.0.0.0/8"), A("192.168.100.4"));
+        Assert.EndsWith("192.168.100.4 has to answer for that. If it does not, the change is not made.", route.Warnings[^1]);
+
+        var host = new FakeHost(now);
+        var (result, _) = await RunAsync(route, Services(host, connection: new FakeConnection(host) { IsThere = _ => false }));
+
+        Assert.StartsWith("192.168.100.4 does not answer.", result.Error);
+        Assert.Empty(host.Operations);
+
+        // An earlier step of the plan can start it.
+        host = new FakeHost(now);
+        (result, _) = await RunAsync(HostNetworkPlanner.ShareNat(now, P("192.168.100.0/24")).Then(route),
+            Services(host, connection: new FakeConnection(host) { IsThere = _ => host.Operations.Count > 0 }));
+
+        Assert.True(result.Succeeded, result.Error);
+    }
+
+    [Theory]
+    [InlineData(1, false)] // Windows prefers it, and will use it when it starts
+    [InlineData(500, true)]
+    public async Task ANewDefaultRouterThatIsOff_CountsAsALoss_WhenWindowsPrefersIt(int metric, bool stays)
+    {
+        var now = Lab1 with { Routes = Lab1.Routes.Select(r => r.IsDefault ? r with { Metric = 100 } : r).ToList() };
+        var host = new FakeHost(now);
+
+        var (result, _) = await RunAsync(HostNetworkPlanner.SetRoute(now, P("0.0.0.0/0"), A("192.168.100.4"), metric: metric),
+            Services(host, connection: new FakeConnection(host) { IsThere = a => a == A("192.168.1.1") }));
+
+        Assert.Equal(stays, result.Succeeded);
+        Assert.Equal(stays, host.Now.Routes.Count(r => r.IsDefault) == 2);
+        if (!stays) Assert.StartsWith("The connection with the router 192.168.100.4 did not come back", result.Error);
     }
 
     [Theory]
