@@ -206,6 +206,10 @@ public sealed class HyperVHostInfo
 
     /// <summary>Default folder for new virtual machine configuration.</summary>
     public string VirtualMachinePath { get; init; } = "";
+
+    /// <summary>The fixed volume that a folder is on, whether or not the folder exists. Null when it is on another kind.</summary>
+    public HostVolume? FindVolume(string? folder) =>
+        folder is null ? null : Volumes.FirstOrDefault(v => v.Name.Length > 0 && folder.StartsWith(v.Name, StringComparison.OrdinalIgnoreCase));
 }
 
 /// <summary>A fixed local volume on the host.</summary>

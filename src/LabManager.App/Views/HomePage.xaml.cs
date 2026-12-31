@@ -138,11 +138,10 @@ public sealed partial class HomePage : Page
         MemoryCard.Note = $"of {Format.Bytes(info.TotalMemoryBytes)}, {info.LogicalProcessorCount} logical processors";
         MemoryCard.Used = info.TotalMemoryBytes > 0 ? 1 - (double)info.AvailableMemoryBytes / info.TotalMemoryBytes : null;
 
-        // The drive that new machines go to.
-        var drive = Path.GetPathRoot(info.VirtualHardDiskPath)?.TrimEnd('\\');
-        if ((info.Volumes.FirstOrDefault(v => v.Name.Equals(drive, StringComparison.OrdinalIgnoreCase)) ?? info.Volumes.MaxBy(v => v.FreeBytes)) is not { } volume) return;
+        var forMachines = info.FindVolume(host.MachineFolder);
+        if ((forMachines ?? info.Volumes.MaxBy(v => v.FreeBytes)) is not { } volume) return;
         DiskCard.Value = Format.Bytes(volume.FreeBytes);
-        DiskCard.Note = $"of {Format.Bytes(volume.TotalBytes)} on {volume.Name}" + (volume.Name.Equals(drive, StringComparison.OrdinalIgnoreCase) ? ", where new disks go" : "");
+        DiskCard.Note = $"of {Format.Bytes(volume.TotalBytes)} on {volume.Name}" + (forMachines is null ? "" : ", where new machines go");
         DiskCard.Used = volume.TotalBytes > 0 ? 1 - (double)volume.FreeBytes / volume.TotalBytes : null;
     }
 
