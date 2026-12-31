@@ -107,12 +107,18 @@ switch ($PSCmdlet.ParameterSetName) {
         powershell.exe -NoProfile -Command "`$ProgressPreference = 'SilentlyContinue'; Install-Module AutomatedLab -Scope AllUsers -AllowClobber -SkipPublisherCheck -Force; (Get-Module AutomatedLab -ListAvailable).Version.ToString()"
         if ($LASTEXITCODE -ne 0) { throw "AutomatedLab could not be installed (code $LASTEXITCODE)." }
 
-        # Once as everybody loads it, and once from the folders that the app allows.
-        $load = "try { Import-Module AutomatedLab -ErrorAction Stop; 'It loads.' } catch { `"It does not load: `$_`"; `$_.InvocationInfo.PositionMessage; `$_.ScriptStackTrace }"
-        Show 'Does AutomatedLab load' { powershell.exe -NoProfile -NonInteractive -Command $load }
-        Show 'Does it load from the folders of the app' {
-            powershell.exe -NoProfile -NonInteractive -Command "`$env:PSModulePath = `"`$PSHOME\Modules;`$env:ProgramFiles\WindowsPowerShell\Modules`"; $load"
+        # While AutomatedLab loads, it looks into LabSources. Without that folder, this gives an error.
+        $create = 'Import-Module AutomatedLab; New-LabSourcesFolder -DriveLetter D -Force'
+        $ways = [ordered]@{
+            'Without LabSources: load it like the worker of the app' = 'Import-Module AutomatedLab -ErrorAction Stop'
+            'Without LabSources: create the folder like the app'     = "`$ErrorActionPreference = 'Stop'; $create"
+            'Without LabSources: create the folder and go on after errors' = $create
+            'With LabSources: load it like the worker of the app'    = 'Import-Module AutomatedLab -ErrorAction Stop'
         }
+        foreach ($way in $ways.Keys) {
+            Show $way { powershell.exe -NoProfile -NonInteractive -Command "try { $($ways[$way]) | Out-Null; 'It works.' } catch { `"It does not work: `$_`"; `$_.ScriptStackTrace }; `"D:\LabSources is there: `$(Test-Path D:\LabSources)`"" }
+        }
+        New-Item D:\LabSources\ISOs -ItemType Directory -Force | Out-Null
 
         $store = New-Item (Join-Path $env:ProgramData 'AutomatedLab\Labs') -ItemType Directory -Force
         Copy-Item tests\LabManager.Core.Tests\Fixtures\lab2 $store -Recurse
