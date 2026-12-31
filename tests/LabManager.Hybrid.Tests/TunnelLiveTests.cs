@@ -58,7 +58,13 @@ public class TunnelLiveTests(ITestOutputHelper output)
     {
         var world = new TunnelWorld(output);
         await DescribeRouterAsync(world);
-        await LinkAsync(world, "A new link", GatewaySizes.Basic);
+        await world.TryAsync("A new link", async () =>
+        {
+            await world.ApplyAsync(await world.PlanNewAsync(GatewaySizes.Basic, hostUsesLink: false, withNames: false));
+            await world.WaitForTunnelAsync(isUp: true);
+        }, isNeeded: true);
+        if (await world.PingAsync(Machine, AzureMachineAddress) == 0) await world.TryAsync("Where the packets get lost", () => ExploreLossAsync(world));
+        await world.TryAsync("Machines on both sides reach each other", () => world.AssertTrafficAsync(), isNeeded: true);
 
         // Azure cannot open the tunnel, so it has to stay usable without traffic.
         await world.TryAsync("Azure reaches the lab after 12 minutes without traffic", async () =>
@@ -86,6 +92,52 @@ public class TunnelLiveTests(ITestOutputHelper output)
         });
 
         world.AssertAllWorked();
+    }
+
+    /// <summary>Temporary, for whoever looks for the cause: on a router of AutomatedLab without a desktop, small packets from the tunnel vanish in it.</summary>
+    private static async Task ExploreLossAsync(TunnelWorld world)
+    {
+        const string look = """
+            Get-NetAdapterChecksumOffload -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name): IPv4 $($_.IpIPv4Enabled), TCP $($_.TcpIPv4Enabled)" }
+            Get-NetAdapterIPsecOffload -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name): IPsec offload $($_.Enabled)" }
+            Get-NetFirewallProfile | ForEach-Object { "firewall $($_.Name): $($_.Enabled), in $($_.DefaultInboundAction)" }
+            Get-NetConnectionProfile -ErrorAction SilentlyContinue | ForEach-Object { "network $($_.InterfaceAlias): $($_.NetworkCategory)" }
+
+            pktmon.exe stop | Out-Null; pktmon.exe filter remove | Out-Null
+            pktmon.exe filter add -i 10.0.1.4 | Out-Null
+            pktmon.exe start --capture --comp all --type all --pkt-size 0 --file-name C:\loss.etl | Out-Null
+            "own ping: $(@(ping.exe -n 4 -w 1500 10.0.1.4 | Where-Object { $_ -match 'TTL=' }).Count) of 4"
+            pktmon.exe counters --type drop --drop-reason --include-hidden
+            pktmon.exe stop | Out-Null
+            pktmon.exe etl2txt C:\loss.etl --out C:\loss.txt | Out-Null
+            Get-Content C:\loss.txt | Where-Object { $_ -match '10\.0\.1\.4|[Dd]rop' } | Select-Object -Last 45 | ForEach-Object { "pkt $($_.Substring(0, [Math]::Min(260, $_.Length)))" }
+
+            netsh.exe wfp show netevents file=C:\events.xml timewindow=60 | Out-Null
+            $events = New-Object Xml.XmlDocument; $events.Load('C:\events.xml')
+            netsh.exe wfp show filters file=C:\filters.xml | Out-Null
+            $filters = New-Object Xml.XmlDocument; $filters.Load('C:\filters.xml')
+            $events.SelectNodes('//item[type]') | Where-Object { $_.type -match 'DROP' } | Group-Object { "$($_.type) $($_.SelectSingleNode('.//filterId').InnerText) $($_.SelectSingleNode('.//layerId').InnerText)" } | ForEach-Object {
+                $id = $_.Group[0].SelectSingleNode('.//filterId').InnerText
+                $filter = $filters.SelectSingleNode("//item[filterId='$id']")
+                "wfp $($_.Count) x $($_.Name): $($filter.displayData.name), $($filter.displayData.description), $($filter.layerKey)"
+            }
+            """;
+
+        async Task<bool> IsLostAsync(string when)
+        {
+            var (small, large) = (await world.PingAsync(Machine, AzureMachineAddress), await world.PingAsync(Machine, AzureMachineAddress, size: 6000));
+            world.Log($"---- {when}: {small} of 4 small packets, {large} of 4 large ones");
+            return small == 0;
+        }
+
+        world.Log($"---- What {Router} says\n{string.Join('\n', await world.LinesAsync(Router, look))}");
+        if (!await IsLostAsync("Before anything is tried")) return;
+        await world.DoAsync(Router, "Restart-Service RemoteAccess -Force; Start-Sleep -Seconds 10; Connect-VpnS2SInterface -Name (Get-VpnS2SInterface).Name -ErrorAction SilentlyContinue");
+        await world.WaitForTunnelAsync(isUp: true, minutes: 10);
+        if (!await IsLostAsync("After a restart of the service")) return;
+        await world.RestartAsync(Router);
+        await world.WaitForTunnelAsync(isUp: true, minutes: 10);
+        await IsLostAsync("After a restart of the machine");
     }
 
     // ---- repairs ----
