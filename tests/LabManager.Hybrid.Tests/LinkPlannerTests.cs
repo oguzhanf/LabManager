@@ -202,6 +202,21 @@ public class LinkPlannerTests
     }
 
     [Fact]
+    public void ARepair_IsBlockedToo_WhenItWouldSendTrafficForTheLabIntoTheTunnel()
+    {
+        // Somebody has given the virtual network the range of the lab since then.
+        var facts = Healthy.With((NetworkFacts n) => n with { AddressSpace = [AzureRange, LabRange] });
+
+        foreach (var aspects in new[] { LinkAspects.Interface, LinkAspects.MachineRoutes, LinkAspects.Link })
+            Assert.Contains(Plan(facts, KnownLink, aspects: aspects).Blockers, b => b.Contains("192.168.100.0/24 (the lab network 'lab1') overlaps"));
+
+        // A new key changes no route, and the review would not show one.
+        var key = Plan(facts, KnownLink, aspects: LinkAspects.Key);
+        Assert.Empty(key.Blockers);
+        Assert.Equal([AzureRange], Assert.IsType<SetVpnInterface>(key.Payload().Operations["machine:interface"]).Routes);
+    }
+
+    [Fact]
     public void AnAzureRangeThatCoversTheHostsOwnNetwork_IsAWarning()
     {
         var plan = Plan(Unlinked.With((NetworkFacts n) => n with { AddressSpace = [P("192.168.0.0/22")] }));

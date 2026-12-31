@@ -114,6 +114,9 @@ public sealed partial class LinkPlanner
     private bool _tunnelChanges;
     private bool _createsConnection;
 
+    /// <summary>True when the plan sends traffic for ranges somewhere else than before.</summary>
+    private bool _changesRoutes;
+
     private LinkPlanner(LinkPlanRequest request)
     {
         _request = request;
@@ -163,7 +166,6 @@ public sealed partial class LinkPlanner
         PlanMachine();
         PlanGateway(network);
         PlanConnection(network);
-        CheckRanges(network);
         PlanTunnel();
 
         // A machine that ended the tunnel has routes to Azure through it, and those stand against its new route as a lab machine.
@@ -175,6 +177,7 @@ public sealed partial class LinkPlanner
         var done = _draft.Count;
         PlanConnecting();
         PlanHost();
+        CheckRanges(network);
         SaveRecord(done);
 
         return Build();
@@ -251,9 +254,7 @@ public sealed partial class LinkPlanner
     private void CheckRanges(NetworkFacts network)
     {
         if (IsNew) foreach (var obstacle in network.Peerings.Select(p => p.Obstacle).OfType<string>()) _draft.Warn(obstacle);
-
-        var usesRanges = IsNew || _draft.Has<SetLocalGateway>() || _draft.Has<SetVpnInterface>() || _draft.Has<SetMachineRoutes>();
-        if (!usesRanges) return;
+        if (!IsNew && !_changesRoutes && !_draft.Has<SetLocalGateway>()) return;
 
         // An empty list would look as if there were no others.
         if (_facts.OtherLinksProblem is { } unread && (IsNew || _draft.Has<SetLocalGateway>()))
@@ -391,7 +392,9 @@ public sealed partial class LinkPlanner
 
         foreach (var range in _azureRanges)
         {
-            _draft.Add(HostNetworkPlanner.SetRoute(host.Network, range, next, through));
+            var route = HostNetworkPlanner.SetRoute(host.Network, range, next, through);
+            _changesRoutes |= route.Changes.Count > 0;
+            _draft.Add(route);
             Own(HostParts.Route(range, next));
         }
 

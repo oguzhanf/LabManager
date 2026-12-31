@@ -258,11 +258,15 @@ public sealed partial class LinkPlanner
         var replace = false;
         var wantedEncryption = _link.Encryption ?? EncryptionSettings.AzureDefault;
 
+        // A plan for another part of the link leaves the routes as they are, or the review would not show that they change.
+        var routes = current is null || Allows(LinkAspects.Interface) ? _azureRanges : current.Routes;
+
         if (current is null)
         {
+            _changesRoutes = true;
             encryption = wantedEncryption;
             changes.Add(new("Connects to", null, Gateway?.PublicAddress ?? "the address of the new gateway"));
-            changes.Add(new("Routes", null, string.Join(", ", _azureRanges)));
+            changes.Add(new("Routes", null, string.Join(", ", routes)));
             changes.Add(new("Encryption", null, encryption.ToString()));
             changes.Add(PropertyChange.Secret("Shared key", existsNow: false));
         }
@@ -272,8 +276,11 @@ public sealed partial class LinkPlanner
             {
                 if (Gateway?.PublicAddress is { } address && !(current.Destinations is [var only] && only == address))
                     changes.Add(new("Connects to", string.Join(", ", current.Destinations), address));
-                if (!current.Routes.ToHashSet().SetEquals(_azureRanges))
-                    changes.Add(new("Routes", string.Join(", ", current.Routes), string.Join(", ", _azureRanges)));
+                if (!current.Routes.ToHashSet().SetEquals(routes))
+                {
+                    _changesRoutes = true;
+                    changes.Add(new("Routes", string.Join(", ", current.Routes), string.Join(", ", routes)));
+                }
                 if (!current.IsEnabled) changes.Add(new("Enabled", "no", "yes"));
                 if (!current.StaysConnected) changes.Add(new("Stays connected", "no", "yes"));
 
@@ -297,7 +304,7 @@ public sealed partial class LinkPlanner
                 current is null ? $"Create the VPN interface '{name}' in '{gateway.Name}'" : $"Change the VPN interface '{name}' in '{gateway.Name}'",
                 new SetVpnInterface(gateway)
                 {
-                    Name = name, GatewayId = Gateway?.Id ?? _link.Azure.GatewayId, Routes = _azureRanges, Replace = replace,
+                    Name = name, GatewayId = Gateway?.Id ?? _link.Azure.GatewayId, Routes = routes, Replace = replace,
                     Encryption = replace ? wantedEncryption : encryption,
                     KeyOf = newKey || current is null || replace ? _link.Azure.ConnectionId : null,
                 },
@@ -368,6 +375,7 @@ public sealed partial class LinkPlanner
 
             var missing = RouteCheck.FindMissing(machine, _azureRanges, next, leaving);
             if (missing.Count == 0) continue;
+            _changesRoutes = true;
 
             var replaces = machine.Routes.Where(r => missing.Contains(r.Destination) && r.NextHop != next).Select(r => r.NextHop).FirstOrDefault();
 
