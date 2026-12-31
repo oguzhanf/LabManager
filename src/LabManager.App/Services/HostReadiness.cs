@@ -14,7 +14,7 @@ internal static class HostReadiness
     private static readonly object Gate = new();
     private static (DateTime At, ComputerFacts Facts)? _latest;
 
-    public static HostSetup Setup { get; } = new(Backend.HyperVRunner);
+    public static HostSetup Setup { get; } = new(Backend.HyperVRunner, () => AppServices.ModuleSources.Current);
 
     /// <summary>What was found on this computer. Checks that run at the same time share one reading.</summary>
     public static ComputerFacts Facts()
@@ -49,20 +49,37 @@ internal static class HostReadiness
         : new("State folder", "Protected, for administrators only", EvidenceOutcome.Pass, Backend.StateDirectory);
 
     /// <summary>
-    /// After a setup job, checks everything again, because one item often makes several capabilities work. Also
-    /// starts the AutomatedLab worker, which could not start before AutomatedLab was installed, and reads the labs
-    /// again: one that was not used before, because somebody else could change it, can be now.
+    /// After a setup job, checks everything again, because one item often makes several capabilities work. Also starts
+    /// the AutomatedLab worker with a new AutomatedLab: it has the old one loaded, or could not start without one. And
+    /// reads the labs again: one that was not used before, because somebody else could change it, can be now.
     /// </summary>
     public static void OnJobFinished(JobSnapshot job)
     {
         if (job.Scope != HostSetup.Scope) return;
 
         _ = App.Host.RefreshAsync();
-        lock (Gate) _latest = null;
-        _ = Task.Run(() =>
+        _ = Task.Run(async () =>
         {
-            if (Facts().AutomatedLabVersion is not null) App.Automation.StartWarmWorkerInBackground();
-            return AppServices.Capabilities.CheckAllAsync();
+            string? before;
+            lock (Gate)
+            {
+                before = _latest?.Facts.AutomatedLabVersion;
+                _latest = null;
+            }
+
+            var installed = Facts().AutomatedLabVersion;
+            App.AutoUpdate.OnSetupFinished(installed);
+
+            try
+            {
+                if (installed is not null && installed != before) await App.Automation.RestartWorkerAsync();
+            }
+            catch (Exception ex)
+            {
+                App.Log($"The worker did not start with AutomatedLab {installed}: {ex.Message}");
+            }
+
+            await AppServices.Capabilities.CheckAllAsync();
         });
     }
 }

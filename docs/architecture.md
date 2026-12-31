@@ -20,7 +20,7 @@ AutomatedLab is a Windows PowerShell 5.1 module, so a .NET 10 process cannot hos
 a PowerShell 5.1 worker over a named pipe using newline-delimited JSON. Each record has a `type`:
 `result`, `error`, `progress` or `log`.
 
-Long operations (deploy, install, start, stop, remove, checkpoint, export, update, run script) run as
+Long operations (deploy, install, start, stop, remove, checkpoint, export, run script) run as
 their own detached `powershell.exe` job processes. A job writes an NDJSON log under
 `%ProgramData%\LabManager\Jobs`. After an app restart, the Jobs page follows the file to reattach. A job
 whose process is gone without a final record is shown as interrupted.
@@ -33,6 +33,12 @@ that folder. So each PowerShell process of the app gets its list of folders from
 Windows, then those installed for all users. The processes that AutomatedLab starts inherit the list. A new place that
 starts PowerShell calls `ModuleFolders.Restrict`. `worker.ps1` checks the list before anything else and ends when it
 has another folder in it.
+
+Modules are installed in one place, by the plans of `HostSetup`. That includes the updates of AutomatedLab that nobody
+asks for. `ModuleSources` knows where they come from. `ModuleFeed` asks that source for the newest version with a single
+web request. `CleanProfile` prepares the process that installs: an empty profile and none of the user's environment
+variables. A new item for a module sets `SetupItem.From`. Then its address is in the review and in the log, and it is
+installed in such a process. [SECURITY.md](../SECURITY.md#powershell-modules) says why.
 
 Change plans run as jobs too, in a second process of the app's own executable without a window
 (`LabManager.exe --apply-plan <job id> --request <file> --state <folder>`). They use the same log format,
@@ -84,7 +90,7 @@ dependency does not work is Blocked and names it. A fix only builds a change pla
 | `machines.change` | the Hyper-V PowerShell module is installed | add the module |
 | `machines.console` | the Hyper-V tools are installed | add the tools |
 | `machines.capacity` | there is memory and disk space for another machine | |
-| `labs.automatedlab` | the newest known version is installed for all users | install it from the PowerShell Gallery |
+| `labs.automatedlab` | the newest known version is installed for all users | install it from the chosen source of modules |
 | `labs.definitions` | only administrators can read and change the lab definitions, and none is damaged | protect the folder, or take over a lab of somebody else |
 | `labs.sources` | the lab sources folder exists, and only administrators can change it | download or protect the folder |
 | `labs.machinefolder` | only administrators can change the disks of machines and the base images | protect the folder |
@@ -135,7 +141,8 @@ and after, what cannot be undone, warnings, blockers and an optional cost estima
   Manage, nothing blocks it, the approval is for this plan, and a destructive plan has its name typed.
 - `PlanRunner` keeps no journal. It asks the feature's `IPlanExecutor` for the live state before and after each
   step, so running a plan again after an interruption does what is missing and nothing twice.
-- One plan per `Scope` runs at a time.
+- One plan per `Scope` runs at a time. A plan with `RunsAlone` does not run beside any other job: an update of
+  AutomatedLab would change what a lab job is using.
 - Secrets are named in the plan and supplied separately. They reach the job only through the request file, and
   the log writer hides them if an error message repeats one.
 - A cancelled plan job is asked to stop, so it can record what it finished. It is killed if it does not.

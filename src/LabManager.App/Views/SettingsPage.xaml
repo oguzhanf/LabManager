@@ -44,7 +44,12 @@
                 </Border>
 
                 <Border Style="{StaticResource LmCardStyle}">
-                    <Grid ColumnSpacing="24">
+                    <Grid ColumnSpacing="24" RowSpacing="14">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
@@ -56,14 +61,23 @@
                             </StackPanel>
                             <TextBlock x:Name="LabStatusText" Style="{StaticResource LmSecondaryStyle}" />
                             <TextBlock Style="{StaticResource LmCaptionStyle}" Margin="0,6,0,0"
-                                       Text="Updates itself: Lab Manager looks at the PowerShell Gallery 30 seconds after the start and every 12 hours, and installs a newer version while no job runs." />
+                                       Text="Lab Manager looks for a newer version 30 seconds after the start and every 12 hours, and installs it while no job runs." />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                             <Button x:Name="LabCheckButton" Content="Check now" Click="OnLabCheckClick" />
                             <design:ManageScope x:Name="LabUpdateScope" Area="Labs" Visibility="Collapsed">
-                                <Button x:Name="LabUpdateButton" Content="Update" Style="{StaticResource AccentButtonStyle}" Click="OnLabUpdateClick" />
+                                <Button x:Name="LabUpdateButton" Content="Update…" Style="{StaticResource AccentButtonStyle}" Click="OnLabUpdateClick" />
                             </design:ManageScope>
                         </StackPanel>
+
+                        <InfoBar x:Name="SourceBar" Grid.Row="1" Grid.ColumnSpan="2" IsOpen="False" IsClosable="False" Visibility="Collapsed" />
+                        <StackPanel Grid.Row="2" Spacing="4">
+                            <TextBlock Text="Where modules come from" Style="{StaticResource LmStrongStyle}" />
+                            <TextBlock x:Name="SourceText" Style="{StaticResource LmSecondaryStyle}" IsTextSelectionEnabled="True" />
+                        </StackPanel>
+                        <design:ManageScope Grid.Row="2" Grid.Column="1" Area="Labs" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <Button x:Name="SourceButton" Click="OnSourceClick" />
+                        </design:ManageScope>
                     </Grid>
                 </Border>
             </StackPanel>

@@ -111,6 +111,9 @@ public sealed class CapabilityItem : ObservableItem
 
     public string ManualAction => _status.Report.ManualAction ?? "";
 
+    internal CapabilityLink? Link => _status.Report.Link;
+    public string LinkTitle => Link?.Title ?? "";
+
     /// <summary>The first one, for the header.</summary>
     internal CapabilityFix? Fix => _status.Report.Fixes.FirstOrDefault();
     public string FixTitle => Fix?.Title ?? "";

@@ -1,6 +1,7 @@
 using LabManager.App.Design;
 using LabManager.App.Features;
 using LabManager.App.Services;
+using LabManager.App.Views;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Features;
 using LabManager.Core.Plans;
@@ -36,7 +37,8 @@ public sealed record GalleryRow(string Glyph, string Name, string Detail, string
 
 /// <summary>
 /// Parameters: <c>review</c> opens the plan review, <c>view</c> sets Azure to View first, <c>review-view</c>
-/// does both, <c>map</c>, <c>simple-map</c> and <c>end</c> scroll there.
+/// does both, <c>map</c>, <c>simple-map</c> and <c>end</c> scroll there. <c>update</c> opens the review of an update of
+/// AutomatedLab, and <c>sources</c> the choice of where modules come from.
 /// </summary>
 public sealed partial class GalleryPage : Page
 {
@@ -91,6 +93,8 @@ public sealed partial class GalleryPage : Page
             if (parameter == "simple-map") ScrollTo(SimpleMapHeader);
             if (parameter == "end") Scroller.ChangeView(null, 10_000, null, disableAnimation: true);
             if (parameter.StartsWith("review", StringComparison.Ordinal)) await PlanFlow.ReviewAndApplyAsync(XamlRoot, Plan());
+            if (parameter == "update") await PlanFlow.ReviewAndApplyAsync(XamlRoot, await HostReadiness.Setup.BuildUpdateAsync("5.60.0", "5.61.0"));
+            if (parameter == "sources") await ModuleSourceDialog.AskAsync(XamlRoot, AppServices.ModuleSources);
         };
     }
 

@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Security.AccessControl;
-using System.Security.Principal;
 using System.Text.Json;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Cleanup;
@@ -10,15 +9,6 @@ using LabManager.HyperV.Folders;
 
 namespace LabManager.HyperV.Tests;
 
-/// <summary>Runs only as administrator, as on GitHub.</summary>
-public sealed class ElevatedFactAttribute : FactAttribute
-{
-    public ElevatedFactAttribute()
-    {
-        using var account = WindowsIdentity.GetCurrent();
-        if (!new WindowsPrincipal(account).IsInRole(WindowsBuiltInRole.Administrator)) Skip = "Windows only lets administrators do this.";
-    }
-}
 
 /// <summary>Plans that protect a folder of the labs, applied to folders below the temporary folder. See <see cref="RightsFolder"/>.</summary>
 public sealed class FolderPlanTests : IDisposable

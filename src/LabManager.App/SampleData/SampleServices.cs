@@ -26,6 +26,20 @@ internal sealed class SampleComputer : IComputerProbe
     };
 }
 
+/// <summary>Has the version of AutomatedLab that is installed on the sample computer, and no other module.</summary>
+internal sealed class SampleModuleFeed : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StringContent("""
+                <feed xmlns="http://www.w3.org/2005/Atom" xmlns:d="http://schemas.microsoft.com/ado/2007/08/dataservices">
+                  <entry><title>AutomatedLab</title><d:Version>5.61.0</d:Version></entry>
+                </feed>
+                """),
+        });
+}
+
 /// <summary>Guest access without a guest: checks answer from the sample machines, and nothing is ever started.</summary>
 internal static class SampleGuests
 {

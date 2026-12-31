@@ -32,7 +32,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build
-        run: .github/scripts/build.ps1 LabManager.slnx
+        run: .github/scripts/build.ps1 -Build LabManager.slnx
 
   tests:
     name: Tests
@@ -48,6 +48,21 @@ jobs:
         if: ${{ !cancelled() }}
         run: .github/scripts/build.ps1 -Check tools/verify-lab-layout.mjs
 
+  # Takes long and depends on the PowerShell Gallery, so only when the last commit asks for it.
+  install:
+    name: Install AutomatedLab
+    if: contains(github.event.head_commit.message, '[install]')
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install and update it like the app does
+        env:
+          LABMANAGER_INSTALL_TESTS: 1
+        run: .github/scripts/build.ps1 -Tests HyperV -Named ModuleInstallTests
+
   sample:
     name: Sample build
     runs-on: windows-2025
@@ -57,7 +72,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build
-        run: .github/scripts/build.ps1 src/LabManager.App -SampleData
+        run: .github/scripts/build.ps1 -Build src/LabManager.App -SampleData
       - name: Take pictures
         if: contains(github.event.head_commit.message, '[pictures')
         env:

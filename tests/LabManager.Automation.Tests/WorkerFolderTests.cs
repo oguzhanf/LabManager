@@ -325,7 +325,7 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
         Allow($@"AutomatedLab\Labs\lab1\{file}", FileSystemRights.Write);
 
         var output = await RunAsync("""
-            foreach ($command in $script:LongCommands | Where-Object { $_ -notin 'RunScript', 'UpdateAutomatedLab' }) { Invoke-Job $command @{ labName = 'lab1' } }
+            foreach ($command in $script:LongCommands | Where-Object { $_ -ne 'RunScript' }) { Invoke-Job $command @{ labName = 'lab1' } }
             """);
 
         Assert.Equal(16, output.Length); // and none of them called AutomatedLab

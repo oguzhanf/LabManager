@@ -5,22 +5,27 @@
   'gh run view' shows the annotations of a run and nothing else of its log. GitHub keeps only ten of a kind for each
   step, so a project gets a single one, with everything that failed in it.
 .EXAMPLE
-  .github/scripts/build.ps1 src/LabManager.App -SampleData
+  .github/scripts/build.ps1 -Build src/LabManager.App -SampleData
 .EXAMPLE
   .github/scripts/build.ps1 -Tests Core, HyperV
 #>
 [CmdletBinding()]
 param(
-    [Parameter(ParameterSetName = 'Build', Mandatory, Position = 0)] [string] $Project,
+    [Parameter(ParameterSetName = 'Build', Mandatory)] [string] $Build,
     [Parameter(ParameterSetName = 'Build')] [switch] $SampleData,
 
-    # Test projects by the middle of their names, such as Core for LabManager.Core.Tests. Each one runs, whatever the others do.
+    # Test projects by the middle of their names, such as Core for LabManager.Core.Tests. They run side by side, and each
+    # one runs whatever happens to the others.
     [Parameter(ParameterSetName = 'Test', Mandatory)] [string[]] $Tests,
+
+    # Only the tests with this in their name.
+    [Parameter(ParameterSetName = 'Test')] [string] $Named,
 
     # A script for Node that ends with another code than 0 when something is wrong.
     [Parameter(ParameterSetName = 'Check', Mandatory)] [string] $Check,
 
-    # A commit message with [pictures] in it, or with [pictures Home LabDetail:lab1] for these pages only.
+    # A commit message with [pictures] in it, [pictures Home LabDetail:lab1] for these pages only, or
+    # [pictures Labs Labs=View] for a page at another access level.
     [Parameter(ParameterSetName = 'Pictures', Mandatory)] [string] $PicturesFor
 )
 $ErrorActionPreference = 'Stop'
@@ -44,14 +49,18 @@ function Limit([string] $Text, [int] $Length) {
 
 <# Says whether it worked. #>
 function Invoke-Build([string] $What, [string[]] $Options) {
-    dotnet build $What -v quiet -clp:NoSummary @Options | Tee-Object -Variable output | Out-Host
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    dotnet restore $What -v quiet @Options | Tee-Object -Variable output | Out-Host
+    $restored = [int] $clock.Elapsed.TotalSeconds
+    if ($LASTEXITCODE -eq 0) { dotnet build $What --no-restore -v quiet -clp:NoSummary @Options | Tee-Object -Variable output | Out-Host }
+    Write-Host "Packages: $restored s. Build: $([int] $clock.Elapsed.TotalSeconds - $restored) s."
     if ($LASTEXITCODE -eq 0) { return $true }
 
     # Every project that needs a broken one repeats its errors.
     $errors = @($output | Where-Object { $_ -match '\berror\b' } |
         ForEach-Object { $_.Trim().Replace("$root\", '') -replace '\s*\[[^\]]+proj[^\]]*\]$' } | Select-Object -Unique)
     if (-not $errors) { $errors = @($output | Select-Object -Last 20) }
-    Write-Annotation error (@("$($What.Replace("$root\", '')) does not compile") + ($errors | Select-Object -First 20 | ForEach-Object { Limit $_ 500 }))
+    Write-Annotation error (@("$What does not compile") + ($errors | Select-Object -First 20 | ForEach-Object { Limit $_ 500 }))
     $false
 }
 
@@ -98,27 +107,31 @@ function Show-Results([string] $Name, [string] $File, [int] $ExitCode, [string[]
 switch ($PSCmdlet.ParameterSetName) {
     'Build' {
         $options = if ($SampleData) { '-p:SampleData=true' }
-        if (-not (Invoke-Build $Project $options)) { exit 1 }
+        if (-not (Invoke-Build $Build $options)) { exit 1 }
     }
 
     'Test' {
-        $projects = @(Get-ChildItem tests -Directory | Where-Object {
-            $name = $_.Name -replace '^LabManager\.|\.Tests$'
+        $names = @(Get-ChildItem tests -Directory -Name | Where-Object {
+            $name = $_ -replace '^LabManager\.|\.Tests$'
             @($Tests | Where-Object { $name -like $_ }).Count -gt 0
         })
-        if (-not $projects) { throw "There is no test project named $($Tests -join ', ')." }
+        if (-not $names) { throw "There is no test project named $($Tests -join ', ')." }
 
-        $isGood = $true
-        foreach ($project in $projects) {
-            Write-Host "::group::$($project.Name)"
-            $clock = [Diagnostics.Stopwatch]::StartNew()
-            if (Invoke-Build $project.FullName) {
-                Write-Host "Built in $([int] $clock.Elapsed.TotalSeconds) s."
-                $file = Join-Path $root "TestResults\$($project.Name).trx"
-                dotnet test $project.FullName --no-build -v quiet --logger "trx;LogFileName=$file" | Tee-Object -Variable output | Out-Host
-                $isGood = (Show-Results $project.Name $file $LASTEXITCODE $output) -and $isGood
-            }
-            else { $isGood = $false }
+        # A solution of only these: they do not need the app, which takes longest to build.
+        $projects = foreach ($name in $names) { "<Project Path='tests/$name/$name.csproj' />" }
+        "<Solution>$projects</Solution>" | Set-Content Tests.slnx
+        $isGood = Invoke-Build Tests.slnx
+
+        $runs = $names | ForEach-Object -ThrottleLimit $names.Count -Parallel {
+            $file = Join-Path $using:root "TestResults\$_.trx"
+            $only = if ($using:Named) { '--filter', "FullyQualifiedName~$using:Named" }
+            $output = dotnet test (Join-Path $using:root "tests\$_") --no-build -v quiet --logger "trx;LogFileName=$file" @only 2>&1 | ForEach-Object { "$_" }
+            @{ Name = $_; File = $file; ExitCode = $LASTEXITCODE; Output = $output }
+        }
+        foreach ($run in $runs | Sort-Object { $_.Name }) {
+            Write-Host "::group::$($run.Name)"
+            $run.Output | Out-Host
+            $isGood = (Show-Results $run.Name $run.File $run.ExitCode $run.Output) -and $isGood
             Write-Host '::endgroup::'
         }
         if (-not $isGood) { exit 1 }
@@ -134,15 +147,18 @@ switch ($PSCmdlet.ParameterSetName) {
     }
 
     'Pictures' {
-        $pages = if ($PicturesFor -match '\[pictures[:\s]+([^\]]+)\]') { $Matches[1] -split '[\s,]+' | Where-Object { $_ } }
-        else {
-            'Home', 'Map', 'Labs', 'LabDetail:lab1', 'LabDetail:azlab1', 'Machines', 'Networks', 'AddressPlan', 'NetworkHealth', 'Links',
-            'NewLab', 'Jobs', 'Guest', 'LabSources', 'Cleanup', 'Assistant', 'Capabilities', 'Settings'
+        $words = if ($PicturesFor -match '\[pictures([^\]]*)\]') { $Matches[1] -split '[\s,]+' | Where-Object { $_ -match '\w' } }
+        $levels = @($words | Where-Object { $_ -like '*=*' })
+        $pages = @($words | Where-Object { $_ -notlike '*=*' })
+        if (-not $pages) {
+            $pages = 'Home', 'Map', 'Labs', 'LabDetail:lab1', 'LabDetail:azlab1', 'Machines', 'Networks', 'AddressPlan', 'NetworkHealth',
+                'Links', 'NewLab', 'Jobs', 'Guest', 'LabSources', 'Cleanup', 'Assistant', 'Capabilities', 'Settings'
         }
 
         # Windows does not make a window larger than the screen, and that of the runner is small.
         Set-DisplayResolution -Width 1920 -Height 1080 -Force
-        tools/sample-screenshots.ps1 -Pages $pages -OutDir pictures -NoBuild
-        Write-Annotation notice "$(@(Get-ChildItem pictures -Filter *.png).Count) pictures of $($pages -join ', '). To get them: gh run download $env:GITHUB_RUN_ID -n pictures"
+        # The first start of a page with a map takes longest here.
+        tools/sample-screenshots.ps1 -Pages $pages -Levels $levels -OutDir pictures -NoBuild -SettleSeconds 8
+        Write-Annotation notice "$(@(Get-ChildItem pictures -Filter *.png).Count) pictures of $(($pages + $levels) -join ', '). To get them: gh run download $env:GITHUB_RUN_ID -n pictures -D artifacts/pictures"
     }
 }

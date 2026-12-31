@@ -129,6 +129,11 @@ public sealed partial class CapabilitiesPage : Page
             new BringIntoViewOptions { VerticalAlignmentRatio = 0, AnimationDesired = false });
     }
 
+    private void OnLinkClick(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is CapabilityItem { Link: { } link }) App.NavigateTo(link.PageTag, link.PageParameter);
+    }
+
     // ---- Fixes ----
 
     private async void OnFixClick(object sender, RoutedEventArgs e)

@@ -92,6 +92,22 @@ public class JobHostTests : IDisposable
         Assert.Equal(JobStatus.Succeeded, _jobs.GetSnapshot(jobId).Status);
     }
 
+    /// <summary>The app reads the log again and again while it starts a job. A locked one looked like a job that did not start.</summary>
+    [ElevatedFact]
+    public async Task TheLogOfAJob_CanBeReadAtAnyTime()
+    {
+        using var finished = new CancellationTokenSource();
+        var reading = Task.Run(() =>
+        {
+            while (!finished.IsCancellationRequested)
+                foreach (var jobId in _host.GetKnownJobIds()) new JobLogReader(_host.GetJobLogPath(jobId)).ReadAll();
+        });
+
+        await FollowAllAsync(_jobs.FollowAsync(await _jobs.StartJobAsync("RunScript", Script("'x'"), Allowed)));
+        await finished.CancelAsync();
+        await reading;
+    }
+
     [ElevatedFact]
     public async Task TheFirstRecord_CarriesPidProcessStartAndOnlyTheDescriptionAndScript()
     {
@@ -155,7 +171,7 @@ public class JobHostTests : IDisposable
     {
         const string secret = "S3cret-Pa55-word!";
 
-        // An invalid lab name makes the job fail at once, after logging its start.
+        // The job logs its start and then ends at the name of the lab, or before that where AutomatedLab is not installed.
         var jobId = await _jobs.StartJobAsync("StartLab", new Dictionary<string, object?>
         {
             ["labName"] = "not a valid name!",
@@ -168,7 +184,7 @@ public class JobHostTests : IDisposable
         Assert.DoesNotContain(secret, log);
         Assert.False(records[0].Parameters!.Value.TryGetProperty("installationPassword", out _));
         Assert.Equal(WorkerRecordType.Error, records[^1].Type);
-        Assert.True(records[^1].Message.Contains("not a valid lab name"), records[^1].Message + records[^1].Details);
+        Assert.Matches("not a valid lab name|AutomatedLab is not installed", records[^1].Message);
     }
 
     [ElevatedFact]
@@ -212,19 +228,25 @@ public class JobHostTests : IDisposable
         Assert.Equal(JobStatus.Interrupted, _jobs.GetSnapshot(jobId).Status);
     }
 
-    [ElevatedFact]
-    public async Task AnUpdate_IsRefusedWhileAnyJobIsRunning()
+    /// <summary>An update of AutomatedLab, for example: the processes of a lab job would take what is there of the new one.</summary>
+    [Fact]
+    public async Task APlanThatRunsAlone_DoesNotStartBesideAnotherJob_AndNoneStartsBesideIt()
     {
-        var sleeper = await _jobs.StartJobAsync("RunScript", Script("Start-Sleep -Seconds 120"), Allowed);
+        var jobs = new JobHost(_host, (_, _) => true, new PlanRunnerProcess("not-started.exe"), new PlainStateFiles());
+        var plan = Review();
+        var alone = plan with { Title = "Update AutomatedLab", Scope = "host:setup", RunsAlone = true };
+        Directory.CreateDirectory(_host.JobDirectory);
 
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => _jobs.StartJobAsync("UpdateAutomatedLab", new Dictionary<string, object?>(), Allowed));
+        void SaysItRuns(object parameters) => File.WriteAllText(_host.GetJobLogPath(Guid.NewGuid().ToString()),
+            JsonSerializer.Serialize(new { type = "jobStarted", command = "RunScript", pid = 4242, parameters }) + "\n");
+        static async Task<string> RefusalAsync(Task<string> start) => (await Assert.ThrowsAsync<InvalidOperationException>(() => start)).Message;
 
-        Assert.Contains("running", ex.Message);
-        Assert.Equal(1, _jobs.CountRunningJobs());
+        SaysItRuns(new { });
+        Assert.Contains("while a job is running", await RefusalAsync(jobs.StartPlanJobAsync(alone, new PlanApproval(alone.Id), Allowed)));
 
-        await _jobs.CancelAsync(sleeper);
-        Assert.Equal(0, _jobs.CountRunningJobs());
+        SaysItRuns(new { plan = new { runsAlone = true } });
+        Assert.Contains("no other job can run", await RefusalAsync(jobs.StartPlanJobAsync(plan, new PlanApproval(plan.Id), Allowed)));
+        Assert.Contains("no other job can run", await RefusalAsync(jobs.StartJobAsync("RunScript", Script("1"), Allowed)));
     }
 
     [Fact]
@@ -371,7 +393,6 @@ public class JobHostTests : IDisposable
     [InlineData("RestoreLabCheckpoint")]
     [InlineData("RemoveLabCheckpoint")]
     [InlineData("ExportLab")]
-    [InlineData("UpdateAutomatedLab")]
     [InlineData("RunScript")]
     [InlineData("ModifyLab")]
     public void EveryContractCommand_IsAJobCommand(string command) =>

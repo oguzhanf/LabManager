@@ -40,7 +40,7 @@ public sealed class WorkerRemotingTests : IClassFixture<WorkerFunctions>, IDispo
 
         var output = await RunAsync($$"""
             {{missing}}
-            foreach ($command in $script:LongCommands | Where-Object { $_ -notin 'RunScript', 'UpdateAutomatedLab' }) { Invoke-Job $command $all }
+            foreach ($command in $script:LongCommands | Where-Object { $_ -ne 'RunScript' }) { Invoke-Job $command $all }
             """);
 
         Assert.Equal(16, output.Length); // twelve for Hyper-V and four for Azure, and none of them called AutomatedLab

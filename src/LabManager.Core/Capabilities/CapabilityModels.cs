@@ -58,6 +58,10 @@ public sealed record CapabilityFix
     public required Func<CancellationToken, Task<ChangePlan>> BuildPlanAsync { get; init; }
 }
 
+/// <summary>A page of the app where the user can decide or do something about a capability.</summary>
+/// <param name="Title">What the user finds there: "Choose where modules come from".</param>
+public sealed record CapabilityLink(string Title, string PageTag, object? PageParameter = null);
+
 /// <summary>What a check found.</summary>
 public sealed record CapabilityReport
 {
@@ -72,6 +76,8 @@ public sealed record CapabilityReport
 
     /// <summary>What the user has to do by hand when no fix can: "Turn on virtualization in the firmware."</summary>
     public string? ManualAction { get; init; }
+
+    public CapabilityLink? Link { get; init; }
 
     public static CapabilityReport Ready(string summary, params CapabilityEvidence[] evidence) =>
         new() { State = ReadinessState.Ready, Summary = summary, Evidence = evidence };
