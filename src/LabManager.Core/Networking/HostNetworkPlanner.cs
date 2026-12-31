@@ -79,11 +79,20 @@ public static partial class HostNetworkPlanner
         warnings.AddRange(FindSwitchesThatGainOrLoseNat(now, range, wanted));
         warnings.AddRange(FindUnreachableThroughNat(now, range));
 
-        return NetworkPlanPart.For(new NatChange
+        var change = new NatChange
         {
             Before = before,
             After = new NatSettings { Name = NatChange.SharedName, Range = range, Mappings = mappings[true].Select(m => m with { NatName = NatChange.SharedName }).ToList() },
-        }, warnings, FindNatRangeProblems(now, range).ToList());
+        };
+
+        return NetworkPlanPart.For(change, [.. warnings, .. FindLeftovers(now, change.Names)], FindNatRangeProblems(now, range).ToList());
+    }
+
+    /// <summary>The script cleans up under the names it works with, because Windows can refuse a new port mapping otherwise.</summary>
+    private static IEnumerable<string> FindLeftovers(HostNetwork now, IReadOnlyList<string> natNames)
+    {
+        var old = now.LeftoverMappings.Where(m => natNames.Any(n => NatSettings.IsName(n, m.NatName))).Select(PortMappingChange.Describe).Distinct().ToList();
+        if (old.Count > 0) yield return $"Port mappings of a NAT network that was deleted earlier do nothing any more, and are removed: {string.Join(", ", old)}.";
     }
 
     public static NetworkPlanPart DeleteNat(HostNetwork now, string name)
@@ -102,7 +111,10 @@ public static partial class HostNetworkPlanner
             .Select(i => $"'{now.FindSwitch(i.SwitchId)!.Name}'").Distinct().ToList();
 
         return NetworkPlanPart.For(new NatChange { Before = [NatSettings.From(nat, now)] },
-            behind.Count == 0 ? [] : [$"Machines on {string.Join(", ", behind)} lose their connection to other networks."]);
+        [
+            .. behind.Count == 0 ? [] : new[] { $"Machines on {string.Join(", ", behind)} lose their connection to other networks." },
+            .. FindLeftovers(now, [nat.Name]),
+        ]);
     }
 
     /// <summary>
@@ -176,7 +188,17 @@ public static partial class HostNetworkPlanner
             blockers.Add($"This host uses {PortMappingChange.Describe(after)} itself. Choose another port.");
 
         return NetworkPlanPart.For(new PortMappingChange { Before = replaces, After = after },
-            ["This host itself cannot use the mapped port to reach the machine. From here, use the machine's own address."], blockers);
+            ["This host itself cannot use the mapped port to reach the machine. From here, use the machine's own address.", .. FindLeftovers(now, [nat.Name])], blockers);
+    }
+
+    /// <summary>Deletes all port mappings that were left behind when their NAT network was deleted.</summary>
+    public static NetworkPlanPart DeleteLeftoverMappings(HostNetwork now)
+    {
+        if (now.FindProblem(HostNetworkParts.Nat) is { } problem) return NetworkPlanPart.Blocked($"The port mappings cannot be deleted. {problem}");
+
+        return now.LeftoverMappings.Count == 0
+            ? NetworkPlanPart.Blocked("There are no old port mappings any more.")
+            : NetworkPlanPart.For(new LeftoverMappingsChange { Mappings = now.LeftoverMappings });
     }
 
     public static NetworkPlanPart DeletePortMapping(HostNetwork now, PortMapping mapping)
@@ -445,12 +467,14 @@ public static partial class HostNetworkPlanner
             return NetworkPlanPart.For(change with { Notice = CutOffNotice.WillNotBeUndone }, [.. said, whyNot], blockers);
 
         said.Add($"If a connection does not come back within {NetworkChange.ConnectionReturnTime.TotalSeconds:0} seconds, the change is undone."
-            + (now.Platform.IsRemoteSession ? " That includes your own session, so stay connected during this time." : ""));
+            + (now.Platform.IsRemoteSession ? " That includes your own session, so stay connected during this time." : "")
+            + (change is RouteChange { After: { NextHop: { } router, Destination.Length: > 0 } } ? $" {router} has to answer for that. If it does not, the change is not made." : ""));
 
-        var part = NetworkPlanPart.For(change with { Notice = CutOffNotice.WillBeUndone }, said, blockers);
+        var atRisk = change.FindDiverted(now);
+        var part = NetworkPlanPart.For(change with { Notice = CutOffNotice.WillBeUndone, AtRisk = atRisk }, said, blockers);
 
         // A session that has ended shows only after a while, so the step takes the whole time.
-        return !now.Platform.IsRemoteSession && !change.FindDiverted(now).Any(p => p.IsRemoteDesktop) ? part
+        return !now.Platform.IsRemoteSession && !atRisk.Any(p => p.IsRemoteDesktop) ? part
             : part with { Steps = part.Steps.Select(s => s with { ExpectedDuration = s.ExpectedDuration + NetworkChange.ConnectionReturnTime }).ToList() };
     }
 }

@@ -24,8 +24,7 @@ public sealed record SwitchFacts(string Name)
     private static SwitchFacts From(NetworkOverview host, HostSwitch hostSwitch)
     {
         // An external switch is in a network of others. Windows changes the ranges of its own switches after a restart.
-        var system = host.Network.SystemNetworks.FirstOrDefault(n => n.Id.Equals(hostSwitch.Id, StringComparison.OrdinalIgnoreCase))
-            ?? SystemNetwork.FromWellKnownSwitch(hostSwitch.Id, hostSwitch.Name);
+        var system = host.Network.FindOwner(hostSwitch);
         var own = host.Network.AdaptersOn(hostSwitch).SelectMany(i => i.Addresses).Where(a => a.Origin != AddressOrigin.LinkLocal).Select(a => a.Address).ToList();
         if (hostSwitch.Type != SwitchType.Internal || system is not null || own.Count == 0)
             return new SwitchFacts(hostSwitch.Name) { GivesAddresses = hostSwitch.Type == SwitchType.External || system?.Feature == SystemFeature.DefaultSwitch };

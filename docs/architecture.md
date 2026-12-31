@@ -248,6 +248,9 @@ it builds machines on base images. So only administrators and Windows may change
 | Lab sources, `LabSources` on a drive | Every user |
 | Machines, `AutomatedLab-VMs` on a drive | Administrators. Every machine can read the base images, which are directly in the folder. Hyper-V gives each machine access to its own disks |
 
+The accounts that Hyper-V gives the machines can also add files to the folder for machines, as in Hyper-V's own folder: a
+machine that runs writes the files of a checkpoint itself. Each can change what it has added, and nothing else.
+
 - `FolderRules` has the rules and `FolderTree` reads and sets the rights. `folders.ps1` checks the same in a job, because
   that starts later than the app looked. A test compares the two.
 - The app creates the folder for lab definitions when it starts, and the others when a lab needs them. Each has its

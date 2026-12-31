@@ -24,21 +24,24 @@ internal sealed record RouteRow(string Destination, string NextHop, int Index, i
 internal sealed record DnsRow(int Index, string[] Servers, string Suffix, bool Registers);
 
 /// <summary>One MSFT_NetNat row.</summary>
-internal sealed record NatRow(string Name, string InternalPrefix);
+internal sealed record NatRow(string Name, string InternalPrefix, bool IsActive = true);
 
 /// <summary>One MSFT_NetNatStaticMapping row.</summary>
 internal sealed record MappingRow(
     string NatName, int Protocol, string ExternalAddress, int ExternalPort, string InternalAddress, int InternalPort,
-    string RemotePrefix);
+    string RemotePrefix, bool IsActive = true);
 
 /// <summary>One Msvm_VirtualEthernetSwitch row.</summary>
 internal sealed record SwitchRow(string Id, string Name);
 
 /// <summary>One Msvm_EthernetPortAllocationSettingData row, seen from the switch.</summary>
-internal sealed record SwitchPortRow(string InstanceId, string Name, string Mac, string[]? HostResource);
+internal sealed record SwitchPortRow(string InstanceId, string Name, string[]? HostResource);
 
 /// <summary>One Msvm_InternalEthernetPort row (an adapter of the host) or Msvm_ExternalEthernetPort row (a physical one).</summary>
-internal sealed record EthernetPortRow(string DeviceId, string Name, string Mac);
+internal sealed record EthernetPortRow(string DeviceId, string Name);
+
+/// <summary>One Msvm_ActiveConnection row: references to an endpoint on a switch and one of an adapter, in any order.</summary>
+internal sealed record SwitchConnectionRow(string Antecedent, string Dependent);
 
 /// <summary>One name resolution rule in the registry.</summary>
 internal sealed record NameRuleRow(
@@ -69,6 +72,7 @@ internal sealed class HostNetworkRows
     public IReadOnlyList<SwitchPortRow> SwitchPorts { get; set; } = [];
     public IReadOnlyList<EthernetPortRow> HostPorts { get; set; } = [];
     public IReadOnlyList<EthernetPortRow> ExternalPorts { get; set; } = [];
+    public IReadOnlyList<SwitchConnectionRow> SwitchConnections { get; set; } = [];
     public IReadOnlyList<VlanRow> Vlans { get; set; } = [];
     public IReadOnlyList<NameRuleRow> NameRules { get; set; } = [];
 
@@ -95,7 +99,7 @@ internal static partial class HostNetworkAssembler
     public static HostNetwork Assemble(HostNetworkRows rows)
     {
         var switches = Switches(rows);
-        var interfaces = Interfaces(rows, switches);
+        var interfaces = Interfaces(rows);
 
         return new HostNetwork
         {
@@ -105,8 +109,8 @@ internal static partial class HostNetworkAssembler
             NatNetworks = rows.Nats
                 .Select(n => new NatNetwork { Name = n.Name, Range = Ipv4Prefix.TryParseHost(n.InternalPrefix, out _, out var range) ? range : null })
                 .OrderBy(n => n.Name, StringComparer.OrdinalIgnoreCase).ToList(),
-            PortMappings = rows.Mappings.Select(ToMapping).OfType<PortMapping>()
-                .OrderBy(m => m.ExternalPort).ThenBy(m => m.Protocol).ToList(),
+            PortMappings = Mappings(rows, leftovers: false),
+            LeftoverMappings = Mappings(rows, leftovers: true),
             NameRules = rows.NameRules.Select(ToNameRule)
                 .OrderBy(r => r.Namespaces.FirstOrDefault(), StringComparer.OrdinalIgnoreCase).ToList(),
             SystemNetworks = SystemNetworks(rows, switches, interfaces),
@@ -118,12 +122,12 @@ internal static partial class HostNetworkAssembler
 
     // ---- adapters of the host ----
 
-    private static List<HostInterface> Interfaces(HostNetworkRows rows, IReadOnlyList<HostSwitch> switches)
+    private static List<HostInterface> Interfaces(HostNetworkRows rows)
     {
         var ip = rows.IpInterfaces.DistinctBy(i => i.Index).ToDictionary(i => i.Index);
         var dns = rows.Dns.DistinctBy(d => d.Index).ToDictionary(d => d.Index);
         var addresses = rows.Addresses.ToLookup(a => a.Index);
-        var ports = FindPorts(rows, switches);
+        var ports = FindPorts(rows);
 
         // Windows hides dozens of adapters that are only parts of its own network stack. One that has an address,
         // such as the adapter of WSL, is of interest all the same.
@@ -254,13 +258,9 @@ internal static partial class HostNetworkAssembler
     private static bool IsHostPort(SwitchPortRow port) => IsReferenceTo(port, "Msvm_ComputerSystem");
 
     /// <summary>The switch and VLAN of every adapter of the host that is on a switch, by adapter id.</summary>
-    private static Dictionary<string, HostPort> FindPorts(HostNetworkRows rows, IReadOnlyList<HostSwitch> switches)
+    private static Dictionary<string, HostPort> FindPorts(HostNetworkRows rows)
     {
-        var switchIds = switches.Select(s => s.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var switchPorts = rows.SwitchPorts
-            .Where(p => p.HostResource is { Length: > 0 } && IsHostPort(p)
-                        && HyperVInventory.VmIdFromInstanceId(p.InstanceId) is { } owner && switchIds.Contains(owner))
-            .ToList();
+        var adapters = rows.HostPorts.DistinctBy(p => ExtractGuid(p.DeviceId)).ToDictionary(p => ExtractGuid(p.DeviceId), p => p.Name);
 
         var vlans = new Dictionary<string, VlanRow>(StringComparer.OrdinalIgnoreCase);
         foreach (var vlan in rows.Vlans)
@@ -268,38 +268,26 @@ internal static partial class HostNetworkAssembler
 
         var result = new Dictionary<string, HostPort>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var port in rows.HostPorts)
+        // Not by name: several adapters can have the same one, and Windows gives the port of a container network
+        // another name than its adapter.
+        foreach (var (antecedent, dependent) in rows.SwitchConnections)
         {
-            // Two adapters of the host can have the same name on different switches. Their MAC addresses then tell
-            // them apart. Without that the adapter is shown without a switch, because a guess could change the
-            // wrong one later.
-            var candidates = switchPorts.Where(p => string.Equals(p.Name, port.Name, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (candidates.Count > 1)
-                candidates = candidates.Where(p => NormalizeMac(p.Mac) is { Length: > 0 } mac && mac == NormalizeMac(port.Mac)).ToList();
+            var (onSwitch, atAdapter) = IsOnSwitch(antecedent) ? (antecedent, dependent) : (dependent, antecedent);
+            if (!IsOnSwitch(onSwitch) || !adapters.TryGetValue(NameOf(atAdapter), out var name)) continue;
 
-            if (candidates is not [var found] || FindAdapter(rows, port) is not { } adapter) continue;
-
+            var switchId = ExtractGuid(HyperVInventory.ExtractQuotedValue(onSwitch, "SystemName") ?? "");
             var (mode, vlanId, _) = NetworkAdapterAssembler.MapVlan(
-                NetworkAdapterAssembler.PortKey(found.InstanceId) is { } key ? vlans.GetValueOrDefault(key) : null);
+                NetworkAdapterAssembler.PortKey($@"Microsoft:{switchId}\{NameOf(onSwitch)}") is { } key ? vlans.GetValueOrDefault(key) : null);
 
-            result[adapter.Id] = new HostPort(
-                port.Name, HyperVInventory.VmIdFromInstanceId(found.InstanceId)!.ToUpperInvariant(), mode, vlanId);
+            result[NameOf(atAdapter)] = new HostPort(name, switchId, mode, vlanId);
         }
 
         return result;
-    }
 
-    /// <summary>The network adapter behind an adapter in Hyper-V: by id, else by MAC address, else by name.</summary>
-    private static AdapterRow? FindAdapter(HostNetworkRows rows, EthernetPortRow port)
-    {
-        var id = ExtractGuid(port.DeviceId);
-        if (rows.Adapters.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase)) is { } byId) return byId;
+        static bool IsOnSwitch(string endpoint) =>
+            HyperVInventory.ExtractQuotedValue(endpoint, "SystemCreationClassName") == "Msvm_VirtualEthernetSwitch";
 
-        var mac = NormalizeMac(port.Mac);
-        var byMac = rows.Adapters.Where(a => !a.IsHardware && mac.Length > 0 && NormalizeMac(a.Mac) == mac).ToList();
-        if (byMac is [var only]) return only;
-
-        return rows.Adapters.FirstOrDefault(a => string.Equals(a.Name, $"vEthernet ({port.Name})", StringComparison.OrdinalIgnoreCase));
+        static string NameOf(string endpoint) => ExtractGuid(HyperVInventory.ExtractQuotedValue(endpoint, "Name") ?? "");
     }
 
     // ---- routes ----
@@ -343,6 +331,12 @@ internal static partial class HostNetworkAssembler
 
     // ---- NAT and name resolution ----
 
+    private static List<PortMapping> Mappings(HostNetworkRows rows, bool leftovers) => rows.Mappings
+        // While the NAT service is stopped, nothing is active. That says nothing about the mappings.
+        .Where(m => leftovers == (!m.IsActive && !rows.Nats.Any(n => !n.IsActive && NatSettings.IsName(n.Name, m.NatName))))
+        .Select(ToMapping).OfType<PortMapping>()
+        .OrderBy(m => m.ExternalPort).ThenBy(m => m.Protocol).ToList();
+
     private static PortMapping? ToMapping(MappingRow row) =>
         Ipv4Address.TryParse(row.InternalAddress, out var inside)
             ? new PortMapping
@@ -373,7 +367,10 @@ internal static partial class HostNetworkAssembler
     private static List<SystemNetwork> SystemNetworks(
         HostNetworkRows rows, IReadOnlyList<HostSwitch> switches, IReadOnlyList<HostInterface> interfaces)
     {
-        var networks = rows.SystemNetworks.Select(ParseSystemNetwork).OfType<SystemNetwork>().ToList();
+        var networks = rows.SystemNetworks.Select(ParseSystemNetwork).OfType<SystemNetwork>()
+            .Where(n => !IsSwitchOfHyperV(n, rows, switches))
+            // The short form that "docker network ls" shows.
+            .Select(n => DockerIdPattern().IsMatch(n.Name) ? n with { Name = n.Name[..12] } : n).ToList();
 
         // Two switches have ids that are the same on every computer, so they are known even when Windows refuses to
         // list the networks of its features.
@@ -392,6 +389,26 @@ internal static partial class HostNetworkAssembler
             })
             .OrderBy(n => n.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
+
+    /// <summary>
+    /// Windows lists every switch of Hyper-V next to the networks of its features, with a range that it made up and
+    /// nobody uses. Such an entry must not look like an owner, or nothing could change the switch of a lab.
+    ///
+    /// Containers can have networks of the same three types. What gives them away is a name from Docker, or an adapter
+    /// that the Host Network Service put on the switch.
+    /// </summary>
+    private static bool IsSwitchOfHyperV(SystemNetwork network, HostNetworkRows rows, IReadOnlyList<HostSwitch> switches) =>
+        // An external switch is "Transparent" here.
+        network.Type is "Internal" or "Private" or "Transparent"
+        && switches.Any(s => string.Equals(s.Id, network.Id, StringComparison.OrdinalIgnoreCase))
+        && !DockerIdPattern().IsMatch(network.Name)
+        && !rows.SwitchPorts.Any(p =>
+            string.Equals(HyperVInventory.VmIdFromInstanceId(p.InstanceId), network.Id, StringComparison.OrdinalIgnoreCase)
+            && (p.Name.StartsWith("Host Vnic", StringComparison.OrdinalIgnoreCase) || p.Name.StartsWith("Container NIC", StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>The name of a network that someone made with "docker network create".</summary>
+    [GeneratedRegex("^[0-9a-f]{64}$", RegexOptions.IgnoreCase)]
+    private static partial Regex DockerIdPattern();
 
     /// <summary>Reads a network document in the HCN 2.x schema. Null when it is not one.</summary>
     internal static SystemNetwork? ParseSystemNetwork(string json)
@@ -412,7 +429,9 @@ internal static partial class HostNetworkAssembler
             {
                 Id = id,
                 Name = Find(root, "Name")?.ToString() is { Length: > 0 } name ? name : id,
-                Type = Find(root, "Type")?.ToString() switch { "0" => "NAT", "1" => "ICS", "2" => "Transparent", var type => type ?? "" },
+                // Windows leaves out a value that is the default, and NAT is the default type.
+                Type = Find(root, "Type")?.ToString() switch { null or "0" => "NAT", "1" => "ICS", "2" => "Transparent", var type => type },
+                SwitchId = ExtractGuid(Find(Find(Find(root, "Health"), "Extra"), "SwitchGuid")?.ToString() ?? ""),
                 Ranges = ranges,
             };
         }
@@ -422,11 +441,11 @@ internal static partial class HostNetworkAssembler
         }
     }
 
-    private static JsonElement? Find(JsonElement element, string name)
+    private static JsonElement? Find(JsonElement? element, string name)
     {
-        if (element.ValueKind != JsonValueKind.Object) return null;
+        if (element is not { ValueKind: JsonValueKind.Object } parent) return null;
 
-        foreach (var property in element.EnumerateObject())
+        foreach (var property in parent.EnumerateObject())
             if (property.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return property.Value;
 
         return null;

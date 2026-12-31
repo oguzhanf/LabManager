@@ -131,7 +131,8 @@ switch ($PSCmdlet.ParameterSetName) {
         $isGood = Invoke-Build Tests.slnx
 
         $runs = $names | ForEach-Object -ThrottleLimit $names.Count -Parallel {
-            $file = Join-Path $using:root "TestResults\$_.trx"
+            # A job can run several of the tests of a project one after the other.
+            $file = Join-Path $using:root "TestResults\$_$(if ($using:Named) { ".$using:Named" }).trx"
             $only = if ($using:Named) { '--filter', "FullyQualifiedName~$using:Named" }
             $output = dotnet test (Join-Path $using:root "tests\$_") --no-build -v quiet --logger "trx;LogFileName=$file" @only 2>&1 | ForEach-Object { "$_" }
             @{ Name = $_; File = $file; ExitCode = $LASTEXITCODE; Output = $output }

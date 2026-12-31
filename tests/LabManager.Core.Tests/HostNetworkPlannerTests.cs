@@ -163,6 +163,26 @@ public class HostNetworkPlannerTests
         Assert.Equal("lab1", HostNetworkPlan.Create("Delete NAT", part).ConfirmationName);
     }
 
+    [Fact]
+    public void OldPortMappingsUnderTheSameName_GoWhenTheNatNetworkIsMadeAgain_AndTheReviewSaysSo()
+    {
+        var old = Port(8080, "192.168.100.40", 80) with { NatName = NatChange.SharedName };
+        var other = old with { NatName = "other", ExternalPort = 8081 };
+        var now = Lab1 with { LeftoverMappings = [old, other] };
+
+        var part = HostNetworkPlanner.ShareNat(now, P("192.168.100.0/24"));
+        Assert.EndsWith("are removed: TCP 8080.", Assert.Single(part.Warnings));
+
+        var made = now.WithNat(NatChange.SharedName, "192.168.100.0/24");
+        Assert.Equal(StepCheckState.NotApplied, Change<NatChange>(part).Check(made).State);
+        Assert.Equal(StepCheckState.Applied, Change<NatChange>(part).Check(made with { LeftoverMappings = [other] }).State);
+
+        // An old one does not take the port.
+        var again = HostNetworkPlanner.SetPortMapping(made, Port(8080, "192.168.100.41", 80));
+        Assert.Empty(again.Blockers);
+        Assert.EndsWith("are removed: TCP 8080.", again.Warnings[^1]);
+    }
+
     // ---- port mappings ----
 
     [Fact]
@@ -339,6 +359,15 @@ public class HostNetworkPlannerTests
 
         Assert.Equal(CutOffNotice.None, Change<RouteChange>(part).Notice);
         Assert.Empty(part.Warnings);
+    }
+
+    [Fact]
+    public void SomeoneWhoUsesThisHostFromALab_IsMentionedToo()
+    {
+        var part = RouteToALab(Lab1.WithPeer("192.168.100.40", remoteDesktop: true), "192.168.100.40/32");
+
+        Assert.Contains("covers 192.168.100.40, from where this host is used through Remote Desktop", part.Warnings[0]);
+        Assert.Equal(CutOffNotice.WillBeUndone, Change<RouteChange>(part).Notice);
     }
 
     [Fact]
@@ -563,6 +592,7 @@ public class HostNetworkPlannerTests
             .Then(HostNetworkPlanner.SetNameRule(Lab1, "contoso.com", [A("192.168.100.10")]))
             .Then(HostNetworkPlanner.SetPortMapping(Lab1.WithNat("lab1", "192.168.100.0/24"), Port(443, "192.168.100.41", 443)))
             .Then(HostAddress(Office.WithPeer("192.168.110.7", remoteDesktop: true), "lab1", "192.168.110.1/24"))
+            .Then(HostNetworkPlanner.DeleteLeftoverMappings(Lab1 with { LeftoverMappings = [Port(8081, "192.168.100.42", 80)] }))
             .Then(NetworkPlanPart.For(new SwitchChange { After = new SwitchSettings { Name = "lab2", Type = SwitchType.Internal, HostHasAccess = true } }))
             .Then(NetworkPlanPart.For(new HostAdapterChange { SwitchName = "lab2", After = new HostAdapterSettings { Name = "lab2", VlanId = 20 } }))
             .Then(NetworkPlanPart.For(new DnsClientChange

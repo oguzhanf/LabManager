@@ -85,7 +85,8 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (change.FindRisks(now).Count == 0)
+        // What the review promised holds, also when nobody is connected at this moment.
+        if (change.Notice != CutOffNotice.WillBeUndone && change.FindRisks(now).Count == 0)
         {
             await RunAsync(change, now);
             return;
@@ -95,8 +96,25 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
             throw new PlanOutOfDateException("This change can interrupt a connection of this host by now, which the review did not say.");
 
         var contacts = await FindContactsAsync(change, now, cancellationToken);
+        if (change is RouteChange route) await RequireRouterAsync(route, now, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         await RunGuardedAsync(change, now, contacts, context);
+    }
+
+    /// <summary>
+    /// Windows uses a route only while its router answers. With a router that is off, a connection is lost when it
+    /// starts, long after the test. So a promised undo needs one that is there now. This is not asked while preparing,
+    /// because an earlier step of the plan can start the router.
+    /// </summary>
+    private async Task RequireRouterAsync(RouteChange change, HostNetwork now, CancellationToken cancellationToken)
+    {
+        // Another default route is judged at the end of the test: Windows may not even prefer it.
+        if (change is not { Notice: CutOffNotice.WillBeUndone, After: { NextHop: { } router, Destination.Length: > 0 } after }) return;
+
+        if (after.Interface.Find(now) is { } adapter && !await services.Connection.IsThereAsync(router, adapter.Index, cancellationToken))
+            throw new InvalidOperationException(
+                $"{router} does not answer. Windows would use this route only once it does, and by then nothing undoes the change when a connection is lost. " +
+                "It was not made. Start that computer, and then try again.");
     }
 
     /// <summary>What answers this host before a change, and so has to answer after it.</summary>
@@ -106,7 +124,9 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
     /// their connection ends when nothing of this host gets there any more.
     /// </param>
     /// <param name="HasRemoteUser">Whether the person who uses the app is connected. Null when that is not remote.</param>
-    private sealed record Contacts(ConnectionTest Network, IReadOnlyList<HostPeer> Servers, IReadOnlyList<HostPeer> RemoteUsers, bool? HasRemoteUser)
+    /// <param name="Router">The router of the default route.</param>
+    private sealed record Contacts(
+        ConnectionTest Network, IReadOnlyList<HostPeer> Servers, IReadOnlyList<HostPeer> RemoteUsers, bool? HasRemoteUser, Ipv4Address? Router)
     {
         /// <summary>
         /// A session looks connected for a while after its connection was cut, until Windows gives up sending. So
@@ -120,17 +140,19 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
     /// </exception>
     private async Task<Contacts> FindContactsAsync(NetworkChange change, HostNetwork now, CancellationToken cancellationToken)
     {
-        var diverted = change.FindDiverted(now);
+        var diverted = change.FindDiverted(now).Union(change.AtRisk).ToList();
         var network = services.Connection.TestAsync(now, cancellationToken);
         var answers = await Task.WhenAll(diverted.Select(p => services.Connection.AnswersAsync(p, cancellationToken)));
 
         var contacts = new Contacts(await network,
-            diverted.Where((_, i) => answers[i]).ToList(), diverted.Where(p => p.IsRemoteDesktop).ToList(), services.Connection.HasRemoteUser());
+            diverted.Where((_, i) => answers[i]).ToList(), diverted.Where(p => p.IsRemoteDesktop).ToList(), services.Connection.HasRemoteUser(),
+            now.FindDefaultRoute()?.NextHop);
         if (change.Notice != CutOffNotice.WillBeUndone) return contacts;
 
         // All of them are reached in the same new way, so one that answers is enough.
         var silent = diverted.Where(p => p.IsServer).Select(p => p.Address).Distinct().ToList();
         var problem = contacts.HasRemoteUser == false ? "Nobody is connected to the session in which Lab Manager runs."
+            : FindMissingUser(contacts, now) is { } user ? $"The Remote Desktop user at {user} is not connected any more."
             : !contacts.Network.Works && contacts.HasRemoteUser is null ? "Neither the router nor a DNS server of this host answers a test."
             : silent.Count > 0 && contacts.Servers.Count == 0 ? $"This change affects the connection with {string.Join(", ", silent.Take(3))}, which does not answer a test."
             : null;
@@ -139,6 +161,10 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
             ? contacts
             : throw new InvalidOperationException($"{problem} So a lost connection would not be noticed, and the change could not be undone. It was not made.");
     }
+
+    /// <summary>One whose session has ended, as far as this host still knows.</summary>
+    private static Ipv4Address? FindMissingUser(Contacts contacts, HostNetwork now) =>
+        contacts.RemoteUsers.FirstOrDefault(u => !now.Peers.Any(p => p.IsRemoteDesktop && p.Address == u.Address))?.Address;
 
     /// <summary>Makes a change that can cut off the host, and undoes it when a connection does not come back.</summary>
     private async Task RunGuardedAsync(NetworkChange change, HostNetwork now, Contacts before, PlanContext context)
@@ -204,17 +230,22 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
     private async Task<string?> FindLossAsync(Contacts before)
     {
         var now = await services.Reader.ReadAsync(HostNetworkParts.Adapters | HostNetworkParts.Routes | HostNetworkParts.Peers);
+
+        // While a new router is silent, Windows uses the earlier one. Then the other tests say nothing about the new one.
+        if (now.FindDefaultRoute() is { NextHop: { } router } route && router != before.Router && now.FindInterface(route.InterfaceId) is { } adapter
+            && !await services.Connection.IsThereAsync(router, adapter.Index))
+            return $"The connection with the router {router}";
+
         var network = services.Connection.TestAsync(now);
         var answers = await Task.WhenAll(before.Servers.Select(p => services.Connection.AnswersAsync(p)));
 
         if (!(await network).IsAsGoodAs(before.Network)) return "The network connection of this host";
         if (before.HasRemoteUser == true && services.Connection.HasRemoteUser() == false) return "Your remote session";
-
-        if (before.RemoteUsers.FirstOrDefault(u => !now.Peers.Any(p => p.IsRemoteDesktop && p.Address == u.Address)) is { } user)
-            return $"The Remote Desktop session from {user.Address}";
+        if (FindMissingUser(before, now) is { } user) return $"The Remote Desktop session from {user}";
 
         return before.Servers.Where((_, i) => !answers[i]).FirstOrDefault() is { } server ? $"The connection with {server.Address}" : null;
     }
+
     /// <summary>Makes the change and waits until Windows shows it. Returns whether it does.</summary>
     private async Task<bool> RunAsync(NetworkChange change, HostNetwork now)
     {
@@ -222,6 +253,7 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
         {
             NatChange nat => SetNatAsync(nat, now),
             PortMappingChange port => SetPortMappingAsync(port, now),
+            LeftoverMappingsChange old => RunScriptAsync("RemoveLeftoverMappings", NetworkScripts.RemoveLeftoverMappings, new { NatNames = old.Mappings.Select(m => m.NatName).Distinct() }),
             RouteChange route => SetRouteAsync(route, now),
             NameRuleChange rule => SetNameRuleAsync(rule, now),
             SwitchChange hostSwitch => SetSwitchAsync(hostSwitch, now),
@@ -257,6 +289,7 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
 
         return RunScriptAsync("SetNat", NetworkScripts.SetNat, new
         {
+            change.Names,
             Remove = old.Select(n => n.Name),
             Create = after is null || exists ? null : new { after.Name, Range = after.Range.ToString() },
             NatName = after?.Name,

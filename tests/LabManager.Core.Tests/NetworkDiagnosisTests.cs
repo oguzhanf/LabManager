@@ -243,6 +243,15 @@ public class NetworkDiagnosisTests
     }
 
     [Fact]
+    public void PortMappingsOfADeletedNatNetwork_AreFound_AlsoWhenTheirMachineIsThere()
+    {
+        var (finding, repair) = Single(Healthy with { LeftoverMappings = [Port(8080, "192.168.100.10", 80) with { NatName = "lab0" }] });
+
+        Assert.Equal(("port.leftover", FindingSeverity.Suggestion, "Delete leftover-ports"), (finding.Id, finding.Severity, repair));
+        Assert.Contains("lab0", Assert.Single(finding.Evidence).Value);
+    }
+
+    [Fact]
     public void NamesOfALab_AreAskedFromItsDomainController_WhichCanMove()
     {
         var domain = new Lab

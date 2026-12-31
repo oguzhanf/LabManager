@@ -226,7 +226,7 @@ public static class LabTrustChecker
             (uint)a.AccessMask,
             (a.AceFlags & AceFlags.InheritOnly) != 0));
 
-        return AclTrust.Evaluate(descriptor.Owner?.Value, aces, isDirectory);
+        return AclTrust.Evaluate(descriptor.Owner?.Value, aces, isDirectory, sid => Accounts.Describe([sid]));
     }
 
     private const uint GenericRead = 0x80000000;

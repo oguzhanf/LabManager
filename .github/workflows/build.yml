@@ -85,6 +85,108 @@ jobs:
         if: ${{ !cancelled() }}
         run: .github/scripts/live.ps1 -ShowOutput
 
+  networks:
+    name: Networks of a real host
+    if: contains(github.event.head_commit.message, '[live]') || contains(github.event.head_commit.message, '[networks]')
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Add another computer
+        run: .github/scripts/live.ps1 -AddComputer
+      - name: Change its networks like the app does
+        env:
+          LABMANAGER_LIVE_CHANGES: 1
+        run: .github/scripts/build.ps1 -Tests HyperV -Named HostNetworkLiveTests
+      - name: Show what these tests wrote
+        if: ${{ !cancelled() }}
+        run: .github/scripts/live.ps1 -ShowOutput
+      - name: Make it a DHCP server like the app does
+        if: ${{ !cancelled() }}
+        env:
+          LABMANAGER_LIVE_CHANGES: 1
+        run: .github/scripts/build.ps1 -Tests HyperV -Named DhcpServerLiveTests
+      - name: Show what this test wrote
+        if: ${{ !cancelled() }}
+        run: .github/scripts/live.ps1 -ShowOutput
+
+  # Takes the machine off the network for a while. So each test has its own step, and shows what it saw before the next one.
+  connection:
+    name: Connection of a real host
+    if: contains(github.event.head_commit.message, '[connection]')
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      LABMANAGER_LIVE_CHANGES: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Guard the connection
+        run: .github/scripts/live.ps1 -GuardConnection
+      - name: A default router that is off
+        run: .github/scripts/build.ps1 -Tests HyperV -Named HostConnectionLiveTests.ADefaultRouter
+      - name: Show it
+        if: ${{ !cancelled() }}
+        run: .github/scripts/live.ps1 -ShowOutput
+      - name: A wrong address
+        if: ${{ !cancelled() }}
+        run: .github/scripts/build.ps1 -Tests HyperV -Named HostConnectionLiveTests.AWrongAddress
+      - name: Show it
+        if: ${{ !cancelled() }}
+        run: .github/scripts/live.ps1 -ShowOutput
+      - name: An external switch
+        if: ${{ !cancelled() }}
+        run: .github/scripts/build.ps1 -Tests HyperV -Named HostConnectionLiveTests.AnExternalSwitch
+      - name: Show it
+        if: ${{ !cancelled() }}
+        run: .github/scripts/live.ps1 -ShowOutput
+
+  folders:
+    name: Folders of a real host
+    if: contains(github.event.head_commit.message, '[live]') || contains(github.event.head_commit.message, '[folders]')
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Protect folders that machines use, like the app does
+        env:
+          LABMANAGER_LIVE_CHANGES: 1
+        run: .github/scripts/build.ps1 -Tests HyperV -Named LabFolderLiveTests
+      - name: Show what these tests wrote
+        if: ${{ !cancelled() }}
+        run: .github/scripts/live.ps1 -ShowOutput
+
+  labs:
+    name: Labs of a real host
+    if: contains(github.event.head_commit.message, '[live]') || contains(github.event.head_commit.message, '[labs]')
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install AutomatedLab
+        run: .github/scripts/live.ps1 -AddAutomatedLab
+      - name: Use version 0.1.0
+        run: .github/scripts/live.ps1 -AddStateOf 1509e1f3af3af268cb54fb0720d47eb0911ddb03
+      - name: Start on what version 0.1.0 has left
+        env:
+          LABMANAGER_LIVE_CHANGES: 1
+        run: .github/scripts/build.ps1 -Tests HyperV -Named OldStateLiveTests
+      - name: Run jobs on a lab, like the app does
+        if: ${{ !cancelled() }}
+        env:
+          LABMANAGER_LIVE_CHANGES: 1
+        run: .github/scripts/build.ps1 -Tests HyperV -Named LabJobLiveTests
+      - name: Show what these tests wrote
+        if: ${{ !cancelled() }}
+        run: .github/scripts/live.ps1 -ShowOutput
+
   # Downloads Windows and deploys a real lab with the app, so only when the last commit asks for it. That takes up to three hours.
   deploy:
     name: Real lab, ${{ matrix.scenario }}
@@ -130,13 +232,8 @@ jobs:
         env:
           MESSAGE: ${{ github.event.head_commit.message }}
         run: .github/scripts/build.ps1 -PicturesFor $env:MESSAGE
-      - name: Open the forms
-        if: contains(github.event.head_commit.message, '[forms')
-        env:
-          MESSAGE: ${{ github.event.head_commit.message }}
-        run: .github/scripts/build.ps1 -FormsFor $env:MESSAGE
       - name: Keep the pictures
-        if: ${{ !cancelled() && (contains(github.event.head_commit.message, '[pictures') || contains(github.event.head_commit.message, '[forms')) }}
+        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[pictures') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pictures

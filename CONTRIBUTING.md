@@ -31,10 +31,13 @@ tools/wait-for-build.ps1   # waits for the last commit, then shows what 'gh run 
 
 - The annotations at the end have the totals of each test project, and the messages of failed tests and of the compiler.
 - A newer push to the same branch cancels the older build.
-- Three more jobs take longer, so they only run when the message of the last commit asks for them:
+- More jobs take longer, so they only run when the message of the last commit asks for them:
   - `[install]` installs and updates AutomatedLab from the PowerShell Gallery, and sets up what else it needs, the way
     the app does.
   - `[live]` runs the tests that need a real Hyper-V host. `.github/scripts/live.ps1` puts on the machine what they need.
+    `[networks]`, `[folders]` and `[labs]` run only those for the networks, the folders or the labs of a host.
+  - `[connection]` changes the connection of the machine itself. `[live]` leaves this out, because GitHub loses the
+    machine for a while.
   - `[deploy]` installs the app, and builds, uses and removes real labs in its window. It downloads Windows Server for that
     and takes up to three hours. `[deploy Domain]` and `[deploy OldIso]` run only one of its two labs.
     `.github/scripts/deploy.ps1` has what it does.

@@ -81,9 +81,14 @@ public class NetworkStepExecutorTests
                     {
                         NatNetworks = Now.NatNetworks.Where(n => !removed.Contains(n.Name)).ToList(),
                         PortMappings = Now.PortMappings.Where(m => !removed.Contains(m.NatName)).ToList(),
+                        LeftoverMappings = Now.LeftoverMappings.Where(m => p.GetProperty("Names").EnumerateArray().All(n => n.GetString() != m.NatName)).ToList(),
                     };
                     if (Has(p, "Create")) Now = Now.WithNat(Text(p.GetProperty("Create"), "Name"), Text(p.GetProperty("Create"), "Range"));
                     Now = Now with { PortMappings = [.. Now.PortMappings, .. p.GetProperty("Mappings").EnumerateArray().Select(ToMapping)] };
+                    break;
+
+                case "RemoveLeftoverMappings":
+                    Now = Now with { LeftoverMappings = Now.LeftoverMappings.Where(m => p.GetProperty("NatNames").EnumerateArray().All(n => n.GetString() != m.NatName)).ToList() };
                     break;
 
                 case "SetRoute":
@@ -245,6 +250,11 @@ public class NetworkStepExecutorTests
         /// <summary>Whether the user of the app is connected. Null for someone at this host.</summary>
         public Func<bool?> RemoteUser { get; init; } = () => null;
 
+        /// <summary>Whether a computer has the address. Only then Windows uses it as a router.</summary>
+        public Func<Ipv4Address, bool> IsThere { get; init; } = _ => true;
+
+        public Task<bool> IsThereAsync(Ipv4Address address, int interfaceIndex, CancellationToken cancellationToken = default) => Task.FromResult(IsThere(address));
+
         public bool? HasRemoteUser() => RemoteUser();
 
         public Task<ConnectionTest> TestAsync(HostNetwork now, CancellationToken cancellationToken = default) =>
@@ -284,7 +294,10 @@ public class NetworkStepExecutorTests
     [Fact]
     public async Task ASharedNatNetwork_ReplacesTheOneOfTheLab_AndASecondRunChangesNothing()
     {
-        var host = new FakeHost(Lab1.WithNat("lab1", "192.168.100.0/24", Port(8080, "192.168.100.40", 80)));
+        var host = new FakeHost(Lab1.WithNat("lab1", "192.168.100.0/24", Port(8080, "192.168.100.40", 80)) with
+        {
+            LeftoverMappings = [Port(8081, "192.168.100.41", 80) with { NatName = "lab1" }],
+        });
         var part = HostNetworkPlanner.ShareNat(host.Now, P("192.168.101.0/24"));
 
         var (first, _) = await RunAsync(part, Services(host));
@@ -292,6 +305,7 @@ public class NetworkStepExecutorTests
         Assert.True(first.Succeeded, first.Error);
         Assert.Equal([new NatNetwork { Name = NatChange.SharedName, Range = P("192.168.100.0/23") }], host.Now.NatNetworks);
         Assert.Equal(8080, Assert.Single(host.Now.PortMappings).ExternalPort);
+        Assert.Empty(host.Now.LeftoverMappings);
 
         var (second, _) = await RunAsync(part, Services(host));
 
@@ -381,6 +395,7 @@ public class NetworkStepExecutorTests
     [InlineData("start service", "StartService")]
     [InlineData("set machine vlan", "SetNicVlan")]
     [InlineData("give out addresses", "SetDhcpServer, SetDhcpScope")]
+    [InlineData("delete old ports", "RemoveLeftoverMappings")]
     public async Task EachChange_IsMade_AndSeenAfterwards(string request, string operations)
     {
         var start = View(Lab1.WithNat("lab1", "192.168.100.0/24")).Network with
@@ -388,6 +403,7 @@ public class NetworkStepExecutorTests
             Platform = new HostPlatform { IsServer = true },
             Services = [new HostService(HostService.WinNat, HostServiceState.Stopped)],
             Interfaces = request == "enable adapter" ? Lab1.Interfaces.Select(i => i.Id == Lab1Adapter ? i with { IsEnabled = false } : i).ToList() : Lab1.Interfaces,
+            LeftoverMappings = [Port(8080, "192.168.100.40", 80) with { NatName = "lab0" }],
         };
         var view = View(start);
         var dc1 = view.Host.DistinctMachines.Single();
@@ -401,6 +417,7 @@ public class NetworkStepExecutorTests
             "set dns" => HostNetworkPlanner.SetDnsClient(view, Lab1Adapter, new DnsClientSettings { Servers = [A("192.168.100.10")], Suffix = "contoso.com" }),
             "enable adapter" => HostNetworkPlanner.EnableAdapter(view, Lab1Adapter),
             "start service" => HostNetworkPlanner.StartService(view, HostService.WinNat),
+            "delete old ports" => HostNetworkPlanner.DeleteLeftoverMappings(view.Network),
             "give out addresses" => HostNetworkPlanner.SetDhcpScope(view, IdOf("switch lab1"),
                 new DhcpScope { Network = P("192.168.100.0/24"), First = A("192.168.100.100"), Last = A("192.168.100.199") }),
             _ => HostNetworkPlanner.SetMachineVlan(view, dc1, dc1.Host!.NetworkAdapters[0], 20),
@@ -675,6 +692,61 @@ public class NetworkStepExecutorTests
             Assert.Contains("The connection with 10.8.0.5".ToLowerInvariant(), result.Error!.ToLowerInvariant());
             Assert.EndsWith(error, result.Error);
         }
+    }
+
+    [Theory]
+    [InlineData("10.8.0.5", 445, "The connection with 10.8.0.5 did not come back", 2)]
+    [InlineData("10.7.0.21", null, "The Remote Desktop user at 10.7.0.21 is not connected any more.", 0)]
+    public async Task AConnectionThatEndedAfterTheReview_IsStillUnderItsPromise(string address, int? port, string error, int operations)
+    {
+        var part = HostNetworkPlanner.SetRoute(Lab1.WithPeer(address, port, remoteDesktop: port is null), P("10.0.0.0/8"), A("192.168.100.4"));
+
+        // Closed by the other side, or dropped for a moment. Nothing on the host shows it now.
+        var host = new FakeHost(Lab1);
+        var connection = new FakeConnection(host) { Answers = p => host.Now.FindRouteTo(p.Address)!.IsDefault };
+
+        var (result, _) = await RunAsync(part, Services(host, connection: connection));
+
+        Assert.StartsWith(error, result.Error);
+        Assert.Equal(operations, host.Operations.Count);
+        Assert.Equal(Lab1.Routes, host.Now.Routes);
+    }
+
+    [Fact]
+    public async Task ARouterThatIsOff_StopsTheChange_BecauseTheLossWouldComeWhenItStarts()
+    {
+        var now = Lab1.WithPeer("10.7.0.21", remoteDesktop: true);
+        var route = HostNetworkPlanner.SetRoute(now, P("10.0.0.0/8"), A("192.168.100.4"));
+        Assert.EndsWith("192.168.100.4 has to answer for that. If it does not, the change is not made.", route.Warnings[^1]);
+
+        var host = new FakeHost(now);
+        var (result, _) = await RunAsync(route, Services(host, connection: new FakeConnection(host) { IsThere = _ => false }));
+
+        Assert.StartsWith("192.168.100.4 does not answer.", result.Error);
+        Assert.Empty(host.Operations);
+
+        // An earlier step of the plan can start it.
+        host = new FakeHost(now);
+        (result, _) = await RunAsync(HostNetworkPlanner.ShareNat(now, P("192.168.100.0/24")).Then(route),
+            Services(host, connection: new FakeConnection(host) { IsThere = _ => host.Operations.Count > 0 }));
+
+        Assert.True(result.Succeeded, result.Error);
+    }
+
+    [Theory]
+    [InlineData(1, false)] // Windows prefers it, and will use it when it starts
+    [InlineData(500, true)]
+    public async Task ANewDefaultRouterThatIsOff_CountsAsALoss_WhenWindowsPrefersIt(int metric, bool stays)
+    {
+        var now = Lab1 with { Routes = Lab1.Routes.Select(r => r.IsDefault ? r with { Metric = 100 } : r).ToList() };
+        var host = new FakeHost(now);
+
+        var (result, _) = await RunAsync(HostNetworkPlanner.SetRoute(now, P("0.0.0.0/0"), A("192.168.100.4"), metric: metric),
+            Services(host, connection: new FakeConnection(host) { IsThere = a => a == A("192.168.1.1") }));
+
+        Assert.Equal(stays, result.Succeeded);
+        Assert.Equal(stays, host.Now.Routes.Count(r => r.IsDefault) == 2);
+        if (!stays) Assert.StartsWith("The connection with the router 192.168.100.4 did not come back", result.Error);
     }
 
     [Theory]

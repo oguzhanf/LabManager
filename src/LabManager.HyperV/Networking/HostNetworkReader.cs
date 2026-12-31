@@ -162,18 +162,20 @@ public sealed class HostNetworkReader(
 
         if (rows.Switches.Count == 0) return;
 
-        rows.SwitchPorts = Query(HyperV, "SELECT InstanceID, ElementName, Address, HostResource FROM Msvm_EthernetPortAllocationSettingData", null,
-            p => new SwitchPortRow(Text(p, "InstanceID"), Text(p, "ElementName"), Text(p, "Address"), p["HostResource"] as string[]));
+        rows.SwitchPorts = Query(HyperV, "SELECT InstanceID, ElementName, HostResource FROM Msvm_EthernetPortAllocationSettingData", null,
+            p => new SwitchPortRow(Text(p, "InstanceID"), Text(p, "ElementName"), p["HostResource"] as string[]));
 
-        rows.HostPorts = Query(HyperV, "SELECT DeviceID, ElementName, PermanentAddress FROM Msvm_InternalEthernetPort", null, ToPort);
-        rows.ExternalPorts = Query(HyperV, "SELECT DeviceID, ElementName, PermanentAddress FROM Msvm_ExternalEthernetPort", null, ToPort);
+        rows.HostPorts = Query(HyperV, "SELECT DeviceID, ElementName FROM Msvm_InternalEthernetPort", null, ToPort);
+        rows.ExternalPorts = Query(HyperV, "SELECT DeviceID, ElementName FROM Msvm_ExternalEthernetPort", null, ToPort);
+        rows.SwitchConnections = Query(HyperV, "SELECT Antecedent, Dependent FROM Msvm_ActiveConnection", null,
+            c => new SwitchConnectionRow(Text(c, "Antecedent"), Text(c, "Dependent")));
 
         rows.Vlans = Query(HyperV, "SELECT InstanceID, OperationMode, AccessVlanId, NativeVlanId FROM Msvm_EthernetSwitchPortVlanSettingData", null,
             v => new VlanRow(Text(v, "InstanceID"), Number(v, "OperationMode"), Number(v, "AccessVlanId"), Number(v, "NativeVlanId"), ""));
     }
 
     private static EthernetPortRow ToPort(ManagementBaseObject port) =>
-        new(Text(port, "DeviceID"), Text(port, "ElementName"), Text(port, "PermanentAddress"));
+        new(Text(port, "DeviceID"), Text(port, "ElementName"));
 
     // ---- routes, NAT and name rules ----
 
@@ -189,7 +191,7 @@ public sealed class HostNetworkReader(
     private static void ReadNat(HostNetworkRows rows)
     {
         rows.Nats = Query(Network, "SELECT * FROM MSFT_NetNat", null,
-            n => new NatRow(Text(n, "Name"), Text(n, "InternalIPInterfaceAddressPrefix")));
+            n => new NatRow(Text(n, "Name"), Text(n, "InternalIPInterfaceAddressPrefix"), Flag(n, "Active")));
 
         // An empty answer only counts when it comes from an administrator.
         if (rows.Nats.Count == 0 && !Environment.IsPrivilegedProcess)
@@ -197,7 +199,7 @@ public sealed class HostNetworkReader(
 
         rows.Mappings = Query(Network, "SELECT * FROM MSFT_NetNatStaticMapping", null, m => new MappingRow(
             Text(m, "NatName"), Number(m, "Protocol"), Text(m, "ExternalIPAddress"), Number(m, "ExternalPort"),
-            Text(m, "InternalIPAddress"), Number(m, "InternalPort"), Text(m, "RemoteExternalIPAddressPrefix")));
+            Text(m, "InternalIPAddress"), Number(m, "InternalPort"), Text(m, "RemoteExternalIPAddressPrefix"), Flag(m, "Active")));
     }
 
     private static List<HostPortInUse> ReadPortsInUse()
