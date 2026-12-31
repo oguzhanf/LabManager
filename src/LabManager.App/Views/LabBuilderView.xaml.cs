@@ -32,6 +32,7 @@ public sealed partial class LabBuilderView : UserControl
     private static readonly IsoCatalog Catalog = new();
 
     private readonly NewLabViewModel _model = new();
+    private readonly PointerDragController _drag;
     private readonly LabInspector _inspector;
 
     /// <summary>Looks up prices when the user has not changed anything for a moment.</summary>
@@ -58,10 +59,10 @@ public sealed partial class LabBuilderView : UserControl
     {
         InitializeComponent();
 
-        var drag = new PointerDragController(DragLayer, DragLabel, Run);
+        _drag = new PointerDragController(DragLayer, DragLabel, Run);
         _inspector = new LabInspector(Pane, _model, Run, MakeNetwork);
-        Palette.Attach(_model, drag, Run);
-        Picture.Attach(_model, drag, Run);
+        Palette.Attach(_model, _drag, Run);
+        Picture.Attach(_model, _drag, Run);
         Check.Attach(_model);
 
         _pricing = DispatcherQueue.CreateTimer();
@@ -234,14 +235,14 @@ public sealed partial class LabBuilderView : UserControl
         Follow(_networkJob);
     });
 
-    private void OnNetworksUpdated()
+    private void OnNetworksUpdated() => _drag.WhenIdle(() =>
     {
         if (_model.IsAzure || NetworkMonitor.Shared.Current is not { } state || !_model.IsNews(state.Overview)) return;
 
         if (App.Host.Current is { } host) _model.SetHost(new InventoryResult { Overview = host }, _sources);
         Learn(() => _model.SetNetworks(state.Overview, state.Addresses));
         Palette.Render();
-    }
+    });
 
     // ---- Azure ----
 

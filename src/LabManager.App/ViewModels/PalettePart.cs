@@ -16,6 +16,12 @@ internal sealed record PalettePart(PartKind Kind, string Title, string Detail, s
     /// <summary>For a role: gives it to a machine.</summary>
     public Action<MachineDraft> Give { get; init; } = _ => { };
 
+    /// <summary>What it stands for, when the texts do not say everything about it.</summary>
+    public object? Source { get; init; }
+
+    /// <summary>Whether another one looks the same and does the same. Its actions are new objects each time.</summary>
+    public bool IsLike(PalettePart other) => this with { Add = other.Add, Give = other.Give } == other;
+
     public override string ToString() => $"{Title}, {Detail}";
 }
 
@@ -37,6 +43,9 @@ internal sealed class PaletteGroup(string title, IReadOnlyList<PalettePart> part
 
     /// <summary>What to say when there are none.</summary>
     public string Empty { get; init; } = "";
+
+    public bool IsLike(PaletteGroup other) => Title == other.Title && Empty == other.Empty
+        && Parts.Count == other.Parts.Count && Parts.Zip(other.Parts).All(p => p.First.IsLike(p.Second));
 
     private const string Server = "\uE977", Client = "\uE7F8", Network = "\uE968", Role = "\uE8F1";
 
@@ -86,6 +95,7 @@ internal sealed class PaletteGroup(string title, IReadOnlyList<PalettePart> part
         foreach (var choice in model.HostSwitches)
             yield return new PalettePart(PartKind.Network, choice.Name, $"{choice.Type} switch of this host", Network)
             {
+                Source = choice,
                 Add = _ => model.Edit(() => model.SelectNetwork(model.AddHostSwitch(choice).Name)),
             };
     }

@@ -27,12 +27,17 @@ public sealed partial class LabPalette : UserControl
     {
         if (_model is null) return;
 
+        var filter = FilterBox.Text.Trim();
+        var groups = PaletteGroup.Create(_model, filter);
+
+        // New elements for the same parts would slide every group open again, and end a drag that began at one of them.
+        if (_isFiltered == filter.Length > 0 && groups.Count == _shown.Count && groups.Zip(_shown).All(g => g.First.IsLike(g.Second))) return;
+
         if (!_isFiltered)
             foreach (var group in _shown) _open[group.Title] = group.IsOpen;
 
-        var filter = FilterBox.Text.Trim();
         _isFiltered = filter.Length > 0;
-        _shown = PaletteGroup.Create(_model, filter);
+        _shown = groups;
         if (!_isFiltered)
             foreach (var group in _shown) group.IsOpen = _open.GetValueOrDefault(group.Title, group.IsOpen);
 

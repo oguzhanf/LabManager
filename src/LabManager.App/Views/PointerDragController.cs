@@ -24,6 +24,7 @@ internal sealed class PointerDragController(Canvas layer, Border label, Action<A
     private const double Threshold = 6;
 
     private Session? _session;
+    private Action? _waiting;
 
     private sealed class Session
     {
@@ -35,6 +36,13 @@ internal sealed class PointerDragController(Canvas layer, Border label, Action<A
         public Border? Target { get; set; }
         public Brush? TargetBrush { get; set; }
         public Thickness TargetThickness { get; set; }
+    }
+
+    /// <summary>Does something that replaces elements of the page: now, or as soon as the drag that goes on has ended.</summary>
+    public void WhenIdle(Action action)
+    {
+        if (_session?.Payload is null) action();
+        else _waiting = action;
     }
 
     /// <summary>Lets an element be dragged. A button inside it keeps its clicks.</summary>
@@ -125,5 +133,10 @@ internal sealed class PointerDragController(Canvas layer, Border label, Action<A
         _session = null;
         Mark(drag, null);
         label.Visibility = Visibility.Collapsed;
+
+        // After the drop, which still needs the elements.
+        if (_waiting is not { } waiting) return;
+        _waiting = null;
+        layer.DispatcherQueue.TryEnqueue(() => run(waiting));
     }
 }
