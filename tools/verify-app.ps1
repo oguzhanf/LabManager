@@ -91,6 +91,7 @@ if ($WithStart) {
         $state = Join-Path $env:ProgramData 'LabManager'
         $old = Join-Path $env:LOCALAPPDATA 'LabManager'
         $log = Join-Path $Folder 'labmanager-diagnostics.log'
+        $withWorker = Test-Path (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules\AutomatedLab')
         New-Item -ItemType Directory -Force $state, $old | Out-Null
         Set-Content (Join-Path $old 'app-update-settings.json') '{ "AutoInstall": false }'
 
@@ -102,7 +103,10 @@ if ($WithStart) {
                 $process.Refresh()
             }
 
-            # The first page, and the checks of what this computer has.
+            # The first page, and the checks of what this computer has. The worker tells in the file that it has loaded
+            # AutomatedLab, and then the app connects to it.
+            $deadline = (Get-Date).AddSeconds($(if ($withWorker) { 180 } else { 0 }))
+            while (-not (Test-Path "$state\worker.lock") -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
             Start-Sleep -Seconds 15
             if ($process.HasExited) { "it ended with $($process.ExitCode)" }
             elseif ($process.MainWindowHandle -eq 0) { 'it has no window' }
@@ -114,7 +118,9 @@ if ($WithStart) {
         $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         if (-not (Test-Path "$state\Users\$user\app-update-settings.json")) { 'the settings were not copied' }
         if (-not (Test-Path "$state\Profiles\Temp")) { 'there is no folder for temporary files' }
-        if (Test-Path $log) { Get-Content $log | Select-String 'exception|cannot secure' | Select-Object -First 5 | ForEach-Object Line }
+        if ($withWorker -and -not (Test-Path "$state\worker.lock")) { 'the worker did not load AutomatedLab' }
+        $wrong = if ($withWorker) { 'exception|cannot secure|worker did not start' } else { 'exception|cannot secure' }
+        if (Test-Path $log) { Get-Content $log | Select-String $wrong | Select-Object -First 5 | ForEach-Object Line }
     }
 }
 

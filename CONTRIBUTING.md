@@ -34,7 +34,8 @@ tools/wait-for-build.ps1   # waits for the last commit, then shows what 'gh run 
 - After the build, `tools/verify-app.ps1` starts the app with settings that another program could have made, and checks
   that they do not count. Then it opens the app itself, the one without sample data.
 - Live tests are skipped there. With `[install]` in the message of the last commit, one more job installs and updates
-  AutomatedLab from the PowerShell Gallery, the way the app does. That takes some minutes longer.
+  AutomatedLab from the PowerShell Gallery, the way the app does. Then it opens the app and waits for the worker. That
+  takes some minutes longer.
 
 To see the app, ask for pictures in the message of the last commit. GitHub keeps them for three days, and the
 annotations have the command that downloads them.

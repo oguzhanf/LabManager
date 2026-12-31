@@ -64,6 +64,10 @@ jobs:
         env:
           LABMANAGER_INSTALL_TESTS: 1
         run: .github/scripts/build.ps1 -Tests HyperV -Named ModuleInstallTests
+      - name: Build the app
+        run: .github/scripts/build.ps1 -Build src/LabManager.App
+      - name: Open it, with the worker that needs AutomatedLab
+        run: .github/scripts/build.ps1 -Check tools/verify-app.ps1
 
   sample:
     name: Sample build
