@@ -31,8 +31,9 @@ tools/wait-for-build.ps1   # waits for the last commit, then shows what 'gh run 
 
 - The annotations at the end have the totals of each test project, and the messages of failed tests and of the compiler.
 - A newer push to the same branch cancels the older build.
-- Live tests are skipped there. With `[install]` in the message of the last commit, one more job installs and updates
-  AutomatedLab from the PowerShell Gallery, the way the app does. That takes some minutes longer.
+- Two more jobs take some minutes longer, so they only run when the message of the last commit asks for them:
+  - `[install]` installs and updates AutomatedLab from the PowerShell Gallery, the way the app does.
+  - `[live]` runs the tests that need a real Hyper-V host. `.github/scripts/live.ps1` puts on the machine what they need.
 
 To see the app, ask for pictures in the message of the last commit. GitHub keeps them for three days, and the
 annotations have the command that downloads them.
