@@ -44,7 +44,7 @@ internal sealed class SampleModuleFeed : HttpMessageHandler
 internal static class SampleGuests
 {
     public static GuestAccessService Create(Func<string, string?> labOfVm, IAccessPolicy access) => new(
-        new GuestCredentialStore(vault: new Vault()), labOfVm, access,
+        new GuestCredentialStore(new Vault()), labOfVm, access,
         session: new GuestSession(Backend.PathOf("no-such-program.exe")),
         checker: new Checker(),
         keys: new SshKeyStore(Backend.PathOf("ssh"), (_, _) => throw new InvalidOperationException(Backend.Refusal)));
@@ -53,13 +53,13 @@ internal static class SampleGuests
     {
         private readonly Dictionary<string, GuestCredential> _stored = new(StringComparer.OrdinalIgnoreCase)
         {
-            [GuestCredentialStore.DefaultPrefix + "default"] = new("Administrator", "sample-only"),
-            [GuestCredentialStore.DefaultPrefix + "lab:lab1"] = new(@"CONTOSO\Administrator", "sample-only"),
+            [GuestCredentialStore.NameOf(GuestCredentialScope.Default)] = new("Administrator", "sample-only"),
+            [GuestCredentialStore.NameOf(GuestCredentialScope.Lab, "lab1")] = new(@"CONTOSO\Administrator", "sample-only"),
         };
 
-        public GuestCredential? Read(string target) => _stored.GetValueOrDefault(target);
-        public void Write(string target, GuestCredential credential) => _stored[target] = credential;
-        public bool Delete(string target) => _stored.Remove(target);
+        public GuestCredential? Read(string name) => _stored.GetValueOrDefault(name);
+        public void Write(string name, GuestCredential credential) => _stored[name] = credential;
+        public bool Delete(string name) => _stored.Remove(name);
     }
 
     private sealed class Checker : IGuestChecker

@@ -82,8 +82,8 @@ public sealed class OperationsFeature : FeatureModule
 
         CapabilityEvidence[] evidence =
         [
-            new("Default account", hasDefault ? "Stored" : "Not stored", hasDefault ? EvidenceOutcome.Pass : EvidenceOutcome.Info, "Windows Credential Manager"),
-            new("Labs with their own account", labs.Count > 0 ? string.Join(", ", labs) : "None"),
+            new("Default account", hasDefault ? "Stored" : "Not stored", hasDefault ? EvidenceOutcome.Pass : EvidenceOutcome.Info, "State folder"),
+            new("Labs with their own account", labs.Count > 0 ? string.Join(", ", labs) : "None", Source: "State folder"),
             new("Running machines", $"{running}", Source: "Hyper-V"),
         ];
 

@@ -357,6 +357,7 @@ switch ($PSCmdlet.ParameterSetName) {
         $before = Get-Places
         $ofOldVersion = Join-Path $env:LOCALAPPDATA 'LabManager'
         $chat = 'Which labs do I have?'
+        $password = "Aa1!$([guid]::NewGuid())"
 
         Step 'install version 0.1.0' {
             Invoke-Installer '/i', "`"$old`""
@@ -370,6 +371,9 @@ switch ($PSCmdlet.ParameterSetName) {
                 id = $id; title = $chat; created = '2026-12-05T10:00:00+00:00'; updated = '2026-12-05T10:01:00+00:00'
                 messages = @(@{ role = 'user'; content = $chat }, @{ role = 'assistant'; content = 'There is no lab on this computer yet.' })
             } | ConvertTo-Json -Depth 4 | Set-Content "$ofOldVersion\Assistant\$id.json"
+
+            # There is no guest either, so this is the account for every machine as this version saves it.
+            $null = cmdkey.exe /generic:LabManager:guest:default /user:Administrator "/pass:$password"
 
             $window = Open-App -OldVersion
             Save-Picture 'old-overview'
@@ -409,6 +413,12 @@ switch ($PSCmdlet.ParameterSetName) {
             $entry | Use-Ui
             $null = Wait-For 'text of the chat' 10 { Find-Ui $window Text $chat }
             Save-Picture 'chat'
+        }
+        Step 'the account for guests has left the Credential Manager' {
+            if (cmdkey.exe /list | Select-String 'LabManager:guest' -Quiet) { throw 'It is still there.' }
+            $saved = [Security.Cryptography.ProtectedData]::Unprotect(
+                [IO.File]::ReadAllBytes("$ofUser\guest-accounts.dpapi"), [Text.Encoding]::UTF8.GetBytes('Lab Manager guest accounts'), 'CurrentUser')
+            if (-not [Text.Encoding]::UTF8.GetString($saved).Contains($password)) { throw 'The app has not taken it over.' }
         }
         Step 'close it, and look at what it wrote' {
             Close-App

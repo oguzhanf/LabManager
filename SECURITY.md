@@ -62,6 +62,9 @@ believes:
   profile.
 - **The map** takes its browser only from the installation for all users. When there is none, the app draws a
   simpler map.
+- **Accounts for guests**, with their passwords, are in a file of the state folder that is also encrypted for the
+  user. Version 0.1 kept them in the Credential Manager of Windows, where every program of the user can read them.
+  A newer version takes them over at its first start and deletes them there.
 - **Settings and conversations of the assistant, the update setting and the list of ISOs** are in the state
   folder, separately for each user. Version 0.1 kept them in `%LOCALAPPDATA%\LabManager`. They are copied
   once, at the first start of a newer version. After that you can delete the old folder.

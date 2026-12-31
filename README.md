@@ -120,7 +120,8 @@ tools/sample-screenshots.ps1 -Pages Home, Map, LabDetail:lab1 -NoBuild
 - State lives in `%ProgramData%\LabManager`. The folder is owned by Administrators with an admin-only
   access list. The app checks this at start-up and refuses to use a folder that does not match.
 - Jobs receive secrets in a request file inside that protected folder. The file is deleted after it is read.
-  Secrets are never written to logs or put on a command line.
+  Secrets are never written to logs or put on a command line. The passwords that you save for guests, the key of the
+  assistant and the Azure sign-in are in that folder as well, encrypted for you.
 - The access level of an area is checked by the service that makes the change, and again in the process of a job that
   applies a plan. The levels are in the protected folder. When they cannot be read or trusted, nothing can be changed.
 - Changes to Windows features, Azure and VPN links are planned first and shown for review. A plan that deletes

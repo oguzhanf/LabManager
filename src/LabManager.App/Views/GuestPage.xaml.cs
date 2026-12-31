@@ -188,14 +188,27 @@ public sealed partial class GuestPage : Page
         ConnectPanel.Visibility = Show.If(sender.SelectedItem == ConnectTab);
     }
 
-    private void OnScriptChanged(object sender, TextChangedEventArgs e) => ShowAccount();
+    private void OnScriptChanged(object sender, TextChangedEventArgs e) => ShowWhetherItCanRun();
+
+    private void ShowWhetherItCanRun() => RunButton.IsEnabled = _running is null && ScriptBox.Text.Trim().Length > 0;
 
     /// <summary>Which account is used, and so what a script would run as.</summary>
     private void ShowAccount()
     {
         if (Current is not { } machine) return;
 
-        var match = Access.ResolveCredential(machine.Name);
+        ShowWhetherItCanRun();
+        GuestCredentialMatch? match;
+        try
+        {
+            match = Access.ResolveCredential(machine.Name);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            AccountText.Text = PreviewText.Text = $"The saved accounts cannot be used. {ex.Message}";
+            return;
+        }
+
         var origin = match?.Scope switch
         {
             GuestCredentialScope.Vm => "the account of this machine",
@@ -212,7 +225,6 @@ public sealed partial class GuestPage : Page
         PreviewText.Text = match is null
             ? "There is no account for this machine yet. Save one under Account."
             : $"Runs as {match.Credential.UserName}, {origin}. The text above is sent as it is: nothing is added or replaced.";
-        RunButton.IsEnabled = _running is null && ScriptBox.Text.Trim().Length > 0;
     }
 
     // ---- Accounts ----
@@ -248,8 +260,7 @@ public sealed partial class GuestPage : Page
         {
             Access.Credentials.Save(scope.Scope, scope.Name, new GuestCredential(UserBox.Text.Trim(), PasswordInput.Password));
             PasswordInput.Password = "";
-            App.Notify(InfoBarSeverity.Success, "The account was saved",
-                $"In the Windows Credential Manager, as {Access.Credentials.TargetFor(scope.Scope, scope.Name)}.");
+            App.Notify(InfoBarSeverity.Success, "The account was saved", Describe(scope.Scope, scope.Name));
         });
         ShowAccount();
     }
@@ -261,11 +272,17 @@ public sealed partial class GuestPage : Page
         Try("The account was not deleted", () =>
         {
             var existed = Access.Credentials.Delete(scope.Scope, scope.Name);
-            App.Notify(InfoBarSeverity.Informational, existed ? "The account was deleted" : "There was no account to delete",
-                Access.Credentials.TargetFor(scope.Scope, scope.Name));
+            App.Notify(InfoBarSeverity.Informational, existed ? "The account was deleted" : "There was no account to delete", Describe(scope.Scope, scope.Name));
         });
         ShowAccount();
     }
+
+    private static string Describe(GuestCredentialScope scope, string? name) => scope switch
+    {
+        GuestCredentialScope.Vm => $"For {name}.",
+        GuestCredentialScope.Lab => $"For every machine of {name}.",
+        _ => "For every machine without its own.",
+    };
 
     private void OnImportAccountClick(object sender, RoutedEventArgs e)
     {

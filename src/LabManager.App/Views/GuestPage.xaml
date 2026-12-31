@@ -116,9 +116,9 @@
                                 <Button Content="Save" Style="{StaticResource AccentButtonStyle}" Click="OnSaveAccountClick" />
                                 <Button Content="Delete" Click="OnDeleteAccountClick" />
                                 <Button x:Name="ImportButton" Content="Take from the lab definition" Click="OnImportAccountClick"
-                                        ToolTipService.ToolTip="Copies the installation account, which is in plain text in the lab definition, into the Windows Credential Manager" />
+                                        ToolTipService.ToolTip="Uses the account that the machines were installed with. The lab definition has it in plain text." />
                             </StackPanel>
-                            <TextBlock Text="Accounts are kept in the Windows Credential Manager of your user. The password is never shown."
+                            <TextBlock Text="Accounts are kept in the state folder of Lab Manager, encrypted for you. Passwords are never shown."
                                        Style="{StaticResource LmCaptionStyle}" />
                         </StackPanel>
 

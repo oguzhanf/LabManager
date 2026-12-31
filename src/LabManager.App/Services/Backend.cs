@@ -67,7 +67,7 @@ internal static class Backend
     public static IComputerProbe Computer { get; } = new ComputerProbe();
 
     public static GuestAccessService CreateGuestAccess(Func<string, string?> labOfVm, IAccessPolicy access) =>
-        new(new GuestCredentialStore(), labOfVm, access);
+        new(new GuestCredentialStore(new UserFileVault(UserFiles)), labOfVm, access);
 
     /// <summary>Everything Cleanup looks at. Only reads.</summary>
     public static async Task<CleanupInventory> LoadCleanupInventoryAsync(CancellationToken cancellationToken)
@@ -114,8 +114,22 @@ internal static class Backend
         var copied = UserFiles.TakeOver(old, "app-update-settings.json", "assistant-settings.json", "assistant-key.dpapi", "assistant-endpoint-pin.json", @"Assistant\*.json");
         if (copied > 0) App.Log($"{copied} files with settings and conversations were copied from {old} to {UserFiles.PathOf("")}. The old ones are not used any more.");
 
+        TakeOverGuestAccounts();
         DeleteWhatIsBesideTheApp();
         return state;
+    }
+
+    private static void TakeOverGuestAccounts()
+    {
+        try
+        {
+            var moved = new UserFileVault(UserFiles).TakeOver(new OldCredentials());
+            if (moved > 0) App.Log($"{moved} accounts for guests were moved from the Windows Credential Manager to {UserFiles.PathOf(UserFileVault.FileName)}.");
+        }
+        catch (Exception ex)
+        {
+            App.Log($"Accounts for guests that version 0.1 saved are still in the Windows Credential Manager, and the next start tries again: {ex.Message}");
+        }
     }
 
     /// <summary>Version 0.1 wrote its log and the files of its browser there. An uninstallation would leave them.</summary>
