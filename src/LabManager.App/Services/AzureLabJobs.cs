@@ -1,4 +1,6 @@
 using LabManager.App.Design;
+using LabManager.App.Features;
+using LabManager.Automation;
 using LabManager.Azure;
 using LabManager.Azure.Labs;
 using LabManager.Core.Plans;
@@ -9,6 +11,9 @@ namespace LabManager.App.Services;
 /// <summary>Starts the jobs in which AutomatedLab works on a lab in Azure, after the user has reviewed what they do.</summary>
 internal static class AzureLabJobs
 {
+    /// <summary>Whether a job changes something in Azure, with AutomatedLab or without. Links have pages of their own.</summary>
+    public static bool IsAzure(JobSnapshot job) => job.Scope.StartsWith("azure", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Works out what the job will do, shows it, and starts the job when the user agrees.</summary>
     /// <param name="build">One of the methods of <see cref="AzureLabReviews"/>.</param>
     /// <param name="installationPassword">For a new lab: the password of the administrator on its machines.</param>
@@ -18,7 +23,12 @@ internal static class AzureLabJobs
     {
         AzureLabJob? job = null;
         return await PlanFlow.ReviewAndApplyAsync(root, title,
-            async cancellationToken => (job = await build(cancellationToken)).Review,
+            async cancellationToken =>
+            {
+                job = await build(cancellationToken);
+                if (job.Command != "RemoveAzureLab") job = job with { Review = await LabCapabilities.AddBlockersAsync(job.Review, machineFolder: null, cancellationToken) };
+                return job.Review;
+            },
             review => StartAsync(job!, review.Approval, installationPassword));
     }
 

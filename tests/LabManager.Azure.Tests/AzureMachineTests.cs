@@ -73,6 +73,16 @@ public class AzureMachineTests
             _azure.Changes.Select(c => c[(c.IndexOf("/virtualMachines/") + "/virtualMachines/".Length)..]));
     }
 
+    [Fact]
+    public async Task ALabThatOthersCanChange_IsNotTurnedOnOrOff()
+    {
+        var store = new CheckedLabStore(Path.Combine(AppContext.BaseDirectory, "AzureFixtures"), _ => TrustedOpen.Untrusted("it is owned by S-1-5-21-1-2-3-1001"));
+        var lab = LabInventoryBuilder.Build(store.ReadAllLabs(), [], azure: (await ReadAsync()).ToMachineView()).Labs.Single();
+
+        Assert.Contains(lab.Machines, m => m.Azure is not null);
+        Assert.Contains("because somebody besides administrators can change it", Assert.Throws<InvalidOperationException>(() => AzureMachineOperations.StartOrder(lab)).Message);
+    }
+
     // ---- Size ----
 
     [Fact]
@@ -167,6 +177,7 @@ public class AzureMachineTests
         Assert.Equal("azlab1-WEB1", plan.ConfirmationName);
         Assert.Equal(["Virtual machine", "Network adapter", "Port rule", "Disk", "Shutdown schedule"], plan.Steps.Select(s => s.Resource.Kind).Distinct());
         Assert.All(plan.Steps, s => Assert.True(s.IsDestructive));
+        Assert.Equal(["Virtual machine", "Disk"], plan.Steps.Where(s => !s.IsReversible).Select(s => s.Resource.Kind)); // The rest can be made again.
 
         var result = await ApplyAsync(plan);
         Assert.True(result.Succeeded, result.Error);

@@ -124,7 +124,7 @@ public sealed partial class LabDetailPage : Page
         AzureNotice.IsNeeded = lab.Source.Definition.IsAzureOnly;
 
         HealthBar.Severity = lab.Source.Health == LabHealth.Unreadable ? InfoBarSeverity.Error
-            : lab.Source.Health == LabHealth.PartiallyDeployed ? InfoBarSeverity.Warning : InfoBarSeverity.Informational;
+            : lab.Source.Health is LabHealth.PartiallyDeployed or LabHealth.NotTrusted ? InfoBarSeverity.Warning : InfoBarSeverity.Informational;
         HealthBar.Message = lab.Problem;
         HealthBar.IsOpen = lab.Problem.Length > 0;
 

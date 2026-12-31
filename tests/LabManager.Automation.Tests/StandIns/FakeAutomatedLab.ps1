@@ -98,7 +98,8 @@ namespace AutomatedLab.Azure {
 [AutomatedLab.ListXmlStore[AutomatedLab.Azure.AzureOSImage]]::Stored = $null
 
 function global:Get-Type { param($GenericType, $T) $store = [type]'AutomatedLab.ListXmlStore`1'; $item = [type]$T; $store.MakeGenericType(@($item)) }
-function global:Set-PSFConfig { param($Module, $Name, $Value) Note "setting $Name = $Value" }
+$global:Settings = @{}
+function global:Set-PSFConfig { param($Module, $Name, $Value) $global:Settings[$Name] = $Value; Note "setting $Name = $Value" }
 function global:Test-LabHostRemoting { -not $global:Fail['remoting'] }
 function Get-TrustedHosts { if ($global:Fail['trusted hosts']) { $global:Fail['trusted hosts'] } else { '*' } }
 
@@ -106,9 +107,9 @@ function Get-TrustedHosts { if ($global:Fail['trusted hosts']) { $global:Fail['t
 $global:Machines = New-Object System.Collections.ArrayList
 function global:Get-LabSourcesLocation { '\\automatedlabsourcesabcde.file.core.windows.net\labsources' }
 function global:New-FakeLab {
-    param([string]$Name, [object[]]$Groups = @())
+    param([string]$Name, [object[]]$Groups = @(), [string]$Engine = 'Azure', [string]$VmPath)
     [pscustomobject]@{
-        Name = $Name; DefaultVirtualizationEngine = 'Azure'; Machines = $global:Machines; VirtualNetworks = @([pscustomobject]@{ Name = $Name; ResourceName = $Name })
+        Name = $Name; DefaultVirtualizationEngine = $Engine; Target = [pscustomobject]@{ Path = $VmPath }; LabFilePath = "$env:ProgramData\AutomatedLab\Labs\$Name\Lab.xml"; Machines = $global:Machines; VirtualNetworks = @([pscustomobject]@{ Name = $Name; ResourceName = $Name })
         DefaultInstallationCredential = [pscustomobject]@{ UserName = 'labadmin'; Password = 'Example "Passw0rd' }
         Sources = [pscustomobject]@{ ISOs = (New-Object System.Collections.ArrayList) }
         AzureSettings = [pscustomobject]@{
@@ -158,7 +159,9 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
     function Get-LabAzureAvailableSku { Note 'asked Azure for every image'; @() }
 
     # What the definition script calls.
-    function New-LabDefinition { [CmdletBinding()] param($Name, $DefaultVirtualizationEngine, $Notes) Note "New-LabDefinition $Name"; $global:Definition = New-FakeLab -Name $Name }
+    function New-LabDefinition { [CmdletBinding()] param($Name, $DefaultVirtualizationEngine = 'Azure', $VmPath = $global:Settings['VmPath'], $Notes)
+        Note "New-LabDefinition $Name"; $global:Definition = New-FakeLab -Name $Name -Engine $DefaultVirtualizationEngine -VmPath $VmPath }
+    function Get-LabVirtualNetworkDefinition { }
     function Add-LabAzureSubscription {
         [CmdletBinding()] param($SubscriptionId, $DefaultLocationName, $DefaultResourceGroupName)
         if ($global:Fail['subscription']) { throw $global:Fail['subscription'] }
@@ -178,14 +181,14 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
     function Import-LabDefinition { [CmdletBinding()] param($Name) $global:Definition = New-FakeLab -Name $Name }
     function Import-Lab { [CmdletBinding()] param($Name, $Path, [switch]$NoValidation, [switch]$NoDisplay)
         if (-not (Test-LabHostRemoting)) { throw 'Windows PowerShell is in NonInteractive mode. Read and Prompt functionality is not available.' } # it asks here
-        $global:Lab = if ($global:PreparedLab) { $global:PreparedLab } else { New-FakeLab -Name $Name } }
+        $global:Lab = if ($global:PreparedLab) { $global:PreparedLab } elseif ($Path) { $global:Definition } else { New-FakeLab -Name $Name } }
     function Get-Lab { [CmdletBinding()] param() $global:Lab }
     function Get-LabVM { [CmdletBinding()] param([string[]]$ComputerName, [string[]]$Role, [switch]$All)
         $global:Machines | Where-Object { (-not $ComputerName -or $ComputerName -contains $_.Name) -and (-not $Role -or @($_.Roles | Where-Object { $Role -contains $_.Name }).Count) } }
-    function Start-LabVM { [CmdletBinding()] param([string[]]$ComputerName, [switch]$Wait) Note "Start-LabVM $($ComputerName -join ', ')" }
+    function Start-LabVM { [CmdletBinding()] param([string[]]$ComputerName, [switch]$All, [switch]$Wait) Note "Start-LabVM $($ComputerName -join ', ')" }
     function Sync-LabAzureLabSources { [CmdletBinding()] param($Filter, [switch]$NoDisplay) Note "upload $Filter" }
     function Install-Lab {
-        [CmdletBinding()] param([switch]$Domains, [switch]$Routing, [switch]$DHCP, [switch]$AdTrusts, [switch]$SQLServers, [switch]$WebServers, [switch]$StartRemainingMachines, [switch]$PostInstallations, [switch]$InstallRdsCertificates, [switch]$InstallSshKnownHosts, [switch]$PostDeploymentTests)
+        [CmdletBinding()] param([switch]$NetworkSwitches, [switch]$BaseImages, [switch]$VMs, [switch]$AzureServices, [switch]$Domains, [switch]$Routing, [switch]$DHCP, [switch]$AdTrusts, [switch]$SQLServers, [switch]$WebServers, [switch]$StartRemainingMachines, [switch]$PostInstallations, [switch]$InstallRdsCertificates, [switch]$InstallSshKnownHosts, [switch]$PostDeploymentTests)
         Note "Install-Lab $(($PSBoundParameters.Keys | Sort-Object) -join ', ')"
         if ($Domains -and $global:Fail['domain error']) { Write-Error $global:Fail['domain error'] }
         if ($Domains -and $global:Fail['domain stop']) { throw $global:Fail['domain stop'] }
@@ -225,6 +228,9 @@ function New-Request {
         machines = @($Machines | ForEach-Object { [pscustomobject]@{ name = $_; os = 'Windows Server 2025 Datacenter'; size = 'Standard_D2s_v5'; publisher = 'MicrosoftWindowsServer'; offer = 'WindowsServer'; sku = '2025-datacenter-core-g2'; version = '26100.1'; generation = 'V2' } })
         shutdownTime = '0200'; shutdownTimeZone = 'Arabian Standard Time'
     }
+    # The app names the folders in every request.
+    $null = New-Item -ItemType Directory -Force "$env:ProgramData\LabSources"
+    $request.folders = [pscustomobject]@{ labSources = "$env:ProgramData\LabSources"; machines = "$env:ProgramData\Machines" }
     foreach ($key in $More.Keys) { $request[$key] = $More[$key] }
     $request
 }

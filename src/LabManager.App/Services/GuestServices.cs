@@ -34,7 +34,5 @@ public static class GuestServices
         catch (Exception) { return []; } // lab lookup is a convenience; no lab just means VM/default credentials
     }
 
-    private static string? LabOfVm(string vmName) =>
-        Labs().FirstOrDefault(l => l.Machines.Any(m => m.Platform == LabPlatform.HyperV
-            && string.Equals(m.ResourceName, vmName, StringComparison.OrdinalIgnoreCase)))?.Name;
+    private static string? LabOfVm(string vmName) => GuestCredentialStore.LabOf(Labs(), vmName);
 }

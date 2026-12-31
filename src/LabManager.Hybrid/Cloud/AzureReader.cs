@@ -142,8 +142,28 @@ internal sealed class AzureReader(ArmClient client)
 
     public async Task<NetworkFacts?> GetNetworkAsync(string id, CancellationToken ct)
     {
-        var network = await OrNull(() => client.GetVirtualNetworkResource(new ResourceIdentifier(id)).GetAsync(cancellationToken: ct));
-        return network is null ? null : ToFacts(network.Data);
+        if (await ReadNetworkAsync(id, ct) is not { } data) return null;
+
+        var network = ToFacts(data);
+        return network with { Peerings = await ForEachAsync(network.Peerings, p => p.GatewayUse == GatewayUse.Unknown ? ReadOtherSideAsync(p, id, ct) : Task.FromResult(p)) };
+    }
+
+    private async Task<VirtualNetworkData?> ReadNetworkAsync(string id, CancellationToken ct) =>
+        (await OrNull(() => client.GetVirtualNetworkResource(new ResourceIdentifier(id)).GetAsync(cancellationToken: ct)))?.Data;
+
+    /// <summary>One side of a peering only allows the use of its gateway. Whether the other network does it, that network has to tell.</summary>
+    private async Task<PeeringFacts> ReadOtherSideAsync(PeeringFacts peering, string networkId, CancellationToken ct)
+    {
+        var read = await Reading.TryAsync(() => ReadNetworkAsync(peering.RemoteNetworkId, ct));
+        if (read.Value is not { } other) return peering with { NotRead = read.Problem ?? "Azure does not show that network to your account." };
+
+        var back = other.VirtualNetworkPeerings.FirstOrDefault(p => ResourceIds.Same(p.RemoteVirtualNetworkId?.ToString(), networkId));
+        if (back?.UseRemoteGateways == true) return peering with { GatewayUse = GatewayUse.Yes, OtherSide = back.Name };
+
+        // A network can use one gateway. With another one, nobody forgot anything here.
+        var hasAnother = other.VirtualNetworkPeerings.Any(p => p.UseRemoteGateways == true)
+            || other.Subnets.Any(s => s.Name == NetworkFacts.GatewaySubnetName && s.IPConfigurations.Count > 0);
+        return peering with { GatewayUse = hasAnother ? GatewayUse.No : GatewayUse.OnlyAllowed, OtherSide = back?.Name };
     }
 
     /// <summary>The gateway of a network, or null when it has none. It is found by its address in the GatewaySubnet.</summary>
@@ -438,7 +458,7 @@ internal sealed class AzureReader(ArmClient client)
             RemoteNetworkId = p.RemoteVirtualNetworkId?.ToString() ?? "",
             RemoteAddressSpace = Prefixes(
                 p.RemoteVirtualNetworkAddressSpace?.AddressPrefixes ?? p.RemoteAddressSpace?.AddressPrefixes),
-            SharesGateway = p.AllowGatewayTransit == true && p.PeeringState == VirtualNetworkPeeringState.Connected,
+            GatewayUse = p.AllowGatewayTransit == true && p.PeeringState == VirtualNetworkPeeringState.Connected ? GatewayUse.Unknown : GatewayUse.No,
         }).ToList(),
     };
 

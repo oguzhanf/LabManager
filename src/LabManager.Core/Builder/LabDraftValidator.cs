@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using LabManager.Core.Folders;
 using LabManager.Core.Networking;
 
 namespace LabManager.Core.Builder;
@@ -42,6 +43,12 @@ public sealed record HostCapacity
 
     /// <summary>For a lab in Azure: names of the resource groups its subscription has. Empty when unknown.</summary>
     public IReadOnlyCollection<string> ResourceGroups { get; init; } = [];
+
+    /// <summary>
+    /// For a lab in Azure: why it is not known what Azure has, as the beginning of a sentence: "Nobody is signed in to
+    /// Azure". Null when it is known.
+    /// </summary>
+    public string? AzureGap { get; init; }
 }
 
 public sealed record ValidationResult(IReadOnlyList<ValidationIssue> Issues, int MachineCount, int TotalProcessors, long TotalStartupMemoryBytes)
@@ -49,6 +56,9 @@ public sealed record ValidationResult(IReadOnlyList<ValidationIssue> Issues, int
     public IEnumerable<ValidationIssue> Errors => Issues.Where(i => i.Severity == IssueSeverity.Error);
     public IEnumerable<ValidationIssue> Warnings => Issues.Where(i => i.Severity == IssueSeverity.Warning);
     public bool CanDeploy => !Errors.Any();
+
+    /// <summary>Roughly what the machines take on a disk of this host.</summary>
+    public long DiskBytes { get; init; }
 }
 
 /// <summary>What a change to an existing lab adds up to, for <see cref="LabDraftValidator.ValidateModification"/>.</summary>
@@ -108,7 +118,11 @@ public static partial class LabDraftValidator
         void Warn(string message, string? subject = null) => issues.Add(new(IssueSeverity.Warning, message, subject));
 
         CheckLab(draft, host, installationPassword, modify is not null, Error, Warn);
-        if (draft.Azure is { } azure) CheckSubnets(draft, azure, modify is not null, Error, Warn);
+        if (draft.Azure is { } azure)
+        {
+            CheckAzureChoices(draft, azure, host, modify is not null, Error);
+            CheckSubnets(draft, azure, modify is not null, Error, Warn);
+        }
         else CheckNetworks(draft, host, modify is not null, Error);
         CheckOtherNetworks(draft, modify is not null, Error, Warn);
         if (modify is null) CheckDomains(draft, Error, Warn);
@@ -122,7 +136,7 @@ public static partial class LabDraftValidator
 
         foreach (var machine in draft.Machines)
         {
-            var subject = machine.Name.Length > 0 ? machine.Name : "(unnamed machine)";
+            var subject = SubjectOf(machine);
 
             if (modify is not null && machine.IsExisting)
                 CheckExistingMachine(machine, subject, names, Error);
@@ -144,10 +158,13 @@ public static partial class LabDraftValidator
         var counted = modify is null ? draft.Machines : draft.Machines.Where(m => !m.IsExisting).ToList();
         var processors = counted.Sum(m => m.Processors) + (modify?.AdditionalProcessors ?? 0);
         var memory = counted.Sum(m => (long)m.MemoryMb) * 1024 * 1024 + (modify?.AdditionalMemoryBytes ?? 0);
-        if (draft.Azure is null) CheckCapacity(draft, counted, host, processors, memory, Error, Warn);
+        var disk = EstimateDisk(counted);
+        if (draft.Azure is null) CheckCapacity(draft, host, processors, memory, disk, Error, Warn);
 
-        return new ValidationResult(issues, draft.Machines.Count, processors, memory);
+        return new ValidationResult(issues, draft.Machines.Count, processors, memory) { DiskBytes = disk };
     }
+
+    private static string SubjectOf(MachineDraft machine) => machine.Name.Length > 0 ? machine.Name : "(unnamed machine)";
 
     /// <summary>
     /// What an existing machine can be wrong about in modify mode: only its sizing (the rest is
@@ -195,6 +212,8 @@ public static partial class LabDraftValidator
             if (!AbsolutePathPattern().IsMatch(draft.VmPath) || draft.VmPath.Any(char.IsControl)
                 || draft.VmPath.IndexOfAny(['<', '>', '"', '|', '?', '*']) >= 0)
                 error("The VM path must be a full path on a local drive, such as D:\\LabVMs.", "lab");
+            else if (LabFolderFinder.FindProblem(draft.VmPath) is { } problem)
+                error($"The machines cannot go to '{draft.VmPath}'. {problem}", "lab");
         }
 
         if (draft.OsDiskGb is < 20 or > 2000)
@@ -263,11 +282,10 @@ public static partial class LabDraftValidator
         {
             if (!Ipv4Prefix.TryParse(text, out var range)) return;
 
-            // What a NAT network has left is there for new networks.
-            foreach (var overlap in addresses.Check(planned with { Range = range }).Where(o => o.First.Use != AddressUse.Container))
+            foreach (var overlap in addresses.Check(planned with { Range = range }))
             {
                 var other = overlap.First.Network == planned.Network ? overlap.Second : overlap.First;
-                (overlap.IsConflict && other.Exists ? error : warn)($"{char.ToUpper(overlap.Text[0], CultureInfo.CurrentCulture)}{overlap.Text[1..]}", subject);
+                (overlap.IsConflict && other.Exists ? error : warn)(overlap.Text, subject);
             }
         }
 
@@ -284,6 +302,9 @@ public static partial class LabDraftValidator
             {
                 Network = HostAddresses.SwitchKey(network.Name), Range = default, Owner = $"network '{network.Name}'",
                 Zone = network.SwitchType == DraftSwitchType.Private ? HostAddresses.SwitchKey(network.Name) : AddressClaim.HostZone,
+
+                // Labs get no NAT from AutomatedLab. But somebody whose NAT network covers many ranges has to find one for a lab.
+                SharesNat = true,
             }, network.Name);
     }
 
@@ -473,8 +494,20 @@ public static partial class LabDraftValidator
         }
     }
 
-    private static void CheckCapacity(LabDraft draft, IReadOnlyCollection<MachineDraft> machines, HostCapacity host,
-        int processors, long memory, Action<string, string?> error, Action<string, string?> warn)
+    private static long EstimateDisk(IReadOnlyCollection<MachineDraft> machines)
+    {
+        var distinctOs = machines.Select(m => m.Os).Where(o => o.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        return distinctOs * ReferenceImageBytes + machines.Count * MachineDiskBytes + machines.Sum(m => (long)m.DiskGb) * Gb / 2;
+    }
+
+    /// <summary>The drive the machines go to: "D:". Null when AutomatedLab chooses one.</summary>
+    public static string? VolumeOf(LabDraft draft, HostCapacity host)
+    {
+        var path = draft.VmPath.Length > 0 ? draft.VmPath : host.DefaultVmPath;
+        return path.Length >= 2 && path[1] == ':' ? path[..2].ToUpperInvariant() : null;
+    }
+
+    private static void CheckCapacity(LabDraft draft, HostCapacity host, int processors, long memory, long needed, Action<string, string?> error, Action<string, string?> warn)
     {
         string GbText(long bytes) => (bytes / (double)Gb).ToString("0.#", CultureInfo.InvariantCulture) + " GB";
 
@@ -486,17 +519,9 @@ public static partial class LabDraftValidator
         if (host.LogicalProcessors is { } cpus && processors > cpus)
             warn($"{processors} virtual processors on {cpus} logical processors means machines will contend for CPU.", "lab");
 
-        var distinctOs = machines.Select(m => m.Os).Where(o => o.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Count();
-        var needed = distinctOs * ReferenceImageBytes
-            + machines.Count * MachineDiskBytes
-            + machines.Sum(m => (long)m.DiskGb) * Gb / 2;
-
-        var path = draft.VmPath.Length > 0 ? draft.VmPath : host.DefaultVmPath;
-        var volume = path.Length >= 2 && path[1] == ':' ? path[..2].ToUpperInvariant() : null;
-
         if (host.FreeBytesByVolume.Count == 0) return;
 
-        if (volume is not null)
+        if (VolumeOf(draft, host) is { } volume)
         {
             var free = host.FreeBytesByVolume.FirstOrDefault(v => v.Key.Equals(volume, StringComparison.OrdinalIgnoreCase));
             if (free.Key is not null && needed > free.Value)

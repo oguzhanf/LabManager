@@ -50,6 +50,9 @@ public sealed class WorkerHost
     public string JobDirectory => Path.Combine(_stateDirectory, "Jobs");
     public string LockFilePath => Path.Combine(_stateDirectory, "worker.lock");
 
+    /// <summary>Where a worker that cannot start leaves the reason.</summary>
+    private string StartErrorPath => Path.Combine(_stateDirectory, "worker.error");
+
     /// <summary>
     /// Windows PowerShell 5.1. AutomatedLab is a .NET Framework module and will
     /// not load in PowerShell 7, so this path is deliberately not configurable.
@@ -178,8 +181,9 @@ public sealed class WorkerHost
         // Secure the whole state root (owner, DACL) before anything is put in it.
         SecureStateRoot.Ensure(_stateDirectory, vetChildren: false);
 
-        // A stale lock file would otherwise be mistaken for the new worker.
-        DeleteLockFile();
+        // The files of an earlier worker would otherwise be mistaken for those of the new one.
+        TryDelete(LockFilePath);
+        TryDelete(StartErrorPath);
 
         var pipeName = $"{PipePrefix}{Guid.NewGuid():N}";
 
@@ -193,7 +197,9 @@ public sealed class WorkerHost
         while (DateTime.UtcNow < deadline)
         {
             if (process.HasExited)
-                throw new InvalidOperationException($"The AutomatedLab worker did not start: {ExplainExit(process.ExitCode)}");
+                throw new InvalidOperationException(TakeStartError() is { } reason
+                    ? $"The AutomatedLab worker did not start. {reason}"
+                    : $"The AutomatedLab worker did not start: {ExplainExit(process.ExitCode)}");
 
             var workerLock = ReadLock();
             if (workerLock is not null && workerLock.PipeName == pipeName)
@@ -210,7 +216,7 @@ public sealed class WorkerHost
     public void StopWorker()
     {
         var workerLock = ReadLock();
-        if (!IsWorkerAlive(workerLock)) { DeleteLockFile(); return; }
+        if (!IsWorkerAlive(workerLock)) { TryDelete(LockFilePath); return; }
 
         try
         {
@@ -224,12 +230,26 @@ public sealed class WorkerHost
             // Already gone.
         }
 
-        DeleteLockFile();
+        TryDelete(LockFilePath);
     }
 
-    private void DeleteLockFile()
+    /// <summary>The reason that a worker has left which could not start. Null when there is none. It is gone afterwards.</summary>
+    internal string? TakeStartError()
     {
-        try { File.Delete(LockFilePath); }
+        if (!OperatingSystem.IsWindows() || !File.Exists(StartErrorPath)) return null;
+
+        try
+        {
+            SecureStateRoot.AssertTrusted(StartErrorPath);
+            return File.ReadAllText(StartErrorPath).Trim() is { Length: > 0 } reason ? reason : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { return null; }
+        finally { TryDelete(StartErrorPath); }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
     }

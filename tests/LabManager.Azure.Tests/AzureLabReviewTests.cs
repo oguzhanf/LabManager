@@ -319,6 +319,19 @@ public sealed partial class AzureLabReviewTests : IDisposable
         Assert.Equal(["Domains"], (IReadOnlyList<string>)job.Parameters["phases"]!);
     }
 
+    [Fact]
+    public async Task AMissingMachineWithoutASize_HasToGetOneFirst()
+    {
+        _store.Edit("Machines.xml", d => d.Descendants("Machine").First(m => (string?)m.Element("Name") == "azlab1-WEB1")
+            .Element("AzureProperties")!.Elements("item").First(i => i.Element("key")!.Value == "RoleSize").Remove());
+        _azure.Remove(Id(ArmTypes.VirtualMachines, "azlab1-WEB1"));
+        var lab = await LabAsync();
+
+        var blocker = Assert.Single((await _reviews.FinishAsync(lab, null, [])).Review.Blockers);
+
+        Assert.Contains("which size 'azlab1-WEB1' gets. Choose Modify", blocker);
+        Assert.StartsWith("Write the new size", Assert.Single((await _plans.ChangeAsync(lab, [], [("azlab1-WEB1", "Standard_B2ms")])).Steps).Title);
+    }
 
     [Fact]
     public async Task ALabMadeElsewhere_CannotBeFinishedOrExtendedHere()
@@ -425,14 +438,14 @@ public sealed partial class AzureLabReviewTests : IDisposable
         var lab = await LabAsync();
 
         foreach (var decide in new Func<Task>[] { () => reviews.RemoveAsync("azlab1"), () => plans.ChangeAsync(lab, ["azlab1-WEB1"], []) })
-            Assert.Contains("is not used, because other people can change it", (await Assert.ThrowsAsync<InvalidOperationException>(decide)).Message);
+            Assert.Contains("is not used, because somebody besides administrators can change it", (await Assert.ThrowsAsync<InvalidOperationException>(decide)).Message);
     }
 
     // ---- Deleting and resizing machines of a lab ----
 
     private async Task<PlanResult> ApplyAsync(ChangePlan plan)
     {
-        var executor = new AzureLabPlanExecutor(new ArmPlanExecutor(_session, client => new ArmApi(client, (_, _) => Task.CompletedTask)), new LabDefinitionEditor(_store.Root));
+        var executor = new AzureLabPlanExecutor(new ArmPlanExecutor(_session, client => new ArmApi(client, (_, _) => Task.CompletedTask)), new LabDefinitionEditor(_store.Root, path => File.Exists(path) ? new TrustedOpen(File.OpenRead(path)) : TrustedOpen.Missing));
         return await new PlanRunner(new FixedAccess()).RunAsync(plan, new PlanApproval(plan.Id, plan.ConfirmationName), executor);
     }
 

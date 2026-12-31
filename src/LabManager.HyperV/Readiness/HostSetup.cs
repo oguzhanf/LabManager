@@ -1,6 +1,7 @@
 using System.Text.Json;
 using LabManager.Core.Builder;
 using LabManager.Core.Capabilities;
+using LabManager.Core.Folders;
 using LabManager.Core.Plans;
 using LabManager.Core.PowerShell;
 
@@ -34,8 +35,8 @@ public sealed record SetupGoal(
 /// <summary>What a setup plan carries for its executor.</summary>
 public sealed record SetupPayload
 {
-    /// <summary>The drive for a new lab sources folder: "D". Null when the plan creates none.</summary>
-    public string? Drive { get; init; }
+    /// <summary>The new folder for lab sources: "D:\LabSources". Null when the plan creates none.</summary>
+    public string? Folder { get; init; }
 
     /// <summary>Where modules come from, as the review showed it. Null when the plan installs none.</summary>
     public ModuleSource? Source { get; init; }
@@ -136,17 +137,50 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
         From = source => source.Address,
     };
 
+    /// <summary>
+    /// Loads AutomatedLab without the settings stored for it. They decide in which folders it works, and others can change
+    /// them. PSFramework reads them once, and this tells it that it has done so. The same as in worker.ps1.
+    ///
+    /// While it loads, AutomatedLab reads the samples in LabSources, and it stops when there is no such folder. So it gets
+    /// one without samples. A step that needs LabSources names the right one afterwards.
+    /// </summary>
+    internal const string ImportAutomatedLab = """
+        $settings = Get-Module -ListAvailable -Name PSFramework | Sort-Object Version -Descending | Select-Object -First 1
+        if (-not $settings) { throw 'PSFramework is missing, which AutomatedLab needs. Install AutomatedLab again.' }
+        Add-Type -Path (Join-Path $settings.ModuleBase 'bin\PSFramework.dll')
+        [PSFramework.Configuration.ConfigurationHost]::ImportFromRegistryDone = $true
+        Import-Module -Name $settings.Path
+        Set-PSFConfig -Module AutomatedLab -Name LabSourcesLocation -Value $settings.ModuleBase
+        try { Import-Module AutomatedLab }
+        catch { throw "AutomatedLab could not be loaded. It stopped $("$($_.ScriptStackTrace)".Split("`n")[0].Trim()). $($_.Exception.Message)" }
+        """;
+
     private static readonly SetupItem LabSources = new(
         "folder:labsources", "Folder", "LabSources", "Download the lab sources folder of AutomatedLab",
         TimeSpan.FromMinutes(5), "Delete the folder.",
         """
-        $isos = "$($P.drive):\LabSources\ISOs"
-        $global:LmResult = @{ applied = (Test-Path -LiteralPath $isos); detail = $isos }
+        $global:LmResult = @{ applied = (Test-Path -LiteralPath $P.folder); detail = $P.folder }
         """,
-        """
-        Import-Module AutomatedLab
-        New-LabSourcesFolder -DriveLetter $P.drive -Force
-        """);
+        // AutomatedLab runs programs from this folder as administrator, so it has its rights before anything is in it.
+        // AutomatedLab copies into the folder that is set, when it exists. Otherwise it would only take a drive.
+        $$"""
+        {{ImportAutomatedLab}}
+        $rights = New-Object System.Security.AccessControl.DirectorySecurity
+        $rights.SetSecurityDescriptorSddlForm('{{new FolderRules(LabFolderKind.Sources).NewFolder}}')
+        $null = [System.IO.Directory]::CreateDirectory($P.folder, $rights)
+        try {
+            Set-PSFConfig -Module AutomatedLab -Name LabSourcesLocation -Value $P.folder
+            New-LabSourcesFolder -Force
+        }
+        catch {
+            # So that the next attempt starts again. A folder with something in it stays.
+            try { [System.IO.Directory]::Delete($P.folder) } catch { }
+            throw
+        }
+        """)
+    {
+        Changes = [new("Can change it", null, "Administrators and Windows"), new("Can read it", null, "Every user of this computer")],
+    };
 
     private static readonly SetupItem SshClient = new(
         "capability:openssh-client", "Windows capability", "OpenSSH Client", "Add the OpenSSH client of Windows",
@@ -201,8 +235,8 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
             if ((Read-Key 'Microsoft\Windows\CurrentVersion\Policies\System\CredSSP\Parameters').AllowEncryptionOracle -ne 2) { 'AllowEncryptionOracle' })
         $global:LmResult = @{ applied = ($missing.Count -eq 0); detail = $(if ($missing.Count) { "Not set: $($missing -join ', ')." } else { 'Set.' }) }
         """,
-        """
-        Import-Module AutomatedLab
+        $$"""
+        {{ImportAutomatedLab}}
         Enable-LabHostRemoting -Force
         # It leaves a list with more than '*' in it as it is, and Import-Lab then refuses that list.
         if ((Get-Item -Path WSMan:\localhost\Client\TrustedHosts).Value -ne '*') { Set-Item -Path WSMan:\localhost\Client\TrustedHosts -Value '*' -Force }
@@ -240,7 +274,8 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
 
     public static SetupGoal CreateLabSources { get; } = new(
         "labsources", "Create the lab sources folder", "Creates the folder where AutomatedLab looks for ISOs, tools and custom roles.",
-        CapabilityArea.Labs, [LabSources], ["This downloads the folder from the AutomatedLab repository on GitHub."]);
+        CapabilityArea.Labs, [LabSources],
+        ["This downloads the folder from the AutomatedLab repository on GitHub.", "To copy an ISO into the folder, Windows asks for administrator rights."]);
 
     public static SetupGoal AddSshClient { get; } = new(
         "openssh-client", "Add the OpenSSH client", "Adds ssh.exe, which Lab Manager uses to connect to guests.",
@@ -268,18 +303,18 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
     public ModuleSourceState Modules => modules?.Invoke() ?? new(ModuleSource.Gallery);
 
     /// <summary>The goal as a fix for a capability.</summary>
-    /// <param name="drive">Where to create the lab sources folder: "D".</param>
-    public CapabilityFix FixFor(SetupGoal goal, string? drive = null) => new()
+    /// <param name="folder">Where to create the folder for lab sources: "D:\LabSources".</param>
+    public CapabilityFix FixFor(SetupGoal goal, string? folder = null) => new()
     {
         Id = $"setup.{goal.Id}",
         Title = goal.Title,
         Description = goal.Summary,
-        BuildPlanAsync = cancellationToken => BuildPlanAsync(goal, drive, cancellationToken),
+        BuildPlanAsync = cancellationToken => BuildPlanAsync(goal, folder, cancellationToken),
     };
 
     /// <summary>Looks at what is already there and plans the rest.</summary>
-    public Task<ChangePlan> BuildPlanAsync(SetupGoal goal, string? drive = null, CancellationToken cancellationToken = default) =>
-        PlanAsync(goal, new SetupPayload { Drive = drive }, cancellationToken);
+    public Task<ChangePlan> BuildPlanAsync(SetupGoal goal, string? folder = null, CancellationToken cancellationToken = default) =>
+        PlanAsync(goal, new SetupPayload { Folder = folder }, cancellationToken);
 
     /// <summary>Plans a newer version of AutomatedLab.</summary>
     /// <param name="from">The version that is installed. It stays.</param>
@@ -297,10 +332,15 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
         var source = goal.Items.Any(i => i.From is not null) ? Modules : null;
         wanted = wanted with { Source = source?.Source };
 
+        var blockers = new List<string>();
+        var needsFolder = goal.Items.Contains(LabSources) && wanted.Folder is null;
+        if (needsFolder) blockers.Add("No drive has enough room for ISOs. Free 40 GB, or choose a folder in Settings, under Lab folders.");
+        if (source?.WhyChoose is { } why) blockers.Add($"{why} Choose in Settings where Lab Manager gets modules.");
+
         var payload = PlanJson.ToElement(wanted);
         var steps = new List<ChangeStep>();
 
-        foreach (var item in goal.Items)
+        foreach (var item in needsFolder ? [] : goal.Items)
         {
             var resource = new PlanResource(item.Kind, item.Name, Location: "This computer");
             var check = await CheckAsync(item, payload, cancellationToken);
@@ -320,10 +360,6 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
                     ExpectedDuration = item.Expected,
                 });
         }
-
-        var blockers = new List<string>();
-        if (goal.Items.Contains(LabSources) && wanted.Drive is null) blockers.Add("No drive with enough free space was found.");
-        if (source?.WhyChoose is { } why) blockers.Add($"{why} Choose in Settings where Lab Manager gets modules.");
 
         return new ChangePlan
         {
@@ -345,9 +381,9 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
 
     private static IEnumerable<PropertyChange> ChangesOf(SetupItem item, SetupPayload wanted)
     {
+        if (item == LabSources) yield return new PropertyChange("Folder", null, wanted.Folder);
         foreach (var change in item.Changes) yield return change;
 
-        if (item == LabSources) yield return new PropertyChange("Folder", null, $@"{wanted.Drive}:\LabSources");
         if (item == AutomatedLab && wanted.Version is { } version) yield return new PropertyChange("Version", null, version);
         if (AddressOf(item, wanted) is { } address) yield return new PropertyChange("From", null, address);
     }
@@ -373,8 +409,7 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
         SetupItem item, string script, JsonElement payload, TimeSpan timeout, bool needsCleanProfile, CancellationToken cancellationToken)
     {
         var wanted = PlanJson.FromElement<SetupPayload>(payload);
-        if (wanted.Drive is { } drive && !(drive.Length == 1 && char.IsAsciiLetterUpper(drive[0])))
-            throw new InvalidOperationException($"'{drive}' is not a drive letter.");
+        if (wanted.Folder is { } folder && LabFolderFinder.FindProblem(folder) is { } problem) throw new InvalidOperationException(problem);
         if (wanted.Version is { } version && !Version.TryParse(version, out _))
             throw new InvalidOperationException($"'{version}' is not a version.");
         if (wanted.Source is { } source && ModuleSource.From(source.Name, source.Address) != source)

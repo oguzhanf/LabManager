@@ -303,12 +303,7 @@ public class LinkRepairTests : IDisposable
             case "the interface connects to another address": Tunnel.Destination = "203.0.113.250"; break;
             case "a lab network is missing in Azure": Properties(Hub.LocalGateway)["localNetworkAddressSpace"]!["addressPrefixes"] = new JsonArray("192.168.77.0/24"); break;
             case "an Azure range is missing in the tunnel": Tunnel.Routes = []; break;
-            case "another network shares the gateway since":
-                Properties(Hub.Network)["virtualNetworkPeerings"] = new JsonArray(JsonNode.Parse($$"""
-                    { "name": "to-lab", "properties": { "remoteVirtualNetwork": { "id": "{{Hub.Network}}-lab" }, "peeringState": "Connected", "allowGatewayTransit": true,
-                      "remoteVirtualNetworkAddressSpace": { "addressPrefixes": ["10.9.0.0/16"] } } }
-                    """));
-                break;
+            case "another network shares the gateway since": AddPeer(usesGateway: true); break;
             case "a lab machine lost its route": _world.Dc.Routes.Clear(); break;
             case "the encryption settings differ":
                 Properties(Hub.Gateway)["sku"]!["name"] = "VpnGw1AZ";
@@ -354,6 +349,61 @@ public class LinkRepairTests : IDisposable
                 break;
             default: throw new ArgumentException(what);
         }
+    }
+
+    /// <summary>Peers 'vnet-hub-lab' with the hub, which allows it to use its gateway.</summary>
+    private void AddPeer(bool usesGateway, string more = "")
+    {
+        Arm[Hub.Network]!["properties"]!["virtualNetworkPeerings"] = new JsonArray(JsonNode.Parse($$"""
+            { "name": "to-lab", "properties": { "remoteVirtualNetwork": { "id": "{{Hub.Network}}-lab" }, "peeringState": "Connected", "allowGatewayTransit": true,
+              "remoteVirtualNetworkAddressSpace": { "addressPrefixes": ["10.9.0.0/16"] } } }
+            """));
+        Arm.Add("virtualNetworks", $"{ResourceIds.NameOf(Hub.Network)}-lab", $$"""
+            { "location": "westeurope", "properties": { "addressSpace": { "addressPrefixes": ["10.9.0.0/16"] }, "virtualNetworkPeerings": [
+              { "name": "to-hub", "properties": { "remoteVirtualNetwork": { "id": "{{Hub.Network}}" }, "peeringState": "Connected", "useRemoteGateways": {{(usesGateway ? "true" : "false")}} } }{{more}} ] } }
+            """);
+    }
+
+    [Fact]
+    public async Task APeeredNetwork_IsReachedOnlyWhenItsOwnSideUsesTheGateway()
+    {
+        await _world.LinkedAsync();
+        LinkCheck? Shared(LinkDiagnosis diagnosis) => diagnosis.Checks.SingleOrDefault(c => c.Id == "shared-gateway");
+
+        // One side allows it. That is what the owner of the other network forgets.
+        AddPeer(usesGateway: false);
+        var (diagnosis, facts) = await DiagnoseAsync();
+        Assert.Equal([AzureRange], facts.Network.Value!.LinkedRanges);
+        Assert.Equal((CheckResult.Warning, LinkAspects.None), (Shared(diagnosis)!.Result, Shared(diagnosis)!.Repair));
+        Assert.StartsWith("Set the peering 'to-hub' of 'vnet-hub-lab' to use the gateway", Shared(diagnosis)!.Advice);
+
+        // It uses the gateway of a third network, and Azure allows one.
+        AddPeer(usesGateway: false, more: """, { "name": "to-other", "properties": { "remoteVirtualNetwork": { "id": "/x/virtualNetworks/other" }, "useRemoteGateways": true } }""");
+        Assert.Null(Shared((await DiagnoseAsync()).Diagnosis));
+
+        AddPeer(usesGateway: true);
+        (diagnosis, _) = await DiagnoseAsync();
+        Assert.Equal(CheckResult.Fine, Shared(diagnosis)!.Result);
+        Assert.Equal("ranges", diagnosis.Cause?.Id);
+    }
+
+    [Fact]
+    public async Task APeeredNetworkThatCannotBeRead_IsNotCalledReached_AndKeepsTheRoutesItHas()
+    {
+        await _world.LinkedAsync();
+        AddPeer(usesGateway: true);
+        var link = _world.Links[Link.Id].Link;
+        Assert.True((await _world.RunAsync(await _world.PlanAsync(link))).Succeeded);
+        Assert.Contains("10.9.0.0/16", _world.Dc.Routes.Keys);
+
+        Arm.Refuse[$"GET {Hub.Network}-lab"] = (System.Net.HttpStatusCode.Forbidden, "AuthorizationFailed", "No permission.");
+        var (diagnosis, facts) = await DiagnoseAsync();
+
+        Assert.Equal([AzureRange], facts.Network.Value!.LinkedRanges);
+        var check = diagnosis.Checks.Single(c => c.Id == "shared-gateway");
+        Assert.Equal(CheckResult.NotChecked, check.Result);
+        Assert.StartsWith("It is not known whether the link reaches 'vnet-hub-lab'.", check.Text);
+        Assert.Empty((await _world.PlanAsync(link)).Changing());
     }
 
     private static JsonArray Policy(string ike, string group) => new(new JsonObject

@@ -1,3 +1,7 @@
+using System.Buffers.Text;
+using System.Text.Json;
+using LabManager.Core.Networking;
+
 namespace LabManager.Azure;
 
 /// <summary>What the Azure page needs on top of <see cref="IAzureSession"/>: signing in and choosing.</summary>
@@ -54,6 +58,26 @@ public sealed record AzureSignInRequest(string? Directory = null, Action<Uri>? S
 /// <summary>A token that lets its holder act as the user until it expires. Never log it or put it on a command line.</summary>
 public sealed record AzureAccessToken(string Value, DateTimeOffset ExpiresOn, AzureSessionInfo Session)
 {
+    /// <summary>
+    /// The public address Azure saw this computer at, when the token says so. It is only something to propose: what is in
+    /// a token is Azure's own business, and a connection to a machine can take another way.
+    /// </summary>
+    public string? FindClientAddress()
+    {
+        // The second of the three parts of a signed token is JSON.
+        if (Value.Split('.') is not [_, var claims, _]) return null;
+        try
+        {
+            using var read = JsonDocument.Parse(Base64Url.DecodeFromChars(claims));
+            return read.RootElement.ValueKind == JsonValueKind.Object && read.RootElement.TryGetProperty("ipaddr", out var text) && text.ValueKind == JsonValueKind.String
+                && Ipv4Address.TryParse(text.GetString(), out var address) && !Ipv4Space.Private.Any(p => p.Contains(address)) ? address.ToString() : null;
+        }
+        catch (Exception ex) when (ex is FormatException or JsonException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Without the token, so that it cannot reach a log by accident.</summary>
     public override string ToString() => $"Token until {ExpiresOn:u}";
 }

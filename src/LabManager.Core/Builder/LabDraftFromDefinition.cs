@@ -66,6 +66,47 @@ public static class LabDraftFromDefinition
         return draft;
     }
 
+    /// <summary>
+    /// The draft of a lab that was read again while somebody changes it. New machines stay in it, with the media chosen for
+    /// them, unless the lab has a machine of that name by now.
+    /// </summary>
+    /// <param name="edited">The draft with the changes. Its new machines move to the result.</param>
+    /// <param name="before">
+    /// The lab as it was before the changes, to keep removals and new sizes too: for when nothing was applied and only more
+    /// is known about the lab. Null after a job, which has made those changes or failed.
+    /// </param>
+    public static LabDraft Refresh(LabOverview lab, LabDraft edited, LabDraft? before = null)
+    {
+        static MachineDraft? Find(IEnumerable<MachineDraft> machines, MachineDraft wanted) =>
+            machines.FirstOrDefault(m => m.IsExisting && m.ExistingName.Equals(wanted.ExistingName, StringComparison.OrdinalIgnoreCase));
+
+        var draft = Create(lab);
+        draft.Media = edited.Media;
+
+        foreach (var was in before?.Machines ?? [])
+        {
+            if (Find(draft.Machines, was) is not { } now) continue;
+
+            if (Find(edited.Machines, was) is not { } changed)
+            {
+                draft.Machines.Remove(now);
+            }
+            else if (draft.Azure is not null)
+            {
+                // Only the size counts. The builder fills in what a size has, and that is no change of the user.
+                if (!changed.AzureSize.Equals(was.AzureSize, StringComparison.OrdinalIgnoreCase)) now.AzureSize = changed.AzureSize;
+            }
+            else if (changed.Processors != was.Processors || changed.MemoryMb != was.MemoryMb)
+            {
+                (now.Processors, now.MemoryMb) = (changed.Processors, changed.MemoryMb);
+            }
+        }
+
+        var names = draft.Machines.Select(m => m.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        draft.Machines.AddRange(edited.Machines.Where(m => !m.IsExisting && !names.Contains(m.Name)));
+        return draft;
+    }
+
     // ---- Azure ----
 
     private static AzureDraft ToAzure(LabOverview lab)

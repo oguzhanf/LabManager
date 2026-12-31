@@ -33,9 +33,10 @@ tools/wait-for-build.ps1   # waits for the last commit, then shows what 'gh run 
 - A newer push to the same branch cancels the older build.
 - After the build, `tools/verify-app.ps1` starts the app with settings that another program could have made, and checks
   that they do not count. Then it opens the app itself, the one without sample data.
-- Live tests are skipped there. With `[install]` in the message of the last commit, one more job installs and updates
-  AutomatedLab from the PowerShell Gallery, the way the app does. Then it opens the app and waits for the worker. That
-  takes some minutes longer.
+- Two more jobs take some minutes longer, so they only run when the message of the last commit asks for them:
+  - `[install]` installs and updates AutomatedLab from the PowerShell Gallery, and sets up what else it needs, the way
+    the app does. Then it opens the app and waits for the worker.
+  - `[live]` runs the tests that need a real Hyper-V host. `.github/scripts/live.ps1` puts on the machine what they need.
 
 To see the app, ask for pictures in the message of the last commit. GitHub keeps them for three days, and the
 annotations have the command that downloads them.

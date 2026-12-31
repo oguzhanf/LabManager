@@ -198,6 +198,22 @@ public class HostNetworkPlannerSwitchTests
     }
 
     [Fact]
+    public void ALabThatOthersCanChange_TakesNothingAlongWithASwitch_ButItCanKeepNat()
+    {
+        // It says that the network of lab1 is on another switch.
+        var guest = Untrusted(Lab("other", "192.168.100.0/24"), "guest");
+        var labs = Deployed(Lab1, guest);
+        var now = Lab1Host.WithSwitch("other", null).WithNat("shared", "192.168.100.0/24", Port(8080, "192.168.100.10", 80));
+
+        Assert.Equal("Delete switch:other", Outcome(HostNetworkPlanner.DeleteSwitch(View(now, labs), SwitchId("other"))));
+        Assert.Equal("Delete port:tcp:8080, Delete switch:lab1", Outcome(HostNetworkPlanner.DeleteSwitch(View(now, labs), SwitchId("lab1"))));
+
+        // It is the only one that says what a NAT network is for.
+        var unknown = Host.WithSwitch("other", null).WithNat("shared", "192.168.100.0/24");
+        Assert.Equal("Delete switch:other", Outcome(HostNetworkPlanner.DeleteSwitch(View(unknown, Deployed(guest)), SwitchId("other"))));
+    }
+
+    [Fact]
     public void ASwitchIsNotDeleted_WhenItIsUnknownWhichMachinesUseIt() =>
         Assert.Contains("was not read: Machines", Outcome(HostNetworkPlanner.DeleteSwitch(
             View(labs: LabInventoryBuilder.Build([Lab1], [], hostStateKnown: false)), SwitchId("lab1"))));
@@ -395,7 +411,18 @@ public class HostNetworkPlannerSwitchTests
         Assert.Equal("Update address:vEthernet (lab1), Create nat", Outcome(Prepare(Lab1, now)));
         Assert.Equal("NoChange address:vEthernet (lab1), Create nat", Outcome(Prepare(Lab1, Host.WithSwitch("lab1", "192.168.100.77/24"))));
 
-        var untrusted = new Lab { Name = Lab1.Name, DirectoryPath = Lab1.DirectoryPath, Networks = Lab1.Networks, Machines = Lab1.Machines, TrustProblem = "Lab.xml can be written by Users." };
-        Assert.Contains("other people can change it. Lab.xml", Outcome(Prepare(untrusted, now)));
+        Assert.Contains("somebody besides administrators can change it. Lab.xml", Outcome(Prepare(Untrusted(Lab1), now)));
+    }
+
+    [Fact]
+    public void ALabThatOthersCanChange_HasNoSayInTheAddressOfThisHost_AndTheReviewNamesIt()
+    {
+        var guest = Untrusted(Lab("lab1", "192.168.100.0/24", ("ROGUE", "192.168.100.1")), "guest");
+        var view = View(Host.WithSwitch("lab1", null), Deployed(Lab1, guest));
+
+        var part = HostNetworkPlanner.PrepareLab(view, view.LabNetworks.Single(n => n.Lab.Name == "lab1"));
+
+        Assert.Equal("192.168.100.1/24", ((Ipv4Change)part.Changes["address:vEthernet (lab1)"]).After.ToString());
+        Assert.Contains("Lab 'guest' gives 192.168.100.1 to ROGUE. This does not count, because somebody besides administrators can change that lab.", part.Warnings);
     }
 }

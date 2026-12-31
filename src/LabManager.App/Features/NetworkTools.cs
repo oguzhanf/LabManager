@@ -86,11 +86,7 @@ internal static class NetworkTools
         return Networks.PlanAsync($"Pass port {port} on to {machine}", view =>
         {
             if (!Ipv4Address.TryParse(machine, out var address))
-            {
-                var found = view.Host.DistinctMachines.FirstOrDefault(m => string.Equals(m.Name, machine, StringComparison.OrdinalIgnoreCase))
-                    ?? throw new ArgumentException($"There is no machine '{machine}'. Use list_machines.");
-                if (!Ipv4Address.TryParse(found.DisplayIpAddress, out address)) throw new InvalidOperationException($"The address of '{found.Name}' is not known. Name it instead of the machine.");
-            }
+                address = view.FindAddressOf(machine) ?? throw new ArgumentException($"There is no machine '{machine}'. Use list_machines.");
 
             return HostNetworkPlanner.SetPortMapping(view.Network, new PortMapping
             {

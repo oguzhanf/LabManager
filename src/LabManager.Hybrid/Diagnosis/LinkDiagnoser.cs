@@ -65,6 +65,7 @@ public sealed class LinkDiagnoser
         CheckLabDefinitions();
         CheckOverlaps();
         CheckRanges();
+        CheckSharedGateway();
         if (HasMachine) CheckLabMachines();
         CheckAzureAccess();
         CheckNames();
@@ -478,7 +479,7 @@ public sealed class LinkDiagnoser
         {
             missing.Add($"The VPN interface has no route to {string.Join(", ", unrouted)}, so the gateway machine sends no traffic for it into the tunnel.");
             missing.AddRange(network.SharesGatewayWith.Where(p => p.RemoteAddressSpace.Any(unrouted.Contains))
-                .Select(p => $"'{ResourceIds.NameOf(p.RemoteNetworkId)}' ({string.Join(", ", p.RemoteAddressSpace)}) is peered with '{network.Name}' and may use its gateway."));
+                .Select(p => $"'{ResourceIds.NameOf(p.RemoteNetworkId)}' ({string.Join(", ", p.RemoteAddressSpace)}) is peered with '{network.Name}' and uses its gateway."));
             repair |= LinkAspects.Interface;
         }
 
@@ -488,6 +489,24 @@ public sealed class LinkDiagnoser
             NotChecked(id, title, "Azure has the networks of the lab. The routes of the VPN interface were not looked at.");
         else
             Fine(id, title, "Both ends know the ranges of the other.", [$"To the lab: {string.Join(", ", localGateway.Networks)}.", $"To Azure: {string.Join(", ", AzureRanges)}."]);
+    }
+
+    private void CheckSharedGateway()
+    {
+        const string id = "shared-gateway", title = "Networks that share the gateway";
+        if (_facts.Network.Value is not { } network) return;
+
+        string Name(PeeringFacts peering) => ResourceIds.NameOf(peering.RemoteNetworkId);
+        var reached = network.SharesGatewayWith.Select(p => $"The link also reaches '{Name(p)}'.").ToList();
+
+        if (network.Peerings.Where(p => p.GatewayUse == GatewayUse.OnlyAllowed).ToList() is { Count: > 0 } idle)
+            Warning(id, title, idle[0].Obstacle!,
+                advice: $"Set the peering {(idle[0].OtherSide is { } side ? $"'{side}' of '{Name(idle[0])}'" : $"of '{Name(idle[0])}' with '{network.Name}'")} to use the gateway of the other network (useRemoteGateways). Then check the link again, because it still needs the routes.",
+                evidence: [.. idle.Skip(1).Select(p => p.Obstacle!), .. reached]);
+        else if (network.Peerings.Where(p => p.GatewayUse == GatewayUse.Unknown).ToList() is { Count: > 0 } unread)
+            NotChecked(id, title, unread[0].Obstacle!, [.. unread.Skip(1).Select(p => p.Obstacle!), .. reached]);
+        else if (reached.Count > 0)
+            Fine(id, title, reached[0], reached.Skip(1).ToArray());
     }
 
     private void CheckLabMachines()

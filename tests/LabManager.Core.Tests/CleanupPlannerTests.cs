@@ -414,6 +414,26 @@ public class CleanupPlannerTests
         Assert.Empty(Of(CleanupPlanner.Plan(RealisticHost() with { StateFiles = files }), FindingKind.StaleState));
     }
 
+    // --- folders next to the labs --------------------------------------------------
+
+    /// <summary>Somebody can keep other files there. An empty folder is what is left of a lab that was never finished.</summary>
+    [Fact]
+    public void AFolderWithOtherFiles_IsNotOffered()
+    {
+        var store = Directory.CreateTempSubdirectory("lm-store-").FullName;
+        try
+        {
+            foreach (var folder in new[] { "empty", "network", "notes" }) Directory.CreateDirectory(Path.Combine(store, folder));
+            File.WriteAllText(Path.Combine(store, "network", "Lab.xml"), "<Lab />");
+            File.WriteAllText(Path.Combine(store, "notes", "readme.txt"), "x");
+
+            var inventory = RealisticHost() with { Labs = new LabStoreReader(store).ReadAllLabs(), Roots = new CleanupRoots(store, [VmRoot], StateDir) };
+
+            Assert.Equal(["empty", "network"], Of(CleanupPlanner.Plan(inventory), FindingKind.StaleLabDefinition).Select(f => f.Target));
+        }
+        finally { Directory.Delete(store, recursive: true); }
+    }
+
     // --- host unavailable ----------------------------------------------------------
 
     [Fact]

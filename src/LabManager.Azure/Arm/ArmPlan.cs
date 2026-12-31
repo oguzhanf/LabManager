@@ -158,7 +158,7 @@ public sealed class ArmPlanBuilder(AzureSessionInfo session, string title, strin
             Title = $"Delete {Mention(resourceId)}{(contents is { Count: > 0 } ? " with everything in it" : "")}",
             Changes = [.. (contents ?? []).Select(c => new PropertyChange(TypeName(c), ArmId.NameOf(c), null))],
             IsDestructive = true,
-            IsReversible = false,
+            IsReversible = !ArmTypes.IsLostForGood(resourceId),
             ReversalNote = lost,
         }, new ArmChange { StepId = "", ResourceId = resourceId, Operation = ArmOperation.Delete, AtReview = atReview, Contents = contents });
     }
@@ -267,10 +267,10 @@ public sealed class ArmPlanBuilder(AzureSessionInfo session, string title, strin
 
     private static PlanResource Describe(string resourceId, string location)
     {
-        var group = ArmId.GroupOf(resourceId);
-        return new PlanResource(
-            TypeName(resourceId), ArmId.NameOf(resourceId), resourceId,
-            location.Length > 0 && group.Length > 0 ? $"{group}, {ArmJson.Region(location)}" : group);
+        // A resource group is named already.
+        var group = ArmId.TypeOf(resourceId) == ArmTypes.ResourceGroups ? "" : ArmId.GroupOf(resourceId);
+        var place = string.Join(", ", new[] { group, location.Length > 0 ? ArmJson.Region(location) : "" }.Where(t => t.Length > 0));
+        return new PlanResource(TypeName(resourceId), ArmId.NameOf(resourceId), resourceId, place);
     }
 
     private static string TypeName(string resourceId) => ArmTypes.NameOf(ArmId.TypeOf(resourceId));

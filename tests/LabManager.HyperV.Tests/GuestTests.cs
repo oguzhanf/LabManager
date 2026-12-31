@@ -2,6 +2,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using LabManager.Core.Folders;
 using LabManager.Core.Models;
 using LabManager.HyperV.Guest;
 
@@ -688,11 +689,29 @@ public class SshTests : IDisposable
     }
 
     [Fact]
+    public void State_root_that_others_can_change_is_refused_not_repaired()
+    {
+        var open = KeyAcl.NewDirectorySecurity();
+        open.AddAccessRule(new FileSystemAccessRule(Users, FileSystemRights.Modify, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None, AccessControlType.Allow));
+
+        var (verdict, problem) = SecureStateRootCheck.Evaluate(open, false);
+
+        Assert.Equal(StateRootVerdict.Refuse, verdict);
+        Assert.Contains("every user of this computer can change", problem);
+    }
+
+    [Fact]
     public void State_root_with_trusted_owner_but_loose_acl_needs_a_fix()
     {
         var extra = KeyAcl.NewDirectorySecurity();
         extra.AddAccessRule(new FileSystemAccessRule(Users, FileSystemRights.Read, AccessControlType.Allow));
         Assert.Equal(StateRootVerdict.NeedsFix, SecureStateRootCheck.Evaluate(extra, false).Verdict);
+
+        // Explorer gives one to an administrator who looks into the folder.
+        var ofAdministrator = KeyAcl.NewDirectorySecurity();
+        ofAdministrator.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(AdministratorAccounts.ReadMembers().First()), FileSystemRights.FullControl, AccessControlType.Allow));
+        Assert.Equal(StateRootVerdict.NeedsFix, SecureStateRootCheck.Evaluate(ofAdministrator, false).Verdict);
 
         var inherited = new DirectorySecurity();
         inherited.SetOwner(Admins);
@@ -806,6 +825,24 @@ public class GuestCredentialStoreTests
             Assert.Equal("v", match.Credential.UserName);
         }
         finally { Cleanup(s); }
+    }
+
+    [Fact]
+    public void A_lab_that_others_can_change_neither_gives_nor_gets_a_credential()
+    {
+        static Lab Define(string name, string? trustProblem = null) => new()
+        {
+            Name = name, DirectoryPath = name, TrustProblem = trustProblem,
+            Machines = [new LabMachine { Name = "vm1", InstallationUserName = "Administrator", InstallationPassword = "Somepass1" }],
+        };
+        var foreign = Define("a", "Lab.xml: it is owned by S-1-5-21-1-2-3-1001");
+
+        Assert.Null(GuestCredentialStore.LabOf([foreign], "vm1"));
+        Assert.Equal("lab1", GuestCredentialStore.LabOf([foreign, Define("lab1")], "VM1"));
+
+        var s = NewStore();
+        Assert.Contains("because somebody besides administrators can change it", Assert.Throws<InvalidOperationException>(() => s.ImportLabCredential(foreign)).Message);
+        Assert.Null(s.Read(GuestCredentialScope.Lab, "a"));
     }
 
     [Fact]

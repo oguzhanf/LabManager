@@ -35,6 +35,9 @@ public sealed record LabSourcesInfo
     public List<string> CustomRoles { get; init; } = [];
     public List<string> PostInstallActivities { get; init; } = [];
     public List<string> SoftwarePackages { get; init; } = [];
+
+    /// <summary>Where new labs put their machines.</summary>
+    public string? VmPath { get; init; }
 }
 
 /// <summary>The cached catalogue as it stands now, after checking each ISO against the disk.</summary>

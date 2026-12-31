@@ -18,7 +18,7 @@ public sealed class WorkerAzureLabTests : IClassFixture<WorkerFunctions>, IDispo
         _worker = worker;
         var target = Folder("azlab1");
         foreach (var file in Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "AzureFixtures", "azlab1")))
-            File.Copy(file, Path.Combine(target, Path.GetFileName(file)));
+            File.WriteAllText(Path.Combine(target, Path.GetFileName(file)), File.ReadAllText(file).Replace(@"C:\ProgramData", _programData, StringComparison.Ordinal));
     }
 
     public void Dispose() => Directory.Delete(_programData, recursive: true);
@@ -40,6 +40,7 @@ public sealed class WorkerAzureLabTests : IClassFixture<WorkerFunctions>, IDispo
 
         var output = await _worker.RunAsync(_programData, """
             function Assert-LabRemoting { }
+            function Set-PSFConfig { }
             $all = @{
                 labName = 'azlab1'; machineName = 'azlab1-DC1'; checkpointName = 'before'; destinationPath = 'C:\Exports'
                 removeMachines = @('azlab1-WEB1'); script = 'New-LabDefinition'; installationPassword = 'x'
@@ -57,6 +58,20 @@ public sealed class WorkerAzureLabTests : IClassFixture<WorkerFunctions>, IDispo
     }
 
     [Fact]
+    public async Task ALabWithOnlyANetworkInAzure_IsRefusedAsWell()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        WriteLab("lab1", "<Machine><Name>lab1-DC1</Name></Machine>");
+        File.WriteAllText(Path.Combine(Folder("lab1"), "Lab.xml"),
+            """<Lab><DefaultVirtualizationEngine>HyperV</DefaultVirtualizationEngine><VirtualNetworks><VirtualNetwork Name="lab1" HostType="HyperV" /><VirtualNetwork Name="hub" HostType="Azure" /></VirtualNetworks></Lab>""");
+
+        var output = await _worker.RunAsync(_programData, "try { Assert-HyperVLab -LabName 'lab1' -Command 'RemoveLab' } catch { \"$_\" }");
+
+        Assert.Contains("it has parts on Azure", Assert.Single(output));
+    }
+
+    [Fact]
     public async Task AHyperVLab_IsStillStarted_AndRemovedBesideAnAzureLabWithTheSameMachines()
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -65,6 +80,8 @@ public sealed class WorkerAzureLabTests : IClassFixture<WorkerFunctions>, IDispo
 
         var output = await _worker.RunAsync(_programData, """
             function Assert-LabRemoting { }
+            function Set-PSFConfig { }
+            Set-Item function:global:Get-VM { } # the machine is not on this host any more
             Set-Item function:global:Start-LabVM { [Console]::WriteLine('CALL Start-LabVM') }
             Set-Item function:global:Remove-Lab { [Console]::WriteLine('CALL Remove-Lab') }
             Invoke-LongCommand -Command 'StartLab' -Parameters @{ labName = 'lab1' }

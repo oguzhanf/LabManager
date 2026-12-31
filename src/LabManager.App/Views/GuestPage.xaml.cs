@@ -3,6 +3,7 @@ using System.Text;
 using LabManager.App.Design;
 using LabManager.App.Services;
 using LabManager.App.ViewModels;
+using LabManager.Core.LabStore;
 using LabManager.HyperV.Guest;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -202,9 +203,12 @@ public sealed partial class GuestPage : Page
             _ => "the account for every machine",
         };
 
-        AccountText.Text = match is null
+        // Only the account of the machine itself comes before that of its lab.
+        var distrust = match?.Scope != GuestCredentialScope.Vm && GuestServices.FindLab(machine.LabName) is { } lab ? TrustedDefinition.WhyNot(lab) : null;
+
+        AccountText.Text = (match is null
             ? "No account is stored for this machine, for its lab, or for every machine. Save one here."
-            : $"In use: {match.Credential.UserName}, {origin}.";
+            : $"In use: {match.Credential.UserName}, {origin}.") + (distrust is null ? "" : $" {distrust}");
         PreviewText.Text = match is null
             ? "There is no account for this machine yet. Save one under Account."
             : $"Runs as {match.Credential.UserName}, {origin}. The text above is sent as it is: nothing is added or replaced.";

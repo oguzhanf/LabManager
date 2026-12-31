@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="LabManager.App.Views.LabFoldersView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:design="using:LabManager.App.Design"
+    xmlns:views="using:LabManager.App.Views"
+    IsTabStop="False">
+
+    <StackPanel Spacing="10">
+        <InfoBar x:Name="OwnBar" IsOpen="False" IsClosable="False" Severity="Informational" Title="AutomatedLab itself is set to other folders"
+                 Visibility="{x:Bind OwnBar.IsOpen, Mode=OneWay}">
+            <InfoBar.ActionButton>
+                <Button x:Name="UseOwnButton" Content="Use them here" Click="OnUseOwnClick" />
+            </InfoBar.ActionButton>
+        </InfoBar>
+        <InfoBar x:Name="MessageBar" IsOpen="False" Visibility="{x:Bind MessageBar.IsOpen, Mode=OneWay}" />
+
+        <Border Style="{StaticResource LmCardStyle}">
+            <ItemsControl x:Name="Rows" IsTabStop="False">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Spacing="18" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="views:LabFolderRow">
+                        <Grid ColumnSpacing="24">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="4">
+                                <TextBlock Text="{x:Bind Title}" Style="{StaticResource LmStrongStyle}" />
+                                <TextBlock Text="{x:Bind Folder}" Style="{StaticResource LmMonoStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                <TextBlock Text="{x:Bind Note}" Style="{StaticResource LmCaptionStyle}" />
+                            </StackPanel>
+                            <design:ManageScope Grid.Column="1" Area="Labs" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Content="Let Lab Manager choose" Tag="{x:Bind}" Click="OnResetClick" Visibility="{x:Bind design:Show.If(IsChosen)}" />
+                                    <Button Content="Choose…" Tag="{x:Bind}" Click="OnChooseClick" AutomationProperties.Name="{x:Bind ChooseName}" />
+                                </StackPanel>
+                            </design:ManageScope>
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </Border>
+    </StackPanel>
+</UserControl>

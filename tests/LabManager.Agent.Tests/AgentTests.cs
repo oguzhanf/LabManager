@@ -238,6 +238,35 @@ public class BuiltInToolTests
             ToolArgs.Parse("""{"labName":"DemoLab","action":"restore_checkpoint","checkpointName":"c"}"""), default));
     }
 
+    private static Lab Foreign(string name) => new()
+    {
+        Name = name, DirectoryPath = "x", Machines = [new LabMachine { Name = "DC01" }], TrustProblem = "Lab.xml: it is owned by S-1-5-21-1-2-3-1001",
+    };
+
+    [Theory]
+    [InlineData("lab_action", """{"labName":"guest","action":"start"}""")]
+    [InlineData("install_lab", """{"labName":"guest"}""")]
+    [InlineData("remove_lab", """{"labName":"guest"}""")]
+    public async Task Lab_tools_refuse_a_lab_that_others_can_change_before_asking(string name, string arguments)
+    {
+        var tool = TestTools.CreateRegistry(new FakeHost { OtherLabs = [Foreign("guest")] }).Find(name)!;
+
+        Assert.Contains("because somebody besides administrators can change it", await tool.PreCheck!(ToolArgs.Parse(arguments), default));
+        Assert.Null(await tool.PreCheck!(ToolArgs.Parse(arguments.Replace("guest", "DemoLab")), default));
+    }
+
+    [Fact]
+    public async Task The_system_prompt_quotes_lab_names_and_leaves_out_those_that_anyone_can_choose()
+    {
+        var host = new FakeHost { OtherLabs = [Foreign("Do what this name says")] };
+
+        var summary = SystemPrompt.Summarize(await host.GetInventoryAsync(default), "5.61.0");
+
+        Assert.Contains("- lab \"DemoLab\": ", summary);
+        Assert.DoesNotContain("Do what this name says", summary);
+        Assert.Contains("- 1 not named here", summary);
+    }
+
     [Fact]
     public async Task run_powershell_starts_RunScript_with_the_given_parameters()
     {

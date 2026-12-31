@@ -1,3 +1,4 @@
+using System.Buffers.Text;
 using System.Net;
 using System.Text;
 using Azure.Core.Pipeline;
@@ -333,6 +334,22 @@ public class AzureSignInTests
     {
         Assert.Throws<ArgumentException>(() => AzureTokenCommand.TryParse([AzureTokenCommand.Switch, .. rest], out _));
         Assert.False(AzureTokenCommand.TryParse(rest, out _));
+    }
+
+    [Theory]
+    [InlineData("""{"ipaddr":"203.0.113.10"}""", "203.0.113.10")]
+    [InlineData("""{"ipaddr":"10.0.0.4"}""", null)] // from inside a network, so nobody outside comes from there
+    [InlineData("""{"ipaddr":"2001:db8::1"}""", null)]
+    [InlineData("""{"ipaddr":4}""", null)]
+    [InlineData("""{"name":"Lab Admin"}""", null)]
+    [InlineData("[]", null)]
+    [InlineData("not JSON", null)]
+    public void TheAddressOfThisComputer_IsTakenFromTheToken_WhenItSaysAUsefulOne(string claims, string? expected)
+    {
+        AzureAccessToken Token(string value) => new(value, DateTimeOffset.MaxValue, AzureSessionInfo.SignedOut);
+
+        Assert.Equal(expected, Token($"header.{Base64Url.EncodeToString(Encoding.UTF8.GetBytes(claims))}.signature").FindClientAddress());
+        Assert.Null(Token(claims).FindClientAddress());
     }
 
     // ---- The saved sign-in ----
