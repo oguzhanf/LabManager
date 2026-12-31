@@ -489,11 +489,20 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
             Write-Result @{ answers = @(ping.exe @options $Params.to | Where-Object { $_ -match 'TTL=' }).Count }
             """, ("to", to), ("size", size), ("inOnePiece", inOnePiece))).GetProperty("answers").GetInt32();
 
+    /// <summary>For whoever looks for the place where packets stop.</summary>
+    private const string HowFar = $$"""
+        Get-NetIPInterface -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -notmatch 'Loopback' } | ForEach-Object { "$($_.InterfaceAlias) forwards: $($_.Forwarding)" }
+        foreach ($to in '{{AzureMachineAddress}}', '{{MachineAddress}}') { "own ping to ${to}: $(@(ping.exe -n 1 -w 2000 $to | Where-Object { $_ -match 'TTL=' }).Count)" }
+        Get-VpnS2SInterface | Get-VpnS2SInterfaceStatistics | ForEach-Object { "$($_.BytesReceived) bytes in, $($_.BytesTransmitted) out" }
+        """;
+
     /// <summary>Each side reaches the other by its own address, also with packets that do not fit into one.</summary>
     public async Task AssertTrafficAsync(string machine = Machine, string address = MachineAddress)
     {
         // The first packets can get lost while a machine finds its way.
-        for (var i = 0; i < 6 && await PingAsync(machine, AzureMachineAddress) < 4; i++) await Task.Delay(TimeSpan.FromSeconds(5));
+        var start = _clock.Elapsed;
+        while (await PingAsync(machine, AzureMachineAddress) < 4 && _clock.Elapsed - start < TimeSpan.FromMinutes(5))
+            Log($"  Not all of it gets through after {(_clock.Elapsed - start).TotalSeconds:0} s. {Router}: {string.Join(", ", await LinesAsync(Router, HowFar))}");
 
         (string From, string To)[] ways = [(machine, AzureMachineAddress), (AzureMachine, address)];
         foreach (var way in ways)
