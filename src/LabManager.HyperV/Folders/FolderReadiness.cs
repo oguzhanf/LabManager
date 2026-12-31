@@ -13,7 +13,8 @@ public sealed record MachineFolder(FolderReport Report, IReadOnlyList<string> La
 
 /// <summary>
 /// Says what is wrong with the folders of the labs, what does not work because of it, and what helps. The jobs refuse the
-/// same (folders.ps1): what other people can change. What only the user's own programs can change is shown and works.
+/// same (folders.ps1): what somebody besides administrators can change. The user counts as well, because his other programs
+/// run without administrator rights.
 /// </summary>
 /// <remarks>Pure: every case can be tested without a computer that is in that state.</remarks>
 public static class FolderReadiness
@@ -43,31 +44,31 @@ public static class FolderReadiness
     public static CapabilityReport Definitions(
         FolderReport store, IReadOnlyList<string> labs, IReadOnlyList<string> damaged, FolderPlans plans, string? own = null)
     {
+        own ??= Accounts.Own;
         var unused = FindUnusedLabs(store, own);
         var ofOthers = LabsOfOthers(store, own);
-        var (people, self) = Split(FolderPlans.OthersIn(store, store.Foreign.Where(f => !f.Path.StartsWith(Labs, StringComparison.OrdinalIgnoreCase))), own);
-        var readers = store.SeenBy.Where(s => s != (own ?? Accounts.Own)).ToList();
+        var others = FolderPlans.OthersIn(store, store.Foreign.Where(f => !f.Path.StartsWith(Labs, StringComparison.OrdinalIgnoreCase))).ToList();
+        var readers = store.SeenBy.Where(s => s != own).ToList();
 
         List<CapabilityEvidence> evidence =
         [
             new("Labs", $"{labs.Count}", Source: store.Path),
-            Who(unused.Count == 0 ? "Can change them" : "Can change the others", people, self),
+            Who(unused.Count == 0 ? "Can change them" : "Can change the others", others, own),
             new("Can read the passwords in them", readers.Count > 0 ? Capital(Accounts.Describe(readers)) : "Only administrators", readers.Count > 0 ? EvidenceOutcome.Warning : EvidenceOutcome.Pass),
         ];
-        if (unused.Count > 0) evidence.Add(new("Not used", string.Join(", ", unused.Select(l => $"{l.Name} ({Accounts.Describe([l.Who])} can change it)")), EvidenceOutcome.Warning));
+        if (unused.Count > 0) evidence.Add(new("Not used", string.Join(", ", unused.Select(l => $"{l.Name} ({Accounts.Describe([l.Who], own)} can change it)")), EvidenceOutcome.Warning));
         if (damaged.Count > 0) evidence.Add(new("Cannot be read", string.Join(", ", damaged), EvidenceOutcome.Warning));
 
         List<CapabilityFix> fixes = [];
-        if (store is { Exists: true, Obstacle: null } && (people.Count > 0 || self || store.SeenBy.Count > 0 || unused.Count > ofOthers.Count))
+        if (store is { Exists: true, Obstacle: null } && (others.Count > 0 || store.SeenBy.Count > 0 || unused.Count > ofOthers.Count))
             fixes.Add(plans.FixFor(store.Path, LabFolderKind.Definitions, labs));
         fixes.AddRange(ofOthers.Select(l => plans.FixForLab(Path.Combine(store.Path, l.Path))));
 
         CapabilityReport Report(ReadinessState state, string summary, string? manual = null) => new() { State = state, Summary = summary, Evidence = evidence, Fixes = fixes, ManualAction = manual };
 
         return store.Obstacle is { } obstacle ? Report(ReadinessState.NeedsSetup, "No job works on a lab, because the folder with the labs cannot be protected.", obstacle)
-            : people.Count > 0 ? Report(ReadinessState.NeedsSetup, $"No job works on a lab, because {Accounts.Describe(people)} can change what the labs do.")
+            : others.Count > 0 ? Report(ReadinessState.NeedsSetup, $"No job works on a lab, because {Accounts.Describe(others, own)} can change what the labs do.")
             : unused.Count > 0 ? Report(ReadinessState.Limited, $"{Count(unused.Count, "lab is", "labs are")} not used, because somebody besides administrators can change what it does: {string.Join(", ", unused.Select(l => l.Name))}.")
-            : self ? Report(ReadinessState.Limited, "Your other programs can change what the labs do, also without administrator rights.")
             : readers.Count > 0 ? Report(ReadinessState.Limited, $"{Capital(Accounts.Describe(readers))} can read the passwords of the labs.")
             : damaged.Count > 0 ? Report(ReadinessState.Limited, $"{Count(damaged.Count, "definition", "definitions")} cannot be read.", "Open the lab to see why, or remove its definition.")
             : Report(ReadinessState.Ready, labs.Count == 0 ? "No labs yet." : $"{Count(labs.Count, "lab", "labs")} found.");
@@ -76,11 +77,12 @@ public static class FolderReadiness
     /// <summary>LabSources, when there is one.</summary>
     public static CapabilityReport Sources(FolderReport folder, int isos, int roles, FolderPlans plans, string? own = null)
     {
-        var (people, self) = Split(FolderPlans.OthersIn(folder, folder.Foreign.Where(f => !f.IsLink)), own);
+        own ??= Accounts.Own;
+        var others = FolderPlans.OthersIn(folder, folder.Foreign.Where(f => !f.IsLink)).ToList();
         var link = folder.Foreign.FirstOrDefault(f => f.IsLink);
         List<CapabilityEvidence> evidence =
         [
-            new("Folder", folder.Path, folder.Obstacle is null ? EvidenceOutcome.Pass : EvidenceOutcome.Fail), Who("Can change it", people, self),
+            new("Folder", folder.Path, folder.Obstacle is null ? EvidenceOutcome.Pass : EvidenceOutcome.Fail), Who("Can change it", others, own),
             new("ISOs", $"{isos}"), new("Custom roles", $"{roles}"),
         ];
         if (link is not null) evidence.Add(new("Link to another place", link.Path, EvidenceOutcome.Fail));
@@ -92,14 +94,14 @@ public static class FolderReadiness
 
         return folder.Obstacle is { } obstacle ? Report(ReadinessState.NeedsSetup, "Nothing is installed from this folder, because it cannot be protected.", manual: $"{obstacle} You can choose another one in Settings, under Lab folders.")
             : link is not null ? Report(ReadinessState.NeedsSetup, "Nothing is installed from this folder, because a link in it leads to another place.", manual: $"Remove '{link.Path}', or choose another folder in Settings, under Lab folders.")
-            : people.Count > 0 ? Report(ReadinessState.NeedsSetup, $"Nothing is installed from this folder, because {Accounts.Describe(people)} can change it. AutomatedLab runs programs from it as administrator.", hasFix: true)
-            : self ? Report(ReadinessState.Limited, "Your other programs can change this folder, also without administrator rights. AutomatedLab runs programs from it as administrator.", hasFix: true)
+            : others.Count > 0 ? Report(ReadinessState.NeedsSetup, $"Nothing is installed from this folder, because {Accounts.Describe(others, own)} can change it. AutomatedLab runs programs from it as administrator.", hasFix: true)
             : Report(ReadinessState.Ready, $"{folder.Path}, with {Count(isos, "ISO", "ISOs")}.");
     }
 
     /// <param name="folders">The folder for new labs comes first. The others belong to labs that are there.</param>
     public static CapabilityReport Machines(IReadOnlyList<MachineFolder> folders, FolderPlans plans, string? own = null)
     {
+        own ??= Accounts.Own;
         var forNew = folders[0].Report;
         var result = CapabilityReport.Ready(forNew.Exists ? $"New labs go to {forNew.Path}." : $"New labs go to {forNew.Path}. It is created with the first one.");
         List<CapabilityEvidence> evidence = [];
@@ -111,11 +113,11 @@ public static class FolderReadiness
             evidence.Add(new(labs.Count > 0 ? $"Machines of {string.Join(", ", labs)}" : "Machines of new labs", report.Path));
             if (!report.Exists) continue;
 
-            var (people, self) = Split(FolderPlans.OthersIn(report, report.Foreign.Where(f => !f.IsLink)), own);
-            evidence.Add(Who("Can change them", people, self));
-            if ((people.Count > 0 || self) && LabFolderFinder.FindProblem(report.Path) is null) fixes.Add(plans.FixFor(report.Path, LabFolderKind.Machines, labs));
+            var others = FolderPlans.OthersIn(report, report.Foreign.Where(f => !f.IsLink)).ToList();
+            evidence.Add(Who("Can change them", others, own));
+            if (others.Count > 0 && LabFolderFinder.FindProblem(report.Path) is null) fixes.Add(plans.FixFor(report.Path, LabFolderKind.Machines, labs));
 
-            var judged = Judge(folder, people, self, folder == folders[0], own);
+            var judged = Judge(folder, others, folder == folders[0], own);
             if (Rank(judged.State) > Rank(result.State)) result = judged;
         }
 
@@ -124,7 +126,7 @@ public static class FolderReadiness
 
     /// <summary>One folder with machines that exists.</summary>
     /// <param name="isForNew">New labs go there.</param>
-    private static CapabilityReport Judge(MachineFolder folder, IReadOnlyList<string> people, bool self, bool isForNew, string? own)
+    private static CapabilityReport Judge(MachineFolder folder, IReadOnlyList<string> others, bool isForNew, string own)
     {
         var (report, labs) = folder;
         var stopped = isForNew ? ReadinessState.NeedsSetup : ReadinessState.Limited;
@@ -133,32 +135,21 @@ public static class FolderReadiness
 
         if (report.Obstacle is { } obstacle)
             return new() { State = stopped, Summary = $"{stops}, because '{report.Path}' cannot be protected.", ManualAction = obstacle + elsewhere };
-        if (people.Count == 0)
-            return self ? CapabilityReport.Limited($"Your other programs can change the machines in '{report.Path}', also without administrator rights.") : CapabilityReport.Ready("");
+        if (others.Count == 0) return CapabilityReport.Ready("");
 
         var problem = LabFolderFinder.FindProblem(report.Path) is { } wrong ? wrong + elsewhere : null;
 
         // New machines only use what is directly in the folder: the base images.
-        var blocks = Split(FolderPlans.OthersIn(report, report.Foreign.Where(f => !f.IsLink && !f.Path.Contains('\\'))), own).People.Count > 0;
+        var blocks = FolderPlans.OthersIn(report, report.Foreign.Where(f => !f.IsLink && !f.Path.Contains('\\'))).Any();
         return blocks
-            ? new() { State = stopped, Summary = $"{stops}, because {Accounts.Describe(people)} can change what is in '{report.Path}'.", ManualAction = problem }
-            : new() { State = ReadinessState.Limited, Summary = $"{Capital(Accounts.Describe(people))} can change some of the machines in '{report.Path}'.", ManualAction = problem };
+            ? new() { State = stopped, Summary = $"{stops}, because {Accounts.Describe(others, own)} can change what is in '{report.Path}'.", ManualAction = problem }
+            : new() { State = ReadinessState.Limited, Summary = $"{Capital(Accounts.Describe(others, own))} can change some of the machines in '{report.Path}'.", ManualAction = problem };
     }
 
     private static int Rank(ReadinessState state) => state switch { ReadinessState.NeedsSetup => 2, ReadinessState.Limited => 1, _ => 0 };
 
-    /// <summary>Other people, and whether it is also the user himself.</summary>
-    private static (IReadOnlyList<string> People, bool Self) Split(IEnumerable<string> others, string? own)
-    {
-        var all = others.ToList();
-        own ??= Accounts.Own;
-        return ([.. all.Where(o => o != own)], all.Contains(own));
-    }
-
-    private static CapabilityEvidence Who(string label, IReadOnlyList<string> people, bool self) =>
-        people.Count > 0 ? new(label, Capital(Accounts.Describe(people)), EvidenceOutcome.Fail)
-            : self ? new(label, "Administrators, and your other programs", EvidenceOutcome.Warning)
-            : new(label, "Only administrators", EvidenceOutcome.Pass);
+    private static CapabilityEvidence Who(string label, IReadOnlyList<string> others, string own) =>
+        others.Count > 0 ? new(label, Capital(Accounts.Describe(others, own)), EvidenceOutcome.Fail) : new(label, "Only administrators", EvidenceOutcome.Pass);
 
     private static string Count(int count, string one, string many) => $"{count} {(count == 1 ? one : many)}";
 

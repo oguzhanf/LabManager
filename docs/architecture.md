@@ -267,10 +267,9 @@ machine that runs writes the files of a checkpoint itself. Each can change what 
   to look at first, and that a file which somebody has open stays open until the computer restarts.
 - An item can refuse administrators. The plan turns on the privileges for backup and restore, with which they can set its
   rights all the same.
-- What other people can change stops the jobs that use it. Every job on a lab uses its definition. Only those that
-  install something or create machines use the lab sources and the machine folder. What only other programs of the same
-  user can change is shown as Limited and stops nothing, because Windows does not keep these programs apart. For the
-  definition of a lab it counts as well.
+- What somebody besides administrators can change stops the jobs that use it. Every job on a lab uses its definition. Only
+  those that install something or create machines use the lab sources and the machine folder. The user himself counts as
+  somebody else, because his other programs run without administrator rights.
 - A definition keeps full paths, also of the day it was made. A job that installs something checks what it names outside
   the lab sources in the same way, with the folders above it. Whoever can rename one of these can put something else in
   its place. Of what is on another computer, nobody can tell who may change it: only scripts that run on this computer
@@ -282,7 +281,8 @@ machine that runs writes the files of a checkpoint itself. Each can change what 
   himself can change are part of the plan for the folder: Explorer gives him rights on each of them when he looks into it.
 - The settings that are stored for AutomatedLab are not loaded, because other programs can change them. Every command to
   the worker names the folders instead. `LabFolderService` takes what the user chose in Settings, which is in
-  `lab-folders.json` in the state folder, or else what it finds on the drives.
+  `lab-folders.json` in the state folder, or else what it finds on the drives. The lab sources that it found are in that
+  file as well, because every user can make another folder with this name on a drive that comes first.
 - While AutomatedLab loads, it reads the samples in the lab sources, and it does not load when there is no such folder. So
   it is loaded with a folder that has no samples, and also works on a new computer.
 

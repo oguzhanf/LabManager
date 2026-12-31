@@ -166,12 +166,10 @@ public sealed class LabTrustCheckerTests : IDisposable
         Assert.Throws<IOException>(() => File.OpenWrite(Path.Combine(_lab, "Lab.xml")));
     }
 
+    /// <summary>A temporary folder can be changed by every program of the user, so a lab in it must not count.</summary>
     [Fact]
-    public void RealAclCheck_TempFolderOwnedByThisUser_IsNotTrusted()
-    {
-        // Temp folders grant the current user write access, which is exactly what must be refused. Nobody knows him by his SID.
-        Assert.Contains(Accounts.Describe([Accounts.Own]), LabTrustChecker.CheckFolder(_lab, _store));
-    }
+    public void AStoreThatOnlyTheUserHimselfCanChange_IsRefusedAsWell() =>
+        Assert.Contains("can be changed by programs that you run without administrator rights", LabTrustChecker.CheckFolder(_lab, _store));
 
     [Fact]
     public void ALabOfAnyUser_IsShownWithItsNetwork_AndNoPlanUsesIt()

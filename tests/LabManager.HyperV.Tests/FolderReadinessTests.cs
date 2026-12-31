@@ -29,7 +29,6 @@ public class FolderReadinessTests
 
     private static CapabilityReport Definitions(FolderReport store, params string[] damaged) => FolderReadiness.Definitions(store, ["lab1", "lab2"], damaged, Plans, Me);
 
-    /// <summary>What other people can change stops every job. What only programs of the same user can change is shown.</summary>
     [Fact]
     public void TheLabStore_IsJudgedLikeTheJobsDo()
     {
@@ -38,7 +37,8 @@ public class FolderReadinessTests
 
         Assert.Equal((ReadinessState.Ready, ""), Of(Definitions(store)));
         Assert.Equal((ReadinessState.NeedsSetup, protect), Of(Definitions(store with { ChangedBy = [Person] })));
-        Assert.Equal((ReadinessState.Limited, protect), Of(Definitions(store with { ChangedBy = [Me] })));
+        Assert.Equal((ReadinessState.NeedsSetup, protect), Of(Definitions(store with { ChangedBy = [Me] })));
+        Assert.Contains("because programs that you run without administrator rights can change", Definitions(store with { ChangedBy = [Me] }).Summary);
         Assert.Equal((ReadinessState.Limited, protect), Of(Definitions(store with { SeenBy = [Users] })));
         Assert.Contains("Every user of this computer can read the passwords", Definitions(store with { SeenBy = [Users] }).Summary);
 
@@ -99,7 +99,7 @@ public class FolderReadinessTests
         Assert.Equal((ReadinessState.Ready, ""), Of(Sources(folder)));
         Assert.Equal((ReadinessState.NeedsSetup, protect), Of(Sources(folder with { ChangedBy = [Users] })));
         Assert.Equal((ReadinessState.NeedsSetup, protect), Of(Sources(folder with { Foreign = [new(@"Tools\WinSAT.exe", Person)] })));
-        Assert.Equal((ReadinessState.Limited, protect), Of(Sources(folder with { ChangedBy = [Me] })));
+        Assert.Equal((ReadinessState.NeedsSetup, protect), Of(Sources(folder with { ChangedBy = [Me] })));
 
         // Nothing changes what is behind a link, so there is no button.
         var link = Sources(folder with { Foreign = [new("ISOs", "", IsLink: true)], ChangedBy = [Users] });
@@ -121,10 +121,10 @@ public class FolderReadinessTests
         Assert.Equal((ReadinessState.Ready, ""), Of(Machines(new MachineFolder(new FolderReport(Folder, LabFolderKind.Machines), [])))); // created with the first lab
         Assert.Equal((ReadinessState.NeedsSetup, protect), Of(Machines(new MachineFolder(folder with { ChangedBy = [Users] }, []))));
         Assert.Equal((ReadinessState.NeedsSetup, protect), Of(Machines(new MachineFolder(folder with { Foreign = [new("BASE_Server.vhdx", Person)] }, []))));
+        Assert.Equal((ReadinessState.NeedsSetup, protect), Of(Machines(new MachineFolder(folder with { ChangedBy = [Me] }, []))));
 
         // Other machines are not touched when one is created.
         Assert.Equal((ReadinessState.Limited, protect), Of(Machines(new MachineFolder(folder with { Foreign = [new(@"lab1-DC1\lab1-DC1.vhdx", Person)] }, ["lab1"]))));
-        Assert.Equal((ReadinessState.Limited, protect), Of(Machines(new MachineFolder(folder with { ChangedBy = [Me] }, []))));
     }
 
     /// <summary>Labs from before can be in folders of their own. They do not stop a new lab.</summary>

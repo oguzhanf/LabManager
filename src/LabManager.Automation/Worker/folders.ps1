@@ -10,8 +10,8 @@
     The app explains and protects the same folders under Capabilities. Its rules are in FolderRules.cs, and a test compares
     the two.
 
-    Nobody else means no other account. What only programs of the same user can change does not stop a job, except for lab
-    definitions: Capabilities shows it.
+    The user who runs the job counts as somebody else, too. His other programs run without administrator rights, and
+    whatever they can change must not decide what a job does.
 #>
 
 # Administrators, SYSTEM and TrustedInstaller.
@@ -128,10 +128,8 @@ function Find-FolderProblem {
     <#
     .SYNOPSIS
         Why a job must not use a file or folder, as the rest of a sentence, or $null.
-    .PARAMETER AlsoOwnUser
-        The user who runs the job counts as somebody else, too: his other programs run without administrator rights.
     #>
-    param([System.IO.FileSystemInfo]$Item, [string]$Kind, [switch]$AlsoOwnUser)
+    param([System.IO.FileSystemInfo]$Item, [string]$Kind)
 
     try {
         if (Test-IsLink -Item $Item) { return 'is a link to another place' }
@@ -143,16 +141,22 @@ function Find-FolderProblem {
     }
     catch { return Get-UnreadableText -Problem $_ -Item $Item }
 
-    $own = if ($AlsoOwnUser) { '' } else { [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
-    $other = @($script:Judged[$key] | Where-Object { $_ -ne $own }) | Select-Object -First 1
+    $other = $script:Judged[$key] | Select-Object -First 1
     if ($other) { "can be changed by $(Get-AccountText -Sid $other)" } else { $null }
 }
 
 function Test-IsLink {
+    <#
+    .SYNOPSIS
+        Whether something leads to another place. Throws for a link that administrators may not read.
+    #>
     param([System.IO.FileSystemInfo]$Item)
 
-    # Files that Windows compresses or stores only once have this attribute as well, and are no links.
-    [bool](($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and (Get-Item -LiteralPath $Item.FullName -Force).LinkType -in 'SymbolicLink', 'Junction')
+    if (-not ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { return $false }
+
+    # Files that Windows compresses or stores only once have this attribute as well, and are no links. LinkType calls the same
+    # method, but it is empty when that fails, as for a file that is no link.
+    [Microsoft.PowerShell.Commands.InternalSymbolicLinkLinkCodeMethods]::GetLinkType($Item) -in 'SymbolicLink', 'Junction'
 }
 
 function Get-Sddl {
@@ -178,6 +182,7 @@ function Get-AccountText {
     param([string]$Sid)
 
     if ($Sid -in 'S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-4') { return 'every user of this computer' }
+    if ($Sid -eq [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { return 'programs that you run without administrator rights' }
     try { (New-Object System.Security.Principal.SecurityIdentifier($Sid)).Translate([System.Security.Principal.NTAccount]).Value } catch { $Sid }
 }
 
@@ -186,20 +191,20 @@ function Find-ProblemInFolder {
     .SYNOPSIS
         The first problem in a folder and in everything below it, as a sentence, or $null. Does not go into links.
     #>
-    param([string]$Path, [string]$Kind, [switch]$AlsoOwnUser)
+    param([string]$Path, [string]$Kind)
 
     $folders = New-Object System.Collections.Stack
     $folders.Push((New-Object System.IO.DirectoryInfo($Path)))
     while ($folders.Count -gt 0) {
         $folder = $folders.Pop()
-        $problem = Find-FolderProblem -Item $folder -Kind $Kind -AlsoOwnUser:$AlsoOwnUser
+        $problem = Find-FolderProblem -Item $folder -Kind $Kind
         $items = @()
         if (-not $problem) { try { $items = $folder.GetFileSystemInfos() } catch { $problem = Get-UnreadableText -Problem $_ -Item $folder } }
         if ($problem) { return "'$($folder.FullName)' $problem." }
 
         foreach ($item in $items) {
             if ($item -is [System.IO.DirectoryInfo]) { $folders.Push($item); continue }
-            $problem = Find-FolderProblem -Item $item -Kind $Kind -AlsoOwnUser:$AlsoOwnUser
+            $problem = Find-FolderProblem -Item $item -Kind $Kind
             if ($problem) { return "'$($item.FullName)' $problem." }
         }
     }
@@ -222,15 +227,13 @@ function Find-ProblemAt {
         if ($problem) { return $problem }
     }
 
-    $own = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     for ($above = [System.IO.Path]::GetDirectoryName($Path); $above; $above = [System.IO.Path]::GetDirectoryName($above)) {
         if (-not (Test-Path -LiteralPath $above)) { continue }
 
         $item = Get-Item -LiteralPath $above -Force
         try {
             if (Test-IsLink -Item $item) { return "'$above' is a link to another place." }
-            $other = Get-OthersWhoCanReplace -Sddl (Get-Sddl -Item $item) -Kind $Kind -Drive:($null -eq $item.Parent) -Missing:(-not $isThere) |
-                Where-Object { $_ -ne $own } | Select-Object -First 1
+            $other = Get-OthersWhoCanReplace -Sddl (Get-Sddl -Item $item) -Kind $Kind -Drive:($null -eq $item.Parent) -Missing:(-not $isThere) | Select-Object -First 1
         }
         catch { return "'$above' $(Get-UnreadableText -Problem $_ -Item $item)." }
 
@@ -279,7 +282,7 @@ function Assert-TrustedLab {
     $lab = Join-Path $store $LabName
     if (-not (Test-Path -LiteralPath $lab)) { return }
 
-    $problem = Find-ProblemInFolder -Path $lab -Kind 'Definitions' -AlsoOwnUser
+    $problem = Find-ProblemInFolder -Path $lab -Kind 'Definitions'
     if ($problem) { throw "The lab '$LabName' is not used, because somebody besides administrators can change what it does. $problem $what" }
 
     $file = Join-Path $lab 'Lab.xml'

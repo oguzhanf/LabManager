@@ -63,21 +63,40 @@ public sealed class LabFolderProbe : ILabFolderProbe
 /// <summary>The folders that labs are built from and in: those that the user chose, or else what Lab Manager finds.</summary>
 public sealed class LabFolderService(ILabFolderStore store, IAccessPolicy access, ILabFolderProbe computer)
 {
+    private readonly Lock _saving = new();
     /// <summary>What the user chose. Nothing for a folder that Lab Manager finds.</summary>
     public LabFolderSettings Chosen => store.Load();
 
     /// <summary>What is set in AutomatedLab itself.</summary>
     public LabFolderSettings Own => computer.GetOwn();
 
-    /// <summary>What labs use now.</summary>
-    public LabFolders Current => LabFolderFinder.Find(store.Load(), computer.GetDrives());
+    /// <summary>What labs use now. A folder for lab sources that was found is remembered.</summary>
+    public LabFolders Current
+    {
+        get
+        {
+            var settings = store.Load();
+            var folders = LabFolderFinder.Find(settings, computer.GetDrives());
+            if (settings.Sources is null && folders.Sources is { } found && found != settings.FoundSources) Remember(found);
+            return folders;
+        }
+    }
+
+    private void Remember(string sources)
+    {
+        try
+        {
+            lock (_saving) store.Save(store.Load() with { FoundSources = sources });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* the next one tries again */ }
+    }
 
     /// <exception cref="InvalidOperationException">The access level does not allow it, or a folder cannot be used.</exception>
     public void Save(LabFolderSettings wanted)
     {
         access.RequireManage(CapabilityArea.Labs, "Choosing the folders for labs");
         if (FindProblem(wanted) is { } problem) throw new InvalidOperationException(problem);
-        store.Save(new LabFolderSettings(CleanupRoots.Normalize(wanted.Sources), CleanupRoots.Normalize(wanted.Machines)));
+        lock (_saving) store.Save(wanted with { Sources = CleanupRoots.Normalize(wanted.Sources), Machines = CleanupRoots.Normalize(wanted.Machines) });
     }
 
     /// <summary>
@@ -93,7 +112,7 @@ public sealed class LabFolderService(ILabFolderStore store, IAccessPolicy access
             if (LabFolderFinder.FindProblem(folder) is { } problem) return problem;
             if (!drives.Any(d => folder.StartsWith(d.Name + "\\", StringComparison.OrdinalIgnoreCase)))
                 return $"The drive of '{folder}' cannot hold labs. Use a drive that is built into this computer and has NTFS or ReFS, because only these keep rights for files.";
-            if (new FolderTree(kind).FindReplaceableParent(folder, except: Accounts.Own) is (var above, var who))
+            if (new FolderTree(kind).FindReplaceableParent(folder) is (var above, var who))
                 return $"'{folder}' cannot be protected: {Accounts.Describe([who])} can rename '{above}' and put another folder in its place. Choose a folder directly on a drive.";
         }
 

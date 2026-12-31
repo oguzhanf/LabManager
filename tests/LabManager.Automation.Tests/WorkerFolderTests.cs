@@ -378,9 +378,9 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
         Assert.Contains(output, l => l.StartsWith("CALL Start-LabVM", StringComparison.Ordinal));
     }
 
-    /// <summary>Windows does not keep the programs of one user apart. Capabilities shows it, and a job goes on.</summary>
+    /// <summary>The other programs of the user run without administrator rights, so they must not decide what a job does.</summary>
     [Fact]
-    public async Task WhatOnlyTheSameUserCanChange_StopsAJobOnlyInADefinition()
+    public async Task WhatOnlyTheSameUserCanChange_StopsAJob()
     {
         if (!OperatingSystem.IsWindows()) return;
 
@@ -391,14 +391,39 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
         var output = await RunAsync("""
             $script:Administrators = @($script:Administrators | Where-Object { $_ -ne $testAccount })
             Set-LabFolders @{ folders = [pscustomobject]@{ labSources = "$env:ProgramData\LabSources"; machines = "$env:ProgramData\Machines" } }
-            Assert-LabSources; 'LabSources is used'
-            Assert-MachineFolder -Path $script:Folders.machines; 'the machine folder is used'
-            try { Assert-TrustedLab -LabName 'lab1' } catch { "$_" }
+            foreach ($check in { Assert-LabSources }, { Assert-MachineFolder -Path $script:Folders.machines }, { Assert-TrustedLab -LabName 'lab1' }, { Find-ProblemAt -Path "$env:ProgramData\new.ps1" -Kind 'Sources' }) {
+                try { & $check } catch { "$_" }
+            }
             """);
 
         string[] answers = [.. output.Where(l => !l.StartsWith("CALL ", StringComparison.Ordinal))];
-        Assert.Equal(["LabSources is used", "the machine folder is used"], answers[..2]);
-        Assert.StartsWith("The lab 'lab1' is not used, because somebody besides administrators can change what it does.", answers[2]);
+        Assert.Equal(4, answers.Length);
+        Assert.StartsWith($"'{Path.Combine(_programData, "LabSources")}' can be changed by programs that you run without administrator rights.", answers[0]);
+        Assert.StartsWith($"'{Path.Combine(_programData, "Machines")}' can be changed by programs that you run", answers[1]);
+        Assert.StartsWith("The folder with the labs, '", answers[2]);
+        Assert.Contains("can be created by programs that you run", answers[3]);
+    }
+
+    /// <summary>Windows itself has such links, and LinkType is empty for them, as for a file that is no link.</summary>
+    [Fact]
+    public async Task ALinkThatCannotBeRead_IsNoFolder()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        Write(@"elsewhere\x.txt");
+        Write(@"LabSources\Tools\WinSAT.exe");
+
+        var output = await RunAsync("""
+            $link = "$env:ProgramData\LabSources\ISOs"
+            $null = New-Item -ItemType Junction -Path $link -Target "$env:ProgramData\elsewhere"
+            Find-ProblemInFolder -Path "$env:ProgramData\LabSources" -Kind 'Sources'
+            $null = icacls $link /deny '*S-1-1-0:(RD)' /l
+            try { Find-ProblemInFolder -Path "$env:ProgramData\LabSources" -Kind 'Sources' } finally { [System.IO.Directory]::Delete($link) }
+            """);
+
+        Assert.Equal(2, output.Length);
+        Assert.EndsWith(@"\LabSources\ISOs' is a link to another place.", output[0]);
+        Assert.Contains(@"\LabSources\ISOs' cannot be checked (", output[1]);
     }
 
     [Fact]

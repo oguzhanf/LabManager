@@ -893,7 +893,7 @@ function Get-OtherLabs {
     if (-not (Test-Path -LiteralPath $store)) { return }
     foreach ($lab in Get-ChildItem -LiteralPath $store -Directory -Force) {
         if ($lab.Name -ieq $LabName) { continue }
-        $problem = Find-ProblemInFolder -Path $lab.FullName -Kind 'Definitions' -AlsoOwnUser
+        $problem = Find-ProblemInFolder -Path $lab.FullName -Kind 'Definitions'
         if ($problem) { Send-Log -Level 'Warning' -Message "The lab '$($lab.Name)' is ignored: $problem" } else { $lab }
     }
 }

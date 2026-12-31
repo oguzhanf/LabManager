@@ -87,16 +87,16 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
         if (taken.FirstOrDefault(f => f.IsLink) is { } link)
             blockers.Add($"'{link.Path}' in it is a link to another place, and Lab Manager does not change what is behind a link. Remove the link, or choose another folder in Settings.");
 
-        List<PropertyChange> changes = [new("Belongs to", Accounts.Describe([report.Owner]), Accounts.Describe([AclTrust.Administrators]))];
+        List<PropertyChange> changes = [new("Belongs to", Accounts.NameOf(report.Owner), Accounts.NameOf(AclTrust.Administrators))];
         changes.Add(new("Can change it", Others(report.ChangedBy), "Administrators and Windows"));
         if (kind != LabFolderKind.Sources) changes.Add(new(kind == LabFolderKind.Machines ? "Can read the disks" : "Can read passwords and add labs", Others(report.SeenBy), "Administrators and Windows"));
-        changes.AddRange(taken.GroupBy(f => f.Who).Select(g => new PropertyChange("Not of administrators", $"{Count(g.Count(), "item")} of {Accounts.Describe([g.Key])}, such as '{g.First().Path}'", "Administrators")));
+        changes.AddRange(taken.GroupBy(f => f.Who).Select(g => new PropertyChange("Not of administrators", $"{Count(g.Count(), "item")} of {Accounts.NameOf(g.Key)}, such as '{g.First().Path}'", "Administrators")));
         if (labs.Count > 0) changes.Add(new("Labs in it", string.Join(", ", labs), string.Join(", ", labs)));
         if (machines.Count > 0) changes.Add(new("Machines with disks in it", string.Join(", ", machines), "Each keeps the right to its own disks, or gets it"));
 
         List<string> others = [.. OthersIn(report, taken)];
         List<string> warnings = [.. Warnings(kind, others)];
-        if (ofUser.Count > 0) warnings.Add($"Your other programs could change {string.Join(", ", ofUser)} until now, also without administrator rights. Lab Manager uses what is there now.");
+        if (ofUser.Count > 0) warnings.Add($"{Capital(Accounts.Describe([_own], _own))} could change {string.Join(", ", ofUser)} until now. Lab Manager uses what is there now.");
         warnings.AddRange(left.Select(l => $"The lab '{l.Name}' stays as it is, and Lab Manager does not use it, because {Accounts.Describe([l.Who])} can change it. You can take it over afterwards."));
 
         return ToPlan(path, new FolderPayload { Path = path, Kind = kind, Others = others, Backup = NewBackup(path) },
@@ -116,8 +116,8 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
         if (report.Obstacle is not null) blockers.Add(report.Obstacle);
         if (report.Foreign.FirstOrDefault(f => f.IsLink) is { } link) blockers.Add($"'{link.Path}' in it is a link to another place. Remove the link first.");
 
-        List<PropertyChange> changes = [new("Belongs to", Accounts.Describe([report.Owner]), Accounts.Describe([AclTrust.Administrators])), new("Can change it", Others(others), "Administrators and Windows")];
-        changes.AddRange(report.Foreign.Take(5).Select(f => new PropertyChange(f.Path, Accounts.Describe([f.Who]), "Administrators")));
+        List<PropertyChange> changes = [new("Belongs to", Accounts.NameOf(report.Owner), Accounts.NameOf(AclTrust.Administrators)), new("Can change it", Others(others), "Administrators and Windows")];
+        changes.AddRange(report.Foreign.Take(5).Select(f => new PropertyChange(f.Path, Accounts.NameOf(f.Who), "Administrators")));
 
         return ToPlan(path, new FolderPayload { Path = path, Kind = LabFolderKind.Definitions, IsOneLab = true, Others = others, Backup = NewBackup(path) },
             $"Take over the lab '{lab}'", $"Gives the definition of '{lab}' to administrators, so that Lab Manager uses it.", changes,
@@ -197,7 +197,7 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
     internal static IEnumerable<string> OthersIn(FolderReport report, IEnumerable<ForeignItem> items) =>
         report.ChangedBy.Concat(items.Select(i => i.Who)).Distinct(StringComparer.Ordinal);
 
-    private static string Others(IReadOnlyCollection<string> sids) => sids.Count == 0 ? "Administrators and Windows" : $"Also {Accounts.Describe(sids)}";
+    private string Others(IReadOnlyCollection<string> sids) => sids.Count == 0 ? "Administrators and Windows" : $"Also {Accounts.Describe(sids, _own)}";
 
     private static string Count(int count, string what) => count == 1 ? $"1 {what}" : $"{count} {what}s";
 

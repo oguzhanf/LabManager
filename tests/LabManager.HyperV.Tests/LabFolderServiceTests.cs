@@ -24,7 +24,9 @@ public sealed class LabFolderServiceTests : IDisposable
     private sealed class Computer(LabFolderSettings? own = null) : ILabFolderProbe
     {
         /// <summary>The system drive holds the temporary folder of a test.</summary>
-        public IReadOnlyList<LabDrive> GetDrives() => [new(Path.GetTempPath()[..2].ToUpperInvariant(), 100L << 30)];
+        public List<LabDrive> Drives { get; } = [new(Path.GetTempPath()[..2].ToUpperInvariant(), 100L << 30)];
+
+        public IReadOnlyList<LabDrive> GetDrives() => Drives;
 
         public LabFolderSettings GetOwn() => own ?? new();
     }
@@ -43,6 +45,22 @@ public sealed class LabFolderServiceTests : IDisposable
 
         service.Save(service.Chosen with { Machines = null });
         Assert.Equal(found, service.Current.Machines);
+    }
+
+    /// <summary>Every user can make a folder for lab sources on another drive, also after the app has found one.</summary>
+    [Fact]
+    public void AFolderThatWasFound_IsUsedFromThenOn()
+    {
+        var computer = new Computer();
+        var service = new LabFolderService(_store, new FixedAccess(AccessLevel.Manage), computer);
+        computer.Drives.Add(new("X:", 100L << 30, HasSources: true));
+        Assert.Equal(@"X:\LabSources", service.Current.Sources);
+
+        computer.Drives.Add(new("Y:", 100L << 30, HasSources: true));
+        service.Save(service.Chosen with { Machines = _folder["VMs"] });
+
+        Assert.Equal((@"X:\LabSources", _folder["VMs"]), (service.Current.Sources, service.Current.Machines));
+        Assert.Null(service.Chosen.Sources); // the user has not chosen it
     }
 
     [Fact]

@@ -136,8 +136,7 @@ public static class LabTrustChecker
 
     /// <summary>
     /// The folder with all labs, and the one it is in. Whoever can change these can put another folder in the place of a
-    /// lab, or a link in the place of all. What only other programs of the same user can change does not count, as in the
-    /// jobs: Capabilities shows it.
+    /// lab, or a link in the place of all. The user himself counts as well, as in the jobs, but other people are named first.
     /// </summary>
     /// <param name="real">Where the folder is.</param>
     private static string? FindStoreProblem(string storeRoot, bool checkAcl, out string real)
@@ -147,15 +146,18 @@ public static class LabTrustChecker
         catch (IOException ex) { return $"the lab store cannot be used ({ex.Message})"; }
 
         if (!checkAcl) return null;
+        string? byUser = null;
         foreach (var folder in new[] { Path.GetDirectoryName(real)!, real })
         {
             using var handle = OpenDirectory(folder);
             if (handle.IsInvalid) return $"'{folder}' could not be opened ({new Win32Exception().Message})";
-            if (StoreRules.OthersWhoCanChange(ReadSecurity(handle), isDirectory: true).FirstOrDefault(o => o != Accounts.Own) is { } who)
-                return $"'{folder}' can be changed by {Accounts.Describe([who])}";
+
+            var others = StoreRules.OthersWhoCanChange(ReadSecurity(handle), isDirectory: true);
+            if (others.FirstOrDefault(o => o != Accounts.Own) is { } who) return $"'{folder}' can be changed by {Accounts.Describe([who])}";
+            if (others.Count > 0) byUser ??= $"'{folder}' can be changed by {Accounts.Describe(others)}";
         }
 
-        return null;
+        return byUser;
     }
 
     private static SafeFileHandle OpenDirectory(string path) => CreateFileW(
@@ -226,7 +228,7 @@ public static class LabTrustChecker
             (uint)a.AccessMask,
             (a.AceFlags & AceFlags.InheritOnly) != 0));
 
-        return AclTrust.Evaluate(descriptor.Owner?.Value, aces, isDirectory, sid => Accounts.Describe([sid]));
+        return AclTrust.Evaluate(descriptor.Owner?.Value, aces, isDirectory, Accounts.NameOf);
     }
 
     private const uint GenericRead = 0x80000000;

@@ -221,15 +221,14 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
     /// A folder above this one that somebody else can rename, so that the path leads to a folder of his. Null when there is
     /// none.
     /// </summary>
-    /// <param name="except">An account that does not count.</param>
-    public (string Folder, string Who)? FindReplaceableParent(string path, string? except = null)
+    public (string Folder, string Who)? FindReplaceableParent(string path)
     {
         for (var above = Path.GetDirectoryName(path.TrimEnd('\\')); above is not null; above = Path.GetDirectoryName(above))
         {
             if (!Directory.Exists(above)) continue; // it is created together with the folder
 
             using var item = FolderItem.Open(above, toChange: false);
-            if (_rules.OthersWhoCanReplace(item.Rights, isDrive: Path.GetPathRoot(above) == above).FirstOrDefault(o => o != except) is { } who) return (above, who);
+            if (_rules.OthersWhoCanReplace(item.Rights, isDrive: Path.GetPathRoot(above) == above).FirstOrDefault() is { } who) return (above, who);
         }
 
         return null;

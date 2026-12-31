@@ -59,6 +59,8 @@ believes:
 - **Settings and conversations of the assistant, the update setting and the list of ISOs** are in the state
   folder, separately for each user. Version 0.1 kept them in `%LOCALAPPDATA%\LabManager`. They are copied
   once, at the first start of a newer version. After that you can delete the old folder.
+- **Lab definitions, lab sources and the machine folder.** No job uses one of them while the account of the user can
+  change it without administrator rights. Capabilities shows it and has a plan that protects the folder.
 - **The worker.** The app only talks to a worker that has administrator rights as well.
 - **Plan jobs** work only with the state folder of the app, whatever their command line says.
 

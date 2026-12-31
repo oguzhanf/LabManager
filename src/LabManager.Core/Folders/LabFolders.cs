@@ -4,7 +4,11 @@ using LabManager.Core.Cleanup;
 namespace LabManager.Core.Folders;
 
 /// <summary>The folders for labs that the user chose. Null: Lab Manager finds one.</summary>
-public sealed record LabFolderSettings(string? Sources = null, string? Machines = null)
+/// <param name="FoundSources">
+/// The folder for lab sources that Lab Manager found. It stays the one that is used, because every user can make another one
+/// on a drive that is looked at earlier.
+/// </param>
+public sealed record LabFolderSettings(string? Sources = null, string? Machines = null, string? FoundSources = null)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
@@ -16,7 +20,7 @@ public sealed record LabFolderSettings(string? Sources = null, string? Machines 
         try
         {
             var read = JsonSerializer.Deserialize<LabFolderSettings>(json, Json) ?? throw new FormatException("The file with the lab folders is empty.");
-            return new(CleanupRoots.Normalize(read.Sources), CleanupRoots.Normalize(read.Machines));
+            return new(CleanupRoots.Normalize(read.Sources), CleanupRoots.Normalize(read.Machines), CleanupRoots.Normalize(read.FoundSources));
         }
         catch (JsonException ex)
         {
@@ -70,8 +74,9 @@ public static class LabFolderFinder
     /// <param name="drives">The fixed drives. AutomatedLab also looks at removable ones, which anybody can bring along.</param>
     public static LabFolders Find(LabFolderSettings chosen, IReadOnlyCollection<LabDrive> drives)
     {
-        // AutomatedLab starts with the last letter as well.
-        var sources = drives.Where(d => d.HasSources).MaxBy(d => d.Name, StringComparer.OrdinalIgnoreCase);
+        // The one from before while it is there. Otherwise the last letter comes first, as in AutomatedLab.
+        var there = drives.Where(d => d.HasSources).Select(d => $@"{d.Name}\{SourcesName}").ToList();
+        var sources = there.Find(folder => folder.Equals(chosen.FoundSources, StringComparison.OrdinalIgnoreCase)) ?? there.Max(StringComparer.OrdinalIgnoreCase);
 
         // Base images are used again, so a folder that exists comes first.
         var machines = drives.OrderByDescending(d => d.HasMachines).ThenByDescending(d => d.FreeBytes).FirstOrDefault();
@@ -79,7 +84,7 @@ public static class LabFolderFinder
         var roomiest = drives.Where(d => d.FreeBytes >= RoomForSources).MaxBy(d => d.FreeBytes);
 
         return new LabFolders(
-            chosen.Sources ?? (sources is null ? null : $@"{sources.Name}\{SourcesName}"),
+            chosen.Sources ?? sources,
             chosen.Machines ?? $@"{machines?.Name ?? "C:"}\{MachinesName}",
             chosen.Sources ?? (roomiest is null ? null : $@"{roomiest.Name}\{SourcesName}"));
     }

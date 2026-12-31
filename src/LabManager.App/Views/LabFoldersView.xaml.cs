@@ -67,7 +67,7 @@ public sealed partial class LabFoldersView : UserControl
         own is null || own.Equals(used, StringComparison.OrdinalIgnoreCase) ? null : $"{own} for {what}";
 
     private async void OnUseOwnClick(object sender, RoutedEventArgs e) =>
-        await SaveAsync(new LabFolderSettings(_own.Sources ?? _chosen.Sources, _own.Machines ?? _chosen.Machines));
+        await SaveAsync(_chosen with { Sources = _own.Sources ?? _chosen.Sources, Machines = _own.Machines ?? _chosen.Machines });
 
     private async void OnResetClick(object sender, RoutedEventArgs e)
     {

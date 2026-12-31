@@ -48,7 +48,7 @@ public sealed class FolderPlanTests : IDisposable
         Assert.Null(PlanGuard.FindDefect(plan));
         Assert.Empty(plan.Blockers);
         Assert.Equal(_folder["Machines"], plan.Steps[0].Resource.Name);
-        Assert.Equal(Accounts.Describe([_folder.Inspect("Machines", LabFolderKind.Machines).Owner]), Before(plan, "Belongs to"));
+        Assert.Equal(Accounts.NameOf(_folder.Inspect("Machines", LabFolderKind.Machines).Owner), Before(plan, "Belongs to"));
         Assert.Equal("Also every user of this computer", Before(plan, "Can change it"));
         Assert.Equal(("lab1", "lab1-DC1"), (Before(plan, "Labs in it"), Before(plan, "Machines with disks in it")));
 
@@ -151,7 +151,7 @@ public sealed class FolderPlanTests : IDisposable
 
         var plan = await plans.ProtectAsync(_folder["AutomatedLab"], LabFolderKind.Definitions, ["lab1"]);
 
-        Assert.StartsWith("Your other programs could change lab1 until now", plan.Warnings[1]);
+        Assert.StartsWith("Programs that you run without administrator rights could change lab1 until now", plan.Warnings[1]);
         Assert.Equal(2, plan.Warnings.Count);
         var result = await new PlanRunner(new FixedAccess(AccessLevel.Manage))
             .RunAsync(plan, new PlanApproval(plan.Id), new FolderPlanExecutor(new HyperV(NoDisks), RightsFolder.Me, own: RightsFolder.Users));
@@ -187,5 +187,5 @@ public sealed class FolderPlanTests : IDisposable
     }
 
     [Fact]
-    public void TheOwnerInTheReview_IsNamed() => Assert.Contains(@"\", Accounts.Describe([AclTrust.Administrators]));
+    public void TheOwnerInTheReview_IsNamed() => Assert.Contains(@"\", Accounts.NameOf(AclTrust.Administrators));
 }

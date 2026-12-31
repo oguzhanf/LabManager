@@ -16,11 +16,15 @@ public static class Accounts
     /// <summary>The account this process runs as. Its other programs run without administrator rights.</summary>
     public static string Own { get; } = WindowsIdentity.GetCurrent().User?.Value ?? "";
 
-    /// <summary>"every user of this computer", or "HOST1\anna and HOST1\bob".</summary>
+    /// <summary>
+    /// Who can do something that only administrators should: "every user of this computer", or "HOST1\anna and HOST1\bob".
+    /// The user is an administrator himself, so for him it says which of his programs that is about.
+    /// </summary>
     /// <param name="sids">Empty for an account that could not be read.</param>
-    public static string Describe(IEnumerable<string> sids)
+    /// <param name="own">The account of the user. Only tests name one.</param>
+    public static string Describe(IEnumerable<string> sids, string? own = null)
     {
-        var names = sids.Select(NameOf).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var names = sids.Select(sid => sid == (own ?? Own) ? OwnPrograms : NameOf(sid)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         return names.Count switch
         {
             0 => "nobody else",
@@ -32,8 +36,11 @@ public static class Accounts
     }
 
     private const string EveryUser = "every user of this computer";
+    private const string OwnPrograms = "programs that you run without administrator rights";
 
-    private static string NameOf(string sid) =>
+    /// <summary>Whom something belongs to: "HOST1\anna".</summary>
+    /// <param name="sid">Empty when it could not be read.</param>
+    public static string NameOf(string sid) =>
         Everybody.Contains(sid) ? EveryUser
         : sid.Length == 0 ? "an account that cannot be read"
         : Names.GetOrAdd(sid, static unknown =>

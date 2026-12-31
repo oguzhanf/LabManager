@@ -28,6 +28,17 @@ public class LabFolderTests
         Assert.Equal((@"E:\LabSources", @"E:\AutomatedLab-VMs"), (folders.Sources, folders.Machines));
     }
 
+    /// <summary>Every user can make a folder with this name on a drive that comes first.</summary>
+    [Fact]
+    public void AFolderThatWasFoundBefore_Stays_WhileItIsThere()
+    {
+        var found = new LabFolderSettings(FoundSources: @"d:\LabSources");
+
+        Assert.Equal(@"D:\LabSources", LabFolderFinder.Find(found, [Data with { HasSources = true }, Archive with { HasSources = true }]).Sources);
+        Assert.Equal(@"E:\LabSources", LabFolderFinder.Find(found, [Data, Archive with { HasSources = true }]).Sources);
+        Assert.Null(LabFolderFinder.Find(found, [Data, Archive]).Sources);
+    }
+
     [Fact]
     public void WhatTheUserChose_ComesFirst_AlsoWhenItIsNotThereYet()
     {
@@ -48,7 +59,7 @@ public class LabFolderTests
     [Fact]
     public void TheChoice_IsReadBackAsItWasSaved()
     {
-        var settings = new LabFolderSettings(@"D:\LabSources", null);
+        var settings = new LabFolderSettings(@"D:\LabSources", null, @"E:\LabSources");
         Assert.Equal(settings, LabFolderSettings.Parse(settings.ToJson()));
 
         Assert.Throws<FormatException>(() => LabFolderSettings.Parse("{ \"sources\": \"D:"));
