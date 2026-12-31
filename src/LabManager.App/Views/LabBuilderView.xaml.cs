@@ -224,6 +224,12 @@ public sealed partial class LabBuilderView : UserControl
     /// <summary>Makes a new network of the lab at once, because only this host can give it NAT. The lab then uses it as it is.</summary>
     private void MakeNetwork(NetworkDraft network) => Start(async _ =>
     {
+        if (_model.IsHandedOver)
+        {
+            Tell(InfoBarSeverity.Informational, "AutomatedLab has the lab now", "It makes this network itself. Give the lab another name to go on with a second one.");
+            return;
+        }
+
         _networkJob = await new NetworkActions(() => XamlRoot).NewNetworkAsync(name: network.Name);
         Follow(_networkJob);
     });
