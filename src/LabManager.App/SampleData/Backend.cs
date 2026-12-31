@@ -12,6 +12,7 @@ using LabManager.Core.Models;
 using LabManager.Core.PowerShell;
 using LabManager.Core.Storage;
 using LabManager.HyperV;
+using LabManager.HyperV.Folders;
 using LabManager.HyperV.Guest;
 using LabManager.HyperV.Readiness;
 using Microsoft.UI.Xaml;
@@ -49,6 +50,9 @@ internal static class Backend
     public static IUserFiles UserFiles { get; } = new PlainFiles();
 
     public static string LogDirectory => UserDirectory;
+
+    /// <summary>Not in a folder that every start deletes: the browser of the last one can still be there.</summary>
+    public static string? BrowserDirectory => null;
 
     public static IAccessLevelStore AccessLevels { get; } = new MemoryLevels();
 
@@ -341,7 +345,8 @@ internal sealed class SampleLabs(string storePath) : ILabStore
     ];
 
     /// <summary>What the real check says about a file that every user of the computer can change.</summary>
-    private static string? OpenToEverybody { get; } = AclTrust.Evaluate(AclTrust.Administrators, [new AceInfo("S-1-5-32-545", Allow: true, Rights: 0x2)]);
+    private static string? OpenToEverybody { get; } = AclTrust.Evaluate(
+        AclTrust.Administrators, [new AceInfo("S-1-5-32-545", Allow: true, Rights: 0x2)], nameOf: sid => Accounts.Describe([sid]));
 
     /// <summary>The definition of the lab that <see cref="SampleAzure"/> has.</summary>
     private Lab DefineInAzure()

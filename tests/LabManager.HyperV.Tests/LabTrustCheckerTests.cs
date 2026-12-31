@@ -168,8 +168,10 @@ public sealed class LabTrustCheckerTests : IDisposable
     [Fact]
     public void RealAclCheck_TempFolderOwnedByThisUser_IsNotTrusted()
     {
-        // Temp folders grant the current user write access, which is exactly what must be refused.
-        Assert.NotNull(LabTrustChecker.CheckFolder(_lab, _store));
+        // Temp folders grant the current user write access, which is exactly what must be refused. The reason is shown.
+        var reason = LabTrustChecker.CheckFolder(_lab, _store);
+        Assert.NotNull(reason);
+        Assert.DoesNotContain("S-1-5-", reason);
     }
 
     [Fact]
