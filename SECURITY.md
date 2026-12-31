@@ -48,8 +48,9 @@ believes:
 
 - **Environment variables.** At its start, the app removes those that make .NET, Windows PowerShell, the map or
   ssh load something. Those that the computer has too get its values, so `PATH` has no folder of the user.
-  Everything that the app starts inherits this.
-- **Temporary files** are in a folder below the state folder, which only administrators can change.
+  Everything that the app starts inherits this. The app also leaves the folder that it was started in.
+- **Temporary files, the log of the app and the files of the map's browser** are in the state folder, which only
+  administrators can read and change.
 - **Programs of Windows** are started with their full path.
 - **ssh** reads no settings of the user or the computer, and knows only the host keys that the app has pinned.
   A session opens in the console window of Windows, not in Windows Terminal, which has its settings in the

@@ -20,6 +20,10 @@ AutomatedLab is a Windows PowerShell 5.1 module, so a .NET 10 process cannot hos
 a PowerShell 5.1 worker over a named pipe using newline-delimited JSON. Each record has a `type`:
 `result`, `error`, `progress` or `log`.
 
+The worker outlives the app, so that the next start does not have to load AutomatedLab again. Another version of the app
+replaces it: the name of its pipe has the version in it. After an uninstallation it notices that its script is gone, and
+ends.
+
 Long operations (deploy, install, start, stop, remove, checkpoint, export, run script) run as
 their own detached `powershell.exe` job processes. A job writes an NDJSON log under
 `%ProgramData%\LabManager\Jobs`. After an app restart, the Jobs page follows the file to reattach. A job
@@ -35,7 +39,9 @@ Windows names it with its folder; a test looks for others.
 
 Settings and caches of a user go through `IUserFiles`, which `SecureUserFiles` keeps in the state folder. The profile
 of the user is no place for something that the app believes.
-[SECURITY.md](../SECURITY.md#other-programs-of-the-user) says why.
+[SECURITY.md](../SECURITY.md#other-programs-of-the-user) says why. The diagnostics log and the files of the map's browser
+are in the state folder too. The app writes nothing beside its executable: every user can read that folder, and an
+uninstallation only removes what the installer has put there.
 
 Windows PowerShell looks for modules in the user's Documents folder first, and every program of the user can change
 that folder. So each PowerShell process of the app gets its list of folders from `ModuleFolders`: the modules of

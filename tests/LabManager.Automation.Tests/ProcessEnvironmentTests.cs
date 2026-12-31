@@ -19,18 +19,23 @@ public sealed class ProcessEnvironmentTests
         string[] ofTheComputer = ["PATH", "PATHEXT", "ComSpec", "windir", "SystemRoot", "ProgramData"];
         string[] ofTheUser = ["LABMANAGER_OWN", "TEMP"];
 
-        var start = new ProcessStartInfo(PlanJobTests.DotnetPath) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+        var start = new ProcessStartInfo(PlanJobTests.DotnetPath)
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, WorkingDirectory = AppContext.BaseDirectory,
+        };
         start.ArgumentList.Add(typeof(Program).Assembly.Location);
         start.ArgumentList.Add(Program.EnvironmentSwitch);
         foreach (var name in (string[])[.. loading, .. ofTheComputer, .. ofTheUser]) start.Environment[name] = Elsewhere;
 
         using var process = Process.Start(start)!;
-        var variables = JsonSerializer.Deserialize<Dictionary<string, string>>(await process.StandardOutput.ReadToEndAsync().WaitAsync(TimeSpan.FromMinutes(1)))!
+        var printed = (await process.StandardOutput.ReadToEndAsync().WaitAsync(TimeSpan.FromMinutes(1))).Split(Environment.NewLine);
+        var variables = JsonSerializer.Deserialize<Dictionary<string, string>>(printed[0])!
             .ToDictionary(v => v.Key, v => v.Value, StringComparer.OrdinalIgnoreCase);
 
         Assert.Equal(ofTheUser.Order(), variables.Where(v => v.Value.Contains(Elsewhere, StringComparison.OrdinalIgnoreCase)).Select(v => v.Key).Order());
         Assert.Equal(Environment.GetFolderPath(Environment.SpecialFolder.Windows), variables["SystemRoot"], ignoreCase: true);
         Assert.Contains(Environment.SystemDirectory, variables["PATH"], StringComparison.OrdinalIgnoreCase);
         Assert.Equal(Environment.UserName, variables["USERNAME"], ignoreCase: true);
+        Assert.Equal(Environment.SystemDirectory, printed[1], ignoreCase: true);
     }
 }

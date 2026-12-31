@@ -14,7 +14,7 @@ public static class Program
     /// <summary>Uses the real Administrators-only files instead of ordinary ones. Needs elevation.</summary>
     public const string SecureSwitch = "--secure";
 
-    /// <summary>Cleans its environment like the app does at its start, and prints what is left.</summary>
+    /// <summary>Cleans its environment like the app does at its start. Prints the variables that are left, then the current folder.</summary>
     public const string EnvironmentSwitch = "--environment";
 
     public static Task<int> Main(string[] args)
@@ -23,6 +23,7 @@ public static class Program
         {
             ProcessEnvironment.Clean();
             Console.WriteLine(JsonSerializer.Serialize(Environment.GetEnvironmentVariables()));
+            Console.WriteLine(Environment.CurrentDirectory);
             return Task.FromResult(0);
         }
 

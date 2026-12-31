@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 namespace LabManager.Core.Security;
 
 /// <summary>
-/// The environment variables of this process, which everything it starts inherits.
+/// The environment variables and the current folder of this process, which everything it starts inherits.
 ///
 /// Every program of the user can set variables for all programs that start later. Some name libraries or programs that are
 /// loaded then, and here they would get administrator rights.
@@ -41,6 +41,10 @@ public static class ProcessEnvironment
 
         foreach (var (name, value) in ReadOfTheComputer())
             if (!OfTheUser.Contains(name, StringComparer.OrdinalIgnoreCase)) Environment.SetEnvironmentVariable(name, value);
+
+        // It was the one of whoever started the app, and programs also look for their libraries there. The Start menu starts
+        // it in its own folder, and a worker or an ssh window that still runs would keep that folder on an uninstallation.
+        Environment.CurrentDirectory = Environment.SystemDirectory;
     }
 
     /// <summary>Where this process, and what it starts, keep temporary files.</summary>

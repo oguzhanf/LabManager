@@ -90,7 +90,8 @@ if ($WithStart) {
     Test-App 'the app opens, and copies the settings of version 0.1' {
         $state = Join-Path $env:ProgramData 'LabManager'
         $old = Join-Path $env:LOCALAPPDATA 'LabManager'
-        $log = Join-Path $Folder 'labmanager-diagnostics.log'
+        $log = Join-Path $state 'labmanager-diagnostics.log'
+        $files = @(Get-ChildItem $Folder -Recurse -File).FullName
         $withWorker = Test-Path (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules\AutomatedLab')
         New-Item -ItemType Directory -Force $state, $old | Out-Null
         Set-Content (Join-Path $old 'app-update-settings.json') '{ "AutoInstall": false }'
@@ -121,6 +122,7 @@ if ($WithStart) {
         if ($withWorker -and -not (Test-Path "$state\worker.lock")) { 'the worker did not load AutomatedLab' }
         $wrong = if ($withWorker) { 'exception|cannot secure|worker did not start' } else { 'exception|cannot secure' }
         if (Test-Path $log) { Get-Content $log | Select-String $wrong | Select-Object -First 5 | ForEach-Object Line }
+        foreach ($new in (Get-ChildItem $Folder -Recurse -File).FullName | Where-Object { $_ -notin $files }) { "it wrote $new" }
     }
 }
 

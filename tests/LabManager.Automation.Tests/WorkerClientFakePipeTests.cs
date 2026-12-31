@@ -38,7 +38,7 @@ public class WorkerClientFakePipeTests
         var name = $"LabManager.Test.{Guid.NewGuid():N}";
         var start = new System.Diagnostics.ProcessStartInfo(WorkerHost.WindowsPowerShellPath) { UseShellExecute = false, CreateNoWindow = true };
         foreach (var argument in (string[])["-NoProfile", "-NonInteractive", "-Command",
-            $"$pipe = New-Object System.IO.Pipes.NamedPipeServerStream('{name}', 'InOut', 1, 'Byte', 'None'); $pipe.WaitForConnection(); Start-Sleep 30"])
+            $"$pipe = New-Object System.IO.Pipes.NamedPipeServerStream('{name}', 'InOut', 1, 'Byte', 'Asynchronous'); $pipe.WaitForConnection(); Start-Sleep 30"])
             start.ArgumentList.Add(argument);
 
         using var worker = System.Diagnostics.Process.Start(start)!;
@@ -51,6 +51,29 @@ public class WorkerClientFakePipeTests
         {
             worker.Kill();
         }
+    }
+
+    /// <summary>The worker outlives the app, so it has to notice itself that there is no app any more.</summary>
+    [Fact]
+    public async Task TheWorker_WaitsForTheApp_UntilTheAppIsUninstalled()
+    {
+        using var worker = new WorkerFunctions();
+        var answers = await worker.RunAsync(AppContext.BaseDirectory, $$"""
+            $name = 'LabManager.Test.{{Guid.NewGuid():N}}'
+            function New-TestPipe { New-Object System.IO.Pipes.NamedPipeServerStream($name, 'InOut', 1, 'Byte', 'Asynchronous') }
+
+            $pipe = New-TestPipe
+            $app = New-Object System.IO.Pipes.NamedPipeClientStream('.', $name, 'InOut')
+            $app.Connect(5000)
+            "the app connects: $(Wait-ForApp -Pipe $pipe -ScriptPath 'C:\Elsewhere\worker.ps1' -Seconds 1)"
+            $app.Dispose(); $pipe.Dispose()
+
+            $pipe = New-TestPipe
+            "its script is gone: $(Wait-ForApp -Pipe $pipe -ScriptPath 'C:\Elsewhere\worker.ps1' -Seconds 1)"
+            $pipe.Dispose()
+            """);
+
+        Assert.Equal(["the app connects: True", "its script is gone: False"], answers);
     }
 
     [Fact]

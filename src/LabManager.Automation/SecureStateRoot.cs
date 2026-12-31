@@ -195,7 +195,7 @@ public static class SecureStateRoot
                 throw new InvalidOperationException($"'{root}' could not be secured: it is not owned by Administrators or SYSTEM.");
 
             if (vetChildren) quarantinedChildren = SecureChildren(
-                root, InspectNative, SecureNative, AdministratorAccounts.Read(), () => CreateQuarantineFolder(root), out childQuarantine);
+                root, InspectNative, SecureNative, AdministratorAccounts.Read(), CreateQuarantineFolder, out childQuarantine);
         }
 
         // Someone may have raced us between the checks: never trust without re-checking.
@@ -323,7 +323,7 @@ public static class SecureStateRoot
         Func<string, EntryInfo?> inspect,
         Action<EntryInfo> secure,
         IReadOnlyCollection<string>? administrators,
-        Func<string> createQuarantine,
+        Func<string, string> createQuarantine,
         out string? quarantinePath)
     {
         var moved = new List<string>();
@@ -357,7 +357,7 @@ public static class SecureStateRoot
                 var isDirectory = info?.IsDirectory ?? Directory.Exists(path);
                 info?.Dispose();
 
-                quarantine ??= createQuarantine();
+                quarantine ??= createQuarantine(root);
                 var relative = System.IO.Path.GetRelativePath(root, path)
                     .Replace(System.IO.Path.DirectorySeparatorChar, '_');
                 var target = System.IO.Path.Combine(quarantine, relative);
