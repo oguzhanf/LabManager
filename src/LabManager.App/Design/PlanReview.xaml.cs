@@ -189,7 +189,7 @@ public sealed class PlanChangeItem(PropertyChange change, ChangeAction action)
 
     public string Before => action switch
     {
-        ChangeAction.Create => "",
+        ChangeAction.Create when change.Before is null => "",
         ChangeAction.Delete => change.Before ?? NotSet,
         _ => (change.Before ?? NotSet) + "  →  ",
     };
