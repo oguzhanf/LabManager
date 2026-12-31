@@ -145,13 +145,15 @@ public sealed class LabJobLiveTests(ITestOutputHelper output) : IAsyncLifetime
 
     /// <summary>
     /// What Explorer does when an administrator looks into the folders and chooses Continue: his account gets every right on
-    /// each folder, and on everything in it. Explorer itself does not ask here, because the account of the tests has every
-    /// right already.
+    /// each folder, and on everything in it, also on what takes no rights from its folder. Explorer itself does not ask
+    /// here, because the account of the tests has every right already.
     /// </summary>
     private async Task LookIntoFoldersAsync(string account)
     {
         await RealHost.AskAsync($$"""
-            foreach ($folder in '{{State}}', '{{Store}}') { $null = icacls $folder /grant '*{{account}}:(OI)(CI)F' /t; if ($LASTEXITCODE) { throw "icacls ended with code $LASTEXITCODE" } }
+            foreach ($folder in '{{State}}', '{{Store}}') {
+                foreach ($right in '(OI)(CI)F', 'F') { $null = icacls $folder /grant "*{{account}}:$right" /t; if ($LASTEXITCODE) { throw "icacls ended with code $LASTEXITCODE" } }
+            }
             """);
 
         var (inState, inStore) = (FindRightsOf(account, State), FindRightsOf(account, Store));
