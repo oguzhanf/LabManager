@@ -77,6 +77,19 @@ public class WorkerClientFakePipeTests
     }
 
     [Fact]
+    public async Task ARequestThatIsStillBeingSent_FindsTheConnectionLost_WhenTheClientIsClosed()
+    {
+        await using var server = new FakePipeServer();
+        var client = await server.ConnectClientAsync();
+
+        // Nobody reads it, so it does not get through.
+        var send = client.SendAsync("Ping", new Dictionary<string, object?> { ["text"] = new string('x', 1_000_000) });
+        await client.DisposeAsync().AsTask().WaitAsync(Limit);
+
+        await Assert.ThrowsAsync<WorkerConnectionException>(() => send.WaitAsync(Limit));
+    }
+
+    [Fact]
     public async Task ARecordSplitAcrossTwoWrites_IsReassembled()
     {
         await using var server = new FakePipeServer();

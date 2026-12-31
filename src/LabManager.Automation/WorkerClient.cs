@@ -126,8 +126,9 @@ public sealed class WorkerClient : IAsyncDisposable
             {
                 await _writer.WriteLineAsync(request.ToJson());
             }
-            catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
             {
+                _ = completion.Task.Exception; // the read loop may have said the same, and nobody else looks at it
                 throw new WorkerConnectionException("The connection to the AutomatedLab worker was lost.");
             }
             finally
@@ -228,8 +229,8 @@ public sealed class WorkerClient : IAsyncDisposable
 
         await _pipe.DisposeAsync();
 
+        // Not the lock: a request that has just failed still has to give it back.
         _shutdown.Dispose();
-        _writeLock.Dispose();
     }
 }
 
