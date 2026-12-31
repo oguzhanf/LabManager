@@ -414,15 +414,6 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
         Log($"  Silent after {(_clock.Elapsed - start).TotalSeconds:0} s. Tunnel: {now}");
     }
 
-    /// <summary>What Windows has recorded about failed attempts, as it is. The app reads it to tell which port is silent.</summary>
-    public async Task LogAttemptsAsync() => Log($"---- attempts\n{string.Join('\n', await LinesAsync(Router, $$"""
-        $file = "$env:TEMP\events.xml"
-        "netsh: $(netsh.exe wfp show netevents "file=$file" 'remoteaddr={{AzureAddress}}' 'timewindow=600')"
-        $log = New-Object Xml.XmlDocument; $log.Load($file); Remove-Item $file
-        "all: $(@($log.SelectNodes('//item/type') | Group-Object InnerText | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', ')"
-        foreach ($item in @($log.SelectNodes('//item[*/failureErrorCode]') | Select-Object -Last 3)) { $item.OuterXml.Substring(0, [Math]::Min(2500, $item.OuterXml.Length)) }
-        """))}");
-
     private const string ReadTunnel = """
         $i = Get-VpnS2SInterface -ErrorAction SilentlyContinue | Select-Object -First 1
         Write-Result @{ state = "$($i.ConnectionState)"; error = [long]$i.LastError }

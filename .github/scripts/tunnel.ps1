@@ -108,7 +108,13 @@ function New-WindowsDisk([string] $Path, [int] $Image = 1) {
 <# Runs something in a machine, over the way that needs no network. #>
 function Invoke-Guest([string] $Machine, [scriptblock] $Do, [object[]] $With) { Invoke-Command -VMName $Machine -Credential $account -ScriptBlock $Do -ArgumentList $With }
 
-function Wait-Guest([string] $Machine) { Wait-Until "An answer of $Machine" 15 { try { Invoke-Guest $Machine { $true } } catch { } } }
+<# An attempt that meets a machine in the middle of its first start can hang for ten minutes, so there is a new one every 20 seconds. #>
+function Wait-Guest([string] $Machine) {
+    Wait-Until "An answer of $Machine" 15 {
+        $attempt = Invoke-Command -VMName $Machine -Credential $account -ScriptBlock { $true } -AsJob
+        [bool]($attempt | Wait-Job -Timeout 20 | Receive-Job -ErrorAction SilentlyContinue)
+    }
+}
 
 function Get-StartOf([string] $Machine) { Invoke-Guest $Machine { (Get-CimInstance Win32_OperatingSystem).LastBootUpTime } }
 

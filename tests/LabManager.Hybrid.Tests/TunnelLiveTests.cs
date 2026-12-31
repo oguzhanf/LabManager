@@ -111,7 +111,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
     /// <param name="Cause">The check that has to name it.</param>
     /// <param name="Break">What somebody does to the link. The app knows nothing about it.</param>
     /// <param name="ByHand">What the user does, where the app can only say what is wrong. Null: the plan for the repair does it.</param>
-    /// <param name="Says">A part of what the check says about it.</param>
+    /// <param name="Says">A part of what the check says about it, or of its advice.</param>
     private sealed record Breakage(string What, string Cause, Func<TunnelWorld, Task> Break, Func<TunnelWorld, Task>? ByHand = null, string Says = "");
 
     /// <summary>Ends the tunnel from Azure's side. The gateway machine then has to dial again, with what it has by now.</summary>
@@ -125,15 +125,19 @@ public class TunnelLiveTests(ITestOutputHelper output)
     {
         await AskHostAsync($"Get-VMNetworkAdapter -VMName {Router} | Add-VMNetworkAdapterExtendedAcl -Action Deny -Direction Outbound -RemotePort {port} -Protocol UDP -Weight 10");
         await world.DoAsync(AzureGateway, HangUp);
-        await Task.Delay(TimeSpan.FromMinutes(2.5)); // until the NAT has forgotten the packets from before
-    }, UnblockAsync, "the packets do not even leave this host");
+        await Task.Delay(ForgottenByNat);
+    }, UnblockAsync, port == 500 ? "the packets do not even leave this host" : $"something in '{Router}' or on this host drops UDP 4500");
+
+    /// <summary>The NAT then no longer lists the packets from before.</summary>
+    private static readonly TimeSpan ForgottenByNat = TimeSpan.FromMinutes(2.5);
 
     /// <summary>The switch in front of azgw drops the packets, so this host has sent them.</summary>
     private static Breakage BlockedOnTheWay(int port) => new($"something in front of Azure drops UDP {port}", "ports", async world =>
     {
         await AskHostAsync($"Get-VMNetworkAdapter -VMName azgw | Where-Object {{ $_.SwitchName -eq 'wan' }} | Add-VMNetworkAdapterExtendedAcl -Action Deny -Direction Inbound -LocalPort {port} -Protocol UDP -Weight 10");
         await world.DoAsync(AzureGateway, HangUp);
-    }, UnblockAsync);
+        await Task.Delay(ForgottenByNat);
+    }, UnblockAsync, "Something between this host and Azure drops the packets.");
 
     private static Task UnblockAsync(TunnelWorld world) =>
         AskHostAsync($"Get-VMNetworkAdapter -VMName azgw, {Router} | Get-VMNetworkAdapterExtendedAcl | Remove-VMNetworkAdapterExtendedAcl");
@@ -191,9 +195,8 @@ public class TunnelLiveTests(ITestOutputHelper output)
         await world.WaitForSilenceAsync();
 
         var report = await world.DiagnoseAsync();
-        if (broken.Cause == "ports") await world.LogAttemptsAsync();
         Assert.Equal(broken.Cause, report.Diagnosis.Cause?.Id);
-        Assert.Contains(broken.Says, report.Diagnosis.Cause!.Text);
+        Assert.Contains(broken.Says, $"{report.Diagnosis.Cause!.Text} {report.Diagnosis.Cause.Advice}");
 
         if (broken.ByHand is { } solve) await solve(world);
         else await world.ApplyAsync(await world.Service.PlanRepairAsync(await world.FindLinkAsync(), null, KeySource.Generated, null, default));
@@ -284,7 +287,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
             try { Show server (Get-VpnServerConfiguration -ErrorAction Stop) '.' } catch { "server: $_" }
             Show registry (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\RemoteAccess\Parameters') '.'
             Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}' -ErrorAction SilentlyContinue | Get-ItemProperty -ErrorAction SilentlyContinue |
-                Where-Object { $_.DriverDesc -match 'IKEv2|SSTP' } | ForEach-Object { Show $_.DriverDesc $_ 'Endpoint|EnableFor' }
+                Where-Object { $_.DriverDesc -match 'IKEv2|SSTP' } | ForEach-Object { Show $_.DriverDesc $_ 'Endpoint|EnableFor|ComponentId' }
             netsh.exe routing ip nat dump | Where-Object { $_ -match '^\s*(add|set) ' } | ForEach-Object { "nat: $("$_".Trim())" }
             "services: RemoteAccess $((Get-Service RemoteAccess).Status), RasMan $((Get-Service RasMan).Status), IKEEXT $((Get-Service IKEEXT).Status)"
             Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'RemoteAccess'; Id = 20063; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction SilentlyContinue |
@@ -296,12 +299,25 @@ public class TunnelLiveTests(ITestOutputHelper output)
             "probe: error $((Get-VpnS2SInterface -Name probe).LastError)"
             Remove-VpnS2SInterface -Name probe -Force
             """;
+        const string install = """
+            foreach ($i in 1..30) { try { Get-RemoteAccess -ErrorAction Stop | Out-Null; break } catch { Start-Sleep -Seconds 2 } }
+            "waited $($i * 2 - 2) s"
+            try { Install-RemoteAccess -VpnType VpnS2S -ErrorAction Stop | Out-Null } catch { "install said: $_" }
+            foreach ($i in 1..30) { try { Get-VpnS2SInterface -ErrorAction Stop | Out-Null; break } catch { Start-Sleep -Seconds 2 } }
+            "waited $($i * 2 - 2) s"
+            """;
         (string What, string Script)[] ways =
         [
-            ("Install-RemoteAccess, although it is installed", "Install-RemoteAccess -VpnType VpnS2S -ErrorAction Stop | Out-String"),
-            ("a restart of the service", "Restart-Service RemoteAccess -Force -ErrorAction Stop"),
-            ("Uninstall-RemoteAccess and Install-RemoteAccess", "Uninstall-RemoteAccess -VpnType VpnS2S -Force -ErrorAction Stop | Out-String; Install-RemoteAccess -VpnType VpnS2S -ErrorAction Stop | Out-String"),
+            ("Uninstall-RemoteAccess for site-to-site, and Install-RemoteAccess", "try { Uninstall-RemoteAccess -VpnType VpnS2S -Force -ErrorAction Stop | Out-Null } catch { \"uninstall said: $_\" }\n" + install),
+            ("Uninstall-RemoteAccess for all, and Install-RemoteAccess", "try { Uninstall-RemoteAccess -Force -ErrorAction Stop | Out-Null } catch { \"uninstall said: $_\" }\n" + install),
+            ("IKEEXT and a restart", "Set-Service IKEEXT -StartupType Automatic; Start-Service IKEEXT; Restart-Service RemoteAccess -Force"),
+            ("ports for routing", """
+                Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}' -ErrorAction SilentlyContinue | Where-Object { (Get-ItemProperty $_.PSPath).DriverDesc -match 'IKEv2' } |
+                    ForEach-Object { Set-ItemProperty $_.PSPath EnableForRouting 1; Set-ItemProperty $_.PSPath EnableForOutboundRouting 1; Set-ItemProperty $_.PSPath WanEndpoints 128 }
+                Stop-Service RemoteAccess -Force; Restart-Service RasMan -Force; Start-Service RemoteAccess
+                """),
         ];
+        world.Log($"---- A server that works, azgw\n{string.Join('\n', await world.LinesAsync(AzureGateway, state))}");
 
         async Task<bool> IsReadyAsync(string when)
         {
