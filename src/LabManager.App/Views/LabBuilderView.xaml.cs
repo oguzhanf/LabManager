@@ -124,6 +124,7 @@ public sealed partial class LabBuilderView : UserControl
         (Header.BackText, Header.BackParameter) = isModify ? ($"Back to {_modifyName}", _modifyName) : ("", null);
         SubmitButton.Content = isModify ? "Review changes…" : "Deploy…";
         Basics.Visibility = Show.IfNot(isModify);
+        Palette.IsEnabled = !isModify; // until the lab was read, because it takes the place of everything that is here
         PlacePanel.Visibility = Show.If(AppServices.Access.CanView(CapabilityArea.Azure));
 
         _model.SetOperatingSystems(Catalog.Load());
@@ -178,6 +179,7 @@ public sealed partial class LabBuilderView : UserControl
             _model.SetHost(inventory with { Overview = overview }, _sources);
             _model.LoadModification(lab, keepsAll);
         });
+        Palette.IsEnabled = true;
         return true;
     }
 
@@ -510,6 +512,8 @@ public sealed partial class LabBuilderView : UserControl
     /// <summary>For a click or a drop: what went wrong is shown on the page.</summary>
     private void Run(Action action)
     {
+        if (!Palette.IsEnabled) return; // a drag starts all the same
+
         try
         {
             action();
