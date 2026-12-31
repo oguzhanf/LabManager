@@ -1,0 +1,287 @@
+<#
+.SYNOPSIS
+  Links a lab on a machine of GitHub with a Windows Server that plays the VPN gateway of Azure, and tests that link.
+.DESCRIPTION
+  It changes the machine, so it refuses to run on any other computer. GitHub throws the machine away after the job.
+
+  Windows comes from Microsoft's evaluation center, in every run again. We may not pass it on, so neither the ISO nor a disk
+  with Windows on it may get into a cache or an artifact.
+
+  The networks, and who is in them:
+    lab1   192.168.100.0/24  lab1-RT1 (.4) gets the tunnel, and lab1-M1 (.10) is another machine of the lab
+    wan    203.0.113.0/24    what is the internet for the tunnel: this computer (.1) and azgw (.100), the gateway of Azure
+    azure  10.0.0.0/16       azgw (10.0.0.4) and azm1 (10.0.1.4), a machine in the virtual network
+  This computer is between lab1 and wan. Its NAT lets everything of the lab come from 203.0.113.1.
+
+  TunnelWorld.cs has the other half: Azure is simulated, and what a plan writes into it goes to azgw.
+.EXAMPLE
+  .github/scripts/tunnel.ps1 -Scenario Basic
+#>
+[CmdletBinding()]
+param(
+    # Basic: a gateway of the size Basic, and a lab that has no way out yet. Creates, uses and removes the link.
+    # Repairs: the same, and breaks the link in every way that the diagnosis knows.
+    # Router: VpnGw1AZ, and a machine that is also the router of the lab, set up like AutomatedLab's role Routing.
+    [Parameter(Mandatory)] [ValidateSet('Basic', 'Repairs', 'Router')] [string] $Scenario
+)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This script changes the computer it runs on. It only runs on a machine of GitHub.' }
+
+Set-Location (Split-Path (Split-Path $PSScriptRoot))
+$results = (New-Item results -ItemType Directory -Force).FullName
+$work = (New-Item D:\live -ItemType Directory -Force).FullName # the drive with the most room
+
+# Windows Server 2025, evaluation, English. Its first image has no desktop.
+$windows = 'https://go.microsoft.com/fwlink/?linkid=2293312&clcid=0x409&culture=en-us&country=us'
+$iso = "$work\windows.iso"
+
+$password = "Aa1-$(New-Guid)"
+Write-Host "::add-mask::$password"
+$account = [pscredential]::new('Administrator', (ConvertTo-SecureString $password -AsPlainText -Force))
+
+# The networks of each machine, with its address there. The second address is its default gateway.
+$machines = [ordered]@{
+    'lab1-RT1' = @{ lab1 = '192.168.100.4/24' }
+    'lab1-M1'  = @{ lab1 = '192.168.100.10/24' }
+    'azgw'     = @{ wan = '203.0.113.100/24'; azure = '10.0.0.4/16' }
+    'azm1'     = @{ azure = '10.0.1.4/16 10.0.0.4' }
+}
+if ($Scenario -eq 'Router') {
+    $machines['lab1-RT1'].inet = '192.168.200.4/24 192.168.200.1'
+    $machines['lab1-M1'].lab1 += ' 192.168.100.4'
+}
+
+$clock = [Diagnostics.Stopwatch]::StartNew()
+
+<# Runs one part, and says how long it took. #>
+function Part([string] $What, [scriptblock] $Do) {
+    $before = $clock.Elapsed.TotalSeconds
+    & $Do
+    Write-Host ('{0:mm\:ss}  {1}: {2:n0} s' -f $clock.Elapsed, $What, ($clock.Elapsed.TotalSeconds - $before))
+}
+
+function Wait-Until([string] $What, [int] $Minutes, [scriptblock] $Condition) {
+    $deadline = (Get-Date).AddMinutes($Minutes)
+    while (-not (& $Condition)) {
+        if ((Get-Date) -gt $deadline) { throw "$What did not happen within $Minutes minutes." }
+        Start-Sleep -Seconds 2
+    }
+}
+
+<# A disk on which Windows is ready to start for the first time. #>
+function New-WindowsDisk([string] $Path) {
+    $media = (Mount-DiskImage $iso -PassThru | Get-Volume).DriveLetter
+    $disk = New-VHD -Path $Path -SizeBytes 40GB -Dynamic | Mount-VHD -Passthru | Initialize-Disk -PartitionStyle GPT -PassThru
+    try {
+        $disk | New-Partition -Size 260MB -DriveLetter S | Format-Volume -FileSystem FAT32 -Force | Out-Null
+        $disk | New-Partition -UseMaximumSize -DriveLetter W | Format-Volume -FileSystem NTFS -Force | Out-Null
+
+        $output = dism.exe /Apply-Image "/ImageFile:${media}:\sources\install.wim" /Index:1 /ApplyDir:W:\
+        if ($LASTEXITCODE -ne 0) { throw "Windows could not be put on the disk: $($output | Select-Object -Last 5)" }
+        $output = bcdboot.exe W:\Windows /s S: /f UEFI
+        if ($LASTEXITCODE -ne 0) { throw "The disk could not be made ready to start (code $LASTEXITCODE): $($output -join "`n")" }
+
+        New-Item W:\Windows\Panther -ItemType Directory -Force | Out-Null
+        Set-Content W:\Windows\Panther\unattend.xml @"
+<?xml version="1.0" encoding="utf-8"?>
+<unattend xmlns="urn:schemas-microsoft-com:unattend">
+  <settings pass="oobeSystem">
+    <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <OOBE><HideEULAPage>true</HideEULAPage><SkipMachineOOBE>true</SkipMachineOOBE><SkipUserOOBE>true</SkipUserOOBE></OOBE>
+      <UserAccounts><AdministratorPassword><Value>$password</Value><PlainText>true</PlainText></AdministratorPassword></UserAccounts>
+    </component>
+  </settings>
+</unattend>
+"@
+        Get-Partition -DriveLetter S | Set-Partition -GptType '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
+    }
+    finally {
+        Dismount-VHD $Path
+        Dismount-DiskImage $iso | Out-Null
+    }
+}
+
+<# Runs something in a machine, over the way that needs no network. #>
+function Invoke-Guest([string] $Machine, [scriptblock] $Do, [object[]] $With) { Invoke-Command -VMName $Machine -Credential $account -ScriptBlock $Do -ArgumentList $With }
+
+function Wait-Guest([string] $Machine) { Wait-Until "An answer of $Machine" 15 { try { Invoke-Guest $Machine { $true } } catch { } } }
+
+<# What the screen of a machine shows, for when it does not answer. #>
+function Save-Screen([string] $Machine) {
+    try {
+        $space = 'root\virtualization\v2'
+        $system = Get-CimInstance -Namespace $space -ClassName Msvm_ComputerSystem -Filter "ElementName='$Machine'"
+        $settings = Get-CimAssociatedInstance $system -Association Msvm_SettingsDefineState -ResultClassName Msvm_VirtualSystemSettingData
+        $answer = Get-CimInstance -Namespace $space -ClassName Msvm_VirtualSystemManagementService |
+            Invoke-CimMethod -MethodName GetVirtualSystemThumbnailImage -Arguments @{ TargetSystem = [ref] $settings; WidthPixels = [uint16] 1024; HeightPixels = [uint16] 768 }
+
+        Add-Type -AssemblyName System.Drawing.Common
+        $picture = [Drawing.Bitmap]::new(1024, 768, [Drawing.Imaging.PixelFormat]::Format16bppRgb565)
+        $data = $picture.LockBits([Drawing.Rectangle]::new(0, 0, 1024, 768), 'WriteOnly', $picture.PixelFormat)
+        [Runtime.InteropServices.Marshal]::Copy([byte[]] $answer.ImageData, 0, $data.Scan0, $answer.ImageData.Count)
+        $picture.UnlockBits($data)
+        $picture.Save((Join-Path $results "$Machine.png"))
+    }
+    catch { Write-Host "No picture of ${Machine}: $_" }
+}
+
+<# Gives each adapter of a machine its address. Windows only knows them by their MAC address. #>
+function Set-Addresses([string] $Machine) {
+    $wanted = @{}
+    foreach ($adapter in Get-VMNetworkAdapter -VMName $Machine) { $wanted[$adapter.MacAddress] = $machines[$Machine][$adapter.SwitchName] }
+    Invoke-Guest $Machine {
+        param($Wanted)
+        foreach ($adapter in Get-NetAdapter) {
+            $address, $length, $router = $Wanted[$adapter.MacAddress -replace '-'] -split '[/ ]'
+            New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress $address -PrefixLength $length | Out-Null
+            if ($router) { New-NetRoute -InterfaceIndex $adapter.ifIndex -DestinationPrefix 0.0.0.0/0 -NextHop $router | Out-Null }
+        }
+        # Only for the tests: they ping, and send a file.
+        Set-NetFirewallRule -Name FPS-ICMP4-ERQ-In -Enabled True -Profile Any
+        New-NetFirewallRule -DisplayName 'Live check' -Direction Inbound -Protocol TCP -LocalPort 5001 -Action Allow | Out-Null
+    } $wanted
+}
+
+<# Lets Windows log everything it can about PowerShell and programs. The shared key must not be in it all the same. #>
+$logEverything = {
+    $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell'
+    $values = @(
+        @("$policy\ScriptBlockLogging", 'EnableScriptBlockLogging', 1), @("$policy\ScriptBlockLogging", 'EnableScriptBlockInvocationLogging', 1),
+        @("$policy\ModuleLogging", 'EnableModuleLogging', 1), @("$policy\ModuleLogging\ModuleNames", '*', '*'),
+        @("$policy\Transcription", 'EnableTranscripting', 1), @("$policy\Transcription", 'EnableInvocationHeader', 1), @("$policy\Transcription", 'OutputDirectory', 'C:\Transcripts'),
+        @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit', 'ProcessCreationIncludeCmdLine_Enabled', 1)
+    )
+    foreach ($value in $values) {
+        if (-not (Test-Path $value[0])) { New-Item $value[0] -Force | Out-Null }
+        Set-ItemProperty -LiteralPath $value[0] -Name $value[1] -Value $value[2]
+    }
+    auditpol.exe /set '/subcategory:{0CCE922B-69AE-11D9-BED3-505054503030}' /success:enable | Out-Null
+    wevtutil.exe set-log Microsoft-Windows-PowerShell/Operational /maxsize:209715200
+}
+
+<# Azure's gateway: a VPN server, and an answer to the question which public address somebody has. #>
+$becomeAzure = {
+    Set-NetFirewallProfile -All -Enabled False
+    Install-WindowsFeature DirectAccess-VPN, Routing, RSAT-RemoteAccess-PowerShell | Out-Null
+    Import-Module RemoteAccess
+    Install-RemoteAccess -VpnType VpnS2S | Out-Null
+    Set-Service RemoteAccess -StartupType Automatic
+    if ((Get-Service RemoteAccess).Status -ne 'Running') { Start-Service RemoteAccess }
+
+    Set-Content C:\address.ps1 @'
+        $certificate = New-SelfSignedCertificate -DnsName api.ipify.org -CertStoreLocation Cert:\LocalMachine\My
+        $listener = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Any, 443)
+        $listener.Start()
+        while ($true) {
+            $client = $listener.AcceptTcpClient()
+            try {
+                $client.ReceiveTimeout = 5000
+                $tls = New-Object Net.Security.SslStream $client.GetStream()
+                $tls.AuthenticateAsServer($certificate, $false, [Security.Authentication.SslProtocols]::Tls12, $false)
+                $reader = New-Object IO.StreamReader $tls
+                while ($reader.ReadLine()) { }
+                $address = $client.Client.RemoteEndPoint.Address.ToString()
+                $answer = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: $($address.Length)`r`nConnection: close`r`n`r`n$address")
+                $tls.Write($answer, 0, $answer.Length)
+                $tls.Flush()
+            }
+            catch { }
+            finally { $client.Close() }
+        }
+'@
+    $action = New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -ExecutionPolicy Bypass -File C:\address.ps1'
+    Register-ScheduledTask -TaskName address -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) -User SYSTEM -RunLevel Highest | Out-Null
+    Start-ScheduledTask -TaskName address
+    'azgw is ready'
+}
+
+<# What AutomatedLab 5.61.0 does for the role Routing, in Install-LabRouting: NAT on the adapter to the outside. #>
+$becomeRouter = {
+    param($Outside)
+    Install-WindowsFeature Routing, RSAT-RemoteAccess -IncludeAllSubFeature | Out-Null
+    Set-Service -Name RemoteAccess -StartupType Automatic
+    Start-Service -Name RemoteAccess
+    $externalAdapter = Get-CimInstance -Class Win32_NetworkAdapter -Filter ('MACAddress = "{0}"' -f $Outside) | Select-Object -ExpandProperty NetConnectionID
+    netsh.exe routing ip nat install
+    netsh.exe routing ip nat add interface $externalAdapter
+    netsh.exe routing ip nat set interface $externalAdapter mode=full
+    netsh.exe ras set conf confstate = enabled
+    netsh.exe routing ip dnsproxy install
+    Restart-Service -Name RemoteAccess
+}
+
+try {
+    $download = Start-Process curl.exe -ArgumentList '--fail', '--location', '--retry', '3', '--silent', '--show-error', '--output', $iso, "`"$windows`"" -NoNewWindow -PassThru
+    Part 'Build of the tests' {
+        .github/scripts/build.ps1 -Build tests/LabManager.Hybrid.Tests | Out-Host
+        if ($LASTEXITCODE) { throw 'The tests do not compile.' }
+    }
+    Part 'Rest of the download' {
+        $download.WaitForExit()
+        if ($download.ExitCode -ne 0) { throw "Windows could not be downloaded (code $($download.ExitCode))." }
+    }
+    Part 'Disk with Windows' { New-WindowsDisk "$work\base.vhdx" }
+
+    Part 'Networks and machines' {
+        foreach ($name in 'lab1', 'lab2', 'wan', 'inet') { New-VMSwitch -Name $name -SwitchType Internal | Out-Null }
+        New-VMSwitch -Name azure -SwitchType Private | Out-Null
+        New-NetIPAddress -InterfaceAlias 'vEthernet (wan)' -IPAddress 203.0.113.1 -PrefixLength 24 | Out-Null
+        if ($Scenario -eq 'Router') {
+            New-NetIPAddress -InterfaceAlias 'vEthernet (inet)' -IPAddress 192.168.200.1 -PrefixLength 24 | Out-Null
+            New-NetNat -Name inet -InternalIPInterfaceAddressPrefix 192.168.200.0/24 | Out-Null
+        }
+
+        foreach ($name in $machines.Keys) {
+            New-VHD -Path "$work\$name.vhdx" -ParentPath "$work\base.vhdx" -Differencing | Out-Null
+            New-VM -Name $name -Generation 2 -MemoryStartupBytes 2GB -VHDPath "$work\$name.vhdx" | Out-Null
+            Set-VM -Name $name -ProcessorCount 2 -StaticMemory -AutomaticCheckpointsEnabled $false
+            Get-VMNetworkAdapter -VMName $name | Remove-VMNetworkAdapter
+            foreach ($network in $machines[$name].Keys) { Add-VMNetworkAdapter -VMName $name -SwitchName $network }
+        }
+    }
+    Part 'First start of all machines' {
+        Start-VM -Name @($machines.Keys)
+        foreach ($name in $machines.Keys) { Wait-Guest $name }
+    }
+    Part 'Setup of the machines' {
+        foreach ($name in $machines.Keys) { Set-Addresses $name }
+        $azure = Invoke-Command -VMName azgw -Credential $account -ScriptBlock $becomeAzure -AsJob
+        foreach ($name in 'lab1-RT1', 'lab1-M1') { Invoke-Guest $name $logEverything }
+        & $logEverything
+
+        # For the log of this run: both ends say why they refuse each other.
+        foreach ($name in 'lab1-RT1', 'azgw') {
+            Invoke-Guest $name { foreach ($phase in 'Main', 'Quick', 'Extended') { auditpol.exe /set "/subcategory:IPsec $phase Mode" /success:enable /failure:enable | Out-Null } }
+        }
+
+        if ($Scenario -eq 'Router') {
+            $outside = (Get-VMNetworkAdapter -VMName lab1-RT1 | Where-Object SwitchName -EQ inet).MacAddress -replace '(..)(?!$)', '$1:'
+            Invoke-Guest lab1-RT1 $becomeRouter $outside | Out-Host
+            # AutomatedLab restarts it as well.
+            Invoke-Guest lab1-RT1 { Restart-Computer -Force }
+            Wait-Until 'The restart of lab1-RT1' 10 {
+                try { Invoke-Guest lab1-RT1 { (Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime -lt [timespan]::FromMinutes(2) } } catch { }
+            }
+        }
+        Receive-Job $azure -Wait -AutoRemoveJob | Out-Host
+    }
+
+    # The console of the tests is only there at the end. So they also write into a file, and this shows it as it grows.
+    $env:LABMANAGER_TUNNEL = $Scenario
+    $env:LABMANAGER_TUNNEL_PASSWORD = $password
+    $env:LABMANAGER_TUNNEL_LOG = (New-Item "$results\tunnel.log" -Force).FullName
+    $follow = Start-ThreadJob -StreamingHost $Host { Get-Content $env:LABMANAGER_TUNNEL_LOG -Wait | ForEach-Object { Write-Host $_ } }
+    .github/scripts/build.ps1 -Tests Hybrid -Named TunnelLiveTests
+    $code = $LASTEXITCODE
+    Start-Sleep -Seconds 2
+    Stop-Job $follow
+    exit $code
+}
+catch {
+    $machines.Keys | ForEach-Object { Save-Screen $_ }
+    Get-VM | Format-Table Name, State, Status, Heartbeat, Uptime, MemoryAssigned | Out-Host
+    Write-Host $_.ScriptStackTrace
+    Write-Host "::error::$("$_".Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A'))"
+    exit 1
+}

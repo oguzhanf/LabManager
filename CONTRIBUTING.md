@@ -36,6 +36,9 @@ tools/wait-for-build.ps1   # waits for the last commit, then shows what 'gh run 
     the app does.
   - `[live]` runs the tests that need a real Hyper-V host. `.github/scripts/live.ps1` puts on the machine what they need.
     `[networks]`, `[folders]` and `[labs]` run only those for the networks, the folders or the labs of a host.
+  - `[tunnel]` links a lab with a Windows Server that plays the VPN gateway of Azure. `.github/scripts/tunnel.ps1` makes
+    the machines, which takes 15 minutes. There are three setups, `Basic`, `Repairs` and `Router`, and `[tunnel Basic]`
+    runs only one.
 
 To see the app, ask for pictures in the message of the last commit. GitHub keeps them for three days, and the
 annotations have the command that downloads them.

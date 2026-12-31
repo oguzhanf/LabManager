@@ -145,6 +145,37 @@ jobs:
         if: ${{ !cancelled() }}
         run: .github/scripts/live.ps1 -ShowOutput
 
+  # Downloads Windows and makes four machines with it, so only when the last commit asks for it. We may not pass Windows on:
+  # neither the ISO nor a disk made from it may get into a cache or an artifact.
+  tunnel:
+    name: Tunnel between real machines
+    if: contains(github.event.head_commit.message, '[tunnel')
+    runs-on: windows-2025
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # All of them for [tunnel], and one for [tunnel Basic].
+        scenario: >-
+          ${{ fromJSON(contains(github.event.head_commit.message, '[tunnel]') && '["Basic", "Repairs", "Router"]'
+          || contains(github.event.head_commit.message, '[tunnel Repairs]') && '["Repairs"]'
+          || contains(github.event.head_commit.message, '[tunnel Router]') && '["Router"]'
+          || '["Basic"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Link a lab with a stand-in for Azure
+        run: .github/scripts/tunnel.ps1 -Scenario ${{ matrix.scenario }}
+      - name: Keep pictures of machines that did not start
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screens-${{ matrix.scenario }}
+          path: results/*.png
+          retention-days: 3
+          if-no-files-found: ignore
+
   sample:
     name: Sample build
     runs-on: windows-2025

@@ -1,0 +1,574 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using LabManager.Automation;
+using LabManager.Core.Capabilities;
+using LabManager.Core.Folders;
+using LabManager.Core.LabStore;
+using LabManager.Core.Networking;
+using LabManager.Core.Plans;
+using LabManager.HyperV;
+using LabManager.HyperV.Folders;
+using LabManager.HyperV.Guest;
+using LabManager.HyperV.Networking;
+using LabManager.Hybrid.Diagnosis;
+using LabManager.Hybrid.Machines;
+using LabManager.Hybrid.Model;
+using LabManager.Hybrid.Plans;
+using LabManager.Hybrid.Storage;
+using Xunit.Abstractions;
+
+namespace LabManager.Hybrid.Tests;
+
+/// <summary>Marks a test that needs the machines which .github/scripts/tunnel.ps1 makes on a machine of GitHub.</summary>
+public sealed class TunnelFactAttribute : FactAttribute
+{
+    /// <param name="scenario">The one that the script was started with.</param>
+    public TunnelFactAttribute(string scenario)
+    {
+        if (Environment.GetEnvironmentVariable("LABMANAGER_TUNNEL") != scenario || Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true")
+            Skip = "Needs the machines of .github/scripts/tunnel.ps1, which only runs on a machine of GitHub.";
+    }
+}
+
+/// <summary>
+/// A link between real machines. Azure is the simulator of the other tests, and azgw, a Windows Server on the other side of
+/// this host's NAT, plays its VPN gateway: what a plan writes into Azure goes to that server, and the state of the tunnel comes
+/// back from there. Everything else is what the app uses.
+///
+/// One thing after the other is tried, and a part that fails does not stop the parts after it: each run takes long.
+/// </summary>
+internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostProbe, ICredentialVault
+{
+    public const string Router = "lab1-RT1", Machine = "lab1-M1", AzureGateway = "azgw", AzureMachine = "azm1";
+
+    /// <summary>What the simulator gives to the first public IP, and what the NAT of this host makes of the lab.</summary>
+    public const string AzureAddress = "203.0.113.100", OwnAddress = "203.0.113.1";
+
+    public const string LabRange = "192.168.100.0/24", MachineAddress = "192.168.100.10", AzureRange = "10.0.0.0/16", AzureMachineAddress = "10.0.1.4";
+
+    private const string Folder = @"D:\live";
+
+    private static readonly PowerShellProcessRunner Runner = new();
+
+    private readonly ITestOutputHelper _output;
+    private readonly string? _logFile = Environment.GetEnvironmentVariable("LABMANAGER_TUNNEL_LOG");
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly object _gate = new();
+    private readonly List<string> _failed = [];
+
+    private readonly GuestCredential _account = new("Administrator", Environment.GetEnvironmentVariable("LABMANAGER_TUNNEL_PASSWORD") ?? "");
+    private readonly GuestSession _session = new();
+    private readonly PowerShellDirectRunner _guests;
+    private readonly HyperVInventory _inventory = new();
+    private readonly HostNetworkReader _host;
+    private readonly HostProbe _probe = new();
+    private readonly WanAddressService _addresses = new();
+
+    /// <summary>What azgw was told last. Null: nothing yet.</summary>
+    private string? _told;
+
+    public SimulatedAzure Azure { get; } = new();
+    public ArmSimulator Arm => Azure.Arm;
+    public ILinkStore Links { get; }
+    public LinkService Service { get; }
+
+    /// <summary>Every shared key that was used. None may be in a log of a machine.</summary>
+    public HashSet<string> Keys { get; } = [];
+
+    public TunnelWorld(ITestOutputHelper output)
+    {
+        _output = output;
+        _guests = new PowerShellDirectRunner(this, new GuestCredentialStore(vault: this));
+        _host = new HostNetworkReader(_inventory, runner: Runner);
+
+        Hub.AddNetwork(Arm);
+        Arm.Looks = 0;
+
+        var state = Path.Combine(Folder, "state");
+        SecureStateRoot.Ensure(state);
+        Links = new SecureLinkStore(state);
+        Service = new LinkService(Sources, Links);
+    }
+
+    private static ILabStore CreateLabs()
+    {
+        var store = Path.Combine(Folder, "AutomatedLab", "Labs");
+        new FolderTree(LabFolderKind.Definitions).Create(store);
+        Define(store, "lab1", "192.168.100.0", (Router, "192.168.100.4", "Routing"), (Machine, MachineAddress, null));
+        Define(store, "lab2", "192.168.110.0");
+        return new CheckedLabStore(store, LabTrustChecker.CreateOpener(store));
+    }
+
+    /// <summary>What of a definition of AutomatedLab the app reads.</summary>
+    private static void Define(string store, string lab, string network, params (string Name, string Address, string? Role)[] machines)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(store, lab)).FullName;
+        File.WriteAllText(Path.Combine(folder, "Lab.xml"), $"""
+            <Lab><Name>{lab}</Name><DefaultVirtualizationEngine>HyperV</DefaultVirtualizationEngine><VirtualNetworks>
+              <VirtualNetwork Name="{lab}" SwitchType="Internal" HostType="HyperV"><AddressSpace SerializationCidr="24"><IpAddress AddressAsString="{network}" /></AddressSpace></VirtualNetwork>
+            </VirtualNetworks></Lab>
+            """);
+        File.WriteAllText(Path.Combine(folder, "Machines.xml"), $"<Machines>{string.Concat(machines.Select(m => $"""
+            <Machine><Name>{m.Name}</Name><HostType>HyperV</HostType>
+              <Roles>{(m.Role is null ? "" : $"<Role Name='{m.Role}' />")}</Roles>
+              <NetworkAdapters><NetworkAdapter><VirtualSwitch Name="{lab}" SwitchType="Internal" />
+                <Ipv4Address><IPNetwork SerializationCidr="24"><IpAddress AddressAsString="{m.Address}" /></IPNetwork></Ipv4Address>
+              </NetworkAdapter></NetworkAdapters>
+            </Machine>
+            """))}</Machines>");
+    }
+
+    private LinkSources? _sources;
+
+    private LinkSources Sources => _sources ??= new()
+    {
+        Azure = Azure, Access = this, Labs = CreateLabs(), Machines = _inventory, HostNetwork = _host, Host = this, Guests = this, PublicAddress = _addresses,
+    };
+
+    private LinkPlanServices PlanServices => new()
+    {
+        Azure = Azure, Links = Links, Guests = this, PublicAddress = _addresses,
+        HostNetwork = new NetworkStepServices { Reader = _host, Runner = Runner, HyperV = new HyperVOperations(this, Runner) },
+    };
+
+    // ---- what is tried ----
+
+    public void Log(string text)
+    {
+        var line = $"{_clock.Elapsed:h\\:mm\\:ss}  {text}";
+        lock (_gate)
+        {
+            _output.WriteLine(line);
+            WriteToFile(line);
+        }
+    }
+
+    private void WriteToFile(string line)
+    {
+        if (_logFile is not null) File.AppendAllText(_logFile, line + "\n");
+    }
+
+    /// <summary>GitHub shows the log of a job when the job is over, but this at once.</summary>
+    private void Announce(string kind, string text)
+    {
+        lock (_gate) WriteToFile($"::{kind}::{_clock.Elapsed:h\\:mm\\:ss}  {text.Replace("%", "%25").Replace("\r", "").Replace("\n", "%0A")}");
+    }
+
+    /// <summary>Tries one thing.</summary>
+    /// <param name="isNeeded">Nothing after it can work without it.</param>
+    public async Task TryAsync(string what, Func<Task> work, bool isNeeded = false)
+    {
+        Log($"==== {what}");
+        var start = _clock.Elapsed;
+        try
+        {
+            await work();
+            var text = $"WORKS after {(_clock.Elapsed - start).TotalSeconds:0} s: {what}";
+            Log($"==== {text}");
+            Announce("notice", text);
+        }
+        catch (Exception ex)
+        {
+            var text = $"FAILED after {(_clock.Elapsed - start).TotalSeconds:0} s: {what}\n{ex.GetType().Name}: {ex.Message}\n{ex.StackTrace?.Split('\n').FirstOrDefault(l => l.Contains("Tunnel"))?.Trim()}";
+            Log($"==== {text}");
+            Announce("error", text);
+            _failed.Add($"{what}: {ex.Message}");
+            await DescribeAsync();
+            if (isNeeded) throw;
+        }
+    }
+
+    public void AssertAllWorked() => Assert.True(_failed.Count == 0, $"{_failed.Count} failed:\n{string.Join("\n\n", _failed)}");
+
+    /// <summary>Writes down what both ends say, for somebody who only has the log.</summary>
+    public async Task DescribeAsync()
+    {
+        foreach (var machine in (string[])[Router, AzureGateway])
+        {
+            try { Log($"---- {machine}\n{string.Join('\n', await LinesAsync(machine, DescribeMachine))}"); }
+            catch (Exception ex) { Log($"---- {machine} does not say anything: {ex.Message}"); }
+        }
+
+        try { Log($"---- this host\n{string.Join('\n', await AskHostAsync(DescribeHost))}"); }
+        catch (Exception ex) { Log($"---- this host does not say anything: {ex.Message}"); }
+    }
+
+    private const string DescribeMachine = """
+        if (Get-Command Get-VpnS2SInterface -ErrorAction SilentlyContinue) {
+            Get-VpnS2SInterface -ErrorAction SilentlyContinue | Format-List Name, Destination, AdminStatus, ConnectionState, LastError, IPv4Subnet, Persistent, IdleDisconnect*, NumberOfTries, RetryInterval, CustomPolicy, *Method, *Constants, *Group, SA*, UnreachabilityReason | Out-String -Width 200
+        }
+        "Service: $((Get-Service RemoteAccess -ErrorAction SilentlyContinue).Status) $((Get-Service RemoteAccess -ErrorAction SilentlyContinue).StartType), IKEEXT: $((Get-Service IKEEXT).Status)"
+        Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -ne '127.0.0.1' } | ForEach-Object { "address $($_.IPAddress)/$($_.PrefixLength) on $($_.InterfaceAlias)" }
+        Get-NetRoute -AddressFamily IPv4 | Where-Object { $_.DestinationPrefix -notmatch '^(127|224|255)|/32$' } | ForEach-Object { "route $($_.DestinationPrefix) through $($_.NextHop) on $($_.InterfaceAlias), metric $($_.RouteMetric)" }
+        Get-NetIPsecMainModeSA -ErrorAction SilentlyContinue | Format-List LocalEndpoint, RemoteEndpoint, LocalFirstId, RemoteFirstId, CipherAlgorithm, HashAlgorithm, GroupId | Out-String -Width 200
+        Get-NetIPsecQuickModeSA -ErrorAction SilentlyContinue | Select-Object -First 2 | Format-List LocalEndpoint, RemoteEndpoint, EncapsulationMode, *Algorithm, *Transform* | Out-String -Width 200
+        $start = (Get-Date).AddMinutes(-15)
+        foreach ($log in 'System', 'Application') {
+            Get-WinEvent -FilterHashtable @{ LogName = $log; StartTime = $start } -MaxEvents 400 -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'RemoteAccess|RasMan|RasClient|RasSstp|IKE' } |
+                Select-Object -First 12 | ForEach-Object { "event $($_.TimeCreated.ToString('HH:mm:ss')) $($_.ProviderName) $($_.Id): $(("$($_.Message)" -replace '\s+', ' '))" }
+        }
+        # What the key exchange says about itself.
+        Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4650, 4651, 4652, 4653, 4654, 4655, 4979, 4980, 4981, 4982, 4983, 4984; StartTime = $start } -MaxEvents 6 -ErrorAction SilentlyContinue |
+            ForEach-Object { "event $($_.TimeCreated.ToString('HH:mm:ss')) $($_.Id): $(("$($_.Message)" -replace '\s+', ' '))" }
+        """;
+
+    private const string DescribeHost = """
+        Get-NetNat | ForEach-Object { "nat $($_.Name): $($_.InternalIPInterfaceAddressPrefix)" }
+        Get-NetNatSession | Where-Object { "$($_.ExternalDestinationAddress)" -like '203.0.113.*' } | ForEach-Object { "session $($_.Protocol) $($_.InternalSourceAddress):$($_.InternalSourcePort) as $($_.ExternalSourceAddress):$($_.ExternalSourcePort) to $($_.ExternalDestinationAddress):$($_.ExternalDestinationPort)" }
+        Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object { "address $($_.IPAddress)/$($_.PrefixLength) on $($_.InterfaceAlias)" }
+        Get-NetRoute -AddressFamily IPv4 | Where-Object { $_.NextHop -ne '0.0.0.0' } | ForEach-Object { "route $($_.DestinationPrefix) through $($_.NextHop)" }
+        """;
+
+    // ---- plans ----
+
+    /// <summary>The way of the form for a new link: what there is to choose from, and the first of each.</summary>
+    public async Task<ChangePlan> PlanNewAsync(string gatewaySize, bool hostUsesLink)
+    {
+        var labs = await Service.ReadLabsAsync(default);
+        foreach (var lab in labs) Log($"{lab.Name}: {string.Join(", ", lab.Networks.Select(n => n.Range))}; machines {string.Join(", ", lab.Machines.Select(m => $"{m.Machine.Name} ({m.OperatingSystem}{(m.IsRouter ? ", router" : "")}{m.Problem})"))}{lab.Problem}");
+        var lab1 = labs.Single(l => l.Name == "lab1");
+        var network = await Service.ReadNetworkAsync((await Service.ListNetworksAsync(default)).Single().Id, default);
+        var gateway = lab1.Machines[0];
+        Assert.Equal((Router, true, (string?)null), (gateway.Machine.Name, gateway.IsRouter, gateway.Problem));
+
+        var address = await Service.FindPublicAddressAsync(gateway.Machine, default);
+        Log($"Public address: {address?.Single} ({address?.Source})");
+        Assert.Equal(OwnAddress, address?.Single?.ToString());
+
+        return await Service.PlanCreateAsync(new LinkChoices
+        {
+            Network = network, Labs = [lab1], Gateway = gateway.Machine, PublicEndpoint = new PublicEndpoint { Address = address!.Single, Source = address.Source },
+            GatewaySize = gatewaySize, HostUsesLink = hostUsesLink,
+        }, KeySource.Generated, null, default);
+    }
+
+    /// <summary>The only link there is, as the list on the page has it.</summary>
+    public async Task<LinkEntry> FindLinkAsync() => Assert.Single((await Service.ListAsync(default)).Links);
+
+    /// <summary>Applies a plan as a job does: it has been through JSON.</summary>
+    /// <param name="key">The shared key that the user has entered.</param>
+    public async Task ApplyAsync(ChangePlan plan, string? key = null)
+    {
+        Log($"Plan: {plan.Title}. {plan.Summary}");
+        foreach (var warning in plan.Warnings) Log($"  Warning: {warning}");
+        foreach (var blocker in plan.Blockers) Log($"  Blocked: {blocker}");
+        Assert.Empty(plan.Blockers);
+
+        await using IPlanExecutor executor = new LinkPlanExecutor(PlanServices);
+        var secrets = key is null ? null : new Dictionary<string, string> { [SharedKeys.SecretName] = key };
+        var result = await new PlanRunner(this).RunAsync(
+            PlanJson.FromElement<ChangePlan>(PlanJson.ToElement(plan)), new PlanApproval(plan.Id, plan.ConfirmationName), executor, secrets, onEvent: Write);
+        Remember();
+        Assert.True(result.Succeeded, result.Error);
+    }
+
+    private void Write(PlanEvent e)
+    {
+        switch (e)
+        {
+            case PlanEvent.StepFinished done: Log($"  {done.Number}/{done.Count} {done.Result.Status} after {done.Result.Duration.TotalSeconds:0} s: {done.Step.Title}. {done.Result.Message}"); break;
+            case PlanEvent.StepProgress progress: Log($"      {progress.Message}"); break;
+            case PlanEvent.Log line: Log($"      {line.Level}: {line.Message}"); break;
+        }
+    }
+
+    // ---- looking ----
+
+    public async Task<LinkReport> DiagnoseAsync()
+    {
+        await ReadStateIntoAzureAsync();
+        var report = await Service.DiagnoseAsync(await FindLinkAsync(), null, default);
+        Log($"Diagnosis: {report.Diagnosis.Summary}");
+        foreach (var check in report.Diagnosis.Checks.Where(c => c.Result is not CheckResult.Fine))
+            Log($"  {check.Result} {check.Id}: {check.Text} {string.Join(" ", check.Evidence)}{(check.Advice is { } advice ? $" Advice: {advice}" : "")}");
+        return report;
+    }
+
+    /// <summary>Waits until the gateway machine says that its interface is up or down.</summary>
+    public async Task WaitForTunnelAsync(bool isUp, int minutes = 6)
+    {
+        var start = _clock.Elapsed;
+        var last = "";
+        while (_clock.Elapsed - start < TimeSpan.FromMinutes(minutes))
+        {
+            string now;
+            var isRight = false;
+            try
+            {
+                var tunnel = await AskAsync(Router, ReadTunnel);
+                var state = tunnel.GetProperty("state").GetString()!;
+                isRight = state == "Connected" == isUp;
+                now = $"{state} {tunnel.GetProperty("error").GetInt64()}";
+            }
+            catch (GuestException ex)
+            {
+                now = ex.Message;
+            }
+
+            if (now != last) Log($"  Tunnel after {(_clock.Elapsed - start).TotalSeconds:0} s: {now}");
+            if (isRight) return;
+            last = now;
+            await Task.Delay(TimeSpan.FromSeconds(5));
+        }
+        throw new TimeoutException($"The tunnel did not {(isUp ? "come up" : "go down")} within {minutes} minutes: {last}.");
+    }
+
+    private const string ReadTunnel = """
+        $i = Get-VpnS2SInterface -ErrorAction SilentlyContinue | Select-Object -First 1
+        Write-Result @{ state = "$($i.ConnectionState)"; error = [long]$i.LastError }
+        """;
+
+    // ---- traffic ----
+
+    /// <summary>How many of four pings come back.</summary>
+    public async Task<int> PingAsync(string from, string to, int size = 32, bool inOnePiece = false) =>
+        (await AskAsync(from, """
+            $options = @('-n', 4, '-w', 3000, '-l', $Params.size)
+            if ($Params.inOnePiece) { $options += '-f' }
+            Write-Result @{ answers = @(ping.exe @options $Params.to | Where-Object { $_ -match 'TTL=' }).Count }
+            """, ("to", to), ("size", size), ("inOnePiece", inOnePiece))).GetProperty("answers").GetInt32();
+
+    /// <summary>Each side reaches the other by its own address, also with packets that do not fit into one.</summary>
+    public async Task AssertTrafficAsync()
+    {
+        // The first packets can get lost while a machine finds its way.
+        for (var i = 0; i < 6 && await PingAsync(Machine, AzureMachineAddress) < 4; i++) await Task.Delay(TimeSpan.FromSeconds(5));
+
+        (string From, string To)[] ways = [(Machine, AzureMachineAddress), (AzureMachine, MachineAddress)];
+        foreach (var way in ways)
+        {
+            var (small, large) = (await PingAsync(way.From, way.To), await PingAsync(way.From, way.To, size: 6000));
+            Log($"  {way.From} to {way.To}: {small} of 4 small packets, {large} of 4 large ones");
+            Assert.Equal((4, 4), (small, large));
+        }
+    }
+
+    /// <summary>Sends a file, and returns the address that the receiver saw.</summary>
+    public async Task<string> SendFileAsync(string from, string to, string address, int megabytes)
+    {
+        var receiving = AskAsync(to, """
+            $listener = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Any, 5001)
+            $listener.Start()
+            try {
+                $until = (Get-Date).AddSeconds(90)
+                while (-not $listener.Pending()) { if ((Get-Date) -gt $until) { throw 'Nobody connected.' }; Start-Sleep -Milliseconds 100 }
+                $client = $listener.AcceptTcpClient()
+                $stream = $client.GetStream(); $stream.ReadTimeout = 60000
+                $hash = [Security.Cryptography.SHA256]::Create(); $buffer = New-Object byte[] 262144; $total = 0L
+                while (($n = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) { [void]$hash.TransformBlock($buffer, 0, $n, $null, 0); $total += $n }
+                [void]$hash.TransformFinalBlock($buffer, 0, 0)
+                Write-Result @{ from = $client.Client.RemoteEndPoint.Address.ToString(); bytes = $total; hash = [Convert]::ToBase64String($hash.Hash) }
+                $client.Close()
+            } finally { $listener.Stop() }
+            """);
+
+        var sent = await AskAsync(from, """
+            $until = (Get-Date).AddSeconds(60)
+            while ($true) {
+                $client = New-Object Net.Sockets.TcpClient
+                try { $client.Connect($Params.address, 5001); break }
+                catch { $client.Close(); if ((Get-Date) -gt $until) { throw }; Start-Sleep -Seconds 1 }
+            }
+            $random = New-Object Random; $block = New-Object byte[] 1048576; $random.NextBytes($block)
+            $stream = $client.GetStream(); $stream.WriteTimeout = 60000
+            $hash = [Security.Cryptography.SHA256]::Create(); $clock = [Diagnostics.Stopwatch]::StartNew()
+            for ($i = 0; $i -lt $Params.megabytes; $i++) {
+                $block[$i] = $i % 256
+                [void]$hash.TransformBlock($block, 0, $block.Length, $null, 0)
+                $stream.Write($block, 0, $block.Length)
+            }
+            [void]$hash.TransformFinalBlock($block, 0, 0)
+            $client.Client.Shutdown('Send'); $client.Close(10)
+            Write-Result @{ hash = [Convert]::ToBase64String($hash.Hash); seconds = $clock.Elapsed.TotalSeconds }
+            """, ("address", address), ("megabytes", megabytes));
+
+        var received = await receiving;
+        Log($"  {megabytes} MB from {from} to {to}: {megabytes * 8 / sent.GetProperty("seconds").GetDouble():0} Mbit/s, seen as {received.GetProperty("from")}");
+        Assert.Equal((megabytes * 1048576L, sent.GetProperty("hash").GetString()), (received.GetProperty("bytes").GetInt64(), received.GetProperty("hash").GetString()));
+        return received.GetProperty("from").GetString()!;
+    }
+
+    // ---- scripts of the tests ----
+
+    private const string Head = """
+        $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+        function Write-Result($data) { 'LABMANAGER-RESULT ' + (ConvertTo-Json -InputObject $data -Compress -Depth 6) }
+
+        """;
+
+    /// <summary>Runs a script of the tests in a machine, and returns what it reports.</summary>
+    public async Task<JsonElement> AskAsync(string machine, string script, params (string Name, object? Value)[] parameters) =>
+        ScriptResult.Read(machine, await _session.RunScriptAsync(machine, _account, Head + script, parameters.ToDictionary(p => p.Name, p => p.Value), null, TimeSpan.FromMinutes(10)));
+
+    /// <summary>Changes something in a machine, without the app.</summary>
+    public Task DoAsync(string machine, string script, params (string Name, object? Value)[] parameters) => AskAsync(machine, $"{script}\nWrite-Result @{{ done = $true }}", parameters);
+
+    /// <summary>The lines that a script writes in a machine.</summary>
+    public async Task<IReadOnlyList<string>> LinesAsync(string machine, string script)
+    {
+        var result = await _session.RunScriptAsync(machine, _account, "$ProgressPreference = 'SilentlyContinue'\n" + script, null, null, TimeSpan.FromMinutes(10));
+        var lines = result.Lines.SelectMany(l => l.Text.Split('\n')).Select(l => l.TrimEnd()).Where(l => l.Length > 0).ToList();
+        if (result.Error is { } error) lines.Add($"{error.Code}: {error.Message}");
+        return lines;
+    }
+
+    /// <summary>Restarts a machine without the app, and returns when it takes commands again.</summary>
+    public async Task RestartAsync(string machine)
+    {
+        const string readStart = "Write-Result @{ at = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o') }";
+        async Task<DateTimeOffset> StartOfAsync() => DateTimeOffset.Parse((await AskAsync(machine, readStart)).GetProperty("at").GetString()!, System.Globalization.CultureInfo.InvariantCulture);
+
+        var before = await StartOfAsync();
+        await DoAsync(machine, "shutdown.exe /r /t 1 | Out-Null");
+        for (var i = 0; i < 90; i++)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(4));
+            try
+            {
+                // Its clock can be corrected, and with it the time at which it started.
+                if (await StartOfAsync() > before.AddSeconds(20)) return;
+            }
+            catch (GuestException) { }
+        }
+        throw new TimeoutException($"'{machine}' did not come back.");
+    }
+
+    /// <summary>The lines that a script writes on this host. No code of the app takes part.</summary>
+    public static async Task<IReadOnlyList<string>> AskHostAsync(string script)
+    {
+        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe")) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+        start.Environment.Remove("PSModulePath"); // that of PowerShell 7 does not work here
+        var text = "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'\n" + script;
+        foreach (var argument in (string[])["-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(text))]) start.ArgumentList.Add(argument);
+
+        using var process = Process.Start(start)!;
+        var (lines, errors) = (process.StandardOutput.ReadToEndAsync(), process.StandardError.ReadToEndAsync());
+        await process.WaitForExitAsync();
+        return process.ExitCode == 0 ? (await lines).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            : throw new InvalidOperationException($"This host: {await errors}");
+    }
+
+    // ---- Azure, played by azgw ----
+
+    public string ConnectionId => Arm.Ids.Single(i => i.Contains("/connections/"));
+    public JsonObject LocalGateway => Arm[Arm.Ids.Single(i => i.Contains("/localNetworkGateways/"))]!["properties"]!.AsObject();
+
+    private void Remember() => Keys.UnionWith(Arm.Keys.Values.Where(k => k.Length > 0));
+
+    /// <summary>Gives azgw what Azure gives a gateway after a change: the key, the encryption, and what is known about the other end.</summary>
+    public async Task TellGatewayAsync(CancellationToken ct = default)
+    {
+        Remember();
+        var connection = Arm.Ids.Where(i => i.Contains("/connections/")).Select(i => Arm[i]!).FirstOrDefault();
+        var wanted = connection is null ? null : Describe(connection);
+        var text = wanted is null ? "nothing" : JsonSerializer.Serialize(wanted);
+        if (text == _told || (_told is null && wanted is null)) return;
+
+        (string, object?)[] parameters = wanted is null ? [] : [.. wanted.Select(w => (w.Key, w.Value))];
+        await DoAsync(AzureGateway, """
+            Import-Module RemoteAccess
+            foreach ($old in @(Get-VpnS2SInterface -ErrorAction SilentlyContinue)) {
+                if ("$($old.ConnectionState)" -eq 'Connected') { Disconnect-VpnS2SInterface -Name $old.Name -Force -ErrorAction SilentlyContinue }
+                Remove-VpnS2SInterface -Name $old.Name -Force
+            }
+            if ($Params.peer) {
+                $key = [Text.Encoding]::ASCII.GetString([Convert]::FromBase64String($Params.key))
+                $settings = @{
+                    Name = 'lab'; Protocol = 'IKEv2'; Destination = $Params.peer; IPv4Subnet = [string[]]@($Params.ranges); SharedSecret = $key
+                    AuthenticationMethod = 'PSKOnly'; ResponderAuthenticationMethod = 'PSKOnly'; CustomPolicy = $true
+                }
+                foreach ($p in $Params.encryption.PSObject.Properties) { $settings[$p.Name] = $p.Value }
+                Add-VpnS2SInterface @settings
+            }
+            """, parameters);
+        _told = text;
+        Log($"      azgw: {(wanted is null ? "no connection any more" : $"connection with {wanted["peer"]}, {string.Join(", ", (IEnumerable<string>)wanted["ranges"]!)}, {JsonSerializer.Serialize(wanted["encryption"])}")}");
+    }
+
+    private Dictionary<string, object?> Describe(JsonObject connection)
+    {
+        var properties = connection["properties"]!;
+        var other = Arm[(string)properties["localNetworkGateway2"]!["id"]!]!["properties"]!;
+        var policy = properties["ipsecPolicies"] is JsonArray { Count: > 0 } policies ? policies[0] : null;
+        string Setting(string name) => (string)policy![name]!;
+
+        var encryption = policy is null ? EncryptionSettings.AzureDefault : new EncryptionSettings
+        {
+            IkeEncryption = Setting("ikeEncryption"), IkeIntegrity = Setting("ikeIntegrity"), DhGroup = Setting("dhGroup"),
+            IpsecEncryption = Setting("ipsecEncryption"), IpsecIntegrity = Setting("ipsecIntegrity"), PfsGroup = Setting("pfsGroup"),
+        };
+        return new()
+        {
+            // This host writes down what it hands over, and only what the app does counts.
+            ["key"] = Convert.ToBase64String(System.Text.Encoding.ASCII.GetBytes(Arm.Keys[(string)connection["id"]!])),
+            ["peer"] = (string?)other["gatewayIpAddress"], ["encryption"] = Encryption.ToWindows(encryption),
+            ["ranges"] = other["localNetworkAddressSpace"]!["addressPrefixes"]!.AsArray().Select(p => $"{(string)p!}:100").ToList(),
+        };
+    }
+
+    /// <summary>Lets Azure know what its gateway sees.</summary>
+    private async Task ReadStateIntoAzureAsync()
+    {
+        if (Arm.Ids.FirstOrDefault(i => i.Contains("/connections/")) is not { } id) return;
+
+        var seen = await AskAsync(AzureGateway, """
+            $i = Get-VpnS2SInterface -Name lab -ErrorAction SilentlyContinue
+            $traffic = Get-VpnS2SInterfaceStatistics -Name lab -ErrorAction SilentlyContinue
+            Write-Result @{ state = "$($i.ConnectionState)"; in = [long]$traffic.BytesReceived; out = [long]$traffic.BytesTransmitted }
+            """);
+        var properties = Arm[id]!["properties"]!;
+        properties["connectionStatus"] = seen.GetProperty("state").GetString() == "Connected" ? "Connected" : "NotConnected";
+        properties["ingressBytesTransferred"] = seen.GetProperty("in").GetInt64();
+        properties["egressBytesTransferred"] = seen.GetProperty("out").GetInt64();
+    }
+
+    /// <summary>Scripts of the app go to the real machines. Before that, Azure has given its gateway what a plan has changed.</summary>
+    public async Task<JsonElement> RunAsync(MachineRef machine, string script, IReadOnlyDictionary<string, object?> parameters, TimeSpan limit, CancellationToken ct)
+    {
+        await TellGatewayAsync(ct);
+        var name = typeof(MachineScripts).GetFields().First(f => f.IsLiteral && (string?)f.GetRawConstantValue() == script).Name;
+        var start = _clock.Elapsed;
+        try
+        {
+            var result = await _guests.RunAsync(machine, script, parameters, limit, ct);
+            var text = result.GetRawText();
+            Log($"        {machine.Name} {name}, {(_clock.Elapsed - start).TotalSeconds:0.0} s: {(text.Length > 300 ? text[..300] + "..." : text)}");
+            return result;
+        }
+        catch (GuestException ex)
+        {
+            Log($"        {machine.Name} {name}, {(_clock.Elapsed - start).TotalSeconds:0.0} s: {ex.Code} {ex.Message}");
+            throw;
+        }
+    }
+
+    // ---- the rest of the app ----
+
+    public AccessLevel GetLevel(CapabilityArea area) => AccessLevel.Manage;
+    public event EventHandler<AccessLevelChangedEventArgs>? Changed { add { } remove { } }
+
+    public bool IsInAzure() => _probe.IsInAzure();
+
+    /// <summary>The simulator does not know the machine of GitHub.</summary>
+    public Task<string?> GetAzureIdAsync(CancellationToken ct) => Task.FromResult<string?>(null);
+
+    public IReadOnlyList<int>? GetNatPorts(Ipv4Address outside) => _probe.GetNatPorts(outside);
+
+    GuestCredential? ICredentialVault.Read(string target) => target.EndsWith("lab:lab1", StringComparison.Ordinal) ? _account : null;
+    void ICredentialVault.Write(string target, GuestCredential credential) => throw new NotSupportedException();
+    bool ICredentialVault.Delete(string target) => throw new NotSupportedException();
+
+    /// <summary>azgw also tells the public address, because the real service is not on its side of the NAT.</summary>
+    private sealed class WanAddressService : PublicAddressService
+    {
+        public override Task<IReadOnlyList<string>> ResolveAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<string>>([AzureAddress]);
+
+        public override async Task<PublicAddressFacts?> AskFromHostAsync(CancellationToken ct) => new()
+        {
+            Addresses = [Ipv4Address.Parse((await AskHostAsync("(Get-NetIPAddress -InterfaceAlias 'vEthernet (wan)' -AddressFamily IPv4).IPAddress"))[0])], Source = PublicAddressSource.Host,
+        };
+
+        protected override bool IsTrusted(IReadOnlyList<string> certificates) => certificates.Count > 0; // one that it has made itself
+    }
+}
