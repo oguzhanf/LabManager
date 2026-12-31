@@ -111,16 +111,22 @@ public class TunnelLiveTests(ITestOutputHelper output)
     /// <param name="Cause">The check that has to name it.</param>
     /// <param name="Break">What somebody does to the link. The app knows nothing about it.</param>
     /// <param name="ByHand">What the user does, where the app can only say what is wrong. Null: the plan for the repair does it.</param>
-    private sealed record Breakage(string What, string Cause, Func<TunnelWorld, Task> Break, Func<TunnelWorld, Task>? ByHand = null);
+    /// <param name="Says">A part of what the check says about it.</param>
+    private sealed record Breakage(string What, string Cause, Func<TunnelWorld, Task> Break, Func<TunnelWorld, Task>? ByHand = null, string Says = "");
 
     /// <summary>Ends the tunnel from Azure's side. The gateway machine then has to dial again, with what it has by now.</summary>
     private const string HangUp = "Disconnect-VpnS2SInterface -Name lab -Force -ErrorAction SilentlyContinue";
 
-    private static Breakage BlockedInMachine(int port) => new($"the firewall of the gateway machine blocks UDP {port}", "ports", async world =>
+    /// <summary>
+    /// The packets do not get from the gateway machine into the switch, so the NAT of this host does not see them. A rule of
+    /// Windows' firewall in the machine cannot do that: its own key exchange gets through.
+    /// </summary>
+    private static Breakage BlockedOnThisHost(int port) => new($"something on this host drops UDP {port}", "ports", async world =>
     {
-        await world.DoAsync(Router, $"New-NetFirewallRule -DisplayName 'Live check blocks' -Direction Outbound -Protocol UDP -RemotePort {port} -Action Block | Out-Null");
+        await AskHostAsync($"Get-VMNetworkAdapter -VMName {Router} | Add-VMNetworkAdapterExtendedAcl -Action Deny -Direction Outbound -RemotePort {port} -Protocol UDP -Weight 10");
         await world.DoAsync(AzureGateway, HangUp);
-    }, UnblockAsync);
+        await Task.Delay(TimeSpan.FromMinutes(2.5)); // until the NAT has forgotten the packets from before
+    }, UnblockAsync, "the packets do not even leave this host");
 
     /// <summary>The switch in front of azgw drops the packets, so this host has sent them.</summary>
     private static Breakage BlockedOnTheWay(int port) => new($"something in front of Azure drops UDP {port}", "ports", async world =>
@@ -129,11 +135,8 @@ public class TunnelLiveTests(ITestOutputHelper output)
         await world.DoAsync(AzureGateway, HangUp);
     }, UnblockAsync);
 
-    private static async Task UnblockAsync(TunnelWorld world)
-    {
-        await world.DoAsync(Router, "Remove-NetFirewallRule -DisplayName 'Live check blocks' -ErrorAction SilentlyContinue");
-        await AskHostAsync("Get-VMNetworkAdapter -VMName azgw | Get-VMNetworkAdapterExtendedAcl | Remove-VMNetworkAdapterExtendedAcl");
-    }
+    private static Task UnblockAsync(TunnelWorld world) =>
+        AskHostAsync($"Get-VMNetworkAdapter -VMName azgw, {Router} | Get-VMNetworkAdapterExtendedAcl | Remove-VMNetworkAdapterExtendedAcl");
 
     private static Func<TunnelWorld, Task> OnRouter(string script, bool hangUp = false) => async world =>
     {
@@ -146,7 +149,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
         new("somebody changed the shared key in Azure", "shared-key", world => { world.Arm.Keys[world.ConnectionId] = SharedKeys.Generate(); return Task.CompletedTask; }),
         new("somebody changed the encryption of the VPN interface", "encryption", OnRouter(
             "Set-VpnS2SInterface -Name $i.Name -CustomPolicy -EncryptionMethod AES128 -IntegrityCheckMethod SHA1 -DHGroup Group14 -CipherTransformConstants AES128 -AuthenticationTransformConstants SHA196 -PfsGroup PFS2048 -Force", hangUp: true)),
-        BlockedInMachine(500), BlockedInMachine(4500), BlockedOnTheWay(500), BlockedOnTheWay(4500),
+        BlockedOnThisHost(500), BlockedOnThisHost(4500), BlockedOnTheWay(500), BlockedOnTheWay(4500),
         new("the VPN service is stopped and turned off", "vpn-service", OnRouter("Stop-Service RemoteAccess -Force; Set-Service RemoteAccess -StartupType Disabled")),
         new("the VPN interface is gone", "interface", OnRouter("Disconnect-VpnS2SInterface -Name $i.Name -Force; Remove-VpnS2SInterface -Name $i.Name -Force")),
         new("the VPN interface leads to another address", "interface", OnRouter("Set-VpnS2SInterface -Name $i.Name -Destination 203.0.113.99 -Force", hangUp: true)),
@@ -188,7 +191,9 @@ public class TunnelLiveTests(ITestOutputHelper output)
         await world.WaitForSilenceAsync();
 
         var report = await world.DiagnoseAsync();
+        if (broken.Cause == "ports") await world.LogAttemptsAsync();
         Assert.Equal(broken.Cause, report.Diagnosis.Cause?.Id);
+        Assert.Contains(broken.Says, report.Diagnosis.Cause!.Text);
 
         if (broken.ByHand is { } solve) await solve(world);
         else await world.ApplyAsync(await world.Service.PlanRepairAsync(await world.FindLinkAsync(), null, KeySource.Generated, null, default));

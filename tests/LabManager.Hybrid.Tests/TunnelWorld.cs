@@ -391,7 +391,7 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
         }
     }
 
-    /// <summary>Waits until nothing gets from the lab to Azure any more, and Windows has a reason for a tunnel that is down.</summary>
+    /// <summary>Waits until nothing gets from the lab to Azure any more. What Windows says about it by then is a matter of the diagnosis.</summary>
     public async Task WaitForSilenceAsync()
     {
         var start = _clock.Elapsed;
@@ -401,25 +401,27 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
             await Task.Delay(TimeSpan.FromSeconds(5));
         }
 
-        var now = "";
-        for (var i = 0; i < 24; i++)
+        string now;
+        try
         {
-            try
-            {
-                var tunnel = await AskAsync(Router, ReadTunnel);
-                var (state, error) = (tunnel.GetProperty("state").GetString()!, tunnel.GetProperty("error").GetInt64());
-                now = $"{state} {error}";
-                if (state is "" or "Connected" || error != 0) break;
-            }
-            catch (GuestException ex)
-            {
-                now = ex.Message;
-                break;
-            }
-            await Task.Delay(TimeSpan.FromSeconds(5));
+            var tunnel = await AskAsync(Router, ReadTunnel);
+            now = $"{tunnel.GetProperty("state").GetString()} {tunnel.GetProperty("error").GetInt64()}";
+        }
+        catch (GuestException ex)
+        {
+            now = ex.Message;
         }
         Log($"  Silent after {(_clock.Elapsed - start).TotalSeconds:0} s. Tunnel: {now}");
     }
+
+    /// <summary>What Windows has recorded about failed attempts, as it is. The app reads it to tell which port is silent.</summary>
+    public async Task LogAttemptsAsync() => Log($"---- attempts\n{string.Join('\n', await LinesAsync(Router, $$"""
+        $file = "$env:TEMP\events.xml"
+        "netsh: $(netsh.exe wfp show netevents "file=$file" 'remoteaddr={{AzureAddress}}' 'timewindow=600')"
+        $log = New-Object Xml.XmlDocument; $log.Load($file); Remove-Item $file
+        "all: $(@($log.SelectNodes('//item/type') | Group-Object InnerText | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', ')"
+        foreach ($item in @($log.SelectNodes('//item[*/failureErrorCode]') | Select-Object -Last 3)) { $item.OuterXml.Substring(0, [Math]::Min(2500, $item.OuterXml.Length)) }
+        """))}");
 
     private const string ReadTunnel = """
         $i = Get-VpnS2SInterface -ErrorAction SilentlyContinue | Select-Object -First 1
