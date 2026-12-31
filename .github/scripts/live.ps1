@@ -114,6 +114,9 @@ switch ($PSCmdlet.ParameterSetName) {
             powershell.exe -NoProfile -NonInteractive -Command "`$env:PSModulePath = `"`$PSHOME\Modules;`$env:ProgramFiles\WindowsPowerShell\Modules`"; $load"
         }
 
+        # AutomatedLab reads the snippets of the user when it loads. The app must not stop because one of them is broken.
+        New-Item "$HOME\automatedlab\snippets\AutomatedLab.Snippet.Broken.psd1" -Value 'not PowerShell data' -Force | Out-Null
+
         $store = New-Item (Join-Path $env:ProgramData 'AutomatedLab\Labs') -ItemType Directory -Force
         Copy-Item tests\LabManager.Core.Tests\Fixtures\lab2 $store -Recurse
         New-VMSwitch -Name externalswitch -SwitchType Internal | Out-Null

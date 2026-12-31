@@ -3,7 +3,7 @@ namespace LabManager.Automation.Tests;
 /// <summary>
 /// Small stand-ins for the modules AutomatedLab and PSFramework, in a folder. This PSFramework keeps the rule of the real
 /// one: it reads the stored settings when it is loaded, unless its flag says that this has happened. This AutomatedLab reads
-/// the samples in LabSources while it loads, and stops when it finds no such folder.
+/// the samples in LabSources while it loads, and stops when it finds no such folder. It takes no empty folder for machines.
 /// </summary>
 internal static class FakeModules
 {
@@ -26,7 +26,11 @@ internal static class FakeModules
             }
             $values = @{}
             function Get-UsedSettings { [PSFramework.Configuration.ConfigurationHost]::Used }
-            function Set-PSFConfig { param($Module, $Name, $Value) $values["$Module.$Name"] = $Value }
+            function Set-PSFConfig {
+                param($Module, $Name, $Value)
+                if ($Name -eq "VmPath" -and -not $Value) { throw "Failed validation: Is an empty string" }
+                $values["$Module.$Name"] = $Value
+            }
             function Get-PSFConfigValue { param($FullName) $values[$FullName] }'
         Set-Content "$folder\PSFramework\1.2.3\PSFramework.psd1" "@{ ModuleVersion = '1.2.3'; RootModule = 'PSFramework.psm1' }"
         Set-Content "$folder\AutomatedLabCore\AutomatedLabCore.psm1" 'function Get-SettingsOfAJob { Start-Job { Import-Module AutomatedLab; Get-UsedSettings } | Receive-Job -Wait -AutoRemoveJob }'

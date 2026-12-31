@@ -58,13 +58,27 @@ public sealed class WorkerSettingsTests : IDisposable
             {{FakeModules.NoLabSources}}
             Import-AutomatedLab
             "loaded: $((Get-Module AutomatedLab).Version)"
-            foreach ($folder in 'D:\LabSources', '') {
-                Set-LabFolders -Parameters @{ folders = @{ labSources = $folder; machines = '' } }
-                "used: '$(Get-PSFConfigValue -FullName AutomatedLab.LabSourcesLocation)'"
+            foreach ($request in @{ folders = @{ labSources = 'D:\LabSources'; machines = 'D:\Machines' } }, @{}) {
+                Set-LabFolders -Parameters $request
+                "used: '$(Get-PSFConfigValue -FullName AutomatedLab.LabSourcesLocation)' and '$(Get-PSFConfigValue -FullName AutomatedLab.VmPath)'"
             }
             """);
 
-        Assert.Equal(["loaded: 5.61.0", @"used: 'D:\LabSources'", "used: ''"], answers);
+        // The app always names both. A request without them is not refused, and the folder for machines then stays.
+        Assert.Equal(["loaded: 5.61.0", @"used: 'D:\LabSources' and 'D:\Machines'", @"used: '' and 'D:\Machines'"], answers);
+    }
+
+    [Fact]
+    public async Task AnAutomatedLabThatCannotBeLoaded_SaysWhereAndWhy()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var answers = await RunAsync("""
+            Set-Content "$folder\AutomatedLab.Recipe\AutomatedLab.Recipe.psm1" 'throw "A file is missing."'
+            try { Import-AutomatedLab } catch { "$_" }
+            """);
+
+        Assert.Matches(@"^AutomatedLab could not be loaded\. It stopped at .*AutomatedLab\.Recipe\.psm1: line 1\. A file is missing\.$", Assert.Single(answers));
     }
 
     [Fact]

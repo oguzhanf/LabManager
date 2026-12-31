@@ -151,7 +151,8 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
         [PSFramework.Configuration.ConfigurationHost]::ImportFromRegistryDone = $true
         Import-Module -Name $settings.Path
         Set-PSFConfig -Module AutomatedLab -Name LabSourcesLocation -Value $settings.ModuleBase
-        Import-Module AutomatedLab
+        try { Import-Module AutomatedLab }
+        catch { throw "AutomatedLab could not be loaded. It stopped $("$($_.ScriptStackTrace)".Split("`n")[0].Trim()). $($_.Exception.Message)" }
         """;
 
     private static readonly SetupItem LabSources = new(

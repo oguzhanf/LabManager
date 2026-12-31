@@ -178,7 +178,11 @@ public sealed class ModuleInstallTests
             Assert.Equal(before, File.Exists(RegisteredSources.DefaultPath) ? File.GetLastWriteTimeUtc(RegisteredSources.DefaultPath) : default);
             Assert.False((await setup.BuildPlanAsync(HostSetup.InstallAutomatedLab)).HasChanges);
 
-            // These steps load it, on a computer without LabSources.
+            // These steps load it, on a computer without LabSources. AutomatedLab reads the snippets of the user when it
+            // loads, and a broken one would stop it.
+            var snippets = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "automatedlab", "snippets");
+            Directory.CreateDirectory(snippets);
+            File.WriteAllText(Path.Combine(snippets, "AutomatedLab.Snippet.Broken.psd1"), "not PowerShell data");
             var sources = Path.Combine(Path.GetPathRoot(Environment.SystemDirectory)!, "LabSources");
             Assert.False(Directory.Exists(sources));
             foreach (var (goal, folder) in new (SetupGoal, string?)[] { (HostSetup.AllowLabRemoting, null), (HostSetup.CreateLabSources, sources) })

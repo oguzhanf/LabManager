@@ -72,6 +72,29 @@ public class WorkerScriptTests(WorkerFunctions worker) : IClassFixture<WorkerFun
         Assert.Contains("Open Capabilities to install it", Assert.Single(answer));
     }
 
+    /// <summary>Needs administrator rights, because the file belongs to the administrators.</summary>
+    [ElevatedFact]
+    public async Task AWorkerThatCannotStart_TellsTheAppWhy()
+    {
+        var folder = Directory.CreateTempSubdirectory("lm-reason-").FullName;
+        try
+        {
+            var host = new WorkerHost(Path.Combine(folder, "LabManager"), ScriptPath);
+            SecureStateRoot.Ensure(host.StateDirectory);
+            Assert.Null(host.TakeStartError());
+
+            var answer = await worker.RunAsync(folder, """
+                function Import-AutomatedLab { throw 'A file is missing.' }
+                try { Start-Worker } catch { "ended: $_" }
+                """);
+
+            Assert.Equal(["ended: A file is missing."], answer);
+            Assert.Equal("A file is missing.", host.TakeStartError());
+            Assert.Null(host.TakeStartError());
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
     [Fact]
     public async Task ALabFile_ThatRefersToAnotherFile_DoesNotReadThatFile()
     {

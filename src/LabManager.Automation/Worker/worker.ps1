@@ -440,7 +440,8 @@ function Import-AutomatedLab {
     # While it loads, AutomatedLab reads the samples in LabSources, and it stops when there is no such folder. So it gets one
     # without samples. Set-LabFolders names the right one before each command.
     Set-PSFConfig -Module AutomatedLab -Name LabSourcesLocation -Value $settings.ModuleBase
-    Import-Module AutomatedLab -ErrorAction Stop
+    try { Import-Module AutomatedLab -ErrorAction Stop }
+    catch { throw "AutomatedLab could not be loaded. It stopped $("$($_.ScriptStackTrace)".Split("`n")[0].Trim()). $($_.Exception.Message)" }
 
     # AutomatedLab starts processes that load it again. A default is needed in each module, because modules do not see
     # those of the session, and in braces, because PowerShell runs a plain script block and takes its result.
@@ -1622,6 +1623,20 @@ function Start-WorkerServer {
     }
 }
 
+function Start-Worker {
+    <#
+    .SYNOPSIS
+        Serves the app. When that is not possible, it leaves the reason in a file, because the app reads no output of this
+        process: the worker outlives it.
+    #>
+    try { Start-WorkerServer }
+    catch {
+        $problem = $_
+        try { Write-NewFile -Path (Join-Path $StateDirectory 'worker.error') -Text $problem.Exception.Message } catch { }
+        throw $problem
+    }
+}
+
 # --- job mode ----------------------------------------------------------------
 
 function Get-SafeJobParameters {
@@ -1744,5 +1759,5 @@ if ($PSCmdlet.ParameterSetName -eq 'Job') {
     exit $script:ExitCode
 }
 else {
-    Start-WorkerServer
+    Start-Worker
 }

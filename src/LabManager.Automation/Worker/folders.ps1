@@ -41,7 +41,9 @@ function Set-LabFolders {
     $given = $Parameters['folders']
     $script:Folders = @{ labSources = $(if ($given) { "$($given.labSources)" }); machines = $(if ($given) { "$($given.machines)" }) }
     Set-PSFConfig -Module AutomatedLab -Name LabSourcesLocation -Value "$($script:Folders.labSources)"
-    Set-PSFConfig -Module AutomatedLab -Name VmPath -Value "$($script:Folders.machines)"
+
+    # The app always names one, and AutomatedLab does not accept an empty one.
+    if ($script:Folders.machines) { Set-PSFConfig -Module AutomatedLab -Name VmPath -Value $script:Folders.machines }
 }
 
 function Get-LabStorePath {
