@@ -107,6 +107,13 @@ switch ($PSCmdlet.ParameterSetName) {
         powershell.exe -NoProfile -Command "`$ProgressPreference = 'SilentlyContinue'; Install-Module AutomatedLab -Scope AllUsers -AllowClobber -SkipPublisherCheck -Force; (Get-Module AutomatedLab -ListAvailable).Version.ToString()"
         if ($LASTEXITCODE -ne 0) { throw "AutomatedLab could not be installed (code $LASTEXITCODE)." }
 
+        # Once as everybody loads it, and once from the folders that the app allows.
+        $load = "try { Import-Module AutomatedLab -ErrorAction Stop; 'It loads.' } catch { `"It does not load: `$_`"; `$_.InvocationInfo.PositionMessage; `$_.ScriptStackTrace }"
+        Show 'Does AutomatedLab load' { powershell.exe -NoProfile -NonInteractive -Command $load }
+        Show 'Does it load from the folders of the app' {
+            powershell.exe -NoProfile -NonInteractive -Command "`$env:PSModulePath = `"`$PSHOME\Modules;`$env:ProgramFiles\WindowsPowerShell\Modules`"; $load"
+        }
+
         $store = New-Item (Join-Path $env:ProgramData 'AutomatedLab\Labs') -ItemType Directory -Force
         Copy-Item tests\LabManager.Core.Tests\Fixtures\lab2 $store -Recurse
         New-VMSwitch -Name externalswitch -SwitchType Internal | Out-Null
