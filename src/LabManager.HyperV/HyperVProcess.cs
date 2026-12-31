@@ -15,11 +15,7 @@ public sealed record HyperVInvocation(string Operation, string Script, string Pa
 }
 
 /// <summary>What a short-lived powershell.exe produced.</summary>
-public sealed record HyperVProcessOutput(int ExitCode, string StdOut, string StdErr, bool TimedOut)
-{
-    /// <summary>False when the process ended before the script did.</summary>
-    public bool HasResult => StdOut.Contains(HyperVScripts.ResultMarker, StringComparison.Ordinal);
-}
+public sealed record HyperVProcessOutput(int ExitCode, string StdOut, string StdErr, bool TimedOut);
 
 /// <summary>Runs one invocation. Replaceable so tests can assert on the invocation without running it.</summary>
 public interface IHyperVProcessRunner

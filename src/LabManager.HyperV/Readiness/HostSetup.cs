@@ -415,11 +415,9 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
         if (wanted.Source is { } source && ModuleSource.From(source.Name, source.Address) != source)
             throw new InvalidOperationException($"Modules cannot come from {source}.");
 
-        var invocation = new HyperVInvocation(item.Id, HyperVScripts.ComposeWithoutHyperV(script), payload.GetRawText(), timeout) { NeedsCleanProfile = needsCleanProfile };
-        var output = await runner.RunAsync(invocation, cancellationToken);
-
-        // Commands of Windows can end the process, as Enable-WSManCredSSP does at times. Every script can run again.
-        if (output is { TimedOut: false, HasResult: false }) output = await runner.RunAsync(invocation, cancellationToken);
+        var output = await runner.RunAsync(
+            new HyperVInvocation(item.Id, HyperVScripts.ComposeWithoutHyperV(script), payload.GetRawText(), timeout) { NeedsCleanProfile = needsCleanProfile },
+            cancellationToken);
         var result = HyperVOperationResult.FromOutput(item.Id, output);
         return result.Success ? result : throw new InvalidOperationException($"{item.Name}: {result.Error}");
     }
