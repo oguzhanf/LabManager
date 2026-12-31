@@ -81,7 +81,10 @@ internal sealed partial class AzureNetworkActions
             $"Inside {string.Join(" or ", network.AddressSpace)}. Azure keeps {NetworkRules.ReservedAddresses} addresses of each subnet for itself.");
         var group = form.Optional("Security group", Near(Azure.SecurityGroups), before.SecurityGroupId, help: "Its rules decide who can connect to the machines in the subnet.");
         var table = form.Optional("Route table", Near(Azure.RouteTables), before.RouteTableId, "None: Azure's own routes");
-        var gateway = form.Optional("NAT gateway", Near(Azure.NatGateways), before.NatGatewayId, help: "The way to the internet. All machines behind it have its public address there.");
+        var gateways = Near(Azure.NatGateways).Where(g => !Azure.Networks.Any(n => !ArmId.Same(n.Id, network.Id) && n.Subnets.Any(s => ArmId.Same(s.NatGatewayId, g.Id)))).ToList();
+        var gateway = form.Optional("NAT gateway", gateways, before.NatGatewayId, help: gateways.Count > 0
+            ? "The way to the internet. All machines behind it have its public address there."
+            : "The way to the internet. There is none that this network can use: a gateway serves one network. The menu of the network adds one.");
         var old = before.HasDefaultOutbound && subnet is not null
             ? form.Check("Machines without another way out use the one Azure gives them", true, "An address nobody chose, which can change at any time. Azure no longer does this for new subnets.") : null;
 
@@ -199,7 +202,7 @@ internal sealed partial class AzureNetworkActions
         var form = new AzureForm();
         var name = rule is null ? form.Text("Name", hint: "allow-https", help: NameIsFixed) : null;
         var direction = form.Choice("Traffic", ["Coming in", "Going out"], before.IsInbound ? 0 : 1);
-        var action = form.Choice("Is", ["Allowed", "Denied"], before.Allows ? 0 : 1);
+        var action = form.Choice("This traffic is", ["Allowed", "Denied"], before.Allows ? 0 : 1);
         var protocol = form.Choice("Protocol", ["TCP", "UDP", "ICMP, such as ping", "Any"], Math.Max(0, Array.FindIndex(protocols, p => ArmId.Same(p, before.Protocol))));
         var ports = form.Text("Ports", string.Join(", ", before.Ports), "443, 8080-8090", "Numbers and ranges, or * for all.");
         var from = form.Text("From", string.Join(", ", before.Sources), "203.0.113.10", "Addresses and ranges, one service tag such as VirtualNetwork or Internet, or * for everywhere.");
@@ -304,8 +307,8 @@ internal sealed partial class AzureNetworkActions
         // In the order of BastionDraft.Tiers.
         string[] tiers =
         [
-            "Developer: free, one connection at a time, for this network only", "Basic: also for connected networks",
-            "Standard: more connections, and Windows' own Remote Desktop client", "Premium: also records what happens on the screen",
+            "Developer: free, one at a time, for this network only", "Basic: also for connected networks",
+            "Standard: more connections, and Windows' own client", "Premium: also records what happens on the screen",
         ];
         var before = host is null ? new BastionDraft { Name = $"bastion-{network!.Name}", NetworkId = network.Id }
             : new BastionDraft { Id = host.Id, Name = host.Name, NetworkId = host.NetworkId, Tier = host.Sku, Instances = host.Instances, AllowsNativeClients = host.AllowsNativeClients };
@@ -341,14 +344,19 @@ internal sealed partial class AzureNetworkActions
         {
             var regions = await AzureFeature.Limits.GetRegionsAsync(cancellationToken);
             var name = form.Text("Name", hint: "cloud.contoso.com", help: "Names in it end with this. Only networks linked to the zone can look them up.");
-            var place = form.Place(Azure, regions);
-            var links = Azure.Networks.OrderBy(n => n.Name, StringComparer.CurrentCultureIgnoreCase).Select(n => (n.Id, Box: form.Check($"Link the network '{n.Name}'", true))).ToList();
-            var registers = form.Check("Machines of these networks get a record by themselves", true, "Only one zone can do that for a network.");
+            var place = form.Place(Azure, regions, "Where the resource group goes, if it is new. The zone itself works in every region.");
+            var links = Azure.Networks.OrderBy(n => n.Name, StringComparer.CurrentCultureIgnoreCase).Select(n => (n.Id, Box: form.Check($"Link the network '{n.Name}'", n.DnsServers.Count == 0,
+                n.DnsServers.Count == 0 ? "" : "It has DNS servers of its own. Its machines find the names only when these forward them."))).ToList();
+            var registers = form.Check("Machines of these networks get a record by themselves",
+                links.All(l => l.Box.IsChecked != true || NetworkRules.CheckRegistration(Azure, l.Id, "") is null), "Only one zone can do that for a network.");
             return () => new ZoneDraft(name.Text.Trim().ToLowerInvariant(), place()) { Links = [.. links.Where(l => l.Box.IsChecked == true).Select(l => new ZoneLinkDraft(l.Id, registers.IsChecked == true))] };
-        }, d => new[] { NetworkRules.CheckZone(d.Name), NetworkRules.CheckName(ArmTypes.ResourceGroups, d.Place.Group) }.OfType<string>(), isNew: true);
+        }, d => new[] { NetworkRules.CheckZone(d.Name), NetworkRules.CheckName(ArmTypes.ResourceGroups, d.Place.Group) }.OfType<string>().Concat(d.Links.SelectMany(l => CheckRegistration(l, d.Name))), isNew: true);
 
         if (wanted is not null) await ReviewAsync($"Create the zone '{wanted.Name}'", ct => Plans.CreateZoneAsync(wanted, ct));
     }
+
+    private static IEnumerable<string> CheckRegistration(ZoneLinkDraft link, string zone) =>
+        link.RegistersMachines && NetworkRules.CheckRegistration(Azure, link.NetworkId, zone) is { } taken ? [taken] : [];
 
     /// <param name="link">Null to link another network.</param>
     private async Task LinkZoneAsync(AzureDnsZone zone, AzureDnsZoneLink? link)
@@ -357,10 +365,10 @@ internal sealed partial class AzureNetworkActions
 
         var form = new AzureForm();
         var network = link is null ? form.Choice("Network", [.. others.Select(n => n.Name)]) : null;
-        var registers = form.Check("Its machines get a record by themselves", link?.RegistersMachines ?? true, "Only one zone can do that for a network.");
+        var registers = form.Check("Its machines get a record by themselves", link?.RegistersMachines ?? NetworkRules.CheckRegistration(Azure, others[0].Id, zone.Name) is null, "Only one zone can do that for a network.");
 
         var wanted = await form.AskAsync(root()!, link is null ? $"Link a network to '{zone.Name}'" : $"Change the link of '{ArmId.NameOf(link.NetworkId)}'",
-            () => new ZoneLinkDraft(link?.NetworkId ?? others[network!.SelectedIndex].Id, registers.IsChecked == true), _ => [], isNew: false);
+            () => new ZoneLinkDraft(link?.NetworkId ?? others[network!.SelectedIndex].Id, registers.IsChecked == true), d => CheckRegistration(d, zone.Name), isNew: false);
 
         if (wanted is not null) await ReviewAsync($"Link '{ArmId.NameOf(wanted.NetworkId)}' to '{zone.Name}'", ct => Plans.LinkZoneAsync(zone.Id, wanted, ct));
     }

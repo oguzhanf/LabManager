@@ -38,9 +38,10 @@ public sealed partial class PlanReview : UserControl
             _secrets[secret.Name] = box;
             SecretPanel.Children.Add(box);
         }
-        SecretPanel.Visibility = Show.If(plan.Secrets.Count > 0);
+        // What cannot be applied needs no answer.
+        SecretPanel.Visibility = Show.If(plan.Secrets.Count > 0 && plan.Blockers.Count == 0);
 
-        ConfirmPanel.Visibility = Show.If(plan.IsDestructive);
+        ConfirmPanel.Visibility = Show.If(plan.IsDestructive && plan.Blockers.Count == 0);
         ConfirmText.Text = $"This plan deletes or replaces something. Type '{plan.ConfirmationName}' to confirm:";
         ConfirmBox.PlaceholderText = plan.ConfirmationName ?? "";
         AutomationProperties.SetName(ConfirmBox, $"Type {plan.ConfirmationName} to confirm");

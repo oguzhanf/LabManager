@@ -115,8 +115,9 @@ public class LabBuilderTests
 
         Assert.Null(PlanGuard.FindDefect(plan));
         Assert.Equal([CapabilityArea.Labs], plan.Areas);
-        Assert.Equal(["Create lab net", "NoChange Default Switch", $"Create {draft.Machines[0].Name}", $"Create {draft.Machines[1].Name}", "Update demo"], plan.Steps.Select(s => $"{s.Action} {s.Resource.Name}"));
+        Assert.Equal(["Create lab net", "NoChange Default Switch", $"Create {draft.Machines[0].Name}", $"Create {draft.Machines[1].Name}", "Create demo"], plan.Steps.Select(s => $"{s.Action} {s.Resource.Name}"));
         Assert.Contains(plan.Steps[2].Changes, c => c is { Name: "Network", After: "lab net, 192.168.90.10/24" });
+        Assert.Equal(RoleDefaults.TitleOf("RootDC"), plan.Steps[^1].Changes[0].After);
         Assert.Equal(["It is tight."], plan.Warnings);
         Assert.Contains(@"in 'D:\AutomatedLab-VMs'", plan.Summary);
         Assert.False(plan.IsDestructive);
@@ -138,7 +139,7 @@ public class LabBuilderTests
         }, undeployed: ["CL1", "CL2"], Now);
 
         Assert.Null(PlanGuard.FindDefect(plan));
-        Assert.Equal(["Delete SRV1 True", "Delete CL1 False", "Update DC1 False", "Create WEB1 False", "Create CL2 False", "Update demo False"], plan.Steps.Select(s => $"{s.Action} {s.Resource.Name} {s.IsDestructive}"));
+        Assert.Equal(["Delete SRV1 True", "Delete CL1 False", "Update DC1 False", "Create WEB1 False", "Create CL2 False", "Create demo False"], plan.Steps.Select(s => $"{s.Action} {s.Resource.Name} {s.IsDestructive}"));
         Assert.Equal(new PropertyChange("Processors", "2", "4"), Assert.Single(plan.Steps[2].Changes));
         Assert.Contains("'SQL1' keeps its size", Assert.Single(plan.Warnings));
         Assert.Equal("demo", plan.ConfirmationName);

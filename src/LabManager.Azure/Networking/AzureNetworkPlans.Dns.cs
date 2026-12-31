@@ -32,11 +32,9 @@ public sealed partial class AzureNetworkPlans
     private static void CheckLink(Work work, string zone, ZoneLinkDraft link)
     {
         var network = work.Network(link.NetworkId);
-        var links = work.Azure.PrivateZones.SelectMany(z => z.Links.Select(l => (Zone: z, Link: l))).Where(l => ArmId.Same(l.Link.NetworkId, network.Id)).ToList();
-        if (link.RegistersMachines && links.FirstOrDefault(l => l.Link.RegistersMachines && !ArmId.Same(l.Zone.Name, zone)).Zone is { } other)
-            work.Block($"Machines of '{network.Name}' already register in '{other.Name}', and a network can only do that in one zone.");
-        if (links.FirstOrDefault(l => ArmId.Same(l.Zone.Name, zone)).Zone is { } same)
-            work.Block($"'{network.Name}' is already linked to a zone '{same.Name}'.");
+        if (link.RegistersMachines) work.Block(NetworkRules.CheckRegistration(work.Azure, network.Id, zone));
+        if (work.Azure.PrivateZones.Any(z => ArmId.Same(z.Name, zone) && z.Links.Any(l => ArmId.Same(l.NetworkId, network.Id))))
+            work.Block($"'{network.Name}' is already linked to a zone '{zone}'.");
         if (network.DnsServers.Count > 0)
             work.Plan.Warnings.Add($"'{network.Name}' has DNS servers of its own. Its machines only find names of the zone when these forward them to {NetworkRules.AzureDns}.");
     }
@@ -67,7 +65,8 @@ public sealed partial class AzureNetworkPlans
 
         if (zone.Links.FirstOrDefault(l => ArmId.Same(l.NetworkId, draft.NetworkId)) is { } now)
         {
-            if (now.RegistersMachines != draft.RegistersMachines)
+            if (draft.RegistersMachines) work.Block(NetworkRules.CheckRegistration(work.Azure, draft.NetworkId, zone.Name));
+            if (!work.IsBlocked && now.RegistersMachines != draft.RegistersMachines)
                 work.Plan.Update(now.Id, await work.ReadAsync(now.Id, cancellationToken), Properties(new JsonObject { ["registrationEnabled"] = draft.RegistersMachines }),
                     [new("Records for its machines", RegistrationText(now.RegistersMachines), RegistrationText(draft.RegistersMachines))]);
             return await FinishAsync(work, cancellationToken);
@@ -123,8 +122,8 @@ public sealed partial class AzureNetworkPlans
 
         var records = await AzureReader.ReadRecordsAsync(work.Api, zoneId, cancellationToken);
         var sameName = records.Where(r => ArmId.Same(r.Name, draft.Name) && !ArmId.Same(r.Id, draft.Id)).ToList();
-        if (sameName.FirstOrDefault(r => r.Type == type) is not null) work.Block($"There is already a {type} record '{draft.Name}'. Add the value to that one.");
-        else if (sameName.FirstOrDefault(r => type == "CNAME" || r.Type == "CNAME") is { } other) work.Block($"'{draft.Name}' has a {other.Type} record. A name with a CNAME record takes no other.");
+        if (sameName.Any(r => r.Type == type)) work.Block($"There is already a record '{draft.Name}' of the type {type}. Add the value to that one.");
+        else if (sameName.FirstOrDefault(r => type == "CNAME" || r.Type == "CNAME") is { } other) work.Block($"There is already a record '{draft.Name}' of the type {other.Type}. A name with a CNAME record takes no other.");
         if (records.FirstOrDefault(r => ArmId.Same(r.Id, draft.Id)) is { IsAutomatic: true } automatic) work.Block($"Azure keeps the record '{automatic.Name}' for a machine. It cannot be changed.");
         if (work.IsBlocked) return await FinishAsync(work, cancellationToken);
 

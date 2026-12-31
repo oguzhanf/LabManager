@@ -30,8 +30,9 @@ internal static class AzureBackend
     public static void StartProgram(string program, string arguments) => throw new InvalidOperationException(Backend.Refusal);
 
     /// <summary>
-    /// Signed in from the start. <c>--azure out</c>, <c>--azure expired</c> and <c>--azure none</c> show what the pages look like
-    /// before a sign-in, after it has expired, and in a build without an app registration.
+    /// Signed in from the start. <c>--azure out</c>, <c>--azure expired</c>, <c>--azure confirm</c> and <c>--azure none</c> show what
+    /// the pages look like before a sign-in, after it has expired, when Azure wants a stronger one, and in a build without an app
+    /// registration.
     /// </summary>
     private sealed class SampleSession : IAzureSignIn
     {
@@ -57,6 +58,7 @@ internal static class AzureBackend
                 "out" => AzureSessionInfo.SignedOut,
                 "none" => AzureSessionInfo.SignedOut with { Detail = AzureApplication.NotSetUp },
                 "expired" => SignedIn with { State = AzureSessionState.Expired, Detail = "The last sign-in has expired." },
+                "confirm" => SignedIn with { State = AzureSessionState.Expired, Detail = "Azure asks you to confirm who you are, for example with multi-factor authentication." },
                 _ => SignedIn,
             };
         }

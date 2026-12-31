@@ -46,7 +46,7 @@ internal class FieldList
     public TextBox Number(string header, int value, string help = "")
     {
         var box = Text(header, value.ToString(), help: help);
-        (box.Width, box.HorizontalAlignment) = (200, HorizontalAlignment.Left);
+        (box.Width, box.HorizontalAlignment) = (280, HorizontalAlignment.Left);
         box.InputScope = new InputScope { Names = { new InputScopeName(InputScopeNameValue.Number) } };
         return box;
     }
@@ -144,6 +144,7 @@ internal abstract class Form : FieldList
             DefaultButton = ContentDialogButton.Primary,
             IsPrimaryButtonEnabled = false,
         };
+        dialog.Resources["ContentDialogMaxHeight"] = Math.Max(400, root.Size.Height - 80);
 
         void Update(bool saysWhy)
         {

@@ -84,8 +84,8 @@ public static class HostLabReview
 
     private static void AddRoles(List<ChangeStep> steps, string lab, IEnumerable<MachineDraft> machines)
     {
-        var roles = machines.Where(m => m.Roles.Count > 0).Select(m => new PropertyChange(m.Name, null, string.Join(", ", m.Roles.Select(r => r.Name)))).ToList();
-        if (roles.Count > 0) steps.Add(Step(ChangeAction.Update, new PlanResource("Lab", lab, null, Here), "Install the roles of the machines", roles, "Remove the machines to undo it."));
+        var roles = machines.Where(m => m.Roles.Count > 0).Select(m => new PropertyChange(m.Name, null, string.Join(", ", m.Roles.Select(r => RoleDefaults.TitleOf(r.Name))))).ToList();
+        if (roles.Count > 0) steps.Add(Step(ChangeAction.Create, new PlanResource("Lab", lab, null, Here), "Install the roles of the machines", roles, "Remove the machines to undo it."));
     }
 
     private static ChangeStep Step(ChangeAction action, PlanResource resource, string title, IReadOnlyList<PropertyChange> shown, string note, bool isLoss = false) => new()

@@ -46,5 +46,7 @@ annotations have the command that downloads them.
 | `[pictures]` | The main pages with sample data, light and dark |
 | `[pictures Home LabDetail:lab1]` | Only these pages |
 | `[pictures Labs Labs=View]` | This page while the area Labs is at View |
+| `[forms]` | Forms filled in, and the review that follows each. `tools/sample-forms.ps1` has the list |
+| `[forms rule nat Dark]` | Only these forms, dark instead of light |
 
 `.github/workflows/build.yml` has the jobs, and `.github/scripts/build.ps1` has what they do.
