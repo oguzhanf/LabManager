@@ -88,6 +88,9 @@ internal sealed class NewLabViewModel
     /// <summary>The networks a new one must stay clear of.</summary>
     public AddressPlan? Addresses { get; private set; }
 
+    /// <summary>The switches of this host with their addresses. Null while nobody has looked.</summary>
+    private IReadOnlyList<SwitchFacts>? _switches;
+
     // ---- Following it ----
 
     /// <summary>Raised after every change. True when the fields have to be shown again, false while somebody types in one.</summary>
@@ -151,6 +154,15 @@ internal sealed class NewLabViewModel
         _ownSizes.UnionWith(draft.Machines.Where(m => m.AzureSize.Length > 0).Select(m => m.Id));
         _ownNames.UnionWith(draft.Machines.Select(m => m.Id));
         if (Addresses is { } addresses) draft.UseAddresses(addresses);
+        ShareSwitches();
+    }
+
+    /// <summary>Every draft has to know them, because a new machine gets its address and its gateway from there.</summary>
+    private void ShareSwitches()
+    {
+        if (_switches is null) return;
+        Draft.UseSwitches(_switches);
+        Baseline?.UseSwitches(_switches);
     }
 
     /// <summary>
@@ -166,6 +178,7 @@ internal sealed class NewLabViewModel
         (Lab, _context) = (lab, ModifyContext.From(lab));
         Baseline = LabDraftFromDefinition.Create(lab);
         Draft = before is null ? LabDraftFromDefinition.Create(lab) : LabDraftFromDefinition.Refresh(lab, Draft, keepsAll ? before : null);
+        ShareSwitches();
 
         // What was selected is the same machine for the user, and another object here.
         _selection.UnionWith(Draft.Machines.Where(m => m.IsExisting && selected.Contains(m.ExistingName)).Select(m => m.Id));
@@ -175,6 +188,7 @@ internal sealed class NewLabViewModel
     {
         if (Lab is null) return;
         Draft = LabDraftFromDefinition.Create(Lab);
+        ShareSwitches();
         ClearSelection();
     }
 
@@ -220,7 +234,7 @@ internal sealed class NewLabViewModel
         [
             .. overview.Switches.Select(s => new SwitchChoice(
                 s.Name,
-                s.SwitchType switch { SwitchType.External => DraftSwitchType.External, SwitchType.Private => DraftSwitchType.Private, _ => DraftSwitchType.Internal },
+                TypeOf(s.SwitchType),
                 s.SwitchType == SwitchType.External ? HostFacts.AdapterNameFor(s.NetAdapterDescription) : "")),
         ];
 
@@ -240,11 +254,28 @@ internal sealed class NewLabViewModel
         };
     }
 
-    public void SetAddresses(AddressPlan addresses)
+    /// <summary>Whether the switches of this host are others by now, or have other addresses.</summary>
+    public bool IsNews(NetworkOverview host) => _switches is null || !_switches.SequenceEqual(SwitchFacts.From(host));
+
+    /// <param name="host">The networks of this host.</param>
+    /// <param name="addresses">What they and all others use.</param>
+    public void SetNetworks(NetworkOverview host, AddressPlan addresses)
     {
         Addresses = addresses;
+        var before = _switches;
+        _switches = SwitchFacts.From(host);
+
+        // A network of this lab that somebody has made on this host meanwhile is one of its switches now.
+        if (before is not null && !IsModify)
+            foreach (var made in host.Network.Switches.Where(s => !before.Any(b => b.Name.Equals(s.Name, StringComparison.OrdinalIgnoreCase))))
+                if (Draft.FindNetwork(made.Name) is { IsExisting: false } network)
+                    (network.IsExisting, network.SwitchType, network.AddressSpace) = (true, TypeOf(made.Type), "");
+
+        ShareSwitches();
         if (!IsModify) Draft.UseAddresses(addresses);
     }
+
+    private static DraftSwitchType TypeOf(SwitchType type) => type switch { SwitchType.External => DraftSwitchType.External, SwitchType.Private => DraftSwitchType.Private, _ => DraftSwitchType.Internal };
 
     /// <param name="gap">Why Azure has not answered, as the beginning of a sentence.</param>
     public void SetAzureGap(string gap) => Host = Host with { AzureGap = gap };
@@ -346,7 +377,7 @@ internal sealed class NewLabViewModel
     public MachineDraft AddServer(string role, IReadOnlyList<string> networks)
     {
         var machine = Add(role, network: networks.FirstOrDefault());
-        machine.Nics.AddRange(networks.Skip(1).Select(n => new NicDraft { Network = n }));
+        machine.Nics.AddRange(networks.Skip(1).Select(n => Draft.Connect(new NicDraft(), n)));
         return machine;
     }
 

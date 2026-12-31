@@ -39,6 +39,9 @@ public sealed partial class LabBuilderView : UserControl
 
     private CancellationTokenSource _open = new();
     private string? _modifyName;
+
+    /// <summary>The job that makes a network of the lab.</summary>
+    private string? _networkJob;
     private LabSourcesInfo? _sources;
 
     /// <summary>The reading of Azure that says which machines of the lab exist.</summary>
@@ -53,7 +56,7 @@ public sealed partial class LabBuilderView : UserControl
         InitializeComponent();
 
         var drag = new PointerDragController(DragLayer, DragLabel, Run);
-        _inspector = new LabInspector(Pane, _model, Run);
+        _inspector = new LabInspector(Pane, _model, Run, MakeNetwork);
         Palette.Attach(_model, drag, Run);
         Picture.Attach(_model, drag, Run);
         Check.Attach(_model);
@@ -106,12 +109,14 @@ public sealed partial class LabBuilderView : UserControl
         _open.Cancel();
         _pricing.Stop();
         AzureMonitor.Changed -= OnAzureChanged;
+        NetworkMonitor.Shared.Updated -= OnNetworksUpdated;
         AppServices.Access.Changed -= OnLevelChanged;
     }
 
     private void Begin()
     {
         AzureMonitor.Changed += OnAzureChanged;
+        NetworkMonitor.Shared.Updated += OnNetworksUpdated;
         AppServices.Access.Changed += OnLevelChanged;
 
         var isModify = _modifyName is not null;
@@ -137,7 +142,7 @@ public sealed partial class LabBuilderView : UserControl
             await fill(cancellationToken);
             ShowAll();
 
-            if (await BuilderSources.ReadAddressesAsync(cancellationToken) is { } addresses) Learn(() => _model.SetAddresses(addresses));
+            if (await BuilderSources.ReadNetworksAsync(cancellationToken) is { } networks) Learn(() => _model.SetNetworks(networks.Overview, networks.Addresses));
             await ReadMediaAsync(force: false, cancellationToken);
         }
         catch (OperationCanceledException)
@@ -207,6 +212,24 @@ public sealed partial class LabBuilderView : UserControl
         {
             RescanItem.IsEnabled = true;
         }
+    }
+
+    // ---- The networks of this host ----
+
+    /// <summary>Makes a new network of the lab at once, because only this host can give it NAT. The lab then uses it as it is.</summary>
+    private void MakeNetwork(NetworkDraft network) => Start(async _ =>
+    {
+        _networkJob = await new NetworkActions(() => XamlRoot).NewNetworkAsync(name: network.Name);
+        Follow(_networkJob);
+    });
+
+    private void OnNetworksUpdated()
+    {
+        if (_model.IsAzure || NetworkMonitor.Shared.Current is not { } state || !_model.IsNews(state.Overview)) return;
+
+        if (App.Host.Current is { } host) _model.SetHost(new InventoryResult { Overview = host }, _sources);
+        Learn(() => _model.SetNetworks(state.Overview, state.Addresses));
+        Palette.Render();
     }
 
     // ---- Azure ----
@@ -435,7 +458,7 @@ public sealed partial class LabBuilderView : UserControl
         if (!_model.IsModify)
         {
             ShowState();
-            if (job.Status != JobStatus.Succeeded) return;
+            if (job.Status != JobStatus.Succeeded || job.JobId == _networkJob) return;
 
             var name = _model.Draft.Name;
             var open = new Button { Content = "Open the lab" };

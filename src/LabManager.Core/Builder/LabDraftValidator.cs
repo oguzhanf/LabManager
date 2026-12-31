@@ -145,7 +145,7 @@ public static partial class LabDraftValidator
         }
 
         CheckForest(draft, modify is not null, Error, Warn);
-        CheckAddresses(draft, Error);
+        CheckAddresses(draft, Error, modify is null ? Error : Warn);
         if (draft.Azure is not null) CheckReservedAddresses(draft, Error);
 
         if (draft.Machines.Count == 0)
@@ -352,6 +352,11 @@ public static partial class LabDraftValidator
         if (m.Nics.Count == 0)
             error($"{subject} has no network adapter. Drag it into a network.", subject);
 
+        // Without a choice, AutomatedLab gives it the domain controller.
+        var servers = m.Nics.SelectMany(n => LabScriptGenerator.SplitList(n.Dns)).ToList();
+        if (m.DomainName.Length > 0 && servers.Count > 0 && !AddressesOfControllers(draft, m.DomainName).Intersect(servers).Any())
+            warn($"{subject}: the DNS servers that you chose have to know the domain '{m.DomainName}', or it cannot join. Leave them empty to use the domain controller.", subject);
+
         foreach (var nic in m.Nics)
         {
             if (nic.Network.Length == 0)
@@ -381,6 +386,11 @@ public static partial class LabDraftValidator
                 error($"{subject}: {role.Name} is installed from an ISO. Put one into the ISOs folder of LabSources, or choose the file.", subject);
         }
     }
+
+    /// <summary>Those that are known. AutomatedLab chooses an automatic one later.</summary>
+    private static IEnumerable<string> AddressesOfControllers(LabDraft draft, string domain) => draft.Machines
+        .Where(m => m.DomainName.Equals(domain, StringComparison.OrdinalIgnoreCase) && (m.HasRole("RootDC") || m.HasRole("FirstChildDC") || m.HasRole("DC")))
+        .SelectMany(m => m.Nics).Select(n => n.Ipv4.Split('/')[0]).Where(a => a.Length > 0);
 
     private static void CheckHardware(MachineDraft m, string subject, Action<string, string?> error)
     {
@@ -436,7 +446,8 @@ public static partial class LabDraftValidator
             warn("A subordinate certificate authority normally needs a root CA in the same lab.", null);
     }
 
-    private static void CheckAddresses(LabDraft draft, Action<string, string?> error)
+    /// <param name="taken">Says that something on this host has an address. A change can also remove the machine that has it.</param>
+    private static void CheckAddresses(LabDraft draft, Action<string, string?> error, Action<string, string?> taken)
     {
         var assigned = new Dictionary<(string Network, uint Address), string>();
 
@@ -488,6 +499,8 @@ public static partial class LabDraftValidator
 
                         if (net is not null && !assigned.TryAdd((net.Name.ToUpperInvariant(), ip.Address), m.Name))
                             error($"{m.Name}: {Cidr.Format(ip.Address)} is already used by {assigned[(net.Name.ToUpperInvariant(), ip.Address)]} on network '{net.Name}'.", m.Name);
+                        else if (draft.FindSwitch(nic.Network)?.InUse.Contains(new Ipv4Address(ip.Address)) == true)
+                            taken($"{m.Name}: {Cidr.Format(ip.Address)} is already used on '{nic.Network}', by this computer or a machine there.", m.Name);
                         break;
                 }
             }

@@ -176,7 +176,7 @@ public sealed partial class LabCanvas : UserControl
         if (network is null) return heading;
 
         var kind = model.IsAzure ? "" : network.IsExisting && !model.IsModify ? $"{network.SwitchType} switch of this host" : $"{network.SwitchType}";
-        var facts = Caption(string.Join("  ·  ", new[] { kind, network.AddressSpace }.Where(t => t.Length > 0)));
+        var facts = Caption(string.Join("  ·  ", new[] { kind, network.AddressSpace, model.Draft.FindSwitch(network.Name)?.Gateway is null ? "" : "NAT" }.Where(t => t.Length > 0)));
         facts.VerticalAlignment = VerticalAlignment.Center;
         heading.Children.Add(facts);
 

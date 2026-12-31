@@ -8,8 +8,10 @@ internal static class DraftAddresses
     /// nothing uses.
     ///
     /// AutomatedLab could do this itself, but on this host it only avoids addresses it has recorded as issued, and
-    /// that record is not always complete in older lab files. In Azure it counts through the virtual network as a
-    /// whole and stops when the next address is in no subnet.
+    /// that record is not always complete in older lab files. It knows nothing of other labs on the same switch. In Azure
+    /// it counts through the virtual network as a whole and stops when the next address is in no subnet.
+    ///
+    /// A switch that this lab brings along is empty, so there AutomatedLab chooses.
     /// </summary>
     /// <param name="machines">The machines to copy. Their addresses that are already fixed are kept.</param>
     /// <param name="others">Machines that already are in the networks.</param>
@@ -33,11 +35,13 @@ internal static class DraftAddresses
         }
 
         foreach (var address in inUse) Take(address);
+        foreach (var address in draft.Networks.SelectMany(n => draft.FindSwitch(n.Name)?.InUse ?? [])) used.Add(address.Value);
 
         foreach (var nic in copies.SelectMany(m => m.Nics).Where(n => n.Addressing == NicAddressing.Auto))
         {
             var network = draft.FindNetwork(nic.Network);
             if (network is null || network.AddressSpace.Length == 0 || !Cidr.TryParse(network.AddressSpace, out var space)) continue;
+            if (draft.Azure is null && !network.IsExisting) continue;
             if (space.Prefix > 30) continue;
 
             // On this host .1 to .3 are left to the host adapter, a router and whatever AutomatedLab reserves. Azure

@@ -23,10 +23,13 @@ internal static class BuilderSources
     public static string FavouriteRegion => (AzureFeature.Inventory.Current is { } azure ? azure.Machines.Select(m => m.Location).Concat(azure.Networks.Select(n => n.Location)) : [])
         .GroupBy(r => r, StringComparer.OrdinalIgnoreCase).OrderByDescending(g => g.Count()).FirstOrDefault()?.Key ?? "";
 
-    /// <summary>Which addresses are free. It waits for the networks of all features, which can take some seconds.</summary>
+    /// <summary>
+    /// The switches of this host, and which addresses are free. It waits for the networks of all features, which can take some
+    /// seconds.
+    /// </summary>
     /// <returns>Null while the network area is off.</returns>
-    public static async Task<AddressPlan?> ReadAddressesAsync(CancellationToken cancellationToken) =>
-        AppServices.Access.CanView(CapabilityArea.Network) ? (await NetworkMonitor.Shared.GetAsync(cancellationToken)).Addresses : null;
+    public static async Task<NetworkState?> ReadNetworksAsync(CancellationToken cancellationToken) =>
+        AppServices.Access.CanView(CapabilityArea.Network) ? await NetworkMonitor.Shared.GetAsync(cancellationToken) : null;
 
     /// <param name="region">"westeurope", or empty.</param>
     /// <exception cref="ArmException">Azure did not answer.</exception>

@@ -164,6 +164,10 @@ public sealed class LabDraft
     [JsonIgnore]
     public AddressPlan? Addresses { get; set; }
 
+    /// <summary>The switches of this host, for the networks of the lab that are one of them. Empty while nobody has looked.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<SwitchFacts> Switches { get; private set; } = [];
+
     /// <summary>The ISO each role is installed from, by the name <see cref="RoleMedia.NameFor"/> gives it.</summary>
     public Dictionary<string, MediaFile> Media { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -210,6 +214,32 @@ public sealed class LabDraft
         foreach (var network in Networks.Where(n => !n.IsExisting && n.AddressSpace.Length == 0)) network.AddressSpace = NextAddressSpace();
     }
 
+    /// <summary>Takes note of the switches of this host. A network that is one of them gets the addresses that are there.</summary>
+    public void UseSwitches(IReadOnlyList<SwitchFacts> switches)
+    {
+        Switches = switches;
+        foreach (var network in Networks.Where(n => n.AddressSpace.Length == 0)) network.AddressSpace = FindSwitch(network.Name)?.Range?.ToString() ?? "";
+    }
+
+    /// <summary>What is known about the switch that a network of the lab is, or null.</summary>
+    public SwitchFacts? FindSwitch(string network) => Azure is null && FindNetwork(network) is { IsExisting: true }
+        ? Switches.FirstOrDefault(s => s.Name.Equals(network, StringComparison.OrdinalIgnoreCase)) : null;
+
+    /// <summary>
+    /// The way of an adapter to other networks: the gateway that the user chose, or this host when it has NAT for the network.
+    /// A machine has only one such way, and a router of the lab comes before this host.
+    /// </summary>
+    public string GatewayOf(MachineDraft machine, NicDraft nic)
+    {
+        bool IsOutside(NicDraft other) => FindNetwork(other.Network) is { SwitchType: DraftSwitchType.External };
+
+        if (machine.Nics.Any(n => n.Gateway.Length > 0 || n.Addressing == NicAddressing.Dhcp || IsOutside(n))
+            || Machines.Any(m => m.HasRole("Routing") && m.Nics.Any(IsOutside))) return nic.Gateway;
+
+        var first = machine.Nics.FirstOrDefault(n => FindSwitch(n.Network)?.Gateway is not null);
+        return ReferenceEquals(first, nic) ? $"{FindSwitch(nic.Network)!.Gateway}" : "";
+    }
+
     /// <summary>Adds a network that is an existing host switch. Returns the existing entry when already present.</summary>
     public NetworkDraft AddExistingNetwork(string name, DraftSwitchType type, string adapterName = "")
     {
@@ -224,6 +254,7 @@ public sealed class LabDraft
             AdapterName = adapterName,
         };
         Networks.Add(network);
+        UseSwitches(Switches);
         return network;
     }
 
@@ -262,7 +293,7 @@ public sealed class LabDraft
         machine.Name = DraftNaming.NextMachineName(this, roleName, reservedNames, DraftPlatform.IsClient(os));
 
         if (roleName is not null) machine.Roles.Add(new RoleDraft { Name = roleName });
-        if (Networks.Count == 1) machine.Nics.Add(new NicDraft { Network = Networks[0].Name });
+        if (Networks.Count == 1) machine.Nics.Add(Connect(new NicDraft(), Networks[0].Name));
 
         Machines.Add(machine);
         return machine;
@@ -307,11 +338,17 @@ public sealed class LabDraft
             machine.Nics.Add(target);
         }
 
-        target.Network = networkName;
-        target.Addressing = NicAddressing.Auto;
-        target.Ipv4 = "";
-        target.Gateway = "";
-        return target;
+        return Connect(target, networkName);
+    }
+
+    /// <summary>Puts an adapter on a network. An address that belongs to another network is of no use there.</summary>
+    /// <param name="network">The name of a network of the lab, or empty.</param>
+    public NicDraft Connect(NicDraft nic, string network)
+    {
+        nic.Network = network;
+        nic.Addressing = FindNetwork(network) is { SwitchType: DraftSwitchType.External } || FindSwitch(network) is { GivesAddresses: true } ? NicAddressing.Dhcp : NicAddressing.Auto;
+        (nic.Ipv4, nic.Gateway) = ("", "");
+        return nic;
     }
 
     public void DetachFromNetwork(MachineDraft machine, string networkName) =>

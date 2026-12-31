@@ -40,8 +40,8 @@ public sealed class WorkerImageTests : IClassFixture<WorkerFunctions>, IDisposab
 
         # AutomatedLab makes an image when there is none. It does not notice that bcdboot failed.
         $global:InstallLab = ${function:Install-Lab}
-        function global:Install-Lab {
-            if ("$args" -like '*-BaseImages*') {
+        function global:Install-Lab { [CmdletBinding()] param([switch]$BaseImages, [switch]$VMs)
+            if ($BaseImages) {
                 foreach ($machine in $global:Machines) {
                     $machine.OperatingSystem.BaseDiskPath = "$((Get-Lab).Target.Path)\BASE_Server2022.vhdx"
                     if (Test-Path $machine.OperatingSystem.BaseDiskPath) { continue }
@@ -49,7 +49,7 @@ public sealed class WorkerImageTests : IClassFixture<WorkerFunctions>, IDisposab
                     if ($global:Fail['nothing']) { foreach ($file in 'EFI\Boot\bootx64.efi', 'EFI\Microsoft\Boot\BCD') { $null = New-Item -Force "$(Get-Folder $machine.OperatingSystem.BaseDiskPath)\system\$file" } }
                 }
             }
-            & $global:InstallLab @args
+            & $global:InstallLab @PSBoundParameters
         }
 
         $null = New-Item -ItemType Directory -Force "$env:ProgramData\LabSources\Tools"

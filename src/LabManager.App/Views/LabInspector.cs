@@ -17,7 +17,8 @@ namespace LabManager.App.Views;
 /// something else is selected or a change needs other fields, but not while the user types.
 /// </summary>
 /// <param name="run">Runs a click and shows what went wrong.</param>
-internal sealed class LabInspector(DetailPane pane, NewLabViewModel model, Action<Action> run)
+/// <param name="makeNetwork">Makes a new network on this host at once, with NAT.</param>
+internal sealed class LabInspector(DetailPane pane, NewLabViewModel model, Action<Action> run, Action<NetworkDraft> makeNetwork)
 {
     private const string NoDomain = "None", NoNetwork = "None";
 
@@ -184,10 +185,13 @@ internal sealed class LabInspector(DetailPane pane, NewLabViewModel model, Actio
 
         if (model.IsModify || network.IsExisting)
         {
+            var known = model.Draft.FindSwitch(network.Name);
             Title(network.Name, model.IsModify ? $"{kind} of the lab" : "A virtual switch of this host");
-            Facts(new Fact("Type", model.IsAzure ? "" : network.SwitchType.ToString()), new Fact("Addresses", network.AddressSpace, IsCode: true), new Fact("Machines", $"{members}"));
+            Facts(new Fact("Type", model.IsAzure ? "" : network.SwitchType.ToString()), new Fact("Addresses", network.AddressSpace, IsCode: true),
+                new Fact("Other networks", known is null ? "" : DescribeWayOut(network, known)), new Fact("Machines", $"{members}"));
             Note(model.IsModify ? "The lab keeps this network. New machines can join it." : "The lab uses it as it is, and never changes or deletes it.");
-            if (!model.IsModify) Text("Its addresses", network.AddressSpace, v => network.AddressSpace = v, "192.168.90.0/24", "Empty means that AutomatedLab reads them from this host.");
+            if (!model.IsModify && known is not { Range: not null } and not { GivesAddresses: true })
+                Text("Its addresses", network.AddressSpace, v => network.AddressSpace = v, "192.168.90.0/24", "This computer has no address there, so machines only get automatic ones when you enter the range.");
             return;
         }
 
@@ -213,7 +217,16 @@ internal sealed class LabInspector(DetailPane pane, NewLabViewModel model, Actio
 
         Text("Addresses", network.AddressSpace, v => network.AddressSpace = v, "192.168.90.0/24", model.IsAzure ? "A part of the lab's virtual network." : "A range that nothing else uses.");
         Button("Find free addresses", () => model.FindAddresses(network));
+        if (!model.IsAzure && network.SwitchType == DraftSwitchType.Internal)
+            Button("Give it NAT…", () => makeNetwork(network), "Its machines then reach the internet and other networks through this computer. The network is made right away, and the lab uses it as it is.");
     }
+
+    private static string DescribeWayOut(NetworkDraft network, SwitchFacts known) =>
+        known.Gateway is { } gateway ? $"Through this computer, {gateway}"
+        : network.SwitchType == DraftSwitchType.External ? "Through the physical adapter"
+        : known.GivesAddresses ? "Through Windows, which also gives out the addresses"
+        : network.SwitchType == DraftSwitchType.Internal ? "None. This computer has no NAT for it."
+        : "None";
 
     // ---- Machines ----
 
@@ -385,16 +398,16 @@ internal sealed class LabInspector(DetailPane pane, NewLabViewModel model, Actio
         {
             if (machine.Nics.Count > 1) _fields.Add(HeaderWithRemove($"Adapter {index + 1}", () => machine.Nics.Remove(nic)));
 
-            Choice(model.IsAzure ? "Subnet" : "Network", [NoNetwork, .. networks], nic.Network.Length > 0 ? nic.Network : NoNetwork, i => nic.Network = i == 0 ? "" : networks[i - 1], redraws: true);
+            Choice(model.IsAzure ? "Subnet" : "Network", [NoNetwork, .. networks], nic.Network.Length > 0 ? nic.Network : NoNetwork, i => model.Draft.Connect(nic, i == 0 ? "" : networks[i - 1]), redraws: true);
             Choice("Address", ways, ways[Math.Min((int)nic.Addressing, ways.Length - 1)], i => nic.Addressing = (NicAddressing)i, redraws: true);
             if (nic.Addressing == NicAddressing.Static)
                 Text("IPv4 address with its length", nic.Ipv4, v => nic.Ipv4 = v, Ipv4Prefix.TryParse(model.Draft.FindNetwork(nic.Network)?.AddressSpace, out var range) ? $"{range.AddressAt(10)}/{range.Length}" : "192.168.90.10/24");
-            if (!model.IsAzure && nic.Addressing != NicAddressing.Dhcp) Text("Gateway", nic.Gateway, v => nic.Gateway = v, "None");
+            if (!model.IsAzure && nic.Addressing != NicAddressing.Dhcp) Text("Gateway", nic.Gateway, v => nic.Gateway = v, model.Draft.GatewayOf(machine, nic) is { Length: > 0 } way ? $"{way}, this computer" : "None");
             Text("DNS servers", nic.Dns, v => nic.Dns = v, "Chosen by AutomatedLab");
         }
 
         // Azure routes between the subnets, so a second adapter has no use there.
-        if (!model.IsAzure || machine.Nics.Count == 0) Button(machine.Nics.Count == 0 ? "Add a network adapter" : "Add another adapter", () => machine.Nics.Add(new NicDraft { Network = networks.FirstOrDefault(n => machine.Nics.All(o => o.Network != n)) ?? "" }));
+        if (!model.IsAzure || machine.Nics.Count == 0) Button(machine.Nics.Count == 0 ? "Add a network adapter" : "Add another adapter", () => machine.Nics.Add(model.Draft.Connect(new NicDraft(), networks.FirstOrDefault(n => machine.Nics.All(o => o.Network != n)) ?? "")));
     }
 
     private Grid HeaderWithRemove(string title, Action remove)

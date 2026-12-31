@@ -27,19 +27,20 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
 
     /// <summary>Plans a change, shows the plan, and applies it when the user agrees.</summary>
     /// <param name="confirm">What the user types when something is deleted. Null for the name of the first thing that is.</param>
-    public Task ReviewAsync(string title, Func<NetworkOverview, AddressPlan, NetworkPlanPart> request, string? confirm = null) =>
+    /// <returns>The id of the job, or null when the user did not agree.</returns>
+    public Task<string?> ReviewAsync(string title, Func<NetworkOverview, AddressPlan, NetworkPlanPart> request, string? confirm = null) =>
         PlanFlow.ReviewAndApplyAsync(root()!, title, ct => NetworkMonitor.Shared.PlanAsync(title, request, confirm, ct));
 
-    private Task ReviewAsync(string title, Func<NetworkOverview, NetworkPlanPart> request, string? confirm = null) =>
+    private Task<string?> ReviewAsync(string title, Func<NetworkOverview, NetworkPlanPart> request, string? confirm = null) =>
         PlanFlow.ReviewAndApplyAsync(root()!, title, ct => NetworkMonitor.Shared.PlanAsync(title, request, confirm, ct));
 
     /// <param name="isNew">True for a form that starts empty. It says what is missing only when the user has begun.</param>
-    private async Task AskAsync(NetworkForm form, string title, Func<NetworkRequest> read, bool isNew)
+    private async Task<string?> AskAsync(NetworkForm form, string title, Func<NetworkRequest> read, bool isNew)
     {
-        if (await form.AskAsync(root()!, title, read, isNew) is not { } request) return;
+        if (await form.AskAsync(root()!, title, read, isNew) is not { } request) return null;
 
-        if (request.NeedsAddresses) await ReviewAsync(request.Title, request.Plan);
-        else await ReviewAsync(request.Title, view => request.Plan(view, State.Addresses));
+        return request.NeedsAddresses ? await ReviewAsync(request.Title, request.Plan)
+            : await ReviewAsync(request.Title, view => request.Plan(view, State.Addresses));
     }
 
     // ---- repairs ----
@@ -194,13 +195,15 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
     // ---- networks and switches ----
 
     /// <param name="wantedRange">What the form starts with. Null for the next free network.</param>
-    public async Task NewNetworkAsync(Ipv4Prefix? wantedRange = null)
+    /// <param name="name">The name that the form starts with.</param>
+    /// <returns>The id of the job, or null when the user did not go on.</returns>
+    public async Task<string?> NewNetworkAsync(Ipv4Prefix? wantedRange = null, string name = "")
     {
         string Propose(bool withNat) => State.Addresses.FindFreeOnHost(wantedRange?.Length ?? 24, withNat)?.ToString() ?? "";
         var proposal = wantedRange?.ToString() ?? Propose(withNat: true);
 
         var form = new NetworkForm();
-        var name = form.Text("Name", hint: "lab-net", help: "The virtual switch gets this name. A lab whose network has the same name uses it.");
+        var title = form.Text("Name", name, "lab-net", "The virtual switch gets this name. A lab whose network has the same name uses it.");
         var range = form.Text("Network", proposal, "192.168.90.0/24", "Filled in with one that nothing uses, as far as Lab Manager knows.");
         var address = form.Text("Address of this host", hint: "The first one", help: "Machines use it as their gateway.");
         var nat = form.Check("Machines reach other networks through this host (NAT)", true);
@@ -214,11 +217,11 @@ internal sealed class NetworkActions(Func<XamlRoot?> root)
         nat.Checked += OnNatChanged;
         nat.Unchecked += OnNatChanged;
 
-        await AskAsync(form, "New network", () =>
+        return await AskAsync(form, "New network", () =>
         {
             var wanted = new NewNetwork
             {
-                Name = name.Text.Trim(), Range = Ipv4Prefix.Parse(range.Text), HostAddress = NetworkForm.ReadOptional(address.Text), UseNat = nat.IsChecked == true,
+                Name = title.Text.Trim(), Range = Ipv4Prefix.Parse(range.Text), HostAddress = NetworkForm.ReadOptional(address.Text), UseNat = nat.IsChecked == true,
             };
             return new NetworkRequest($"Create the network '{wanted.Name}'", (v, a) => HostNetworkPlanner.CreateNetwork(v, wanted, a)) { NeedsAddresses = true };
         }, isNew: true);

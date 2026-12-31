@@ -84,14 +84,14 @@ public static class LabScriptGenerator
             Line($"Add-LabDomainDefinition -Name {PowerShellText.Quote(domain)} -AdminUser {PowerShellText.Quote(draft.AdminUser)} -AdminPassword {PasswordVariable}");
         if (draft.Domains.Count > 0) Line();
 
-        foreach (var machine in draft.Azure is null ? draft.Machines : ResolveAddresses(draft)) AppendMachine(Line, machine, draft);
+        foreach (var machine in ResolveAddresses(draft)) AppendMachine(Line, machine, draft, draft.Machines);
 
         return s.ToString().TrimEnd('\n').Replace("\n", Environment.NewLine) + Environment.NewLine;
     }
 
     /// <summary>
-    /// The machines of a new Azure lab with the addresses they will really have. The review shows these, and the
-    /// script asks for exactly them.
+    /// The machines of a new lab with the addresses they will really have. The review shows these, and the script asks for
+    /// exactly them. On a new switch of this host they stay automatic, because AutomatedLab chooses them there.
     /// </summary>
     public static IReadOnlyList<MachineDraft> ResolveAddresses(LabDraft draft) => DraftAddresses.Assign(draft, draft.Machines, [], [], []);
 
@@ -129,7 +129,7 @@ public static class LabScriptGenerator
         Line();
         if (draft.Azure is null) AppendMedia(Line, draft, machines, media ?? draft.Media);
 
-        foreach (var machine in machines) AppendMachine(Line, machine, draft);
+        foreach (var machine in machines) AppendMachine(Line, machine, draft, [.. draft.Machines, .. machines]);
 
         return s.ToString().TrimEnd('\n').Replace("\n", Environment.NewLine) + Environment.NewLine;
     }
@@ -144,7 +144,8 @@ public static class LabScriptGenerator
         if (files.Count > 0) line("");
     }
 
-    private static void AppendMachine(Action<string> line, MachineDraft machine, LabDraft draft)
+    /// <param name="all">Every machine that the lab has then.</param>
+    private static void AppendMachine(Action<string> line, MachineDraft machine, LabDraft draft, IReadOnlyCollection<MachineDraft> all)
     {
         void Line(string text = "") => line(text);
 
@@ -171,7 +172,7 @@ public static class LabScriptGenerator
         if (machine.Nics.Count > 0)
         {
             Line("    NetworkAdapter  = @(");
-            foreach (var nic in machine.Nics) Line("        " + NicExpression(nic, SwitchOf(nic, draft)));
+            foreach (var nic in machine.Nics) Line("        " + NicExpression(machine, nic, draft, all));
             Line("    )");
         }
 
@@ -186,6 +187,11 @@ public static class LabScriptGenerator
 
         Line("}");
         Line("Add-LabMachineDefinition @machine");
+
+        var chosen = machine.Nics.Select((n, i) => (Index: i, Servers: SplitList(n.Dns))).Where(n => n.Servers.Count > 0 && draft.Azure is null).ToList();
+        if (chosen.Count > 0) Line("# AutomatedLab would replace these DNS servers with a domain controller of the lab.");
+        foreach (var (index, servers) in chosen)
+            Line($"(Get-LabMachineDefinition -ComputerName {PowerShellText.Quote(machine.Name)}).NetworkAdapters[{PowerShellText.Number(index)}].Ipv4DnsServers = [AutomatedLab.IPAddress[]]({PowerShellText.QuoteList(servers)})");
         Line();
     }
 
@@ -235,26 +241,23 @@ public static class LabScriptGenerator
         return string.Join("; ", properties.Where(p => p.Value.Length > 0).Select(p => $"{p.Name} = {PowerShellText.Quote(p.Value)}"));
     }
 
-    private static string NicExpression(NicDraft nic, string network)
+    private static string NicExpression(MachineDraft machine, NicDraft nic, LabDraft draft, IReadOnlyCollection<MachineDraft> all)
     {
-        var e = new StringBuilder($"New-LabNetworkAdapterDefinition -VirtualSwitch {PowerShellText.Quote(network)}");
+        var e = new StringBuilder($"New-LabNetworkAdapterDefinition -VirtualSwitch {PowerShellText.Quote(SwitchOf(nic, draft))}");
+        var gateway = draft.GatewayOf(machine, nic);
 
-        switch (nic.Addressing)
+        if (nic.Addressing == NicAddressing.Dhcp) e.Append(" -UseDhcp");
+        else
         {
-            case NicAddressing.Dhcp:
-                e.Append(" -UseDhcp");
-                break;
-            case NicAddressing.Static:
-                e.Append($" -Ipv4Address {PowerShellText.Quote(nic.Ipv4)}");
-                if (nic.Gateway.Length > 0) e.Append($" -Ipv4Gateway {PowerShellText.Quote(nic.Gateway)}");
-                break;
-            default:
-                if (nic.Gateway.Length > 0) e.Append($" -Ipv4Gateway {PowerShellText.Quote(nic.Gateway)}");
-                break;
+            if (nic.Addressing == NicAddressing.Static) e.Append($" -Ipv4Address {PowerShellText.Quote(nic.Ipv4)}");
+            if (gateway.Length > 0) e.Append($" -Ipv4Gateway {PowerShellText.Quote(gateway)}");
         }
 
+        // Where the lab has neither, AutomatedLab leaves a machine without a DNS server, and the internet would be of no use.
         var dns = SplitList(nic.Dns);
         if (dns.Count > 0) e.Append($" -Ipv4DNSServers {PowerShellText.QuoteList(dns)}");
+        else if (gateway.Length > nic.Gateway.Length && !all.Any(m => m.HasRole("RootDC") || m.HasRole("Routing")))
+            e.Append(" -Ipv4DNSServers (Get-LabConfigurationItem -Name DefaultDnsForwarder1), (Get-LabConfigurationItem -Name DefaultDnsForwarder2)");
 
         return e.ToString();
     }

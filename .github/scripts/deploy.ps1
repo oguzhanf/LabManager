@@ -240,17 +240,12 @@ function Deploy-Lab([string] $Name, [string] $Network, [string[]] $Machines, [in
     Set-Field 'Name of the lab' $Name | Out-Null
     Set-Field 'Password of the administrator' $password | Out-Null
 
-    # The host is the way out for the machines.
-    $gateway = (Get-NetIPAddress -InterfaceAlias "vEthernet ($Network)" -AddressFamily IPv4).IPAddress
-    for ($i = 0; $i -lt $Machines.Count; $i++) {
-        Press-Element @(Get-Cards)[$i]
-        Start-Sleep -Seconds 1
-        Set-Field 'Gateway' $gateway | Out-Null
-    }
-    Start-Sleep -Seconds 1
+    Start-Sleep -Seconds 5 # until it knows the networks of this computer
     Save-Desktop 'builder'
 
-    Press-Element (Find-Element Button 'Deploy')
+    $deploy = Find-Element Button 'Deploy'
+    if (-not $deploy.Current.IsEnabled) { throw "The builder does not accept the lab: $((Get-Elements Text | Where-Object { $_.Current.Name -like "$Name-*:*" } | ForEach-Object { $_.Current.Name }) -join ' ')" }
+    Press-Element $deploy
     Find-Element Text, StatusBar 'What happens', 'The plan could not be built*' -Seconds 180 | Out-Null
     Save-Desktop "Deploy $Name"
     Press-Element (Find-Element Button 'Apply')
@@ -459,7 +454,7 @@ try {
                 Open-Page 'Labs'
                 Use-Menu 'Modify'
                 Press-Element (Find-Element Button "$added,*" -Seconds 60)
-                Set-Field 'Memory (GB)' '3' | Out-Null
+                Set-Field 'Memory (GB)*' '3' | Out-Null
                 Start-Sleep -Seconds 1
                 Press-Element (Find-Element Button 'Review changes')
                 Approve 'Change a machine of lab1' 15 | Format-List

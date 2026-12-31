@@ -28,7 +28,7 @@ public static class HostLabReview
             ], "It is deleted with the lab."));
         }
 
-        steps.AddRange(lab.Machines.Select(Create));
+        steps.AddRange(LabScriptGenerator.ResolveAddresses(lab).Select(m => Create(m, lab)));
         AddRoles(steps, lab.Name, lab.Machines);
 
         return ToPlan(lab.Name, $"Deploy '{lab.Name}' to this host",
@@ -56,7 +56,7 @@ public static class HostLabReview
                 $"Change the size of '{resize.Name}'", shown, "The old size can be set again."));
         }
 
-        steps.AddRange(change.Add.Select(Create));
+        steps.AddRange(change.Add.Select(m => Create(m, change.Lab)));
         if (change.Add.Count > 0)
             steps.AddRange(undeployed.Where(n => change.Remove.All(r => !r.Name.Equals(n, StringComparison.OrdinalIgnoreCase))).Select(n => Step(
                 ChangeAction.Create, new PlanResource("Virtual machine", n, null, Here), $"Create '{n}', which the lab defines and this host does not have", [], "Remove it from the lab to undo it.")));
@@ -67,7 +67,7 @@ public static class HostLabReview
         return ToPlan(change.LabName, $"Change '{change.LabName}'", "A copy of the lab definition is saved first.", steps, change.Warnings.Concat(waiting), change.Errors, now);
     }
 
-    private static ChangeStep Create(MachineDraft machine)
+    private static ChangeStep Create(MachineDraft machine, LabDraft lab)
     {
         List<PropertyChange> shown =
         [
@@ -77,7 +77,7 @@ public static class HostLabReview
         if (machine.DiskGb > 0) shown.Add(new("Data disk", null, $"{machine.DiskGb} GB"));
         if (machine.DomainName.Length > 0) shown.Add(new("Domain", null, machine.DomainName));
         shown.AddRange(machine.Nics.Where(n => n.Network.Length > 0).Select(n => new PropertyChange("Network", null,
-            $"{n.Network}{(n.Addressing switch { NicAddressing.Dhcp => ", address from DHCP", NicAddressing.Static => $", {n.Ipv4}", _ => "" })}")));
+            $"{n.Network}{(n.Addressing switch { NicAddressing.Dhcp => ", address from DHCP", NicAddressing.Static => $", {n.Ipv4}", _ => "" })}{(lab.GatewayOf(machine, n) is { Length: > 0 } way ? $", to other networks through {way}" : "")}")));
 
         return Step(ChangeAction.Create, new PlanResource("Virtual machine", machine.Name, null, Here), $"Create '{machine.Name}'", shown, "It is deleted with the lab.");
     }

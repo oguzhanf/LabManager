@@ -77,7 +77,7 @@ public sealed class AppLabDrafts : ILabDraftSink
         vm.SetOperatingSystems(new IsoCatalog().Load());
         vm.SetHost(await App.Inventory.LoadAsync(ct), null);
         vm.LoadDraft(draft);
-        if (await BuilderSources.ReadAddressesAsync(ct) is { } addresses) vm.SetAddresses(addresses);
+        if (await BuilderSources.ReadNetworksAsync(ct) is { } networks) vm.SetNetworks(networks.Overview, networks.Addresses);
         if (draft.Azure is { } azure) vm.SetAzure(await BuilderSources.ReadAzureAsync(azure.Region, ct));
         vm.Recompute();
 
