@@ -81,6 +81,13 @@ Step 7 can be left for later, because the link works without it: when this host 
 that the route would cut off, when nobody is connected any more to see whether the route does harm, or when it did and
 was undone. The diagnosis of the link offers it again.
 
+### What gets through the tunnel
+
+Nothing on the way changes an address: a machine in the lab sees the address that a machine in Azure really has, and the
+other way round. In one piece, packets of up to 1400 bytes fit. TCP finds that size by itself. Larger ones are sent in
+pieces, and according to Microsoft, Azure's gateway does not support those. So a program that sends large UDP packets, or
+`ping -l 6000`, can fail although the link is fine.
+
 ### Networks that share the gateway
 
 A virtual network can share its gateway with networks that are peered with it, such as the one of a lab in Azure. The link
