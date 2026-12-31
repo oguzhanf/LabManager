@@ -121,8 +121,8 @@ function Wait-Guest([string] $Machine) {
 function Get-StartOf([string] $Machine) { Invoke-Guest $Machine { (Get-CimInstance Win32_OperatingSystem).LastBootUpTime } }
 
 <#
-Restarts machines, and waits until they take commands again. Windows goes on with an installation after the restart, and can undo
-it when somebody uses the machine meanwhile. So nothing touches them for some minutes: Hyper-V knows when they have started.
+Restarts machines, and waits until they take commands again. Windows goes on with an installation after the restart, and undoes it
+when a session begins or ends at the wrong moment. So nobody asks them for some minutes: Hyper-V knows when they have started.
 #>
 function Restart-Guest([string[]] $Machines) {
     $startOf = { param($Name) (Get-Date) - (Get-VM $Name).Uptime }
@@ -269,8 +269,8 @@ try {
     }
     Part 'Disk with Windows' { New-WindowsDisk "$work\base.vhdx" }
 
-    if ($Scenario -eq 'Basic') {
-        # Temporary: finds out why the installation of a role can get lost with the restart after it.
+    if ($Scenario -eq 'Repairs') {
+        # Temporary: finds out whether one session does harm that stays while Windows finishes the installation of a role.
         $wanted = @{ Name = 'DirectAccess-VPN', 'Routing', 'RSAT-RemoteAccess-PowerShell' }
         $probes = 1..6 | ForEach-Object { "probe-$_" }
         function Say([string] $Text) { Write-Host ('{0:mm\:ss}  {1}  {2}' -f $clock.Elapsed, (Get-Date).ToUniversalTime().ToString('HH:mm:ss'), $Text) }
@@ -280,17 +280,13 @@ try {
             $said = Invoke-Command -VMName $Name -Credential $account -ScriptBlock $Do -AsJob | Wait-Job -Timeout 20 | Receive-Job -ErrorAction SilentlyContinue
             if ($null -eq $said) { 'no answer' } else { "[$said]" }
         }
-        $failures = {
-            Get-Content C:\Windows\Logs\CBS\CBS.log | Where-Object { $_ -match '\(F\)|, Error|fail|Startup: |Generic Command|installer' -and $_ -notmatch 'Startup: (Package|Changing)|CbsArmAfterReboot|Failed to get|not found in' } |
-                Select-Object -Last 110 | ForEach-Object { $_.Substring(0, [Math]::Min(420, $_.Length)) }
-        }
-        $kinds = [ordered]@{
-            'left alone' = $null
-            'left alone, too' = $null
-            'only connected' = { 1 }
-            'asked for its start with CIM' = { (Get-CimInstance Win32_OperatingSystem).LastBootUpTime }
-            'read in the registry' = { $s = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing'; ('RebootPending', 'RebootInProgress', 'PackagesPending' | Where-Object { Test-Path "$s\$_" }) -join ' ' }
-            'asked for its roles, but only 100 s after the start' = { (Get-WindowsFeature Routing).InstallState }
+        # The time after the restart from which on somebody asks. With "stays", one session waits in the machine.
+        $kinds = [ordered]@{ 'left alone' = 999; 'one session that stays, at once' = 0; 'one session that stays, at once, too' = 0; 'one session that stays, after 60 s' = 60; 'one session that stays, after 30 s' = 30; 'sessions that come and go' = 0 }
+        $stay = {
+            'connected,'
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            while ($clock.Elapsed.TotalSeconds -lt 240 -and (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\PackagesPending')) { Start-Sleep -Milliseconds 500 }
+            "ready after $([int]$clock.Elapsed.TotalSeconds) s"
         }
 
         foreach ($round in 0..2) {
@@ -306,19 +302,25 @@ try {
             Say 'all answer'
             $jobs = foreach ($name in $probes) { Invoke-Command -VMName $name -Credential $account -AsJob -ArgumentList $wanted { param($Wanted) "$((Install-WindowsFeature @Wanted -WarningAction SilentlyContinue).ExitCode)" } }
             foreach ($job in $jobs) { Say "$($job.Location): $($job | Receive-Job -Wait)" }
-            Say "before the restart: $(Invoke-Guest $probes[0] $kinds['read in the registry'])"
             foreach ($name in $probes) { Invoke-Guest $name { shutdown.exe /r /t 1 } }
             Say 'all restart'
 
             $kindOf = @{}; foreach ($i in 0..5) { $kindOf[$probes[$i]] = @($kinds.Keys)[($i + $round) % 6] }
-            $start = $clock.Elapsed; $said = @{}; $count = @{}
+            $start = $clock.Elapsed; $said = @{}; $count = @{}; $session = @{}; $since = @{}
             while (($clock.Elapsed - $start).TotalSeconds -lt 270) {
                 foreach ($name in $probes) {
-                    $ask = $kinds[$kindOf[$name]]
-                    if (-not $ask -or ($kindOf[$name] -match '100 s' -and ($clock.Elapsed - $start).TotalSeconds -lt 115)) { continue }
-                    $now = Ask $name $ask
-                    $count[$name]++
-                    if ($now -ne $said[$name]) { Say "$name, $($kindOf[$name]): $now"; $said[$name] = $now }
+                    $kind = $kindOf[$name]
+                    if (($clock.Elapsed - $start).TotalSeconds -lt $kinds[$kind]) { continue }
+                    if ($kind -match 'stays') {
+                        $now = if ($session[$name]) { "$($session[$name] | Receive-Job -Keep -ErrorAction SilentlyContinue)" }
+                        # It can meet the machine while it stops or starts. Then it ends, or never connects.
+                        if (-not $session[$name] -or ($now -notmatch 'ready' -and $session[$name].State -ne 'Running') -or
+                            ($now -notmatch 'connected' -and ($clock.Elapsed - $since[$name]).TotalSeconds -gt 20)) {
+                            $session[$name] = Invoke-Command -VMName $name -Credential $account -ScriptBlock $stay -AsJob; $since[$name] = $clock.Elapsed; $count[$name]++
+                        }
+                    }
+                    else { $now = Ask $name { 1 }; $count[$name]++ }
+                    if ($now -ne $said[$name]) { Say "$name, ${kind}: $now"; $said[$name] = $now }
                 }
                 Start-Sleep -Milliseconds 500
             }
@@ -328,7 +330,6 @@ try {
                 if ($state -notmatch 'Routing Installed') { $lost += $name }
                 Say "RESULT round ${round}: $(if ($state -match 'Routing Installed') { 'kept' } else { 'LOST' }), $($kindOf[$name]) ($name, $($count[$name]) times, started $((Get-StartOf $name).ToUniversalTime().ToString('HH:mm:ss')))"
             }
-            foreach ($name in $lost | Select-Object -First 2) { Say "---- $name, $($kindOf[$name])"; Invoke-Guest $name $failures | ForEach-Object { Write-Host $_ } }
         }
         exit 1
     }
