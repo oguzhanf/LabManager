@@ -3,6 +3,7 @@ using LabManager.Automation;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Cleanup;
 using LabManager.Core.LabStore;
+using LabManager.Core.PowerShell;
 using LabManager.HyperV;
 using LabManager.HyperV.Guest;
 using LabManager.HyperV.Readiness;
@@ -40,6 +41,15 @@ internal static class Backend
     public static IHyperVInventory HyperVInventory { get; } = new HyperVInventory();
 
     public static IHyperVProcessRunner HyperVRunner { get; } = new PowerShellProcessRunner();
+
+    /// <summary>Keeps where PowerShell modules are installed from.</summary>
+    public static IModuleSourceStore ModuleSourceStore { get; } = new SecureModuleSourceStore();
+
+    /// <summary>The sources of modules that the PowerShell of the user knows. Only for offering them.</summary>
+    public static RegisteredSources ReadRegisteredSources() => RegisteredSources.Read(RegisteredSources.DefaultPath);
+
+    /// <summary>Carries the question for the newest version of a module.</summary>
+    public static HttpMessageHandler CreateModuleHandler() => new HttpClientHandler();
 
     /// <summary>What the capability checks find on this computer.</summary>
     public static IComputerProbe Computer { get; } = new ComputerProbe();

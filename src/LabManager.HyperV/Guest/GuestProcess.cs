@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using LabManager.Core.PowerShell;
 
 namespace LabManager.HyperV.Guest;
 
@@ -28,6 +29,7 @@ internal static class GuestProcess
             StandardErrorEncoding = Encoding.UTF8,
         };
         foreach (var argument in spec.Arguments) info.ArgumentList.Add(argument);
+        ModuleFolders.Restrict(info); // for PowerShell; the other programs do not know the setting
 
         using var process = new Process { StartInfo = info };
         var stderr = new StringBuilder();

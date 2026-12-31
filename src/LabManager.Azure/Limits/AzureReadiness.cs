@@ -86,7 +86,7 @@ public static class AzureReadiness
     public static CapabilityReport Modules(IReadOnlyList<AzureModule> modules, CapabilityFix install)
     {
         var evidence = modules.Select(m => new CapabilityEvidence(m.Name, m.Installed is null ? $"Not installed, needs {m.Needed}" : m.IsReady ? $"{m.Installed}" : $"{m.Installed}, needs {m.Needed}",
-            m.IsReady ? EvidenceOutcome.Pass : EvidenceOutcome.Fail, "Modules of Windows PowerShell")).ToArray();
+            m.IsReady ? EvidenceOutcome.Pass : EvidenceOutcome.Fail, "Windows PowerShell modules for all users")).ToArray();
 
         return modules.All(m => m.IsReady) ? CapabilityReport.Ready("AutomatedLab has the modules it needs for Azure.", evidence)
             : CapabilityReport.NeedsSetup($"AutomatedLab needs newer modules for Azure: {string.Join(", ", modules.Where(m => !m.IsReady).Select(m => m.Name))}.", evidence) with { Fixes = [install] };

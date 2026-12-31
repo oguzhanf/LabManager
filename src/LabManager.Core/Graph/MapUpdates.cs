@@ -6,11 +6,11 @@ namespace LabManager.Core.Graph;
 /// </summary>
 /// <param name="build">Builds the map from what is known now.</param>
 /// <param name="show">Puts it on the page.</param>
-/// <param name="calm">How long <see cref="SoonAsync"/> waits for more. A second when it is not given.</param>
+/// <param name="calm">Waits for more reports, for <see cref="SoonAsync"/>. A second when it is not given.</param>
 public sealed class MapUpdates(
-    Func<CancellationToken, Task<ComposedGraph>> build, Func<ComposedGraph, Task> show, TimeSpan? calm = null)
+    Func<CancellationToken, Task<ComposedGraph>> build, Func<ComposedGraph, Task> show, Func<CancellationToken, Task>? calm = null)
 {
-    private readonly TimeSpan _calm = calm ?? TimeSpan.FromSeconds(1);
+    private readonly Func<CancellationToken, Task> _calm = calm ?? (cancellationToken => Task.Delay(TimeSpan.FromSeconds(1), cancellationToken));
     private bool _isWaiting;
     private int _started;
     private int _shown;
@@ -44,7 +44,7 @@ public sealed class MapUpdates(
         _isWaiting = true;
         try
         {
-            await Task.Delay(_calm, cancellationToken);
+            await _calm(cancellationToken);
         }
         finally
         {

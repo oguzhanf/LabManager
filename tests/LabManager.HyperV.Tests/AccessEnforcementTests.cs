@@ -67,7 +67,7 @@ public class AccessEnforcementTests
     };
 
     private static readonly string[] ReadOnlyOperations =
-        ["GetRemovalPlan", "GetVmDetails", "InspectVhd", "ListCheckpoints", "ListHostAdapters", "ListIntegrationServices", "ListVhds"];
+        ["GetRemovalPlan", "GetVmDetails", "InspectVhd", "ListCheckpoints", "ListIntegrationServices", "ListVhds"];
 
     [Fact]
     public async Task AtView_OnlyTheReadingOperationsStartAnything()
@@ -91,7 +91,7 @@ public class AccessEnforcementTests
     {
         var (started, _) = await CallAllAsync(new FixedAccess(AccessLevel.Off, (CapabilityArea.Network, AccessLevel.Manage)));
 
-        Assert.Equal(["CreateSwitch", "ListHostAdapters", "ModifySwitch", "RemoveSwitch"], started);
+        Assert.Equal(["CreateSwitch", "ModifySwitch", "RemoveSwitch"], started);
     }
 
     [Fact]

@@ -24,11 +24,7 @@ internal static class SampleWorker
 
     public static object? Answer(string command) => command switch
     {
-        "GetModuleInfo" => new
-        {
-            installedVersion = "5.61.0", galleryVersion = "5.61.0", updateAvailable = false, labSourcesPath = LabSources,
-        },
-        "CheckAutomatedLabUpdate" => new { installedVersion = "5.61.0", galleryVersion = "5.61.0", updateAvailable = false },
+        "GetModuleInfo" => new { installedVersion = "5.61.0", labSourcesPath = LabSources },
         "GetAvailableOperatingSystems" => Editions(),
         "GetLabSources" => new
         {

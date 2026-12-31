@@ -13,15 +13,6 @@ public class HyperVOperationsLiveTests
     private static HostVirtualMachine FirstVm() => new HyperVInventory().GetVirtualMachines().First();
 
     [LiveHostFact]
-    public async Task ListHostAdapters_RunsEndToEnd()
-    {
-        var result = await new HyperVOperations(new FixedAccess(LabManager.Core.Capabilities.AccessLevel.View)).ListHostAdaptersAsync();
-
-        Assert.True(result.Success, result.Error);
-        Assert.NotNull(result.GetData<List<System.Text.Json.JsonElement>>());
-    }
-
-    [LiveHostFact]
     public async Task GetVmDetails_ReturnsConfigurationFirmwareDisksAndServices()
     {
         var vm = FirstVm();

@@ -12,9 +12,9 @@ the maintainer can respond. Please allow time for a fix before you disclose the 
 ## Scope
 
 Lab Manager runs elevated and manages Hyper-V. Reports about the following are especially welcome:
-privilege escalation through the state folder or job files, leaks of secrets or API keys, bypass of the
-cleanup trust checks, of an access level or of the review of a change plan, and unconfirmed destructive
-actions by the assistant.
+privilege escalation through the state folder, job files or PowerShell modules, leaks of secrets or API keys,
+bypass of the cleanup trust checks, of an access level or of the review of a change plan, and unconfirmed
+destructive actions by the assistant.
 
 Vulnerabilities in AutomatedLab, Hyper-V or Windows belong to those projects.
 
@@ -39,3 +39,38 @@ Limits:
   could sign a malicious update. If the key is lost, installed copies cannot take later updates and users
   must install a new build by hand. Report a suspected key compromise as described above.
 - A key change needs a new app build, because the public key is part of the app.
+
+## PowerShell modules
+
+AutomatedLab and other modules run with administrator rights, and the app installs them with these rights
+too. So neither depends on files or settings that every program of the user can change.
+
+**Loading.** Every PowerShell process of the app looks for modules only in the folders of Windows and in
+Program Files, never in the Documents folder of the user.
+
+**Installing.**
+
+- Modules come from one source: the PowerShell Gallery (`https://www.powershellgallery.com/api/v2`), or
+  another one that the user chooses in Settings. The choice is kept in the state folder, which only
+  administrators can change. Changing it needs Labs at Manage.
+- The sources that are registered in the user's PowerShell are only offered as choices, and only those with
+  an https address. The app reads that list as plain text. When the PowerShell Gallery is not in it, which a
+  company usually does on purpose, the app installs nothing before the user has chosen a source.
+- The review of every installation and the log of its job show the address. When the source leads to another
+  address, nothing is installed.
+- The process that installs gets a new, empty user profile below the state folder and a fixed set of
+  environment variables. So PowerShell finds no settings, sources, credentials or programs of the user. The
+  profile is deleted afterwards.
+- Two settings in the registry of the user do not follow the profile: programs that PowerShell loads for
+  package sources (`HKEY_CURRENT_USER\SOFTWARE\Microsoft\PackageManagement`), and another folder for local
+  application data. The installation stops when it finds one of them, and says which.
+
+Limits:
+
+- The app does not check who made a module, because most of AutomatedLab is not signed. It trusts the source
+  that was chosen and the encrypted connection to it.
+- PowerShell needs the NuGet provider to download modules. When it is missing, Windows PowerShell gets it
+  from an address of Microsoft that is built into it, whatever source was chosen. The review shows that
+  address too.
+- While Labs is at Manage, newer versions of AutomatedLab are installed without a review. At View they are
+  only announced.

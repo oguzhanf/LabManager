@@ -20,13 +20,25 @@ AutomatedLab is a Windows PowerShell 5.1 module, so a .NET 10 process cannot hos
 a PowerShell 5.1 worker over a named pipe using newline-delimited JSON. Each record has a `type`:
 `result`, `error`, `progress` or `log`.
 
-Long operations (deploy, install, start, stop, remove, checkpoint, export, update, run script) run as
+Long operations (deploy, install, start, stop, remove, checkpoint, export, run script) run as
 their own detached `powershell.exe` job processes. A job writes an NDJSON log under
 `%ProgramData%\LabManager\Jobs`. After an app restart, the Jobs page follows the file to reattach. A job
 whose process is gone without a final record is shown as interrupted.
 
 The app is unpackaged, self-contained and requests administrator rights, because Hyper-V and AutomatedLab
 need them.
+
+Windows PowerShell looks for modules in the user's Documents folder first, and every program of the user can change
+that folder. So each PowerShell process of the app gets its list of folders from `ModuleFolders`: the modules of
+Windows, then those installed for all users. The processes that AutomatedLab starts inherit the list. A new place that
+starts PowerShell calls `ModuleFolders.Restrict`. `worker.ps1` checks the list before anything else and ends when it
+has another folder in it.
+
+Modules are installed in one place, by the plans of `HostSetup`. That includes the updates of AutomatedLab that nobody
+asks for. `ModuleSources` knows where they come from. `ModuleFeed` asks that source for the newest version with a single
+web request. `CleanProfile` prepares the process that installs: an empty profile and none of the user's environment
+variables. A new item for a module sets `SetupItem.From`. Then its address is in the review and in the log, and it is
+installed in such a process. [SECURITY.md](../SECURITY.md#powershell-modules) says why.
 
 Change plans run as jobs too, in a second process of the app's own executable without a window
 (`LabManager.exe --apply-plan <job id> --request <file> --state <folder>`). They use the same log format,
@@ -78,7 +90,7 @@ dependency does not work is Blocked and names it. A fix only builds a change pla
 | `machines.change` | the Hyper-V PowerShell module is installed | add the module |
 | `machines.console` | the Hyper-V tools are installed | add the tools |
 | `machines.capacity` | there is memory and disk space for another machine | |
-| `labs.automatedlab` | the newest known version is installed | install it from the PowerShell Gallery |
+| `labs.automatedlab` | the newest known version is installed for all users | install it from the chosen source of modules |
 | `labs.definitions` | every lab definition can be read | |
 | `labs.sources` | the lab sources folder exists | download the folder |
 | `labs.images` | there are ISOs, and they have been scanned | |
@@ -127,7 +139,8 @@ and after, what cannot be undone, warnings, blockers and an optional cost estima
   Manage, nothing blocks it, the approval is for this plan, and a destructive plan has its name typed.
 - `PlanRunner` keeps no journal. It asks the feature's `IPlanExecutor` for the live state before and after each
   step, so running a plan again after an interruption does what is missing and nothing twice.
-- One plan per `Scope` runs at a time.
+- One plan per `Scope` runs at a time. A plan with `RunsAlone` does not run beside any other job: an update of
+  AutomatedLab would change what a lab job is using.
 - Secrets are named in the plan and supplied separately. They reach the job only through the request file, and
   the log writer hides them if an error message repeats one.
 - A cancelled plan job is asked to stop, so it can record what it finished. It is killed if it does not.
@@ -170,8 +183,11 @@ A feature adds to the map with an `IGraphContributor`. It uses the kinds that ex
 The page of a lab asks the features as well, and shows what belongs to the lab: what stands in its group, and the
 networks it uses (`GraphComposer.ComposeForLabAsync`).
 
-As soon as anything is in Azure, the map has two halves: this computer and Azure. `lab-layout.js` places everything
-and knows nothing about drawing. `node tools/verify-lab-layout.mjs` checks it. `lab-renderer.js` draws, in the
+As soon as anything is in Azure, the map has two halves: this computer and Azure. Tunnels and the lines to gateways run
+through the gaps between the groups, so none passes behind a card or across a group that has nothing to do with it. Between
+the halves each tunnel has a row of its own for its label, and the gap is as wide as the widest label needs. `lab-layout.js`
+places everything, with the ways of the lines from `lab-ways.js`, and both know nothing about drawing.
+`node tools/verify-lab-layout.mjs` checks them. `lab-renderer.js` draws, in the
 colours and with the signs of the design system.
 
 ## Builder

@@ -9,6 +9,7 @@ using LabManager.Core.Capabilities;
 using LabManager.Core.Cleanup;
 using LabManager.Core.LabStore;
 using LabManager.Core.Models;
+using LabManager.Core.PowerShell;
 using LabManager.HyperV;
 using LabManager.HyperV.Guest;
 using LabManager.HyperV.Readiness;
@@ -54,6 +55,14 @@ internal static class Backend
     public static IHyperVInventory HyperVInventory { get; } = new SampleHyperV();
 
     public static IHyperVProcessRunner HyperVRunner { get; } = new SampleHyperVRunner();
+
+    public static IModuleSourceStore ModuleSourceStore { get; } = new MemoryModuleSource();
+
+    /// <summary>With "Settings:no-gallery" as the page, Settings shows what it says when the user has to choose first.</summary>
+    public static RegisteredSources ReadRegisteredSources() =>
+        new(Argument("--param") == "no-gallery", [new ModuleSource("Contoso", "https://modules.contoso.com/nuget/powershell")]);
+
+    public static HttpMessageHandler CreateModuleHandler() => new SampleModuleFeed();
 
     public static IComputerProbe Computer { get; } = new SampleComputer();
 
@@ -158,6 +167,15 @@ internal static class Backend
         var args = Environment.GetCommandLineArgs();
         var at = Array.IndexOf(args, name);
         return at >= 0 && at + 1 < args.Length ? args[at + 1] : null;
+    }
+
+    private sealed class MemoryModuleSource : IModuleSourceStore
+    {
+        private ModuleSource? _source;
+
+        public ModuleSource? Load() => _source;
+
+        public void Save(ModuleSource source) => _source = source;
     }
 
     /// <summary>
@@ -412,11 +430,6 @@ internal sealed class SampleHyperVRunner : IHyperVProcessRunner
         object? data = invocation.Operation switch
         {
             "GetVmDetails" => Details(invocation),
-            "ListHostAdapters" => new[]
-            {
-                new HostAdapterInfo { Name = "Ethernet", InterfaceDescription = "Contoso 10 Gigabit Ethernet Adapter", Status = "Up", LinkSpeed = "10 Gbps", UsedBySwitch = true },
-                new HostAdapterInfo { Name = "Ethernet 2", InterfaceDescription = "Contoso Gigabit Ethernet Adapter", Status = "Up", LinkSpeed = "1 Gbps" },
-            },
 
             // The check of something that can be set up, such as "capability:openssh-client". Nothing is there yet.
             var id when id.Contains(':') => new { applied = false, detail = "Not installed." },

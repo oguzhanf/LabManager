@@ -2,8 +2,8 @@ using System.Diagnostics;
 
 namespace LabManager.Automation.Tests;
 
-/// <summary>Static checks on worker.ps1 that need no AutomatedLab and touch nothing.</summary>
-public class WorkerScriptTests
+/// <summary>Checks on worker.ps1 that need no AutomatedLab and touch nothing.</summary>
+public class WorkerScriptTests(WorkerFunctions worker) : IClassFixture<WorkerFunctions>
 {
     private static string ScriptPath => Path.Combine(AppContext.BaseDirectory, "Worker", "worker.ps1");
 
@@ -32,6 +32,44 @@ public class WorkerScriptTests
             $"'{ScriptPath}',[ref]$t,[ref]$e); $e | ForEach-Object {{ $_.Message + ' (line ' + $_.Extent.StartLineNumber + ')' }}");
 
         Assert.True(string.IsNullOrWhiteSpace(output), $"worker.ps1 has parse errors:{Environment.NewLine}{output}");
+    }
+
+    [Fact]
+    public async Task TheScript_DoesNotRun_WhenPowerShellAlsoLooksForModulesInTheFolderOfTheUser()
+    {
+        var state = Path.Combine(Path.GetTempPath(), "labman-start-" + Guid.NewGuid().ToString("N"));
+        async Task<int> RunAsync(Action<ProcessStartInfo> change)
+        {
+            // Whatever it does after that check, it stops at the name of the job at the latest.
+            var start = new WorkerHost(state, ScriptPath).CreateStart("-RunJob", "no-id", "-RequestFile", "none");
+            change(start);
+            using var process = Process.Start(start)!;
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(1));
+            return process.ExitCode;
+        }
+
+        try
+        {
+            // Without the setting, PowerShell makes a list of its own, and Documents is the first in it.
+            Assert.Equal(WorkerHost.UntrustedModuleFolders, await RunAsync(start => start.Environment.Remove("PSModulePath")));
+            Assert.NotEqual(WorkerHost.UntrustedModuleFolders, await RunAsync(_ => { }));
+        }
+        finally
+        {
+            if (Directory.Exists(state)) Directory.Delete(state, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AJobWithoutAutomatedLab_SaysWhatToDo()
+    {
+        var answer = await worker.RunAsync(Path.GetTempPath(), """
+            $folders = $env:PSModulePath
+            $env:PSModulePath = Join-Path $env:ProgramData 'no-modules'
+            try { Import-AutomatedLab } catch { "$_" } finally { $env:PSModulePath = $folders }
+            """);
+
+        Assert.Contains("Open Capabilities to install it", Assert.Single(answer));
     }
 
     [Fact]

@@ -1,4 +1,3 @@
-using LabManager.HyperV;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -85,36 +84,5 @@ public static class Dialogs
 
         var text = input.Text.Trim();
         return text.Length == 0 ? null : text;
-    }
-
-    /// <summary>Shows a Hyper-V result in an InfoBar: success or the structured error.</summary>
-    public static void ShowResult(InfoBar bar, HyperVOperationResult result, string successMessage)
-    {
-        if (result.Success)
-        {
-            bar.Severity = InfoBarSeverity.Success;
-            bar.Title = successMessage;
-            bar.Message = "";
-        }
-        else
-        {
-            bar.Severity = result.Cancelled || result.TimedOut ? InfoBarSeverity.Warning : InfoBarSeverity.Error;
-            bar.Title = $"{result.Operation} failed";
-            bar.Message = result.Error ?? "Unknown error.";
-
-            if (!string.IsNullOrWhiteSpace(result.ErrorDetail))
-                ToolTipService.SetToolTip(bar, result.ErrorDetail);
-        }
-
-        bar.IsOpen = true;
-    }
-
-    /// <summary>Shows a Hyper-V error text that did not come from an operation result.</summary>
-    public static void ShowError(InfoBar bar, string title, string message)
-    {
-        bar.Severity = InfoBarSeverity.Error;
-        bar.Title = title;
-        bar.Message = message;
-        bar.IsOpen = true;
     }
 }

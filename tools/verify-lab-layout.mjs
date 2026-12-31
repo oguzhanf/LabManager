@@ -1,6 +1,7 @@
-// Verifies the WebView-free layout logic in lab-layout.js with morpho's real engine:
-// per-lab layout, shelf packing, lab rectangles that never overlap, network
-// boundaries, and that a refresh with unchanged topology keeps positions.
+// Verifies the WebView-free layout logic in lab-layout.js and lab-ways.js with morpho's
+// real engine: per-lab layout, shelf packing, lab rectangles that never overlap, network
+// boundaries, that a refresh with unchanged topology keeps positions, and that no line
+// runs behind a card or across a lab that it does not belong to.
 //
 //   node tools/verify-lab-layout.mjs
 //
@@ -17,9 +18,10 @@ process.chdir(root);
 const { LayoutEngine } = await import(pathToFileURL(resolve(root, 'vendor/force_layout.js')).href);
 const layoutModule = await import(pathToFileURL(resolve(root, 'lab-layout.js')).href);
 const {
-  computeLayout, shelfPack, suggestWidth, convexHull, orderGroups, topologyKey, cardOutline, boundaryHull, wayDown,
-  CARD, GATEWAY_CARD, NETWORK_PAD, SWITCH_CARD,
+  computeLayout, shelfPack, suggestWidth, convexHull, orderGroups, topologyKey, cardOutline, boundaryHull, cardSize, nameSpot, tunnelsOf,
+  CARD, LABEL_H, NAME_H, NETWORK_PAD, ZONE_GAP,
 } = layoutModule;
+const { findWay } = await import(pathToFileURL(resolve(root, 'lab-ways.js')).href);
 
 const failures = [];
 const check = (condition, message) => { if (!condition) failures.push(message); };
@@ -54,11 +56,16 @@ const order = orderGroups([
 ]);
 check(order.join() === 'b,a,c', `orderGroups should put the biggest component first and keep network-sharing labs together, got ${order}`);
 
-// A machine of another network stands below the network, and the gateway right below that machine.
-const [leaves] = wayDown(cardOutline(300, 100, { w: 560, h: 90 }), { x: 300, y: 500 },
-  [{ bottom: 320, groups: [{ x: 0, w: 600 }] }], () => true, [{ x: 300, y: 240 }], 0);
-check(Math.abs(leaves.x - 300) > CARD.w / 2 && Math.abs(leaves.x - 300) < CARD.w && leaves.y === 145,
-  `a line should leave its network just beside the machine below, but leaves at ${leaves.x}, ${leaves.y}`);
+// Down from a network to a gateway, past a machine in between. It is as far on the left as on the right.
+const possible = at => at.map(each => ({ at: each, weight: 1 }));
+const past = used => findWay({
+  xs: possible([200, 300, 400]), ys: possible([100, 300, 400]), blocked: [{ x0: 210, y0: 200, x1: 390, y1: 280 }], used, net: 'mine',
+  from: { outline: cardOutline(300, 100, { w: 560, h: 90 }), cost: (x, y) => y === 100 ? 0 : Infinity },
+  to: { cost: (x, y) => x === 300 && y === 400 ? 0 : Infinity },
+}).map(p => `${p.x},${p.y}`).join(' ');
+const onTheRight = net => [{ net, way: [{ x: 400, y: 100 }, { x: 400, y: 400 }] }];
+check(past(onTheRight('other')) === '200,145 200,400 300,400', `a line should keep away from another one, but takes ${past(onTheRight('other'))}`);
+check(past(onTheRight('mine')) === '400,145 400,400 300,400', `a line should join one to the same gateway, but takes ${past(onTheRight('mine'))}`);
 
 // ---- full layout on a synthetic host ----------------------------------------
 
@@ -192,11 +199,63 @@ for (const { nodeIndex, members } of twins.networks) {
     `the network of ${rg} reaches out of its lab`);
 }
 
+// ---- Networks with nothing in common -----------------------------------------------
+
+// Two networks are joined by a machine in both. The others and a machine without a network stand beside them.
+const apartNodes = [
+  { id: 'lab', label: 'lab', kind: 'lab', cluster: 'lab' }, ...['a', 'b', 'c', 'd'].map(id => ({ id, label: id, kind: 'switch', subnets: [] })),
+  machine('a1', 'lab', ['a']), machine('b1', 'lab', ['b']), machine('c1', 'lab', ['c']), machine('d1', 'lab', ['d']), machine('none', 'lab', []),
+  machine('a2', 'lab', ['a']), machine('ab', 'lab', ['a', 'b']), machine('c2', 'lab', ['c']), machine('b2', 'lab', ['b']),
+];
+const apart = computeLayout(graph(apartNodes), LayoutEngine);
+const areas = apart.networks.map(({ name, members }) => {
+  const outline = boundaryHull(members, apart.wx, apart.wy, CARD, NETWORK_PAD);
+  const [xs, ys] = [outline.map(p => p.x), outline.map(p => p.y)];
+  return { name, x: Math.min(...xs), y: Math.min(...ys) - NAME_H, w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) + NAME_H };
+});
+for (const a of areas) for (const b of areas) {
+  check(a.name >= b.name || a.name + b.name === 'ab' || !intersects(a, b), `the networks ${a.name} and ${b.name} have nothing in common, but overlap`);
+}
+const filled = 9 * CARD.w * CARD.h / (apart.groups[0].w * apart.groups[0].h);
+check(filled > 0.05, `the machines fill only ${Math.round(100 * filled)} % of their lab`);
+
+// ---- Lines -----------------------------------------------------------------------
+
+/// What is wrong with a way. It must not run behind a machine, a card outside the groups or the name of a network, not
+/// across a group that has nothing to do with its ends, and must not turn right at an end.
+const nameWidth = 130;
+function passedBy(nodes, layout, way, ends) {
+  const membersOf = index => layout.networks.find(n => n.nodeIndex === index)?.members ?? [index];
+  const own = layout.groups.filter(g => ends.some(e => g.nodeIndex === e || membersOf(e).some(m => g.members.includes(m))));
+  const boxes = nodes.flatMap((n, i) => n.kind === 'machine' || n.kind === 'gateway' || layout.loose.includes(i)
+    ? [{ name: `behind ${n.id}`, x: layout.wx[i] - cardSize(n).w / 2, y: layout.wy[i] - cardSize(n).h / 2, ...cardSize(n) }] : [])
+    .concat(layout.groups.filter(g => !own.includes(g)).map(g => ({ name: `across ${g.name}`, x: g.x, y: g.y, w: g.w, h: g.h })))
+    .concat(layout.networks.map(n => ({ name: `behind the name of ${n.name}`, ...nameSpot(boundaryHull(n.members, layout.wx, layout.wy, CARD, NETWORK_PAD)), w: nameWidth, h: NAME_H })));
+  const passed = new Set();
+  const lengthOf = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  if (way.length > 2 && Math.min(lengthOf(way[0], way[1]), lengthOf(way.at(-2), way.at(-1))) < 12) passed.add('around a corner right at an end');
+
+  for (let i = 1; i < way.length; i++) {
+    const [a, b] = [way[i - 1], way[i]];
+    if (Math.abs(a.x - b.x) > 0.5 && Math.abs(a.y - b.y) > 0.5) passed.add('in a slope');
+    const piece = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
+    for (const box of boxes) if (intersects({ x: box.x + 1, y: box.y + 1, w: box.w - 2, h: box.h - 2 }, piece)) passed.add(box.name);
+  }
+  return [...passed];
+}
+
+/// How near a corner or an end of one way comes to another way. Where two only cross, all corners are far away.
+function nearest(one, other) {
+  const distance = (p, a, b) => Math.hypot(Math.max(Math.min(a.x, b.x) - p.x, 0, p.x - Math.max(a.x, b.x)), Math.max(Math.min(a.y, b.y) - p.y, 0, p.y - Math.max(a.y, b.y)));
+  const between = (corners, way) => corners.flatMap(p => way.slice(1).map((b, i) => distance(p, way[i], b)));
+  return Math.min(...between(one, other), ...between(other, one));
+}
+
 // ---- Gateways in no group --------------------------------------------------------
 
 // Ten labs in several rows, all behind one NAT, and most with a second network whose machines are in the way. The
-// switch of Windows is behind another NAT, and both lead outside. In Azure there are only networks and gateways, so
-// that half is as narrow as one card.
+// switch of Windows is behind another NAT. Both lead outside, through a network without machines and one with a router.
+// In Azure there are only networks and gateways, so that half is as narrow as one card.
 const loose = (id, kind, platform = 'hyperv') => ({ id, label: id, kind, platform, cluster: '', labs: [], roles: [], subnets: [], state: 'Running' });
 const wayLabs = Array.from({ length: 10 }, (_, i) => `lab${i}`);
 const wayNodes = [
@@ -205,24 +264,26 @@ const wayNodes = [
     ...Array.from({ length: 2 + i * 5 % 7 }, (_, k) => machine(`${lab}-VM${k}`, lab, [k % 2 ? `${lab}-second` : `${lab}-net`])),
     loose(`${lab}-net`, 'switch'), loose(`${lab}-second`, 'switch'),
   ]),
-  machine('agent', '(unmanaged)', ['default'], []),
+  machine('agent', '(unmanaged)', ['default'], []), machine('router', '(unmanaged)', ['external'], []),
   // A network of so many labs that its boundary reaches into another row, over labs that are not part of it.
-  ...['lab0', 'lab1', 'lab3', 'lab7', 'lab8'].map(lab => machine(`${lab}-shared`, lab, ['shared-net'])), loose('shared-net', 'switch'),
-  ...['outside', 'default', 'isolated1', 'isolated2', 'isolated3'].map(id => loose(id, 'switch')),
+  ...['lab0', 'lab1', 'lab3', 'lab4', 'lab6', 'lab7', 'lab8'].map(lab => machine(`${lab}-shared`, lab, ['shared-net'])), loose('shared-net', 'switch'),
+  ...['outside', 'external', 'default', 'isolated1', 'isolated2', 'isolated3'].map(id => loose(id, 'switch')),
   ...['nat', 'windows-nat'].map(id => loose(id, 'gateway')),
   ...['vnet1', 'vnet2', 'vnet3'].map(id => loose(id, 'switch', 'azure')),
   ...['vpn1', 'vpn2', 'vpn3'].map(id => loose(id, 'gateway', 'azure')),
 ];
 const wayIndex = id => wayNodes.findIndex(n => n.id === id);
 const wayLinks = [
-  ...wayLabs.map(lab => [`${lab}-net`, 'nat']), ['shared-net', 'nat'], ['outside', 'nat'], ['default', 'windows-nat'], ['outside', 'windows-nat'],
+  ...wayLabs.map(lab => [`${lab}-net`, 'nat']), ['shared-net', 'nat'], ['outside', 'nat'], ['external', 'nat'],
+  ['default', 'windows-nat'], ['outside', 'windows-nat'], ['external', 'windows-nat'],
   ['vnet1', 'vpn1'], ['vnet2', 'vpn2'], ['vnet3', 'vpn3'],
 ];
+const widths = { tunnel: tunnel => tunnel.label.includes('hub') ? widest : 180, network: () => nameWidth };
+const widest = 320;
 const ways = computeLayout(
-  graph(wayNodes, wayLinks.map(([network, gateway]) => ({ from: wayIndex(network), to: wayIndex(gateway), kind: 'gateway' }))), LayoutEngine);
+  graph(wayNodes, wayLinks.map(([network, gateway]) => ({ from: wayIndex(network), to: wayIndex(gateway), kind: 'gateway' }))), LayoutEngine, widths);
 
-const boxes = wayNodes.map((n, i) => ({ n, i, ...(n.kind === 'machine' ? CARD : n.kind === 'gateway' ? GATEWAY_CARD : SWITCH_CARD) }))
-  .filter(b => b.n.kind === 'machine' || ways.loose.includes(b.i));
+const boxes = wayNodes.map((n, i) => ({ n, i, ...cardSize(n) })).filter(b => b.n.kind === 'machine' || ways.loose.includes(b.i));
 const rows = new Set(ways.groups.filter(g => !g.azure).map(g => g.y)).size;
 
 check(rows >= 3, `this case needs at least three rows of labs, got ${rows}`);
@@ -233,25 +294,14 @@ for (const a of boxes) {
       `${a.n.id} overlaps ${b.n.id}`);
   }
 }
-for (const { gateway, network, way } of ways.lines) {
-  const name = `the line from ${wayNodes[network].id} to ${wayNodes[gateway].id}`;
-  const members = ways.networks.find(n => n.nodeIndex === network)?.members ?? [];
-  const foreign = ways.groups.filter(g => !g.members.some(m => members.includes(m)));
-  const passed = new Set();
+for (const line of ways.lines) {
+  const name = each => `the line from ${wayNodes[each.network].id} to ${wayNodes[each.gateway].id}`;
+  const passed = passedBy(wayNodes, ways, line.way, [line.network, line.gateway]);
+  check(passed.length === 0, `${name(line)} runs ${passed.join(', ')}`);
 
-  for (let i = 1; i < way.length; i++) {
-    const [a, b] = [way[i - 1], way[i]];
-    check(Math.abs(a.x - b.x) < 0.5 || Math.abs(a.y - b.y) < 0.5, `${name} is not made of level and upright pieces`);
-    const steps = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 2);
-
-    for (let s = 1; s < steps; s++) {
-      const x = a.x + (b.x - a.x) * s / steps, y = a.y + (b.y - a.y) * s / steps;
-      for (const box of boxes) if (Math.abs(x - ways.wx[box.i]) < box.w / 2 && Math.abs(y - ways.wy[box.i]) < box.h / 2) passed.add(`behind ${box.n.id}`);
-      for (const g of foreign) if (x > g.x && x < g.x + g.w && y > g.y && y < g.y + g.h) passed.add(`across ${g.name}`);
-    }
+  for (const other of ways.lines) {
+    if (other.gateway > line.gateway) check(nearest(line.way, other.way) >= 9, `${name(line)} seems to meet ${name(other)}: ${nearest(line.way, other.way)}`);
   }
-
-  check(passed.size === 0, `${name} runs ${[...passed].join(', ')}`);
 }
 const reach = ways.networks.find(n => n.name === 'shared-net').members.map(m => ways.groups.find(g => g.members.includes(m)).y);
 check(new Set(reach).size > 1, 'the shared network should reach over several rows of labs');
@@ -263,6 +313,65 @@ across.nodes.push(loose('local-gateway', 'gateway'));
 check(computeLayout(across, LayoutEngine).lines[0]?.way.every(p => Number.isFinite(p.x) && Number.isFinite(p.y)),
   'a line from one half to the other has no way');
 
+// ---- Tunnels -----------------------------------------------------------------------
+
+// lab2 stands between the gateway machine of lab1 and Azure. Two tunnels end at the same VPN gateway, and one starts in a
+// lower row. In Azure, two networks are connected with each other past a third group.
+const tunnelLabs = { lab1: 6, lab2: 5, lab3: 4, lab4: 3 };
+const tunnelNodes = [
+  ...Object.entries(tunnelLabs).flatMap(([lab, count]) => [
+    { id: lab, label: lab, kind: 'lab', cluster: lab, platform: 'hyperv' },
+    ...Array.from({ length: count }, (_, i) => machine(`${lab}-VM${i}`, lab, [`${lab}-net`])), loose(`${lab}-net`, 'switch'),
+  ]),
+  ...['rg1', 'rg2', 'rg3'].flatMap(rg => [
+    azure(rg, rg, 'lab', { cluster: rg }), ...[1, 2, 3].map(i => azure(`${rg}-vm${i}`, `${rg}-vm${i}`, 'machine', { cluster: rg, networks: [`${rg}-net`] })),
+    loose(`${rg}-net`, 'switch', 'azure'),
+  ]),
+  ...['hub', 'branch'].flatMap(id => [loose(`${id}-gw`, 'gateway', 'azure'), loose(`${id}-net`, 'switch', 'azure')]),
+];
+const tunnelIndex = id => tunnelNodes.findIndex(n => n.id === id);
+const connect = (from, to, kind) => ({ from: tunnelIndex(from), to: tunnelIndex(to), kind, label: `${from} to ${to}`, state: 'Up' });
+const tunnelGraph = graph(tunnelNodes, [
+  connect('machine:lab1-VM5', 'hub-gw', 'tunnel'), connect('machine:lab2-VM0', 'branch-gw', 'tunnel'), connect('hub-gw', 'machine:lab3-VM1', 'tunnel'),
+  connect('lab4-net', 'rg2', 'tunnel'), connect('rg1-net', 'rg3-net', 'tunnel'), connect('hub-net', 'hub-gw', 'gateway'), connect('branch-net', 'branch-gw', 'gateway'),
+]);
+const linked = computeLayout(tunnelGraph, LayoutEngine, widths);
+const [half, otherHalf] = linked.zones;
+const labels = linked.tunnels.map(({ label }, i) => {
+  const w = widths.tunnel(tunnelsOf(tunnelGraph)[i]);
+  return { x: label.x - w / 2, y: label.y - LABEL_H / 2, w, h: LABEL_H };
+});
+
+check(new Set(linked.groups.filter(g => !g.azure).map(g => g.y)).size > 1 && linked.groups[0].y === linked.groups[1].y, 'this case needs lab2 beside lab1, and another row');
+check(two.tunnels.length === 1 && Math.abs(two.zones[1].x - two.zones[0].x - two.zones[0].w - ZONE_GAP) < 200, 'one tunnel with a short label should not need much more room');
+tunnelsOf(tunnelGraph).forEach((tunnel, i) => {
+  const { way } = linked.tunnels[i], isInside = tunnel.label === 'rg1-net to rg3-net';
+  const passed = passedBy(tunnelNodes, linked, way, [tunnel.from, tunnel.to]);
+  check(passed.length === 0, `the tunnel ${tunnel.label} runs ${passed.join(', ')}`);
+
+  linked.tunnels.forEach((other, k) => {
+    if (k > i) check(nearest(way, other.way) >= 9, `the tunnels ${tunnel.label} and ${tunnelsOf(tunnelGraph)[k].label} seem to meet`);
+    if (k !== i) check(!intersects(labels[i], labels[k]), `the labels of ${tunnel.label} and ${tunnelsOf(tunnelGraph)[k].label} overlap`);
+    if (k !== i) check(!other.way.slice(1).some((b, j) => {
+      const a = other.way[j];
+      return intersects(labels[i], { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) });
+    }), `${tunnelsOf(tunnelGraph)[k].label} runs behind the label of ${tunnel.label}`);
+  });
+
+  if (isInside) return;
+  check(!way.slice(1).some((b, j) => Math.abs(b.x - way[j].x) < 0.5 && (Math.abs(b.x - half.x - half.w) < 9 || Math.abs(b.x - otherHalf.x) < 9)), `${tunnel.label} runs along the edge of a half`);
+  check(labels[i].x > half.x + half.w && labels[i].x + labels[i].w < otherHalf.x, `the label of ${tunnel.label} is not between the halves`);
+  check(way.slice(1).some((b, j) => Math.abs(b.y - linked.tunnels[i].label.y) < 1 && Math.min(way[j].x, b.x) <= labels[i].x && Math.max(way[j].x, b.x) >= labels[i].x + labels[i].w),
+    `${tunnel.label} does not run through its label`);
+});
+
+const withoutTunnel = structuredClone(tunnelGraph);
+withoutTunnel.relations.shift();
+check(topologyKey(withoutTunnel) !== topologyKey(tunnelGraph), 'a tunnel less must change the topology key');
+tunnelGraph.relations[0].state = 'Down';
+check(topologyKey(tunnelGraph) === topologyKey({ ...withoutTunnel, relations: tunnelGraph.relations }), 'the state of a tunnel must not change the topology key');
+
+console.log(`tunnels    : ${linked.tunnels.map(t => t.way.length).join(', ')} points, ${Math.round(otherHalf.x - half.x - half.w)} between the halves`);
 console.log(`ways out   : ${ways.lines.length} lines around ${rows} rows of labs, ${ways.loose.length} cards outside the groups`);
 console.log(`one name   : ${twins.networks.map(n => `${n.name} in ${twinNodes[n.members[0]].cluster}: ${n.members.length}`).join(', ')}`);
 console.log(`zones      : ${two.zones.map(z => `${z.name}(${Math.round(z.w)}x${Math.round(z.h)})`).join(', ')}`);

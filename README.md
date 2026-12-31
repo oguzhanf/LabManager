@@ -28,8 +28,8 @@ community and is released under the MIT license. Lab Manager is not affiliated w
 - **Operate labs and machines.** Start, stop, checkpoint, restore and export them. Change processors, memory, disks,
   network adapters, firmware and checkpoints of any machine in one pane, beside the list, the lab or the map. Labs in
   Azure are in the same lists. Before one is completed or removed, you see what is created or deleted and what it costs.
-- **AutomatedLab updates.** The app can install AutomatedLab and keep it up to date. A notice appears in the
-  status bar when an update is installed.
+- **AutomatedLab updates.** The app can install AutomatedLab and keep it up to date, from the PowerShell Gallery or from
+  a source of your company. A notice appears in the status bar when an update is installed.
 - **Cleanup.** Find stale labs and broken configuration, review the plan, then remove them. Trust checks
   fail closed: if the app cannot prove that an item belongs to a lab it created, it does not touch it.
 - **Guest access.** Run commands in guests with PowerShell Direct. Turn on OpenSSH in a guest and pin its
@@ -53,7 +53,7 @@ community and is released under the MIT license. Lab Manager is not affiliated w
 - Windows 10 or 11, or Windows Server, with the Hyper-V feature and PowerShell module enabled
 - Administrator rights (the app requests elevation)
 - Windows PowerShell 5.1
-- [AutomatedLab](https://github.com/AutomatedLab/AutomatedLab) (the app can install or update it)
+- [AutomatedLab](https://github.com/AutomatedLab/AutomatedLab), installed for all users (the app can install or update it)
 - Microsoft Edge WebView2 Runtime (included with current Windows 11)
 
 ## Install
@@ -83,6 +83,8 @@ dotnet build LabManager.slnx -c Debug
 dotnet test LabManager.slnx --no-build
 ```
 
+GitHub does both for every push, see [CONTRIBUTING.md](CONTRIBUTING.md#builds-on-github).
+
 To build the installer, run `tools/build-installer.ps1` in PowerShell 7. It publishes the app, builds
 `artifacts/LabManager-X.Y.Z.msi` with the WiX toolset (restored from NuGet) and writes the `.sha256` and
 `.sig` files. It signs with the key in `%LOCALAPPDATA%\LabManager-release\update-signing-key.bin` and creates
@@ -111,6 +113,11 @@ tools/sample-screenshots.ps1 -Pages Home, Map, LabDetail:lab1 -NoBuild
   something needs its name typed.
 - Cleanup and lab operations check that a lab file is trusted before acting on it, and refuse when they
   cannot decide.
+- The app loads PowerShell modules only from Windows and from Program Files, which only administrators can change. It
+  does not use a module in your Documents folder. A script that you run on the host can add a folder itself:
+  `$env:PSModulePath += ';C:\Tools\Modules'`.
+- The app installs modules from one source only, which you can choose in Settings. The review and the job log show its
+  address. PowerShell gets an empty user profile for the installation, so sources or settings of your own do not count.
 - SSH host keys of guests are pinned on first use.
 - The assistant sends its API key only to the endpoint you pinned. A change of endpoint needs your
   confirmation. Plain HTTP is accepted only for loopback and private network addresses.

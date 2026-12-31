@@ -130,25 +130,39 @@ public static class ComputerCapabilities
         };
     }
 
-    /// <param name="newestVersion">The newest version in the PowerShell Gallery, or null when that is not known.</param>
+    /// <param name="newestVersion">The newest version that the source of modules has, or null when that is not known.</param>
     public static CapabilityReport AutomatedLab(ComputerFacts facts, string? newestVersion, HostSetup setup)
     {
+        var (source, whyChoose) = setup.Modules;
+        var from = whyChoose is null ? new CapabilityEvidence("Modules come from", source.Title, Source: source.Address)
+            : new CapabilityEvidence("Modules come from", "Not chosen yet", EvidenceOutcome.Warning, "Settings");
+
+        // Nothing is installed from a source that the user would not expect.
+        CapabilityReport AskFirst(CapabilityReport report) => whyChoose is null ? report
+            : report with { Fixes = [], ManualAction = $"{whyChoose} Choose where Lab Manager gets modules. Until then it installs none." };
+
         if (facts.AutomatedLabVersion is not { } installed)
-            return CapabilityReport.NeedsSetup("AutomatedLab is not installed.",
-                    new CapabilityEvidence("Module", "Not installed", EvidenceOutcome.Fail, "Windows PowerShell modules for all users"))
-                with { Fixes = [setup.FixFor(HostSetup.InstallAutomatedLab)] };
+        {
+            var missing = new CapabilityEvidence("Module", "Not installed", EvidenceOutcome.Fail, "Windows PowerShell modules for all users");
+            return AskFirst((facts.AutomatedLabInDocuments is { } copy
+                ? CapabilityReport.NeedsSetup(
+                    $"AutomatedLab {copy.Version} is only in your Documents folder. Lab Manager runs as administrator and does not use that copy, because every program you run can change it.",
+                    missing, new CapabilityEvidence("Module in Documents", $"{copy.Version}, not used", EvidenceOutcome.Warning, copy.Folder), from)
+                : CapabilityReport.NeedsSetup("AutomatedLab is not installed.", missing, from))
+                with { Fixes = [setup.FixFor(HostSetup.InstallAutomatedLab)] });
+        }
 
         var isOld = Version.TryParse(newestVersion, out var newest) && Version.TryParse(installed, out var current) && newest > current;
         CapabilityEvidence[] evidence =
         [
             new("Installed version", installed, EvidenceOutcome.Pass, facts.AutomatedLabFolder),
-            new("Newest version", newestVersion ?? "Not known yet", isOld ? EvidenceOutcome.Warning : EvidenceOutcome.Info, "PowerShell Gallery"),
+            new("Newest version", newestVersion ?? "Not known yet", isOld ? EvidenceOutcome.Warning : EvidenceOutcome.Info, source.Address),
+            from,
             new("Windows PowerShell", facts.PowerShellVersion ?? "Not reported"),
         ];
 
-        return isOld
-            ? CapabilityReport.Limited($"Version {installed} works. Version {newestVersion} is available and is installed when no job runs.", evidence)
-            : CapabilityReport.Ready($"Version {installed}.", evidence);
+        return AskFirst(!isOld ? CapabilityReport.Ready($"Version {installed}.", evidence)
+            : CapabilityReport.Limited($"Version {installed} works. Version {newestVersion} is available{(whyChoose is null ? " and is installed when no job runs" : "")}.", evidence));
     }
 
     /// <summary>Whether AutomatedLab loads a lab on this computer. Without this setting it asks, and a job cannot answer.</summary>
