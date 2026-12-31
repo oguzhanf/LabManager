@@ -177,7 +177,8 @@ jobs:
       - name: Say where it is
         env:
           ADDRESS: ${{ steps.keep.outputs.artifact-url }}
-        run: Write-Host "::notice::The installer, for everybody who is signed in to GitHub: $env:ADDRESS"
+        run: |
+          Write-Host "::notice::The installer, for everybody who is signed in to GitHub: $env:ADDRESS"
       - name: Install it on a new computer
         run: .github/scripts/try-installer.ps1 -OnNewComputer
       - name: Build version 0.1.0 and a later one
