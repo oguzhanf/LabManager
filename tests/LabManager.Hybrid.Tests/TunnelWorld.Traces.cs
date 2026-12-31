@@ -11,12 +11,12 @@ internal sealed partial class TunnelWorld
             $found = foreach ($store in 'Active', 'Persistent') { & $read "$($store)Store" | ForEach-Object { New-Object psobject -Property @{ Text = $_; Store = $store } } }
             $found | Group-Object Text | Sort-Object Name | ForEach-Object { "$what $($_.Name): $(@($_.Group | ForEach-Object { $_.Store } | Select-Object -Unique) -join ' and ')" }
         }
-        $own = '^(127|224|255)\.|/32$'
+        $own = '^(127|224|255)\.|/32$'; $automatic = '^(127|169\.254)\.'
 
         """;
 
     private const string MachineTraces = ShowBoth + """
-        Show-Both address { param($store) Get-NetIPAddress -AddressFamily IPv4 -PolicyStore $store -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike '127.*' } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" } }
+        Show-Both address { param($store) Get-NetIPAddress -AddressFamily IPv4 -PolicyStore $store -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notmatch $automatic } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" } }
         Show-Both route { param($store) Get-NetRoute -AddressFamily IPv4 -PolicyStore $store -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -notmatch $own } | ForEach-Object { "$($_.DestinationPrefix) through $($_.NextHop)" } }
         Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.ServerAddresses } | ForEach-Object { "dns servers $($_.ServerAddresses -join ', ')" }
         Get-WindowsFeature DirectAccess-VPN, Routing, RSAT-RemoteAccess-PowerShell | ForEach-Object { "feature $($_.Name): $($_.InstallState)" }
@@ -33,7 +33,7 @@ internal sealed partial class TunnelWorld
         """;
 
     private const string HostTraces = ShowBoth + """
-        Show-Both address { param($store) Get-NetIPAddress -AddressFamily IPv4 -PolicyStore $store -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceAlias -match '\((lab1|lab2|wan|inet)\)$' } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength) on $($_.InterfaceAlias)" } }
+        Show-Both address { param($store) Get-NetIPAddress -AddressFamily IPv4 -PolicyStore $store -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceAlias -match '\((lab1|lab2|wan|inet)\)$' -and $_.IPAddress -notmatch $automatic } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength) on $($_.InterfaceAlias)" } }
         Show-Both route { param($store) Get-NetRoute -AddressFamily IPv4 -PolicyStore $store -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -ne '0.0.0.0' } | ForEach-Object { "$($_.DestinationPrefix) through $($_.NextHop)" } }
         Get-NetNat | ForEach-Object { "nat $($_.InternalIPInterfaceAddressPrefix)" }
         Get-DnsClientNrptRule | ForEach-Object { "name rule $($_.Namespace -join ', ')" }
@@ -68,7 +68,8 @@ internal sealed partial class TunnelWorld
             wevtutil.exe export-log $log.LogName "$folder\$($log.LogName -replace '[\\/%]', '_').evtx" /overwrite:true | Out-Null
         }
         $start = (Get-Date).AddHours(-3)
-        foreach ($file in Get-ChildItem C:\Transcripts, C:\Windows\System32\ras, C:\Windows\tracing, C:\Windows\Temp, $env:TEMP, $more -Recurse -File -Force -ErrorAction SilentlyContinue) {
+        $places = @('C:\Transcripts', 'C:\Windows\System32\ras', 'C:\Windows\tracing', 'C:\Windows\Temp', $env:TEMP) + $more
+        foreach ($file in Get-ChildItem $places -Recurse -File -Force -ErrorAction SilentlyContinue) {
             if ($file.LastWriteTime -gt $start -and $file.Length -lt 200MB) { Copy-Item -LiteralPath $file.FullName "$folder\$($file.FullName -replace '[:\\]', '_')" -ErrorAction SilentlyContinue }
         }
         """;

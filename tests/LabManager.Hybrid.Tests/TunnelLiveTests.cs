@@ -23,9 +23,19 @@ public class TunnelLiveTests(ITestOutputHelper output)
 
         await world.TryAsync("Removing the link takes away what it has made", async () =>
         {
-            await world.ApplyAsync(await world.Service.PlanRemovalAsync(await world.FindLinkAsync(), null, default));
+            var plan = await world.Service.PlanRemovalAsync(await world.FindLinkAsync(), null, default);
+            Assert.Contains($"'{Router}' still reaches the internet through this host, because this link has set that up. If nothing else needs that, delete the address 192.168.100.1/24 of this " +
+                            $"host and the NAT network 'LabManager-NAT' on the Networks page, and the default gateway in '{Router}'.", plan.Warnings);
+            await world.ApplyAsync(plan);
             Assert.Empty((await world.Service.ListAsync(default)).Links);
-            await AssertIsAsBeforeAsync(world, before);
+            await AssertIsAsBeforeAsync(world, before, [.. Stays, "this host nat ", "this host address 192.168.100.1/24", $"{Router} route 0.0.0.0/0 through 192.168.100.1"]);
+        });
+
+        await world.TryAsync("The lab is on its own again without what the review names", async () =>
+        {
+            await AskHostAsync("Get-NetNat -Name LabManager-NAT | Remove-NetNat -Confirm:$false; Remove-NetIPAddress -InterfaceAlias 'vEthernet (lab1)' -IPAddress 192.168.100.1 -Confirm:$false");
+            await world.DoAsync(Router, "Remove-NetRoute -DestinationPrefix 0.0.0.0/0 -Confirm:$false");
+            await AssertIsAsBeforeAsync(world, before, Stays);
         });
 
         await world.TryAsync("No log has a secret", world.AssertNoSecretInLogsAsync);
@@ -48,10 +58,9 @@ public class TunnelLiveTests(ITestOutputHelper output)
         await world.TryAsync("The tunnel comes back after some minutes without a connection", async () =>
         {
             await AskHostAsync("Get-VMNetworkAdapter -VMName azgw | Where-Object { $_.SwitchName -eq 'wan' } | Disconnect-VMNetworkAdapter");
-            await world.WaitForTunnelAsync(isUp: false);
-            await Task.Delay(TimeSpan.FromMinutes(6));
+            await world.WatchTunnelAsync(minutes: 12);
             await AskHostAsync("Get-VMNetworkAdapter -VMName azgw | Where-Object { -not $_.SwitchName } | Connect-VMNetworkAdapter -SwitchName wan");
-            await world.WaitForTunnelAsync(isUp: true, minutes: 10);
+            await world.WaitForTrafficAsync(minutes: 10);
             await world.AssertTrafficAsync();
         });
 
@@ -217,8 +226,10 @@ public class TunnelLiveTests(ITestOutputHelper output)
 
         await world.TryAsync("Removing the link takes away what it has made", async () =>
         {
-            await world.ApplyAsync(await world.Service.PlanRemovalAsync(await world.FindLinkAsync(), null, default));
-            await AssertIsAsBeforeAsync(world, before);
+            var plan = await world.Service.PlanRemovalAsync(await world.FindLinkAsync(), null, default);
+            Assert.DoesNotContain(plan.Warnings, w => w.Contains("the internet"));
+            await world.ApplyAsync(plan);
+            await AssertIsAsBeforeAsync(world, before, Stays);
             await AssertInternetAsync(world);
         });
 
@@ -272,19 +283,16 @@ public class TunnelLiveTests(ITestOutputHelper output)
             world.Log($"  {size} bytes in one piece: {await world.PingAsync(Machine, AzureMachineAddress, size, inOnePiece: true)} of 4 from the lab, {await world.PingAsync(AzureMachine, MachineAddress, size, inOnePiece: true)} of 4 from Azure");
     }
 
-    /// <summary>The review of a removal says that these stay.</summary>
-    private static readonly string[] Stays =
-    [
-        $"{Router} feature ", $"{Router} service RemoteAccess", $"{Router} site-to-site", "this host nat ", "this host address 192.168.100.1/24",
-        $"{Router} route 0.0.0.0/0 through 192.168.100.1",
-    ];
+    /// <summary>Routing and Remote Access, which stays in the machine.</summary>
+    private static readonly string[] Stays = [$"{Router} feature ", $"{Router} service RemoteAccess", $"{Router} site-to-site"];
 
-    private static async Task AssertIsAsBeforeAsync(TunnelWorld world, IReadOnlyList<string> before)
+    /// <param name="stays">How the lines begin that may have changed.</param>
+    private static async Task AssertIsAsBeforeAsync(TunnelWorld world, IReadOnlyList<string> before, IReadOnlyList<string> stays)
     {
         var after = await world.ReadTracesAsync();
         var (more, less) = (after.Except(before).ToList(), before.Except(after).ToList());
         foreach (var line in more) world.Log($"  New: {line}");
         foreach (var line in less) world.Log($"  Gone: {line}");
-        Assert.DoesNotContain(more.Concat(less), l => !Stays.Any(l.StartsWith));
+        Assert.DoesNotContain(more.Concat(less), l => !stays.Any(l.StartsWith));
     }
 }

@@ -341,6 +341,33 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
         throw new TimeoutException($"The tunnel did not {(isUp ? "come up" : "go down")} within {minutes} minutes: {last}.");
     }
 
+    /// <summary>Writes down what Windows says about the tunnel during these minutes.</summary>
+    public async Task WatchTunnelAsync(int minutes)
+    {
+        var start = _clock.Elapsed;
+        var last = "";
+        while (_clock.Elapsed - start < TimeSpan.FromMinutes(minutes))
+        {
+            var tunnel = await AskAsync(Router, ReadTunnel);
+            var now = $"{tunnel.GetProperty("state").GetString()} {tunnel.GetProperty("error").GetInt64()}";
+            if (now != last) Log($"  Tunnel after {(_clock.Elapsed - start).TotalSeconds:0} s: {now}");
+            last = now;
+            await Task.Delay(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    /// <summary>Waits until the lab reaches Azure, whatever Windows says about the tunnel.</summary>
+    public async Task WaitForTrafficAsync(int minutes)
+    {
+        var start = _clock.Elapsed;
+        while (await PingAsync(Machine, AzureMachineAddress) == 0)
+        {
+            if (_clock.Elapsed - start > TimeSpan.FromMinutes(minutes)) throw new TimeoutException($"The lab does not reach Azure after {minutes} minutes.");
+            await Task.Delay(TimeSpan.FromSeconds(5));
+        }
+        Log($"  The lab reaches Azure after {(_clock.Elapsed - start).TotalSeconds:0} s");
+    }
+
     /// <summary>Waits until nothing gets from the lab to Azure any more, and Windows has a reason for a tunnel that is down.</summary>
     public async Task WaitForSilenceAsync()
     {
@@ -436,8 +463,10 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
                 $stream.Write($block, 0, $block.Length)
             }
             [void]$hash.TransformFinalBlock($block, 0, 0)
-            $client.Client.Shutdown('Send'); $client.Close(10)
-            Write-Result @{ hash = [Convert]::ToBase64String($hash.Hash); seconds = $clock.Elapsed.TotalSeconds }
+            # The receiver closes the connection when it has everything.
+            $client.Client.Shutdown('Send'); $stream.ReadTimeout = 60000; [void]$stream.ReadByte()
+            $seconds = $clock.Elapsed.TotalSeconds; $client.Close()
+            Write-Result @{ hash = [Convert]::ToBase64String($hash.Hash); seconds = $seconds }
             """, ("address", address), ("megabytes", megabytes));
 
         var received = await receiving;
