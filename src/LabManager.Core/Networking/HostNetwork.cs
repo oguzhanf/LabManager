@@ -69,6 +69,12 @@ public sealed record HostNetwork
     public IReadOnlyList<NatNetwork> NatNetworks { get; init; } = [];
     public IReadOnlyList<PortMapping> PortMappings { get; init; } = [];
 
+    /// <summary>
+    /// Port mappings whose NAT network was deleted. Windows keeps them, but they do nothing any more, also when a NAT
+    /// network with the same name is made again. Then they can be in the way of new ones.
+    /// </summary>
+    public IReadOnlyList<PortMapping> LeftoverMappings { get; init; } = [];
+
     /// <summary>Ports that programs on this host listen on, and that a port mapping would take away from them.</summary>
     public IReadOnlyList<HostPortInUse> PortsInUse { get; init; } = [];
 

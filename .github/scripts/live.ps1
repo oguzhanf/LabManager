@@ -9,6 +9,10 @@
 .EXAMPLE
   .github/scripts/live.ps1 -AddLab
 .EXAMPLE
+  .github/scripts/live.ps1 -AddComputer
+.EXAMPLE
+  .github/scripts/live.ps1 -GuardConnection
+.EXAMPLE
   .github/scripts/live.ps1 -AddAutomatedLab
 .EXAMPLE
   .github/scripts/live.ps1 -AddStateOf 1509e1f3af3af268cb54fb0720d47eb0911ddb03
@@ -20,6 +24,17 @@ param(
 
     # Adds what the tests for a real host look for: AutomatedLab, and a lab with a machine that is turned off.
     [Parameter(ParameterSetName = 'AddLab', Mandatory)] [switch] $AddLab,
+
+    # Adds another computer for the tests of networks: a small Linux system in WSL. The tests put it on a switch, and it
+    # can sign in to this computer through Remote Desktop.
+    [Parameter(ParameterSetName = 'AddComputer', Mandatory)] [switch] $AddComputer,
+
+    # Starts a guard for the tests that take the connection away. It puts the connection back after four minutes, which is
+    # longer than the app takes to undo a change. Whatever happens, GitHub gets its machine back.
+    [Parameter(ParameterSetName = 'GuardConnection', Mandatory)] [switch] $GuardConnection,
+
+    # The guard itself. It writes down what it sees and does.
+    [Parameter(ParameterSetName = 'Guard', Mandatory)] [switch] $Guard,
 
     # Adds only AutomatedLab, for tests that make a lab themselves.
     [Parameter(ParameterSetName = 'AddAutomatedLab', Mandatory)] [switch] $AddAutomatedLab,
@@ -134,6 +149,75 @@ switch ($PSCmdlet.ParameterSetName) {
         New-VM -Name lab2-dc01 -Generation 2 -MemoryStartupBytes 1GB -NoVHD -SwitchName externalswitch | Format-Table Name, State, Generation
     }
 
+    'AddComputer' {
+        $files = (New-Item D:\OtherComputer -ItemType Directory -Force).FullName
+        $source = 'https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64'
+
+        $releases = (Invoke-RestMethod "$source/latest-releases.yaml") -split '(?m)^-'
+        $release = $releases | Where-Object { $_ -match 'flavor: alpine-minirootfs' } | Select-Object -First 1
+        $name = [regex]::Match($release, 'file: (\S+)').Groups[1].Value
+        Invoke-WebRequest "$source/$name" -OutFile "$files\$name"
+        if ((Get-FileHash "$files\$name").Hash -ne [regex]::Match($release, 'sha256: (\S+)').Groups[1].Value) { throw "$name is not the file that Alpine published." }
+
+        $env:WSL_UTF8 = 1
+        wsl.exe --import linux "$files\disk" "$files\$name" --version 2
+        if ($LASTEXITCODE -ne 0) { throw "The Linux system could not be added (code $LASTEXITCODE)." }
+
+        # As long as it has the network that WSL makes, it reaches the internet.
+        wsl.exe -d linux -u root apk add --quiet --no-cache freerdp xvfb xvfb-run
+        if ($LASTEXITCODE -ne 0) { throw "The Remote Desktop client could not be added (code $LASTEXITCODE)." }
+
+        $password = [Security.Cryptography.RandomNumberGenerator]::GetString('abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789', 24) + 'aA1!'
+        Write-Host "::add-mask::$password"
+        [IO.File]::WriteAllText("$files\sign-in.sh", "exec xvfb-run -a xfreerdp3 /v:192.168.150.1 /u:lab /p:'$password' /cert:ignore > /tmp/sign-in.log 2>&1`n")
+
+        # In Windows PowerShell, because this module does not load everywhere in PowerShell 7.
+        powershell.exe -NoProfile -Command {
+            param($password)
+            $ErrorActionPreference = 'Stop'
+            New-LocalUser -Name lab -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+            foreach ($group in 'Administrators', 'Remote Desktop Users') { Add-LocalGroupMember -Group $group -Member lab }
+        } -args $password
+        if ($LASTEXITCODE -ne 0) { throw "The user could not be added (code $LASTEXITCODE)." }
+
+        Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' -Name fDenyTSConnections -Value 0
+        New-NetFirewallRule -DisplayName 'Remote Desktop from the other computer' -Direction Inbound -Protocol TCP -LocalPort 3389 -RemoteAddress 192.168.150.0/24 -Action Allow | Out-Null
+    }
+
+    'GuardConnection' {
+        # As a task of Windows, so it does not depend on the job.
+        $command = "`$env:GITHUB_ACTIONS = 'true'; & '$PSCommandPath' -Guard *> D:\guard.log"
+        $action = New-ScheduledTaskAction -Execute (Get-Process -Id $PID).Path -Argument "-NoProfile -Command `"$command`""
+        Register-ScheduledTask -TaskName guard -Action $action -User SYSTEM -RunLevel Highest | Start-ScheduledTask
+        Start-Sleep -Seconds 15
+        Get-Content D:\guard.log
+    }
+
+    'Guard' {
+        $ErrorActionPreference = 'Continue'
+        $route = Get-NetRoute -DestinationPrefix 0.0.0.0/0 | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+        $server = (Get-DnsClientServerAddress -InterfaceIndex $route.ifIndex -AddressFamily IPv4).ServerAddresses[0]
+        $silent = [Diagnostics.Stopwatch]::new()
+        "$(Get-Date -Format T) The guard asks $server, through '$($route.InterfaceAlias)'."
+
+        while ($true) {
+            $answers = [bool] (Resolve-DnsName github.com -Server $server -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue)
+            if ($answers -and $silent.IsRunning) { "$(Get-Date -Format T) It answers again, after $([int] $silent.Elapsed.TotalSeconds) s."; $silent.Reset() }
+            if (-not $answers -and -not $silent.IsRunning) { "$(Get-Date -Format T) It does not answer."; $silent.Start() }
+
+            if ($silent.Elapsed.TotalSeconds -gt 240) {
+                "$(Get-Date -Format T) The guard puts the connection back."
+                Get-VMSwitch -SwitchType External | Remove-VMSwitch -Force
+                $set = Get-NetIPAddress -InterfaceAlias $route.InterfaceAlias -AddressFamily IPv4 -PolicyStore PersistentStore -ErrorAction SilentlyContinue
+                foreach ($address in @($set)) { Remove-NetIPAddress -InputObject $address -Confirm:$false }
+                Set-NetIPInterface -InterfaceAlias $route.InterfaceAlias -AddressFamily IPv4 -Dhcp Enabled
+                ipconfig.exe /renew $route.InterfaceAlias
+                $silent.Restart()
+            }
+            Start-Sleep -Seconds 3
+        }
+    }
+
     'AddStateOf' {
         # That version does not load AutomatedLab without this folder.
         New-Item D:\LabSources -ItemType Directory -Force | Out-Null
@@ -179,6 +263,8 @@ switch ($PSCmdlet.ParameterSetName) {
     }
 
     'ShowOutput' {
+        if (Test-Path D:\guard.log) { Show 'What the guard of the connection saw' { Get-Content D:\guard.log } }
+
         foreach ($file in Get-ChildItem TestResults -Filter *.trx) {
             foreach ($test in ([xml] (Get-Content $file -Raw)).TestRun.Results.UnitTestResult | Where-Object { $_.Output.StdOut } | Sort-Object testName) {
                 Write-Host "::group::$($test.outcome): $($test.testName)"

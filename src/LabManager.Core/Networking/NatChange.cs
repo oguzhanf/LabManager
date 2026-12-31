@@ -1,8 +1,9 @@
+using System.Text.Json.Serialization;
 using LabManager.Core.Plans;
 
 namespace LabManager.Core.Networking;
 
-/// <summary>A NAT network with its port mappings, which Windows deletes together with it.</summary>
+/// <summary>A NAT network with its port mappings, which are of no use without it.</summary>
 public sealed record NatSettings
 {
     public required string Name { get; init; }
@@ -22,7 +23,7 @@ public sealed record NatSettings
     /// <summary>True for the NAT network with this name and range.</summary>
     public bool Is(NatNetwork nat) => IsName(nat.Name, Name) && nat.Range == Range;
 
-    internal static bool IsName(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+    public static bool IsName(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>
@@ -43,6 +44,10 @@ public sealed record NatChange : NetworkChange
 
     public NatSettings? After { get; init; }
 
+    /// <summary>Of all NAT networks it is about. No old port mapping under these names stays behind.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> Names => [.. Before.Select(b => b.Name), .. After is null ? [] : new[] { After.Name }];
+
     public override HostNetworkParts GetParts() => HostNetworkParts.Nat;
 
     public override StepCheck Check(HostNetwork now)
@@ -61,6 +66,8 @@ public sealed record NatChange : NetworkChange
         }
 
         if (leftovers.Count > 0) return StepCheck.NotApplied($"The NAT network '{leftovers[0].Name}' is still there.");
+        if (now.LeftoverMappings.FirstOrDefault(m => Names.Any(n => NatSettings.IsName(n, m.NatName))) is { } old)
+            return StepCheck.NotApplied($"The port mapping {PortMappingChange.Describe(old)} of '{old.NatName}' was left behind.");
         if (After is null) return StepCheck.Applied("There is no NAT network.");
         if (now.NatNetworks.Count == 0) return StepCheck.NotApplied("There is no NAT network.");
 
@@ -183,4 +190,39 @@ public sealed record PortMappingChange : NetworkChange
     }
 
     public override NetworkChange Reverse() => new PortMappingChange { Before = After, After = Before };
+}
+
+/// <summary>Deletes port mappings that were left behind when their NAT network was deleted. They do nothing any more.</summary>
+public sealed record LeftoverMappingsChange : NetworkChange
+{
+    public required IReadOnlyList<PortMapping> Mappings { get; init; }
+
+    public override HostNetworkParts GetParts() => HostNetworkParts.Nat;
+
+    public override StepCheck Check(HostNetwork now)
+    {
+        now.Require(HostNetworkParts.Nat);
+        var left = Mappings.Count(now.LeftoverMappings.Contains);
+        return left == 0 ? StepCheck.Applied("They are gone.") : StepCheck.NotApplied($"{left} of them are still there.");
+    }
+
+    public override ChangeStep ToStep()
+    {
+        var names = string.Join(", ", Mappings.Select(PortMappingChange.Describe));
+
+        return new ChangeStep
+        {
+            Id = "leftover-ports",
+            Action = ChangeAction.Delete,
+            Resource = new PlanResource("Port mapping", names, Location: ThisHost),
+            Title = $"Delete port mappings that do nothing: {names}",
+            Changes = Mappings.Select(m => new PropertyChange(PortMappingChange.Describe(m), $"{m.InternalAddress}:{m.InternalPort}, of the deleted NAT network '{m.NatName}'", null)).ToList(),
+            IsDestructive = true,
+            IsReversible = false,
+            ReversalNote = "Add a new port mapping where one is needed.",
+            ExpectedDuration = TimeSpan.FromSeconds(5),
+        };
+    }
+
+    public override NetworkChange? Reverse() => null;
 }

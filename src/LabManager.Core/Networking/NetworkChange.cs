@@ -13,6 +13,7 @@ namespace LabManager.Core.Networking;
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "$change")]
 [JsonDerivedType(typeof(NatChange), "nat")]
 [JsonDerivedType(typeof(PortMappingChange), "port")]
+[JsonDerivedType(typeof(LeftoverMappingsChange), "leftoverPorts")]
 [JsonDerivedType(typeof(RouteChange), "route")]
 [JsonDerivedType(typeof(NameRuleChange), "nameRule")]
 [JsonDerivedType(typeof(SwitchChange), "switch")]
@@ -34,6 +35,12 @@ public abstract record NetworkChange
     /// further than the review.
     /// </summary>
     public CutOffNotice Notice { get; init; }
+
+    /// <summary>
+    /// The computers that were at risk when the change was reviewed. A connection can end by itself or drop for a moment
+    /// before the change is made. The promise of the review still holds for it.
+    /// </summary>
+    public IReadOnlyList<HostPeer> AtRisk { get; init; } = [];
 
     /// <summary>What <see cref="Check"/> and <see cref="FindRisks"/> need to know.</summary>
     public abstract HostNetworkParts GetParts();

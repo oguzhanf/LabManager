@@ -58,8 +58,11 @@ internal sealed class RouteRisks(HostNetwork now, IReadOnlyList<HostRoute> then)
 {
     private readonly HostNetwork _after = now with { Routes = then };
 
-    /// <summary>Computers outside the labs that this host is connected with and will reach in another way.</summary>
-    public IReadOnlyList<HostPeer> FindDiverted() => now.Peers.Where(p => IsDiverted(Ipv4Prefix.Containing(p.Address, 32))).ToList();
+    /// <summary>
+    /// Computers that this host is connected with and will reach in another way. A machine in a lab only counts when
+    /// someone uses this host from there: other connections with labs are not those of the host to its own network.
+    /// </summary>
+    public IReadOnlyList<HostPeer> FindDiverted() => now.Peers.Where(p => IsDiverted(Ipv4Prefix.Containing(p.Address, 32), countLabs: p.IsRemoteDesktop)).ToList();
 
     /// <param name="item">What takes the traffic, as the start of a sentence.</param>
     /// <param name="ranges">The networks it is about.</param>
@@ -80,18 +83,16 @@ internal sealed class RouteRisks(HostNetwork now, IReadOnlyList<HostRoute> then)
         if (List(peers.Where(p => p is { IsServer: false, IsRemoteDesktop: false }).Select(p => p.Address)) is { } clients)
             yield return new CutOffRisk($"{item} covers {clients}, from where this host is used now. These connections can end without being noticed, and then the change stays.", IsNoticed: false);
 
-        if (now.HidesRemoteUser && ranges.Any(IsDiverted))
+        if (now.HidesRemoteUser && ranges.Any(r => IsDiverted(r)))
             yield return new CutOffRisk(
                 "You use this host through a remote session, and the address you connect from could not be determined. " +
                 $"If {char.ToLowerInvariant(item[0])}{item[1..]} covers it, your session ends.");
     }
 
-    private bool IsDiverted(Ipv4Prefix range)
+    private bool IsDiverted(Ipv4Prefix range, bool countLabs = false)
     {
         var before = now.FindRouteTo(range);
-
-        // A connection with a machine in a lab is not a connection of the host to its own network.
-        if (before is not null && now.FindInterface(before.InterfaceId) is { } adapter && now.IsInternal(adapter)) return false;
+        if (!countLabs && before is not null && now.FindInterface(before.InterfaceId) is { } adapter && now.IsInternal(adapter)) return false;
 
         var after = _after.FindRouteTo(range);
         return (before?.InterfaceId, before?.NextHop) != (after?.InterfaceId, after?.NextHop);

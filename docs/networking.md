@@ -66,6 +66,9 @@ The Default Switch, WSL and containers have networks of their own. `NetworkOwner
 Windows reports, never by name alone. They are shown with their owner, and nothing changes or deletes them. When it
 is not known who owns a network, it is left alone too.
 
+Windows lists the switches of Hyper-V in the same place, each with a range that nobody uses. Such an entry is no owner.
+A switch belongs to containers when Docker or the Host Network Service made it, or when one of their networks uses it.
+
 Name rules of other programs, routes from DHCP or a VPN, and rules from Group Policy are also only shown.
 
 ## Labs that others can change
@@ -160,6 +163,7 @@ for a new review.
 | Item | How |
 |---|---|
 | NAT | Windows supports one NAT network. All labs share `LabManager-NAT`, whose range covers them. AutomatedLab makes one for each lab, named after its switch; the plan replaces it and makes its port mappings again. The review names other switches that get or lose their way out with the new range. |
+| Port mappings | Windows keeps those of a NAT network that is deleted. They do nothing any more, and can be in the way of new ones (`HostNetwork.LeftoverMappings`). So a plan deletes them together with the network. |
 | Switches | Through `HyperVOperations`. A switch that is deleted takes its NAT network, port mappings and routes with it when nothing else uses them. |
 | Addresses, routes | Saved, so they are still there after a restart. The scripts look at both copies that Windows keeps: the one in use and the saved one. |
 | Names of a lab | A name resolution rule (NRPT) sends one domain to the domain controllers of its lab. The DNS servers of this host stay as they are. |
@@ -173,9 +177,14 @@ on the adapter in use, another default route, or a route to a lab that also cove
 - The review names what can be lost: the connection of this host, DNS servers, Remote Desktop users, servers this
   host is connected with.
 - It promises to undo the change only when a loss would be noticed: the router or a DNS server answers now, or the
-  app is used in a remote session, whose state Windows reports.
+  app is used in a remote session, whose state Windows reports. That took nine seconds after such a session was cut.
+- A new route is only made while its router answers. Windows does not use a route whose router is off, so the test would
+  see no loss. That would come when the router starts, and nobody would be watching any more. For the same reason, a new
+  default router has to be there at the end of the test.
 - The job tests that again before its first step and right before the risky one. If it does not work, that step is
   not made.
+- It watches the connections that the review named (`NetworkChange.AtRisk`), also when one of them is closed at that
+  moment. A remote user has to be connected then: otherwise nobody could notice that they cannot come back.
 - When a connection is not back after 90 seconds, the change is undone, and the job checks that it is.
 
 A user who closes the remote session during these 90 seconds also triggers the undo. The review says so.
@@ -207,6 +216,7 @@ the assistant.
 | A machine or this host in the wrong VLAN | Set it as the lab defines |
 | An address that two have | Give this host another one |
 | A port mapping or a route that leads nowhere | Delete it |
+| Port mappings of a NAT network that was deleted | Delete them |
 | Lab names this host cannot resolve | Add or correct the name rule |
 
 A repair uses the values of a lab only when nobody else [can change that lab](#labs-that-others-can-change).
@@ -217,3 +227,14 @@ The scripts run for real in the tests, with stand-ins for the network cmdlets an
 cmdlet without a stand-in is unknown instead of changing the computer. One rule is checked for every script:
 `Remove-NetRoute`, `Remove-NetIPAddress` and `Remove-NetNat` remove everything when they get no filter, so nothing is
 ever piped into a cmdlet that removes.
+
+The live tests make the same plans on a real host, and compare each change and its undo with what Windows PowerShell
+says. They only run on a machine of GitHub, never on yours:
+
+| In the commit message | Tests | What they need |
+|---|---|---|
+| `[networks]` | `HostNetworkLiveTests`: each kind of change, NAT, name rules with Group Policy, and a remote session that is cut. `DhcpServerLiveTests`: the DHCP Server role | `live.ps1 -AddComputer`: a small Linux system in WSL is the other computer on the switch |
+| `[connection]` | `HostConnectionLiveTests`: an external switch, a wrong address and a wrong VLAN for the adapter that connects the machine | A job of its own, and a guard that puts the connection back if the app does not |
+
+Not covered there: the Default Switch, which Windows Server does not have (WSL has the same kind of network), a real VPN
+connection, and Remote Desktop through Azure Virtual Desktop.

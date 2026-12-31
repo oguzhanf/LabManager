@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Inventory;
@@ -6,6 +8,7 @@ using LabManager.Core.Models;
 using LabManager.Core.Networking;
 using LabManager.Core.Plans;
 using LabManager.HyperV.Networking;
+using Microsoft.Win32;
 using Xunit.Abstractions;
 
 namespace LabManager.HyperV.Tests;
@@ -53,7 +56,7 @@ internal sealed class RealHost(ITestOutputHelper output)
         Show-Both route { param($store) Get-NetRoute -AddressFamily IPv4 -PolicyStore $store -ErrorAction SilentlyContinue |
             Where-Object { $_.NextHop -like '192.168.15*' } | ForEach-Object { "$($_.DestinationPrefix) through $($_.NextHop), metric $($_.RouteMetric)" } }
         Get-NetNat | ForEach-Object { "nat $($_.Name): $($_.InternalIPInterfaceAddressPrefix)" }
-        Get-NetNatStaticMapping | Sort-Object ExternalPort | ForEach-Object { "port $($_.Protocol) $($_.ExternalIPAddress):$($_.ExternalPort) to $($_.InternalIPAddress):$($_.InternalPort)" }
+        Get-NetNatStaticMapping | Sort-Object ExternalPort | ForEach-Object { "port $($_.Protocol) $($_.ExternalIPAddress):$($_.ExternalPort) to $($_.InternalIPAddress):$($_.InternalPort)$(if (-not $_.Active) { ", left behind by $($_.NatName)" })" }
         """;
 
     private const string Clean = """
@@ -63,6 +66,9 @@ internal sealed class RealHost(ITestOutputHelper output)
             foreach ($route in @(Get-NetRoute -AddressFamily IPv4 -PolicyStore $store -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -like '192.168.15*' })) { Remove-NetRoute -InputObject $route -Confirm:$false }
         }
         foreach ($nat in @(Get-NetNat)) { Remove-NetNat -InputObject $nat -Confirm:$false }
+        foreach ($mapping in @(Get-NetNatStaticMapping)) { Remove-NetNatStaticMapping -InputObject $mapping -Confirm:$false }
+        if (Test-Path "$env:USERPROFILE\.wslconfig") { wsl.exe --shutdown; Remove-Item "$env:USERPROFILE\.wslconfig" }
+        foreach ($line in @(query.exe session)) { if ($line -match '\blab\s+(\d+)\s') { logoff.exe $Matches[1] } }
         Get-VM | Where-Object { $_.Name -like 'net*' } | Remove-VM -Force
         Get-VMSwitch | Where-Object { $_.Name -like 'net*' } | Remove-VMSwitch -Force
         exit 0
@@ -105,7 +111,7 @@ internal sealed class RealHost(ITestOutputHelper output)
         foreach (var step in plan.Steps.Reverse().Where(s => changes.ContainsKey(s.Id)))
         {
             var undo = changes[step.Id].Reverse() ?? throw new InvalidOperationException($"Nothing takes this back: {step.Title}");
-            var result = await RunAsync(Plan(NetworkPlanPart.For(undo)));
+            var result = await RunAsync(Plan(NetworkPlanPart.For(undo with { Notice = CutOffNotice.WillNotBeUndone })));
             Assert.True(result.Succeeded, result.Error);
         }
     }
@@ -126,6 +132,113 @@ internal sealed class RealHost(ITestOutputHelper output)
     }
 
     public Task CleanAsync() => AskAsync(Clean);
+
+    // ---- another computer ----
+
+    /// <summary>Where live.ps1 puts what the other computer needs.</summary>
+    private const string OtherFiles = @"D:\OtherComputer";
+
+    /// <summary>
+    /// Puts the Linux system that live.ps1 adds on the switch net1 as 192.168.150.4. It answers there and passes nothing
+    /// on, like a lab machine that is no router. Its own way out is this host.
+    /// </summary>
+    public static async Task StartOtherComputerAsync()
+    {
+        var settings = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".wslconfig");
+        await File.WriteAllTextAsync(settings, "[wsl2]\nnetworkingMode=bridged\nvmSwitch=net1\ndhcp=false\nvmIdleTimeout=-1\n");
+        await AskAsync("wsl.exe --shutdown");
+
+        // It would stop again as soon as nothing runs in it.
+        StartInOther("sleep", "3600");
+        await OnOtherComputerAsync("""
+            ip addr add 192.168.150.4/24 dev eth0
+            ip link set eth0 up
+            ip route add default via 192.168.150.1
+            """);
+        await AskAsync("foreach ($i in 1..20) { if (Test-Connection 192.168.150.4 -Count 1 -Quiet) { exit 0 } }; throw 'The other computer does not answer.'");
+    }
+
+    private static void StartInOther(params string[] command) =>
+        Process.Start(new ProcessStartInfo("wsl.exe", (string[])["-d", "linux", "-u", "root", .. command]) { UseShellExecute = false, CreateNoWindow = true })!.Dispose();
+
+    /// <summary>The lines that a shell script writes on the other computer.</summary>
+    public static async Task<IReadOnlyList<string>> OnOtherComputerAsync(string script)
+    {
+        await File.WriteAllTextAsync(Path.Combine(OtherFiles, "script.sh"), script.Replace("\r\n", "\n") + "\n");
+        return await AskAsync("wsl.exe -d linux -u root sh /mnt/d/OtherComputer/script.sh; if ($LASTEXITCODE -ne 0) { throw \"The script ended with code $LASTEXITCODE.\" }");
+    }
+
+    /// <summary>
+    /// "yes" when it connects to a web server on the internet. By address, because WSL decides which DNS servers it has.
+    /// Otherwise the output says what is in the way.
+    /// </summary>
+    public async Task<string> OtherReachesInternetAsync()
+    {
+        var server = (await Dns.GetHostAddressesAsync("example.com", AddressFamily.InterNetwork))[0];
+        var answer = (await OnOtherComputerAsync($"nc -z -w 5 {server} 80 && echo yes || echo no")).Single();
+        output.WriteLine($"The other computer reaches the internet: {answer}");
+        if (answer == "yes") return answer;
+
+        foreach (var line in await OnOtherComputerAsync("""
+            ip -4 addr show eth0 | grep inet
+            ip route
+            ip neigh
+            """)) output.WriteLine($"  there: {line}");
+        foreach (var line in await AskAsync("""
+            Get-NetNat | ForEach-Object { "NAT $($_.Name) $($_.InternalIPInterfaceAddressPrefix), active $($_.Active)" }
+            Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object { "$($_.IPAddress) on $($_.InterfaceAlias)" }
+            Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 | ForEach-Object { "default route through $($_.NextHop) on $($_.InterfaceAlias)" }
+            Get-Service WinNat, SharedAccess, hns, DHCPServer -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Status)" }
+            Get-HnsNetwork | ForEach-Object { "network $($_.Name) $($_.Type) $($_.Subnets.AddressPrefix)" }
+            """)) output.WriteLine($"  here: {line}");
+        return answer;
+    }
+
+    /// <summary>
+    /// Someone at the other computer signs in to this host. The client runs in a process of its own, because what a
+    /// command starts in WSL ends together with it. Returns when the desktop is there.
+    /// </summary>
+    public static async Task SignInFromOtherComputerAsync()
+    {
+        StartInOther("sh", "/mnt/d/OtherComputer/sign-in.sh");
+        await AskAsync("""
+            $end = (Get-Date).AddSeconds(120)
+            do {
+                Start-Sleep -Seconds 1
+                $session = query.exe session | Where-Object { $_ -match '\blab\s+(\d+)\s+Active' } | ForEach-Object { [int]$Matches[1] }
+            } until (($session -and (Get-Process explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session })) -or (Get-Date) -gt $end)
+            if (-not $session) { throw "Nobody signed in: $(query.exe session | Out-String)" }
+            """);
+    }
+
+    // ---- Group Policy ----
+
+    /// <summary>
+    /// Sets the policies of this computer, and has Windows apply them. This writes the file that the editor of Group
+    /// Policy writes, because Windows does not notice values that something else puts in the registry.
+    /// </summary>
+    /// <param name="version">Has to grow with every call.</param>
+    public static async Task SetPoliciesAsync(int version, params (string Key, string Name, RegistryValueKind Kind, object Value)[] values)
+    {
+        static byte[] Text(string text) => Encoding.Unicode.GetBytes(text);
+
+        // "PReg" and the version of the format. Then [key;name;type;size;data] for each value.
+        List<byte> file = [0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0];
+        foreach (var (key, name, kind, value) in values)
+        {
+            var data = value is int number ? BitConverter.GetBytes(number) : Text(value + (kind == RegistryValueKind.MultiString ? "\0\0" : "\0"));
+            file.AddRange([.. Text($"[{key}\0;{name}\0;"), .. BitConverter.GetBytes((int)kind), .. Text(";"), .. BitConverter.GetBytes(data.Length), .. Text(";"), .. data, .. Text("]")]);
+        }
+
+        var folder = Path.Combine(Environment.SystemDirectory, "GroupPolicy");
+        Directory.CreateDirectory(Path.Combine(folder, "Machine"));
+        await File.WriteAllBytesAsync(Path.Combine(folder, "Machine", "Registry.pol"), file.ToArray());
+
+        // The ids of the part of Windows that applies values for the registry, and of the editor.
+        await File.WriteAllTextAsync(Path.Combine(folder, "gpt.ini"),
+            $"[General]\r\ngPCMachineExtensionNames=[{{35378EAC-683F-11D2-A89A-00C04FBBCFA2}}{{D02B1F72-3407-48AE-BA88-E8213C6761F1}}]\r\nVersion={version}\r\n");
+        await AskAsync("$null = gpupdate.exe /target:computer /force; if ($LASTEXITCODE -ne 0) { throw \"gpupdate ended with code $LASTEXITCODE.\" }");
+    }
 
     /// <summary>The lines that a script writes in Windows PowerShell. No code of the app takes part.</summary>
     public static async Task<IReadOnlyList<string>> AskAsync(string script)

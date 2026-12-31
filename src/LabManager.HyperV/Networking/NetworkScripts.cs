@@ -53,11 +53,20 @@ internal static class NetworkScripts
             $null = Add-NetNatStaticMapping @splat
         }
 
+        # Windows keeps the port mappings of a NAT network that was deleted. They do nothing any more, also when one with
+        # that name is made again, and Windows can then refuse new ones. While the service is stopped, nothing is active.
+        function Remove-LmLeftovers($natNames) {
+            $stopped = @(Get-NetNat | Where-Object { -not $_.Active } | ForEach-Object { $_.Name })
+            $old = @(Get-NetNatStaticMapping | Where-Object {
+                -not $_.Active -and @($natNames) -contains $_.NatName -and $stopped -notcontains $_.NatName })
+            foreach ($mapping in $old) { Remove-NetNatStaticMapping -InputObject $mapping -Confirm:$false }
+        }
+
         """;
 
     /// <summary>
-    /// Remove: names. Create: a name and a range, or null. Mappings: what to add to NatName. Restore: the removed NAT
-    /// networks in full, to put back when the new one cannot be made.
+    /// Names: of all NAT networks this is about. Remove: names. Create: a name and a range, or null. Mappings: what to
+    /// add to NatName. Restore: the removed NAT networks in full, to put back when the new one cannot be made.
     /// </summary>
     internal const string SetNat = NatFunctions + """
         function Remove-LmNat($name) {
@@ -66,6 +75,7 @@ internal static class NetworkScripts
             }
         }
         foreach ($name in @($P.Remove)) { Remove-LmNat $name }
+        Remove-LmLeftovers $P.Names
         try {
             if ($P.Create) { $null = New-NetNat -Name $P.Create.Name -InternalIPInterfaceAddressPrefix $P.Create.Range }
             foreach ($m in @($P.Mappings)) { Add-LmMapping $P.NatName $m }
@@ -73,7 +83,7 @@ internal static class NetworkScripts
             $problem = $_.Exception.Message
             if (@($P.Restore).Count -eq 0) { throw }
             try {
-                if ($P.Create) { Remove-LmNat $P.Create.Name }
+                if ($P.Create) { Remove-LmNat $P.Create.Name; Remove-LmLeftovers $P.Create.Name }
                 foreach ($nat in @($P.Restore)) {
                     $null = New-NetNat -Name $nat.Name -InternalIPInterfaceAddressPrefix $nat.Range
                     foreach ($m in @($nat.Mappings)) { Add-LmMapping $nat.Name $m }
@@ -96,6 +106,7 @@ internal static class NetworkScripts
             foreach ($mapping in $found) { Remove-NetNatStaticMapping -InputObject $mapping -Confirm:$false }
         }
         if ($P.Add) {
+            Remove-LmLeftovers $P.Add.NatName
             try {
                 Add-LmMapping $P.Add.NatName $P.Add
             } catch {
@@ -106,6 +117,9 @@ internal static class NetworkScripts
             }
         }
         """;
+
+    /// <summary>NatNames: of the NAT networks that are gone.</summary>
+    internal const string RemoveLeftoverMappings = NatFunctions + "Remove-LmLeftovers $P.NatNames";
 
     // ---- routes ----
 
@@ -197,7 +211,22 @@ internal static class NetworkScripts
                 }
             }
 
-            if ($wanted.UseDhcp) { Set-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4 -Dhcp Enabled }
+            if ($wanted.UseDhcp) {
+                Set-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4 -Dhcp Enabled
+
+                # Windows asks for an address at once. When nobody answers within seconds, it waits for minutes before
+                # it asks again. This host can be cut off until then, so it is told to ask now. Nobody waits for that.
+                $end = (Get-Date).AddSeconds(6)
+                do {
+                    $given = @(Get-NetIPAddress -InterfaceIndex $index -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
+                        Where-Object { [string]$_.PrefixOrigin -eq 'Dhcp' })
+                    if ($given.Count -eq 0) { Start-Sleep -Milliseconds 500 }
+                } while ($given.Count -eq 0 -and (Get-Date) -lt $end)
+                if ($given.Count -eq 0) {
+                    $name = (Get-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4).InterfaceAlias
+                    Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'ipconfig.exe') -ArgumentList '/renew', "`"$name`"" -WindowStyle Hidden
+                }
+            }
 
             foreach ($text in @($wanted.Addresses)) {
                 if ($kept -contains $text) { continue }

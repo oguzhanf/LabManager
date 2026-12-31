@@ -26,9 +26,15 @@ public sealed record SystemNetwork
     /// <summary>The id of the network, and usually also of its virtual switch. Without braces.</summary>
     public required string Id { get; init; }
 
+    /// <summary>
+    /// The virtual switch it uses. Several networks can share one: Docker puts its own on the Default Switch. Empty when
+    /// Windows names none.
+    /// </summary>
+    public string SwitchId { get; init; } = "";
+
     public required string Name { get; init; }
 
-    /// <summary>How it reaches other networks: "NAT", "ICS" or "Transparent". Empty when unknown.</summary>
+    /// <summary>How it reaches other networks, for example "NAT", "ICS" or "Transparent".</summary>
     public string Type { get; init; } = "";
 
     /// <summary>Windows picks new ranges for the Default Switch and WSL from time to time.</summary>
@@ -72,7 +78,8 @@ public static partial class NetworkOwnership
     /// <summary>The Windows feature a switch belongs to, or null.</summary>
     public static SystemNetwork? FindOwner(this HostNetwork network, HostSwitch hostSwitch) =>
         network.SystemNetworks.FirstOrDefault(n => string.Equals(n.Id, hostSwitch.Id, StringComparison.OrdinalIgnoreCase))
-        // A container network can have a switch with an id of its own. The host then has an address in its range.
+        ?? network.SystemNetworks.FirstOrDefault(n => string.Equals(n.SwitchId, hostSwitch.Id, StringComparison.OrdinalIgnoreCase))
+        // Not every version of Windows names the switch. But the host has an address in the range of the network.
         ?? network.SystemNetworks.FirstOrDefault(n => network.AdaptersOn(hostSwitch)
             .Any(i => i.Addresses.Any(a => n.Ranges.Contains(a.Address.Network))));
 
