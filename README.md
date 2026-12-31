@@ -20,9 +20,10 @@ community and is released under the MIT license. Lab Manager is not affiliated w
   only reads, Manage allows changes. Areas that can cost money start at View. The services enforce the level, not only
   the pages.
 - **Drag-and-drop lab builder.** Compose a lab from the ISOs and operating systems found on the host,
-  pick roles for each machine, and attach networks, including existing virtual switches.
+  pick roles for each machine, and attach networks, including existing virtual switches. On a switch with NAT, machines
+  get their address, gateway and DNS servers without further input.
 - **Lab detail and Modify lab.** Open a lab to see its machines, networks and state. **Modify lab** reopens it in
-  the builder so you can add or remove machines and networks. The app plans and applies only the difference.
+  the builder so you can add or remove machines and change their size. The app plans and applies only the difference.
 - **Map.** All labs, machines and switches on the host in one picture, with lab and network boundaries, IP
   addresses, roles and live power state. Select anything to see its details and manage it.
 - **Operate labs and machines.** Start, stop, checkpoint, restore and export them. Change processors, memory, disks,

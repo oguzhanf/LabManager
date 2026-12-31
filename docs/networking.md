@@ -99,7 +99,7 @@ come from anyone: see [Folders of labs](architecture.md#folders-of-labs).
   wide NAT range, the usual ranges of home and office networks come last too.
 - `Check` says what a network would collide with before it exists. Set `SharesNat` in the claim when the network may be
   in the range of the NAT network that the labs share: when it gets NAT, and for the network of a lab. The lab builder
-  proposes a range outside, because its labs get no NAT, and accepts one inside: otherwise a NAT network for
+  proposes a range outside, because a network that comes with a lab gets no NAT, and accepts one inside: otherwise a NAT network for
   192.168.0.0/16 would take all of these addresses from new labs. In any other NAT range it is a conflict.
 - What a **route** leads to counts too, also behind a VPN connection. The default route does not, even when a VPN
   has split it into two halves.

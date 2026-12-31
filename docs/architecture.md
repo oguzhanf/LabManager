@@ -198,6 +198,17 @@ The builder produces a `LabDraft`. The validator checks it, and the script gener
 AutomatedLab deployment script that runs as a job. Roles come from a generated catalog
 (`tools/Generate-RoleCatalog.ps1`).
 
+A lab can bring networks along, which AutomatedLab makes and removes with it, or use a switch that is there. For such a
+switch, `SwitchFacts` has what this host knows, and the draft uses it:
+
+- New machines get addresses that nothing else on the switch has. AutomatedLab only knows those of the same lab.
+- This host is their gateway when it has NAT for the network, unless the user or a router of the lab says something else.
+  Without a domain controller in the lab, they also get DNS servers.
+- On an external network and on the Default Switch, somebody else gives out the addresses.
+
+AutomatedLab puts each Windows on a base image and makes the machines from it. It does not notice when an image has no
+boot files, so a job looks at the images before it goes on (`Worker/images.ps1`).
+
 ## Cleanup
 
 The planner compares lab folders, Hyper-V objects and switches. It lists stale labs and broken

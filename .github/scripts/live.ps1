@@ -121,6 +121,11 @@ switch ($PSCmdlet.ParameterSetName) {
         Copy-Item tests\LabManager.Core.Tests\Fixtures\lab2 $store -Recurse
         New-VMSwitch -Name externalswitch -SwitchType Internal | Out-Null
         New-VM -Name lab2-dc01 -Generation 2 -MemoryStartupBytes 1GB -NoVHD -SwitchName externalswitch | Format-Table Name, State, Generation
+
+        # A network like the ones that the app makes: a switch with an address of this machine, and NAT.
+        New-VMSwitch -Name lab-net -SwitchType Internal | Out-Null
+        New-NetIPAddress -InterfaceAlias 'vEthernet (lab-net)' -IPAddress 192.168.64.1 -PrefixLength 24 | Format-Table InterfaceAlias, IPAddress
+        New-NetNat -Name LabManager-NAT -InternalIPInterfaceAddressPrefix 192.168.64.0/24 | Format-Table Name, InternalIPInterfaceAddressPrefix
     }
 
     'ShowOutput' {
