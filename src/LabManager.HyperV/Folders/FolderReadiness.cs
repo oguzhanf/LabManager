@@ -52,7 +52,7 @@ public static class FolderReadiness
         [
             new("Labs", $"{labs.Count}", Source: store.Path),
             Who("Can change them", people, self),
-            new("Can read the passwords in them", readers.Count > 0 ? Accounts.Describe(readers) : "Only administrators", readers.Count > 0 ? EvidenceOutcome.Warning : EvidenceOutcome.Pass),
+            new("Can read the passwords in them", readers.Count > 0 ? Capital(Accounts.Describe(readers)) : "Only administrators", readers.Count > 0 ? EvidenceOutcome.Warning : EvidenceOutcome.Pass),
         ];
         if (unused.Count > 0) evidence.Add(new("Not used", string.Join(", ", unused.Select(l => $"{l.Name} ({Accounts.Describe([l.Who])} can change it)")), EvidenceOutcome.Warning));
         if (damaged.Count > 0) evidence.Add(new("Cannot be read", string.Join(", ", damaged), EvidenceOutcome.Warning));
@@ -156,7 +156,7 @@ public static class FolderReadiness
     }
 
     private static CapabilityEvidence Who(string label, IReadOnlyList<string> people, bool self) =>
-        people.Count > 0 ? new(label, Accounts.Describe(people), EvidenceOutcome.Fail)
+        people.Count > 0 ? new(label, Capital(Accounts.Describe(people)), EvidenceOutcome.Fail)
             : self ? new(label, "Administrators, and your other programs", EvidenceOutcome.Warning)
             : new(label, "Only administrators", EvidenceOutcome.Pass);
 

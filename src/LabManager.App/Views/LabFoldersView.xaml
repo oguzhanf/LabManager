@@ -8,12 +8,13 @@
     IsTabStop="False">
 
     <StackPanel Spacing="10">
-        <InfoBar x:Name="OwnBar" IsClosable="False" Severity="Informational" Title="AutomatedLab itself is set to other folders">
+        <InfoBar x:Name="OwnBar" IsOpen="False" IsClosable="False" Severity="Informational" Title="AutomatedLab itself is set to other folders"
+                 Visibility="{x:Bind OwnBar.IsOpen, Mode=OneWay}">
             <InfoBar.ActionButton>
                 <Button x:Name="UseOwnButton" Content="Use them here" Click="OnUseOwnClick" />
             </InfoBar.ActionButton>
         </InfoBar>
-        <InfoBar x:Name="MessageBar" />
+        <InfoBar x:Name="MessageBar" IsOpen="False" Visibility="{x:Bind MessageBar.IsOpen, Mode=OneWay}" />
 
         <Border Style="{StaticResource LmCardStyle}">
             <ItemsControl x:Name="Rows" IsTabStop="False">

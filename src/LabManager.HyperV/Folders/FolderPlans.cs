@@ -51,7 +51,7 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
             LabFolderKind.Sources => "Protect the lab sources",
             _ => "Protect the machine folder",
         },
-        Description = $"Lets only administrators change '{path}'.",
+        Description = $"Lets only administrators {WhatIsLimited(kind)} '{path}'.",
         BuildPlanAsync = cancellationToken => ProtectAsync(path, kind, labs, cancellationToken),
     };
 
@@ -100,8 +100,11 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
         warnings.AddRange(left.Select(l => $"The lab '{l.Name}' stays as it is, and Lab Manager does not use it, because {Accounts.Describe([l.Who])} can change it. You can take it over afterwards."));
 
         return ToPlan(path, new FolderPayload { Path = path, Kind = kind, Others = others, Backup = NewBackup() },
-            $"Protect '{path}'", "Lets only administrators and Windows change this folder and what is in it. Nothing in it is moved or deleted.", changes, warnings, blockers);
+            $"Protect '{path}'", $"Lets only administrators and Windows {WhatIsLimited(kind)} this folder and what is in it. Nothing in it is moved or deleted.", changes, warnings, blockers);
     }
+
+    /// <summary>Everybody can still read lab sources. The other folders have passwords and disks in them.</summary>
+    private static string WhatIsLimited(LabFolderKind kind) => kind == LabFolderKind.Sources ? "change" : "read and change";
 
     public ChangePlan TakeOver(string path, CancellationToken cancellationToken = default)
     {
