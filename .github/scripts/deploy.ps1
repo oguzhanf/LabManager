@@ -55,18 +55,16 @@ function New-WindowsDisk([string] $Path, [string] $Iso, [int] $Index, [string] $
     $media = (Mount-DiskImage $Iso -PassThru | Get-Volume).DriveLetter
     $disk = New-VHD -Path $Path -SizeBytes 40GB -Dynamic | Mount-VHD -Passthru | Initialize-Disk -PartitionStyle GPT -PassThru
     try {
-        $boot = $disk | New-Partition -Size 200MB -AssignDriveLetter
-        $boot | Format-Volume -FileSystem FAT32 -Force | Out-Null
-        $system = $disk | New-Partition -UseMaximumSize -AssignDriveLetter
-        $system | Format-Volume -FileSystem NTFS -Force | Out-Null
+        $disk | New-Partition -Size 260MB -DriveLetter S | Format-Volume -FileSystem FAT32 -Force | Out-Null
+        $disk | New-Partition -UseMaximumSize -DriveLetter W | Format-Volume -FileSystem NTFS -Force | Out-Null
 
-        $output = dism.exe /Apply-Image "/ImageFile:${media}:\sources\install.wim" "/Index:$Index" "/ApplyDir:$($system.DriveLetter):\"
+        $output = dism.exe /Apply-Image "/ImageFile:${media}:\sources\install.wim" "/Index:$Index" /ApplyDir:W:\
         if ($LASTEXITCODE -ne 0) { throw "Windows could not be put on the disk: $($output | Select-Object -Last 5)" }
-        bcdboot.exe "$($system.DriveLetter):\Windows" /s "$($boot.DriveLetter):" /f UEFI | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "The disk could not be made ready to start (code $LASTEXITCODE)." }
+        $output = bcdboot.exe W:\Windows /s S: /f UEFI /v
+        if ($LASTEXITCODE -ne 0) { throw "The disk could not be made ready to start (code $LASTEXITCODE): $($output -join "`n")`n$(Get-Volume S, W | Format-Table | Out-String)" }
 
-        New-Item "$($system.DriveLetter):\Windows\Panther" -ItemType Directory -Force | Out-Null
-        Set-Content "$($system.DriveLetter):\Windows\Panther\unattend.xml" @"
+        New-Item W:\Windows\Panther -ItemType Directory -Force | Out-Null
+        Set-Content W:\Windows\Panther\unattend.xml @"
 <?xml version="1.0" encoding="utf-8"?>
 <unattend xmlns="urn:schemas-microsoft-com:unattend">
   <settings pass="oobeSystem">
@@ -77,7 +75,7 @@ function New-WindowsDisk([string] $Path, [string] $Iso, [int] $Index, [string] $
   </settings>
 </unattend>
 "@
-        $boot | Set-Partition -GptType '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
+        Get-Partition -DriveLetter S | Set-Partition -GptType '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
     }
     finally {
         Dismount-VHD $Path
