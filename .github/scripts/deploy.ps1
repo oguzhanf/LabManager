@@ -166,6 +166,21 @@ function Wait-AppJob([string] $What, [int] $Minutes) {
     finally { $reader.Dispose() }
 }
 
+<# Runs a script in a job of the app, next to the functions of its jobs. For what the app has no button for. #>
+function Invoke-JobScript([string] $What, [int] $Minutes, [string] $Text) {
+    $id = "$(New-Guid)"
+    $request = "$env:ProgramData\LabManager\Requests\$id.json"
+    $folders = @{ labSources = (Get-ChildItem C:\, D:\ -Directory -Filter LabSources | Select-Object -First 1).FullName; machines = 'D:\AutomatedLab-VMs' }
+    @{ command = 'RunScript'; parameters = @{ script = $Text; importAutomatedLab = $true; folders = $folders } } | ConvertTo-Json -Depth 4 | Set-Content $request
+    icacls.exe $request /setowner '*S-1-5-32-544' | Out-Null
+
+    $start = [Diagnostics.ProcessStartInfo]::new("$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe")
+    foreach ($argument in '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "$env:ProgramFiles\Lab Manager\Worker\worker.ps1", '-RunJob', $id, '-RequestFile', $request) { $start.ArgumentList.Add($argument) }
+    $start.Environment['PSModulePath'] = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules;$env:ProgramFiles\WindowsPowerShell\Modules;"
+    [Diagnostics.Process]::Start($start) | Out-Null
+    Wait-AppJob $What $Minutes
+}
+
 <# Chooses something from the menu of a row. The lab is the first row on its page. #>
 function Use-Menu([string] $Action, $Row = $window) {
     Press-Element (Find-Element Button 'More actions' $Row)
@@ -307,11 +322,12 @@ function Test-Features([string] $Machine, [string[]] $Names) {
     "Installed in $($Machine): $($Names -join ', ')"
 }
 
-<# When Windows installed features in a machine, and when it started. #>
+<# When Windows installed the roles in a machine or failed, and when it started. The clock is that of the machine. #>
 function Show-Setup([string] $Machine) {
     Invoke-Guest $Machine {
-        Get-WinEvent -FilterHashtable @{ LogName = 'Setup' }, @{ LogName = 'System'; ProviderName = 'EventLog'; Id = 6005, 6006 } -ErrorAction SilentlyContinue | Sort-Object TimeCreated |
-            ForEach-Object { '{0:HH:mm:ss} {1} {2}' -f $_.TimeCreated, $_.Id, "$($_.Message)".Split("`n")[0].Trim() } | Select-Object -Last 90
+        Get-WinEvent -FilterHashtable @{ LogName = 'Setup' }, @{ LogName = 'System'; ProviderName = 'EventLog'; Id = 6005, 6006 } -ErrorAction SilentlyContinue |
+            Where-Object { $_.LogName -eq 'System' -or $_.Message -match 'update (RemoteAccess|IIS-WebServerRole|CoreFileServer) ' } | Sort-Object TimeCreated |
+            ForEach-Object { '{0:HH:mm:ss} {1} {2}' -f $_.TimeCreated, $_.Id, "$($_.Message)".Split("`n")[0].Trim() }
     }
 }
 
@@ -521,6 +537,17 @@ try {
                 Test-Internet $added
                 Test-Features $added 'Routing'
                 if (Invoke-Guest $added { (Get-LocalUser Administrator).PasswordExpires }) { throw 'The password of its administrator expires.' }
+            }
+            # Windows can take a role back when something disturbs it after the restart. AutomatedLab does not notice.
+            Step 'A role that is gone again' {
+                Invoke-Guest $added { "Without the role: $((Uninstall-WindowsFeature RemoteAccess -WarningAction SilentlyContinue).ExitCode)"; shutdown.exe /r /t 5 }
+                Start-Sleep -Seconds 180 # nothing here either may disturb it now
+                Wait-Guest $added
+                if (Invoke-Guest $added { (Get-WindowsFeature Routing).Installed }) { throw 'It is still there.' }
+
+                Invoke-JobScript 'Look for the role' 40 "`$null = Import-Lab -Name lab1 -NoValidation -NoDisplay; Assert-RoleFeatures -Machines '$added'" | Format-List
+                Test-Features $added 'Routing'
+                Invoke-Guest $added { if ((Get-Service RemoteAccess).Status -ne 'Running') { throw 'The role is there, and does not run.' } }
             }
             Step 'How Windows installed its role' { Show-Setup $added }
             Step 'Change a machine' {
