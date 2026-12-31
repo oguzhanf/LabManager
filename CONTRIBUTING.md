@@ -40,9 +40,10 @@ tools/wait-for-build.ps1   # waits for the last commit, then shows what 'gh run 
     `[networks]`, `[folders]` and `[labs]` run only those for the networks, the folders or the labs of a host.
   - `[installer]` builds an installer to try out, which GitHub keeps for 14 days, and does with it what a user does.
     `.github/scripts/try-installer.ps1` installs it on a computer without Lab Manager, over version 0.1.0 and below a
-    later version, uses the app, uninstalls it and lists what is left. The pictures of that are kept for three days. The
-    third number of its version is the number of the run. It is no release: it has no signature, so no installed copy
-    takes it as an update.
+    later version, uses the app, uninstalls it and lists what is left. The pictures of that are kept for three days. An
+    annotation has the address of the installer, which works in a browser that is signed in to GitHub. The third number
+    of its version is the number of the run. It is no release: it has no signature, so no installed copy takes it as an
+    update.
 
 To see the app, ask for pictures in the message of the last commit. GitHub keeps them for three days, and the
 annotations have the command that downloads them.
