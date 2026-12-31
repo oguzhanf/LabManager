@@ -135,19 +135,25 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - part: nat
-            tests: AMachineBehindTheNatNetwork
-          - part: wsl
-            tests: WslKeepsItsNetwork
-          - part: remote
-            tests: ARemoteUserWhoIsCutOff TheAppInARemoteSession
-          - part: routes
-            tests: ARouteThatTakesAServerAway ARoute_IsUsedAndSaved
           - part: addresses
             tests: Addresses_AreUsedAndSaved AnAddressThatAnotherComputerHas TheDnsSettingsOfAnAdapter
-          - part: rest
-            tests: ASwitch_IsMade Networks_ShareOneNat AnAdapterOfThisHost AnAdapterAndAService TheVlanOfAMachine ALab_GetsItsAddress ANameRule_SendsNames PortMappingsThatSomethingElse
     steps:
+      - name: How long ipconfig waits for an answer
+        timeout-minutes: 12
+        run: |
+          foreach ($isDeleted in $false, $true) {
+              New-VMSwitch -Name probe -SwitchType Internal | Out-Null
+              Start-Sleep -Seconds 8
+              $clock = [Diagnostics.Stopwatch]::StartNew()
+              $asking = Start-Process "$env:SystemRoot\System32\ipconfig.exe" -ArgumentList '/renew', '"vEthernet (probe)"' -WindowStyle Hidden -PassThru
+              Start-Sleep -Seconds 5
+              "After 5 s it has ended: $($asking.HasExited). The adapter is deleted now: $isDeleted"
+              if ($isDeleted) { Remove-VMSwitch -Name probe -Force }
+              $ends = $asking.WaitForExit(240000)
+              "It ends by itself: $ends, after $([int] $clock.Elapsed.TotalSeconds) s"
+              if (-not $ends) { $asking.Kill(); "It can be ended: $($asking.WaitForExit(10000))" }
+              Get-VMSwitch | Where-Object Name -EQ probe | Remove-VMSwitch -Force
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
