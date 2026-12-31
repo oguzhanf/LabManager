@@ -22,7 +22,7 @@ public sealed class WorkerImageTests : IClassFixture<WorkerFunctions>, IDisposab
             if ($global:Open) { throw "'$($global:Open)' is still open." }
             $global:Open = $Path; Note "$(if ($ReadOnly) { 'look at' } else { 'change' }) $(Split-Path $Path -Leaf)"
             [pscustomobject]@{ DiskNumber = 7 } }
-        function global:Dismount-VHD { param($Path) $global:Open = $null; Get-PSDrive | Where-Object Description -eq 'test' | Remove-PSDrive -Scope Global }
+        function global:Dismount-VHD { [CmdletBinding()] param($Path) $global:Open = $null; Get-PSDrive | Where-Object Description -eq 'test' | Remove-PSDrive -Scope Global }
         function global:Get-Partition { [CmdletBinding()] param($DiskNumber)
             [pscustomobject]@{ PartitionNumber = 2; GptType = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'; Size = 100MB; AccessPaths = @("$(Get-Folder $global:Open)\system\") }
             [pscustomobject]@{ PartitionNumber = 4; GptType = '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'; Size = 50GB; AccessPaths = @("$(Get-Folder $global:Open)\windows\") } }
@@ -160,6 +160,26 @@ public sealed class WorkerImageTests : IClassFixture<WorkerFunctions>, IDisposab
         Assert.StartsWith($"FAILED The base image '{Image}' has no boot files", end);
         Assert.EndsWith("Remove these, and then try again: old1, old2.", end);
         Assert.Equal(["Install-Lab BaseImages", $"look at {Image}"], steps);
+    }
+
+    /// <summary>Hyper-V keeps the image open for it, and refuses to close it.</summary>
+    [Fact]
+    public async Task AnImageThatWindowsRunsFrom_IsGood()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var (steps, end, output) = await DeployAsync($$"""
+            $null = New-Item -ItemType Directory "$env:ProgramData\Machines"
+            New-Disk "$env:ProgramData\Machines\{{Image}}"
+            $global:Open = "$env:ProgramData\Machines\{{Image}}"; $global:Parents = @{ 'C:\old1.vhdx' = $global:Open }
+            function global:Get-VM { [pscustomobject]@{ Name = 'old1'; Heartbeat = 'OkApplicationsHealthy' } }
+            function global:Get-VMSnapshot { }
+            function global:Get-VMHardDiskDrive { [pscustomobject]@{ Path = 'C:\old1.vhdx' } }
+            """);
+
+        Assert.StartsWith("DONE ", end);
+        Assert.Equal(["Install-Lab BaseImages", "Install-Lab VMs"], steps);
+        Assert.DoesNotContain(output, l => l.Contains("\"level\":\"Warning\"", StringComparison.Ordinal));
     }
 
     [Fact]

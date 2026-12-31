@@ -53,8 +53,13 @@ function Find-BrokenImages {
     foreach ($image in $images) {
         $name = Split-Path $image -Leaf
         try {
-            # A job that was cancelled leaves its disk open.
-            if ((Get-VHD -Path $image).Attached) { Dismount-VHD -Path $image }
+            if ((Get-VHD -Path $image).Attached) {
+                # Running machines hold it open. A Windows that answers proves that it is good.
+                if (Get-MachinesOnDisk -Path $image | Where-Object { "$($_.Heartbeat)" -like 'Ok*' }) { continue }
+
+                # So does a job that was cancelled.
+                Dismount-VHD -Path $image -ErrorAction SilentlyContinue
+            }
             if (Test-BootFiles -Image $image) { continue }
         }
         catch {
@@ -65,7 +70,7 @@ function Find-BrokenImages {
         # A change to this disk would destroy the disks that are based on it.
         $machines = @(Get-MachinesOnDisk -Path $image)
         if ($machines) {
-            throw "The base image '$name' has no boot files, so a new machine could not start from it. It cannot be repaired while machines use it. Remove these, and then try again: $($machines -join ', ')."
+            throw "The base image '$name' has no boot files, so a new machine could not start from it. It cannot be repaired while machines use it. Remove these, and then try again: $($machines.Name -join ', ')."
         }
         $image
     }
@@ -154,7 +159,7 @@ function Get-MachinesOnDisk {
                 $details = Get-VHD -Path $disk -ErrorAction SilentlyContinue
                 $disk = if ($details) { "$($details.ParentPath)" } else { '' }
             }
-            if ($disk) { $machine.Name; break }
+            if ($disk) { $machine; break }
         }
     }
 }
