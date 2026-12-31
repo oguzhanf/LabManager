@@ -123,27 +123,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: .github/scripts/live.ps1 -ShowOutput
 
-  # Temporary: what takes WSL's way out away, and what brings it back.
-  network-parts:
-    name: Networks, ${{ matrix.part }}
-    if: contains(github.event.head_commit.message, '[network-parts]')
-    runs-on: windows-2025
-    timeout-minutes: 30
-    env:
-      LABMANAGER_LIVE_CHANGES: 1
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [dhcp, wsl-service]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: .github/scripts/live.ps1 -AddComputer
-      - run: .github/scripts/explore.ps1 ${{ matrix.part }}
-      - if: ${{ !cancelled() }}
-        run: .github/scripts/live.ps1 -ShowOutput
-
   # Takes the machine off the network for a while. So each test has its own step, and shows what it saw before the next one.
   connection:
     name: Connection of a real host
