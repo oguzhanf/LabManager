@@ -2,6 +2,7 @@ using LabManager.App.Features;
 using LabManager.App.Services;
 using LabManager.Automation;
 using LabManager.Azure;
+using LabManager.Core.Security;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 
@@ -16,9 +17,11 @@ public static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        ProcessEnvironment.Clean();
+
         try
         {
-            if (PlanJobArguments.TryParse(args, out var job))
+            if (PlanJobArguments.TryParse(args, Backend.StateDirectory, out var job))
                 return PlanJobRunner.RunAsync(job, AppServices.PlanExecutors).GetAwaiter().GetResult();
 
             if (AzureTokenCommand.TryParse(args, out var token))

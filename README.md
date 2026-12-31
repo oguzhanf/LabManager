@@ -115,9 +115,14 @@ tools/sample-screenshots.ps1 -Pages Home, Map, LabDetail:lab1 -NoBuild
   cannot decide.
 - The app loads PowerShell modules only from Windows and from Program Files, which only administrators can change. It
   does not use a module in your Documents folder. A script that you run on the host can add a folder itself:
-  `$env:PSModulePath += ';C:\Tools\Modules'`.
+  `$env:PSModulePath += ";$env:ProgramFiles\Own modules"`. Choose one that only administrators can change, as
+  this one. A new folder at the root of `C:` can be changed by every user. The script finds programs in the `PATH` of
+  the computer, not in the part of it that you have added for yourself.
 - The app installs modules from one source only, which you can choose in Settings. The review and the job log show its
   address. PowerShell gets an empty user profile for the installation, so sources or settings of your own do not count.
+- What other programs of yours can change does not decide what the app runs: not environment variables, not your
+  profile, not the settings of ssh or Windows Terminal.
+  [SECURITY.md](SECURITY.md#other-programs-of-the-user) has the details.
 - SSH host keys of guests are pinned on first use.
 - The assistant sends its API key only to the endpoint you pinned. A change of endpoint needs your
   confirmation. Plain HTTP is accepted only for loopback and private network addresses.

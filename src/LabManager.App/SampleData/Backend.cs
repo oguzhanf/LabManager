@@ -10,6 +10,7 @@ using LabManager.Core.Cleanup;
 using LabManager.Core.LabStore;
 using LabManager.Core.Models;
 using LabManager.Core.PowerShell;
+using LabManager.Core.Storage;
 using LabManager.HyperV;
 using LabManager.HyperV.Guest;
 using LabManager.HyperV.Readiness;
@@ -44,6 +45,8 @@ internal static class Backend
     public static string StateDirectory { get; } = Path.Combine(Root, "State");
 
     public static string UserDirectory { get; } = Path.Combine(Root, "User");
+
+    public static IUserFiles UserFiles { get; } = new PlainFiles();
 
     public static string LogDirectory => UserDirectory;
 
@@ -167,6 +170,23 @@ internal static class Backend
         var args = Environment.GetCommandLineArgs();
         var at = Array.IndexOf(args, name);
         return at >= 0 && at + 1 < args.Length ? args[at + 1] : null;
+    }
+
+    private sealed class PlainFiles : IUserFiles
+    {
+        public string PathOf(string name) => Path.Combine(UserDirectory, name);
+
+        public IReadOnlyList<string> List(string folder) => [.. Directory.EnumerateFiles(PathOf(folder)).Select(path => Path.GetFileName(path))];
+
+        public byte[]? Read(string name) => File.Exists(PathOf(name)) ? File.ReadAllBytes(PathOf(name)) : null;
+
+        public void Write(string name, byte[] content)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(PathOf(name))!);
+            File.WriteAllBytes(PathOf(name), content);
+        }
+
+        public void Delete(string name) => File.Delete(PathOf(name));
     }
 
     private sealed class MemoryModuleSource : IModuleSourceStore

@@ -341,7 +341,8 @@ public sealed class HyperVOperations
     /// </summary>
     public static ProcessStartInfo BuildConsoleStartInfo(string vmName)
     {
-        var psi = new ProcessStartInfo("vmconnect.exe") { UseShellExecute = false };
+        // With its folder: a name alone is looked for in the current folder first.
+        var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "vmconnect.exe")) { UseShellExecute = false };
         psi.ArgumentList.Add("localhost");
         psi.ArgumentList.Add(Required(vmName, nameof(vmName)));
 

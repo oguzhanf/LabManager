@@ -5,6 +5,7 @@ using LabManager.Agent.Storage;
 using LabManager.Agent.Tools;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Models;
+using LabManager.Core.Storage;
 using static LabManager.Agent.Tests.FakeChatClient;
 
 namespace LabManager.Agent.Tests;
@@ -676,19 +677,25 @@ public class ContextTrimmerTests
     }
 }
 
-public class ConversationStoreTests : IDisposable
+public class ConversationStoreTests
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "labman-agent-" + Guid.NewGuid().ToString("N"));
+    private readonly MemoryFiles _files = new();
 
-    public void Dispose()
+    private sealed class MemoryFiles : IUserFiles
     {
-        if (Directory.Exists(_dir)) Directory.Delete(_dir, true);
+        public Dictionary<string, byte[]> All { get; } = [];
+
+        public string PathOf(string name) => name;
+        public IReadOnlyList<string> List(string folder) => [.. All.Keys.Where(name => Path.GetDirectoryName(name) == folder).Select(name => Path.GetFileName(name))];
+        public byte[]? Read(string name) => All.GetValueOrDefault(name);
+        public void Write(string name, byte[] content) => All[name] = content;
+        public void Delete(string name) => All.Remove(name);
     }
 
     [Fact]
     public void Round_trips_messages_including_tool_calls()
     {
-        var store = new ConversationStore(_dir);
+        var store = new ConversationStore(_files);
         var conv = new Conversation { Title = "t" };
         conv.Messages.Add(ChatMessage.User("hi"));
         conv.Messages.Add(new ChatMessage { Role = ChatRoles.Assistant, ToolCalls = [new ToolCall("c1", "list_labs", "{}")] });
@@ -708,13 +715,14 @@ public class ConversationStoreTests : IDisposable
     [Fact]
     public void Skips_damaged_files_and_blocks_path_traversal()
     {
-        var store = new ConversationStore(_dir);
-        Directory.CreateDirectory(_dir);
-        File.WriteAllText(Path.Combine(_dir, "bad.json"), "{not json");
+        var store = new ConversationStore(_files);
+        _files.Write(@"Assistant\bad.json", "{not json"u8.ToArray());
 
         Assert.Empty(store.List());
         Assert.Null(store.Load("bad"));
-        Assert.Null(store.Load(@"..\..\evil"));
+
+        store.Save(new Conversation { Id = @"..\..\evil" });
+        Assert.Contains(@"Assistant\evil.json", _files.All.Keys);
     }
 }
 

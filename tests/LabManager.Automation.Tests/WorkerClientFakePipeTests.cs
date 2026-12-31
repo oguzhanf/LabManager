@@ -1,3 +1,6 @@
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using LabManager.Automation.Protocol;
 
 namespace LabManager.Automation.Tests;
@@ -9,6 +12,24 @@ namespace LabManager.Automation.Tests;
 public class WorkerClientFakePipeTests
 {
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
+
+    /// <summary>It has found out the name of the pipe and was faster than the worker.</summary>
+    [ElevatedFact]
+    public async Task AProgramWithoutAdministratorRights_CannotAnswerInPlaceOfTheWorker()
+    {
+        // This is the owner that Windows gives to the pipe of such a program. That of the worker belongs to the administrators.
+        var user = WindowsIdentity.GetCurrent().User!;
+        var security = new PipeSecurity();
+        security.SetOwner(user);
+        security.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.FullControl, AccessControlType.Allow));
+
+        var name = $"LabManager.Test.{Guid.NewGuid():N}";
+        await using var server = NamedPipeServerStreamAcl.Create(
+            name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 0, security);
+
+        var error = await Assert.ThrowsAsync<WorkerConnectionException>(() => WorkerClient.ConnectAsync(name, Limit));
+        Assert.Contains("Another program", error.Message);
+    }
 
     [Fact]
     public async Task ARecordSplitAcrossTwoWrites_IsReassembled()

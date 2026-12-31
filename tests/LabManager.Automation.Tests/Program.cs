@@ -1,5 +1,7 @@
+using System.Text.Json;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Plans;
+using LabManager.Core.Security;
 
 namespace LabManager.Automation.Tests;
 
@@ -12,10 +14,21 @@ public static class Program
     /// <summary>Uses the real Administrators-only files instead of ordinary ones. Needs elevation.</summary>
     public const string SecureSwitch = "--secure";
 
+    /// <summary>Cleans its environment like the app does at its start, and prints what is left.</summary>
+    public const string EnvironmentSwitch = "--environment";
+
     public static Task<int> Main(string[] args)
     {
+        if (args is [EnvironmentSwitch])
+        {
+            ProcessEnvironment.Clean();
+            Console.WriteLine(JsonSerializer.Serialize(Environment.GetEnvironmentVariables()));
+            return Task.FromResult(0);
+        }
+
         var secure = args is [SecureSwitch, ..];
-        if (!PlanJobArguments.TryParse(secure ? args[1..] : args, out var job)) return Task.FromResult(0);
+        var rest = secure ? args[1..] : args;
+        if (!PlanJobArguments.TryParse(rest, rest.LastOrDefault() ?? "", out var job)) return Task.FromResult(0);
 
         var executors = new PlanExecutorRegistry([new(FolderExecutor.Kind, () => new FolderExecutor())]);
         if (secure) return PlanJobRunner.RunAsync(job, executors);

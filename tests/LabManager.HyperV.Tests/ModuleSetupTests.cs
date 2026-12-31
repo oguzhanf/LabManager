@@ -107,8 +107,8 @@ public sealed class ModuleSetupTests
         var profiles = Path.Combine(state, CleanProfile.FolderName);
         try
         {
-            // From an installation that was stopped.
-            new DirectoryInfo(Path.Combine(profiles, "left")).Create(KeyAcl.NewDirectorySecurity());
+            // From an installation that was stopped, and what other processes use at the same time.
+            foreach (var name in new[] { "left", CleanProfile.TemporaryFolderName }) new DirectoryInfo(Path.Combine(profiles, name)).Create(KeyAcl.NewDirectorySecurity());
 
             var script = HyperVScripts.ComposeWithoutHyperV("""
                 Set-Content -Path "$env:TEMP\file.txt" -Value 'x'
@@ -121,8 +121,8 @@ public sealed class ModuleSetupTests
 
             Assert.StartsWith(profiles, found["profile"]);
             Assert.Matches(@"^O:BAD:P[A-Z]*(\(A;OICI;FA;;;(SY|BA)\)){2}$", found["rights"]);
-            Assert.Equal("1", found["folders"]);
-            Assert.Empty(Directory.GetFileSystemEntries(profiles));
+            Assert.Equal("2", found["folders"]);
+            Assert.Equal([Path.Combine(profiles, CleanProfile.TemporaryFolderName)], Directory.GetFileSystemEntries(profiles));
         }
         finally
         {

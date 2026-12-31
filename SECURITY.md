@@ -40,6 +40,27 @@ Limits:
   must install a new build by hand. Report a suspected key compromise as described above.
 - A key change needs a new app build, because the public key is part of the app.
 
+## Other programs of the user
+
+The app runs as administrator. The profile of the user, the environment variables and the user's part of the
+registry can be changed by every program that the user starts. So they do not decide what the app runs or
+believes:
+
+- **Environment variables.** At its start, the app removes those that make .NET, Windows PowerShell, the map or
+  ssh load something. Those that the computer has too get its values, so `PATH` has no folder of the user.
+  Everything that the app starts inherits this.
+- **Temporary files** are in a folder below the state folder, which only administrators can change.
+- **Programs of Windows** are started with their full path.
+- **ssh** reads no settings of the user or the computer, and knows only the host keys that the app has pinned.
+  A session opens in the console window of Windows, not in Windows Terminal, which has its settings in the
+  profile.
+- **The map** takes its browser from the installation for all users.
+- **Settings and conversations of the assistant, the update setting and the list of ISOs** are in the state
+  folder, separately for each user. Version 0.1 kept them in `%LOCALAPPDATA%\LabManager`. They are copied
+  once, at the first start of a newer version. After that you can delete the old folder.
+- **The worker.** The app only talks to a worker that has administrator rights as well.
+- **Plan jobs** work only with the state folder of the app, whatever their command line says.
+
 ## PowerShell modules
 
 AutomatedLab and other modules run with administrator rights, and the app installs them with these rights

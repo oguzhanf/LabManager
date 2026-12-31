@@ -31,6 +31,8 @@ tools/wait-for-build.ps1   # waits for the last commit, then shows what 'gh run 
 
 - The annotations at the end have the totals of each test project, and the messages of failed tests and of the compiler.
 - A newer push to the same branch cancels the older build.
+- After the build, `tools/verify-app.ps1` starts the app with settings that another program could have made, and checks
+  that they do not count.
 - Live tests are skipped there. With `[install]` in the message of the last commit, one more job installs and updates
   AutomatedLab from the PowerShell Gallery, the way the app does. That takes some minutes longer.
 

@@ -194,7 +194,7 @@ public sealed class PowerShellProcessRunner(string? stateDirectory = null) : IHy
             SecureStateRootCheck.Ensure(all);
 
             // From an installation that was stopped. Only one runs at a time.
-            foreach (var old in Directory.GetDirectories(all)) TryDelete(old);
+            foreach (var old in Directory.GetDirectories(all).Where(d => System.IO.Path.GetFileName(d) != CleanProfile.TemporaryFolderName)) TryDelete(old);
 
             // Nobody can guess the name, and it is short because some modules have long paths.
             var path = System.IO.Path.Combine(all, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8)));

@@ -28,6 +28,15 @@ whose process is gone without a final record is shown as interrupted.
 The app is unpackaged, self-contained and requests administrator rights, because Hyper-V and AutomatedLab
 need them.
 
+Every program of the user can set environment variables for the app. The first line of `Program.Main` calls
+`ProcessEnvironment.Clean`, for the app and for the processes of plan jobs, and all other processes inherit the result.
+`TemporaryFolder` then makes them keep temporary files below the state folder. A new place that starts a program of
+Windows names it with its folder; a test looks for others.
+
+Settings and caches of a user go through `IUserFiles`, which `SecureUserFiles` keeps in the state folder. The profile
+of the user is no place for something that the app believes.
+[SECURITY.md](../SECURITY.md#other-programs-of-the-user) says why.
+
 Windows PowerShell looks for modules in the user's Documents folder first, and every program of the user can change
 that folder. So each PowerShell process of the app gets its list of folders from `ModuleFolders`: the modules of
 Windows, then those installed for all users. The processes that AutomatedLab starts inherit the list. A new place that
@@ -41,8 +50,9 @@ variables. A new item for a module sets `SetupItem.From`. Then its address is in
 installed in such a process. [SECURITY.md](../SECURITY.md#powershell-modules) says why.
 
 Change plans run as jobs too, in a second process of the app's own executable without a window
-(`LabManager.exe --apply-plan <job id> --request <file> --state <folder>`). They use the same log format,
-so the Jobs page treats both kinds alike. See [Change plans](#change-plans).
+(`LabManager.exe --apply-plan <job id> --request <file> --state <folder>`). Any other folder than the state folder of
+the app is refused. They use the same log format, so the Jobs page treats both kinds alike. See
+[Change plans](#change-plans).
 
 ## Features
 

@@ -21,7 +21,7 @@ param(
     # Only the tests with this in their name.
     [Parameter(ParameterSetName = 'Test')] [string] $Named,
 
-    # A script for Node that ends with another code than 0 when something is wrong.
+    # A script for Node or PowerShell that ends with another code than 0 when something is wrong.
     [Parameter(ParameterSetName = 'Check', Mandatory)] [string] $Check,
 
     # A commit message with [pictures] in it, [pictures Home LabDetail:lab1] for these pages only, or
@@ -138,7 +138,8 @@ switch ($PSCmdlet.ParameterSetName) {
     }
 
     'Check' {
-        node $Check 2>&1 | Tee-Object -Variable output | Out-Host
+        $program, $options = if ($Check -like '*.ps1') { 'pwsh', '-NoProfile', '-File' } else { 'node' }
+        & $program @options $Check 2>&1 | Tee-Object -Variable output | Out-Host
         if ($LASTEXITCODE -ne 0) {
             Write-Annotation error (@("$Check failed") + ($output | ForEach-Object { "$_" } | Select-Object -Last 30))
             exit 1

@@ -37,7 +37,7 @@ public class PlanJobTests : IDisposable
     }
 
     /// <summary>dotnet.exe of the runtime these tests run on, so no machine-wide .NET 10 is needed.</summary>
-    private static readonly string DotnetPath = Path.GetFullPath(
+    internal static readonly string DotnetPath = Path.GetFullPath(
         Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", "..", "dotnet.exe"));
 
     private static PlanRunnerProcess Runner(params string[] extra) =>
@@ -304,10 +304,19 @@ public class PlanJobTests : IDisposable
     {
         var arguments = new PlanJobArguments(Guid.NewGuid().ToString(), @"C:\state\Requests\r.json", @"C:\state");
 
-        Assert.True(PlanJobArguments.TryParse(arguments.ToArguments(), out var parsed));
+        Assert.True(PlanJobArguments.TryParse(arguments.ToArguments(), @"C:\State\", out var parsed));
         Assert.Equal(arguments, parsed);
 
-        Assert.False(PlanJobArguments.TryParse([], out _));
-        Assert.Throws<ArgumentException>(() => PlanJobArguments.TryParse([PlanJobArguments.Switch, "..\\evil"], out _));
+        Assert.False(PlanJobArguments.TryParse([], @"C:\state", out _));
+        Assert.Throws<ArgumentException>(() => PlanJobArguments.TryParse([PlanJobArguments.Switch, "..\\evil"], @"C:\state", out _));
+    }
+
+    /// <summary>It would bring its own access levels, plan and approval.</summary>
+    [Fact]
+    public void AStateFolderFromTheCommandLine_IsRefused()
+    {
+        var arguments = new PlanJobArguments(Guid.NewGuid().ToString(), @"C:\other\Requests\r.json", @"C:\other").ToArguments();
+
+        Assert.Contains(@"C:\state", Assert.Throws<ArgumentException>(() => PlanJobArguments.TryParse(arguments, @"C:\state", out _)).Message);
     }
 }

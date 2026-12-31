@@ -1,9 +1,11 @@
+using System.Security.Principal;
 using LabManager.App.Features;
 using LabManager.Automation;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Cleanup;
 using LabManager.Core.LabStore;
 using LabManager.Core.PowerShell;
+using LabManager.Core.Security;
 using LabManager.HyperV;
 using LabManager.HyperV.Guest;
 using LabManager.HyperV.Readiness;
@@ -24,8 +26,7 @@ internal static class Backend
     public static string StateDirectory => WorkerHost.DefaultStateDirectory;
 
     /// <summary>Settings and caches of the current user.</summary>
-    public static string UserDirectory { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LabManager");
+    public static SecureUserFiles UserFiles { get; } = new(StateDirectory, WindowsIdentity.GetCurrent().User!.Value);
 
     /// <summary>Where the diagnostics log goes.</summary>
     public static string LogDirectory => AppContext.BaseDirectory;
@@ -76,7 +77,24 @@ internal static class Backend
     public static void Open(Microsoft.UI.Xaml.Window window) => window.Activate();
 
     /// <summary>Makes the state folder safe to use. Runs before anything else touches it.</summary>
-    public static SecureStateRoot.EnsureResult PrepareState() => SecureStateRoot.Ensure();
+    public static SecureStateRoot.EnsureResult PrepareState()
+    {
+        // The one of Windows itself, which only administrators can change, in case the state folder cannot be used.
+        ProcessEnvironment.UseTemporaryFolder(Path.Combine(Environment.SystemDirectory, @"config\systemprofile\AppData\Local\Temp"));
+
+        var wasHere = Directory.Exists(StateDirectory);
+        var state = SecureStateRoot.Ensure();
+        ProcessEnvironment.UseTemporaryFolder(TemporaryFolder.Prepare(StateDirectory));
+
+        // Where version 0.1 kept them. Without a state folder it was never here, and the files are from somebody else.
+        var old = wasHere && state.QuarantinedPath is null
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LabManager")
+            : null;
+        var copied = UserFiles.TakeOver(old, "app-update-settings.json", "assistant-settings.json", "assistant-key.dpapi", "assistant-endpoint-pin.json", @"Assistant\*.json");
+        if (copied > 0) App.Log($"{copied} files with settings and conversations were copied from {old} to {UserFiles.PathOf("")}. The old ones are not used any more.");
+
+        return state;
+    }
 
     /// <summary>
     /// Throws in a sample-data build, before something that would touch files or software of the real computer.
