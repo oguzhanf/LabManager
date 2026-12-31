@@ -188,6 +188,24 @@ public sealed class ModuleSetupTests : IDisposable
         Assert.Equal(2, Directory.GetFileSystemEntries(folder["Labs"]).Length);
     }
 
+    /// <summary>Whoever can rename the folder above could put another one in the place of the lab sources.</summary>
+    [Fact]
+    public async Task LabSources_AreNotDownloaded_WhenSomebodyElseCanRenameTheFolderAbove()
+    {
+        using var folder = new RightsFolder();
+        folder.Write(@"shared\readme.txt");
+        folder.Allow("shared", FileSystemRights.Modify);
+        var asked = false;
+        using var installer = new ModuleInstaller(new Archive(Repository) { BeforeItArrives = () => asked = true });
+
+        var plan = await new HostSetup(new NoScripts(), installer: installer).BuildPlanAsync(HostSetup.CreateLabSources, folder[@"shared\LabSources"]);
+        var (result, _) = await ApplyAsync(plan, new HostSetupExecutor(new NoScripts(), installer));
+
+        Assert.Contains($"'{folder[@"shared\LabSources"]}' cannot be protected: ", result.Error);
+        Assert.False(asked);
+        Assert.Equal([folder[@"shared\readme.txt"]], Directory.GetFileSystemEntries(folder["shared"]));
+    }
+
     [Fact]
     public async Task WithoutLabSourcesInTheDownload_NothingIsLeft()
     {
