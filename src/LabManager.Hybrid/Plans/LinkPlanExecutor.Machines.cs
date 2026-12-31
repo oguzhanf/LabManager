@@ -292,14 +292,14 @@ public sealed partial class LinkPlanExecutor
         throw new TimeoutException($"'{machine.Name}' did not come back within {RestartLimit.TotalMinutes:0} minutes after its restart. Make a new plan when it is running, which continues from there.");
     }
 
-    /// <summary>A machine answers before Windows has finished an installation. Until then its features can be missing from the list, or it restarts once more.</summary>
+    /// <summary>A machine answers before Windows has finished an installation. Until then Windows can say that its features are missing, or restart once more.</summary>
     private async Task WaitForRoleAsync(InstallVpnRole install, CancellationToken ct)
     {
         for (var waited = TimeSpan.Zero; waited < FinishLimit; waited += Pause)
         {
             try
             {
-                if (!(await ReadServiceAsync(install, ct)).NeedsRestart) return;
+                if (await ReadServiceAsync(install, ct) is { NeedsRestart: false, MissingFeatures.Count: 0 }) return;
             }
             catch (GuestException)
             {
