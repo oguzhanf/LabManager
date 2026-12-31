@@ -103,6 +103,14 @@ jobs:
       - name: Show what these tests wrote
         if: ${{ !cancelled() }}
         run: .github/scripts/live.ps1 -ShowOutput
+      - name: Make it a DHCP server like the app does
+        if: ${{ !cancelled() }}
+        env:
+          LABMANAGER_LIVE_CHANGES: 1
+        run: .github/scripts/build.ps1 -Tests HyperV -Named DhcpServerLiveTests
+      - name: Show what this test wrote
+        if: ${{ !cancelled() }}
+        run: .github/scripts/live.ps1 -ShowOutput
 
   # Takes the machine off the network for a while. So each test has its own step, and shows what it saw before the next one.
   connection:

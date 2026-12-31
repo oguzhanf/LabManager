@@ -151,7 +151,7 @@ public sealed class HostConnectionLiveTests(ITestOutputHelper output) : IAsyncLi
         var result = await RunAndWatchAsync(plan, connection.DnsServers[0]);
         await SayWhatWindowsHasAsync("Afterwards");
 
-        Assert.Equal(Lost, result.Error);
+        Assert.Equal("The connection with the router 192.168.159.1 did not come back within 90 seconds, so the change was undone.", result.Error);
         await AssertConnectedAsBeforeAsync(connection);
     }
 

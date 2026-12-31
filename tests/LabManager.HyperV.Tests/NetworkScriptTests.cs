@@ -16,6 +16,7 @@ public class NetworkScriptTests
         $PSModuleAutoLoadingPreference = 'None'
         function global:Say($text) { [Console]::Out.WriteLine('CALL ' + $text) }
         function global:RequireObject($object, $cmdlet) { if ($null -eq $object) { throw "$cmdlet without an object removes everything." } }
+        function global:Start-Process($FilePath, $ArgumentList, $WindowStyle) { Say "$(Split-Path $FilePath -Leaf) $ArgumentList" }
 
         """;
 
@@ -270,7 +271,11 @@ public class NetworkScriptTests
         $global:Routes = New-Object System.Collections.ArrayList
         $null = $global:Routes.Add([pscustomobject]@{ Store = 'ActiveStore'; DestinationPrefix = '0.0.0.0/0'; NextHop = '192.168.1.1'; InterfaceIndex = [uint32]5 })
         $null = $global:Routes.Add([pscustomobject]@{ Store = 'ActiveStore'; DestinationPrefix = '0.0.0.0/0'; NextHop = '10.0.0.1'; InterfaceIndex = [uint32]7 })
-        function global:Set-NetIPInterface([uint32]$InterfaceIndex, $AddressFamily, $Dhcp) { Say "Dhcp $Dhcp" }
+        function global:Set-NetIPInterface([uint32]$InterfaceIndex, $AddressFamily, $Dhcp) {
+            Say "Dhcp $Dhcp"
+            if ($Dhcp -eq 'Enabled' -and -not $global:DhcpServerIsSilent) { HaveAddress 'ActiveStore' '192.168.1.50' 'Dhcp' }
+        }
+        function global:Get-NetIPInterface([uint32]$InterfaceIndex, $AddressFamily) { [pscustomobject]@{ InterfaceAlias = 'Ethernet' } }
         function global:Get-NetIPAddress([uint32]$InterfaceIndex, $AddressFamily, $IPAddress, $PolicyStore) {
             if ($IPAddress -and $IPAddress -eq $global:Taken) { $global:Asked++; return [pscustomobject]@{ AddressState = $(if ($global:Asked -lt 3) { 'Tentative' } else { 'Duplicate' }) } }
             $global:Addresses.ToArray() | Where-Object { $_.Store -eq $PolicyStore -and (-not $IPAddress -or $_.IPAddress -eq $IPAddress) }
@@ -330,6 +335,15 @@ public class NetworkScriptTests
             new { InterfaceIndex = 5, After = Ipv4(false, null, "192.168.1.10/24"), Before = (object?)null });
 
         Assert.Equal(["Dhcp Disabled", "Remove 192.168.1.10 ActiveStore", "Remove route 192.168.1.1 ActiveStore", "Add 192.168.1.10/24"], saved);
+    }
+
+    [Fact]
+    public async Task SetIpv4_AsksForAnAddressAgain_WhenTheDhcpServerDoesNotAnswerInTime()
+    {
+        var (calls, _) = await RunAsync(AddressStandIns + "$global:DhcpServerIsSilent = $true\n", NetworkScripts.SetIpv4,
+            new { InterfaceIndex = 5, After = Ipv4(true), Before = (object?)null });
+
+        Assert.Equal(["Dhcp Enabled", "ipconfig.exe /renew \"Ethernet\""], calls[^2..]);
     }
 
     [Theory]

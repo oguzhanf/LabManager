@@ -15,7 +15,7 @@ public sealed partial class HostNetworkLiveTests
     private async Task AddNet1WithOtherComputerAsync(bool useNat = false)
     {
         await _host.ApplyAsync(v => HostNetworkPlanner.CreateNetwork(v, new NewNetwork { Name = "net1", Range = Range, UseNat = useNat }));
-        await RealHost.StartOtherComputerAsync((await _host.ReadAsync()).Network.FindConnection()!.DnsServers[0]);
+        await RealHost.StartOtherComputerAsync();
     }
 
     // ---- NAT ----

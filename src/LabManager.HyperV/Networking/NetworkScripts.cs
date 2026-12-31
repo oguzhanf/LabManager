@@ -211,7 +211,22 @@ internal static class NetworkScripts
                 }
             }
 
-            if ($wanted.UseDhcp) { Set-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4 -Dhcp Enabled }
+            if ($wanted.UseDhcp) {
+                Set-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4 -Dhcp Enabled
+
+                # Windows asks for an address at once. When nobody answers within seconds, it waits for minutes before
+                # it asks again. This host can be cut off until then, so it is told to ask now. Nobody waits for that.
+                $end = (Get-Date).AddSeconds(6)
+                do {
+                    $given = @(Get-NetIPAddress -InterfaceIndex $index -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
+                        Where-Object { [string]$_.PrefixOrigin -eq 'Dhcp' })
+                    if ($given.Count -eq 0) { Start-Sleep -Milliseconds 500 }
+                } while ($given.Count -eq 0 -and (Get-Date) -lt $end)
+                if ($given.Count -eq 0) {
+                    $name = (Get-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4).InterfaceAlias
+                    Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'ipconfig.exe') -ArgumentList '/renew', "`"$name`"" -WindowStyle Hidden
+                }
+            }
 
             foreach ($text in @($wanted.Addresses)) {
                 if ($kept -contains $text) { continue }

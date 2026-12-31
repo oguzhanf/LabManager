@@ -231,7 +231,7 @@ says. They only run on a machine of GitHub, never on yours:
 
 | In the commit message | Tests | What they need |
 |---|---|---|
-| `[networks]` | `HostNetworkLiveTests`: each kind of change, NAT, DHCP, name rules with Group Policy, and a remote session that is cut | `live.ps1 -AddComputer`: a small Linux system in WSL is the other computer on the switch |
+| `[networks]` | `HostNetworkLiveTests`: each kind of change, NAT, name rules with Group Policy, and a remote session that is cut. `DhcpServerLiveTests`: the DHCP Server role | `live.ps1 -AddComputer`: a small Linux system in WSL is the other computer on the switch |
 | `[connection]` | `HostConnectionLiveTests`: an external switch, a wrong address and a wrong VLAN for the adapter that connects the machine | A job of its own, and a guard that puts the connection back if the app does not |
 
 Not covered there: the Default Switch, which Windows Server does not have (WSL has the same kind of network), a real VPN

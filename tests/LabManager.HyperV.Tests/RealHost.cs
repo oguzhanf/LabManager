@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Inventory;
@@ -140,7 +142,7 @@ internal sealed class RealHost(ITestOutputHelper output)
     /// Puts the Linux system that live.ps1 adds on the switch net1 as 192.168.150.4. It answers there and passes nothing
     /// on, like a lab machine that is no router. Its own way out is this host.
     /// </summary>
-    public static async Task StartOtherComputerAsync(Ipv4Address dnsServer)
+    public static async Task StartOtherComputerAsync()
     {
         var settings = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".wslconfig");
         await File.WriteAllTextAsync(settings, "[wsl2]\nnetworkingMode=bridged\nvmSwitch=net1\ndhcp=false\nvmIdleTimeout=-1\n");
@@ -148,12 +150,10 @@ internal sealed class RealHost(ITestOutputHelper output)
 
         // It would stop again as soon as nothing runs in it.
         StartInOther("sleep", "3600");
-        await OnOtherComputerAsync($"""
+        await OnOtherComputerAsync("""
             ip addr add 192.168.150.4/24 dev eth0
             ip link set eth0 up
             ip route add default via 192.168.150.1
-            rm -f /etc/resolv.conf
-            echo 'nameserver {dnsServer}' > /etc/resolv.conf
             """);
         await AskAsync("foreach ($i in 1..20) { if (Test-Connection 192.168.150.4 -Count 1 -Quiet) { exit 0 } }; throw 'The other computer does not answer.'");
     }
@@ -168,28 +168,27 @@ internal sealed class RealHost(ITestOutputHelper output)
         return await AskAsync("wsl.exe -d linux -u root sh /mnt/d/OtherComputer/script.sh; if ($LASTEXITCODE -ne 0) { throw \"The script ended with code $LASTEXITCODE.\" }");
     }
 
-    /// <summary>"yes" when it gets a page from a web server on the internet. Otherwise the output says what is in the way.</summary>
+    /// <summary>
+    /// "yes" when it connects to a web server on the internet. By address, because WSL decides which DNS servers it has.
+    /// Otherwise the output says what is in the way.
+    /// </summary>
     public async Task<string> OtherReachesInternetAsync()
     {
-        var answer = (await OnOtherComputerAsync("wget -T 5 -q -O /dev/null http://example.com 2>/dev/null && echo yes || echo no")).Single();
+        var server = (await Dns.GetHostAddressesAsync("example.com", AddressFamily.InterNetwork))[0];
+        var answer = (await OnOtherComputerAsync($"nc -z -w 5 {server} 80 && echo yes || echo no")).Single();
         output.WriteLine($"The other computer reaches the internet: {answer}");
         if (answer == "yes") return answer;
 
         foreach (var line in await OnOtherComputerAsync("""
             ip -4 addr show eth0 | grep inet
             ip route
-            grep nameserver /etc/resolv.conf
-            nslookup example.com 2>&1 | tail -n 3
-            wget -T 5 -O /dev/null http://1.1.1.1 2>&1 | head -n 2
             ip neigh
             """)) output.WriteLine($"  there: {line}");
         foreach (var line in await AskAsync("""
             Get-NetNat | ForEach-Object { "NAT $($_.Name) $($_.InternalIPInterfaceAddressPrefix), active $($_.Active)" }
-            Get-NetIPInterface -AddressFamily IPv4 | ForEach-Object { "$($_.InterfaceAlias): forwarding $($_.Forwarding), metric $($_.InterfaceMetric), $($_.ConnectionState)" }
-            Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 | ForEach-Object { "default route through $($_.NextHop) on $($_.InterfaceAlias), metric $($_.RouteMetric)" }
-            Get-NetUDPEndpoint -LocalPort 53, 67 -ErrorAction SilentlyContinue | ForEach-Object { "UDP $($_.LocalAddress):$($_.LocalPort) $((Get-Process -Id $_.OwningProcess).ProcessName)" }
-            Get-Service WinNat, SharedAccess, hns, DHCPServer, RemoteAccess -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Status)" }
-            Get-NetFirewallProfile | ForEach-Object { "firewall $($_.Name): $($_.Enabled), in $($_.DefaultInboundAction), out $($_.DefaultOutboundAction)" }
+            Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object { "$($_.IPAddress) on $($_.InterfaceAlias)" }
+            Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 | ForEach-Object { "default route through $($_.NextHop) on $($_.InterfaceAlias)" }
+            Get-Service WinNat, SharedAccess, hns, DHCPServer -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Status)" }
             Get-HnsNetwork | ForEach-Object { "network $($_.Name) $($_.Type) $($_.Subnets.AddressPrefix)" }
             """)) output.WriteLine($"  here: {line}");
         return answer;
