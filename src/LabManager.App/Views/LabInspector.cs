@@ -365,7 +365,7 @@ internal sealed class LabInspector(DetailPane pane, NewLabViewModel model, Actio
             AddProperty(role);
         }
 
-        var addable = RoleCatalog.Assignable.Where(r => !machine.HasRole(r.Name) && !(model.IsAzure && LabDraftValidator.WhyNotInAzure(r.Name) is not null)).OrderBy(r => RoleDefaults.TitleOf(r.Name), StringComparer.CurrentCulture).ToList();
+        var addable = RoleCatalog.Assignable.Where(r => !machine.HasRole(r.Name) && LabDraftValidator.WhyNot(r.Name, model.IsAzure) is null).OrderBy(r => RoleDefaults.TitleOf(r.Name), StringComparer.CurrentCulture).ToList();
         var picker = new ComboBox { PlaceholderText = "Add a role", ItemsSource = addable.Select(r => RoleDefaults.TitleOf(r.Name)).ToList(), HorizontalAlignment = HorizontalAlignment.Stretch };
         picker.SelectionChanged += (_, _) => run(() => model.Edit(() => model.AddRole(machine, addable[picker.SelectedIndex].Name)));
         _fields.Add(picker, machine.Roles.Any(r => RoleDefaults.PropertyHints(r.Name).Count > 0) ? "Passwords for roles have no field here, because they would be readable in the script." : "");

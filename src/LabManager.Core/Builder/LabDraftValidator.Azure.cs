@@ -151,9 +151,11 @@ public static partial class LabDraftValidator
         }
     }
 
-    /// <summary>Why no machine in Azure can have a role. Null when one can.</summary>
-    public static string? WhyNotInAzure(string role) =>
-        role == "Routing" ? "a router has nothing to do in Azure, which routes between the subnets itself."
+    /// <summary>Why no machine can have a role. Null when one can.</summary>
+    public static string? WhyNot(string role, bool isAzure) =>
+        role == "DHCP" ? "AutomatedLab knows the DHCP role, but does not set it up."
+        : !isAzure ? null
+        : role == "Routing" ? "a router has nothing to do in Azure, which routes between the subnets itself."
         : role.StartsWith("VisualStudio", StringComparison.OrdinalIgnoreCase) ? $"Azure no longer has the images that AutomatedLab needs for {role}."
         : null;
 
@@ -174,13 +176,8 @@ public static partial class LabDraftValidator
             if (nic.Gateway.Length > 0) error($"{subject}: leave the gateway empty. Azure is the gateway of every subnet.", subject);
         }
 
-        foreach (var role in m.Roles.Select(r => r.Name))
-        {
-            if (WhyNotInAzure(role) is { } reason) error($"{subject}: {reason} Remove the role.", subject);
-            else if (role == "DHCP") warn($"{subject}: Azure hands out the addresses itself, so no machine will ever ask this DHCP server.", subject);
-            else if (role is "FailoverNode" or "FailoverStorage")
-                warn($"{subject}: other machines cannot reach a failover cluster by its name in Azure, because AutomatedLab creates no load balancer for it.", subject);
-        }
+        if (m.HasRole("FailoverNode") || m.HasRole("FailoverStorage"))
+            warn($"{subject}: other machines cannot reach a failover cluster by its name in Azure, because AutomatedLab creates no load balancer for it.", subject);
     }
 
     /// <summary>Azure keeps the first four addresses of a subnet and the last one.</summary>

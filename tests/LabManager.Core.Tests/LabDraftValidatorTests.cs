@@ -274,6 +274,16 @@ public class LabDraftValidatorTests
         Assert.Equal(2, ErrorsOf(draft).Count(e => e.Contains("not a role a machine can have")));
     }
 
+    /// <summary>AutomatedLab has the role DHCP, reports an error for it, and installs nothing.</summary>
+    [Fact]
+    public void A_role_that_would_do_nothing_is_rejected()
+    {
+        var draft = GoodDraft();
+        draft.AddRole(draft.Machines[1], "DHCP");
+
+        Assert.Contains("does not set it up", Assert.Single(ErrorsOf(draft)));
+    }
+
     [Fact]
     public void A_role_is_installed_from_the_iso_that_fits_and_its_absence_is_an_error()
     {

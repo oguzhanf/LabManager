@@ -375,6 +375,8 @@ public static partial class LabDraftValidator
         {
             if (Roles.RoleCatalog.Find(role.Name) is not { IsComposite: false })
                 error($"{subject}: '{role.Name}' is not a role a machine can have.", subject);
+            else if (WhyNot(role.Name, draft.Azure is not null) is { } reason)
+                error($"{subject}: {reason} Remove the role.", subject);
 
             foreach (var key in RoleDefaults.MandatoryProperties(role.Name))
                 if (!role.Properties.TryGetValue(key, out var v) || v.Length == 0)

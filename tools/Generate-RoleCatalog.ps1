@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Generates LabManager.Core/Roles/RoleCatalogData.g.cs from the live
     [AutomatedLab.Roles] flags enum.
@@ -89,7 +89,7 @@ $descriptions = @{
     ADDS = 'Composite mask covering RootDC, FirstChildDC and DC.'
     FileServer = 'Installs the File Server role and creates sample shares.'
     WebServer = 'Installs IIS with the common feature set.'
-    DHCP = 'Installs and authorises a DHCP server for the lab network.'
+    DHCP = 'AutomatedLab knows this role, but does not set it up.'
     Routing = 'Installs Routing and Remote Access, allowing the machine to route between lab networks.'
     CaRoot = 'Installs an enterprise root certification authority.'
     CaSubordinate = 'Installs a subordinate CA, requiring a root CA in the lab.'

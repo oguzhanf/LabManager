@@ -70,7 +70,7 @@ internal sealed class PaletteGroup(string title, IReadOnlyList<PalettePart> part
         });
 
         groups.AddRange(RoleCatalog.AssignableByCategory().Select(c => new PaletteGroup(
-            TitleOf(c.Key), [.. c.Where(r => Fits(r.Name, RoleDefaults.TitleOf(r.Name), TitleOf(c.Key)) && !(model.IsAzure && LabDraftValidator.WhyNotInAzure(r.Name) is not null)).Select(r => RoleOf(model, r))], isFiltered)));
+            TitleOf(c.Key), [.. c.Where(r => Fits(r.Name, RoleDefaults.TitleOf(r.Name), TitleOf(c.Key)) && LabDraftValidator.WhyNot(r.Name, model.IsAzure) is null).Select(r => RoleOf(model, r))], isFiltered)));
 
         return [.. groups.Where(g => g.Parts.Count > 0 || g.Empty.Length > 0)];
     }

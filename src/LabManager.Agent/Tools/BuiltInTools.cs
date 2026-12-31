@@ -1,3 +1,4 @@
+using LabManager.Core.Builder;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Inventory;
 using LabManager.Core.Models;
@@ -140,6 +141,7 @@ public static class BuiltInTools
             {
                 var filter = a.GetString("filter").Trim();
                 var all = RoleCatalog.Assignable
+                    .Where(x => LabDraftValidator.WhyNot(x.Name, isAzure: false) is null)
                     .Where(x => filter.Length == 0
                         || x.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)
                         || x.Category.ToString().Contains(filter, StringComparison.OrdinalIgnoreCase))

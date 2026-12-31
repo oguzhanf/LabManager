@@ -38,7 +38,7 @@ public partial class LabBuilderTests
     public void EveryStarter_HasRolesThatExist_AndThatAzureCanHave() => Assert.All(LabStarters.All.SelectMany(s => s.Machines).Select(m => m.Role).OfType<string>(), role =>
     {
         Assert.NotNull(RoleCatalog.Find(role));
-        Assert.Null(LabDraftValidator.WhyNotInAzure(role));
+        Assert.Null(LabDraftValidator.WhyNot(role, isAzure: true));
     });
 
     // ---- The place ----
