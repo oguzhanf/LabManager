@@ -156,6 +156,54 @@ public sealed partial class LabFolderLiveTests(ITestOutputHelper output) : IAsyn
         await StartAsync("live-saved");
     }
 
+    /// <summary>Which right the process of a machine needs in the folder of its disk. Only prints.</summary>
+    [ThrowawayHostFact]
+    public async Task Explore_WhatACheckpointOfARunningMachineNeeds()
+    {
+        var folder = Path.Combine(_root, "New");
+        new FolderTree(LabFolderKind.Machines).Create(folder);
+        var image = Path.Combine(folder, "BASE_new.vhdx");
+
+        var lines = await RealHost.AskAsync($$"""
+            $ErrorActionPreference = 'Continue'
+            $hostOf = Get-VMHost
+            "==== folders of Hyper-V itself"
+            icacls $hostOf.VirtualHardDiskPath; icacls $hostOf.VirtualMachinePath; "$(Get-Acl $hostOf.VirtualHardDiskPath | ForEach-Object Sddl)"
+            "==== rights of the folder before it was protected, as Hyper-V left them"
+            icacls '{{Machines}}\live-runs' /t
+            $null = New-VHD -Path '{{image}}' -SizeBytes 1GB -Dynamic
+            {{NewMachine("live-new").Replace(BaseImage, image).Replace(Machines, folder)}}
+            Start-VM live-new
+            $vm = Get-VM live-new; $own = '{{folder}}\live-new'
+            $sid = (New-Object Security.Principal.NTAccount("NT VIRTUAL MACHINE\$($vm.Id)")).Translate([Security.Principal.SecurityIdentifier]).Value
+            "==== a new machine in a folder of the app, $sid"
+            icacls $own /t
+            function Try-Checkpoint($name) {
+                try { Checkpoint-VM -Name live-new -SnapshotName $name -ErrorAction Stop; "works: $name"; icacls "$own\*.avhdx"; "$(Get-Acl $own | ForEach-Object Sddl)" }
+                catch { "fails: $name. $("$_".Split("`n")[-1])" }
+                Get-VMSnapshot -VMName live-new -ErrorAction SilentlyContinue | Remove-VMSnapshot
+                while ((Get-VM live-new).Status -like '*erg*' -or (Test-Path "$own\*.avhdx")) { Start-Sleep -Milliseconds 500; if (($i = $i + 1) -gt 60) { "still merging"; break } }
+            }
+            Try-Checkpoint 'as it is'
+            $grants = [ordered]@{
+                'machine: create files'             = "*${sid}:(WD)"
+                'machine: create and list'          = "*${sid}:(S,RD,WD,X,RA,REA,RC)"
+                'group: create files'               = '*S-1-5-83-0:(WD)'
+                'group: create and list'            = '*S-1-5-83-0:(S,RD,WD,X,RA,REA,RC)'
+                'group: read'                       = '*S-1-5-83-0:(RX)'
+            }
+            foreach ($what in $grants.Keys) {
+                $null = icacls $own /grant $grants[$what]
+                Try-Checkpoint $what
+                $null = icacls $own /remove ($grants[$what] -replace ':.*')
+            }
+            "==== the process of a machine"
+            Get-CimInstance Win32_Process -Filter "Name = 'vmwp.exe'" | ForEach-Object { $o = Invoke-CimMethod -InputObject $_ -MethodName GetOwner; "$($_.CommandLine): $($o.Domain)\$($o.User)" }
+            exit 0
+            """);
+        foreach (var line in lines) output.WriteLine(line);
+    }
+
     // ---- lab sources ----
 
     [ThrowawayHostFact]
