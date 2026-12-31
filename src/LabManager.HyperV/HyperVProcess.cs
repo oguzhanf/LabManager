@@ -144,7 +144,7 @@ public sealed class PowerShellProcessRunner(string? stateDirectory = null) : IHy
         };
 
         using var profile = invocation.NeedsCleanProfile ? ProfileFolder.Create(_stateDirectory) : null;
-        if (profile is null) ModuleFolders.Restrict(psi);
+        if (profile is null) WorkProfile.Apply(psi);
         else CleanProfile.Apply(psi, profile.Path);
 
         foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-NoLogo", "-ExecutionPolicy", "Bypass", "-EncodedCommand" })

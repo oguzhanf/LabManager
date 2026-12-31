@@ -29,7 +29,7 @@ internal static class GuestProcess
             StandardErrorEncoding = Encoding.UTF8,
         };
         foreach (var argument in spec.Arguments) info.ArgumentList.Add(argument);
-        ModuleFolders.Restrict(info); // for PowerShell; the other programs do not know the setting
+        WorkProfile.Apply(info); // for PowerShell; ssh gets the files that it uses by name
 
         using var process = new Process { StartInfo = info };
         var stderr = new StringBuilder();

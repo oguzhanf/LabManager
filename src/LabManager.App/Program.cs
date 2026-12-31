@@ -2,6 +2,7 @@ using LabManager.App.Features;
 using LabManager.App.Services;
 using LabManager.Automation;
 using LabManager.Azure;
+using LabManager.Core.PowerShell;
 using LabManager.Core.Security;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -22,7 +23,11 @@ public static class Program
         try
         {
             if (PlanJobArguments.TryParse(args, Backend.StateDirectory, out var job))
+            {
+                // The app has prepared the folder before it started this process.
+                WorkProfile.Use(Path.Combine(Backend.StateDirectory, WorkProfile.FolderName));
                 return PlanJobRunner.RunAsync(job, AppServices.PlanExecutors).GetAwaiter().GetResult();
+            }
 
             if (AzureTokenCommand.TryParse(args, out var token))
             {

@@ -1,4 +1,5 @@
 using System.Security.Principal;
+using LabManager.Agent.Strata;
 using LabManager.App.Features;
 using LabManager.Automation;
 using LabManager.Core.Capabilities;
@@ -67,7 +68,7 @@ internal static class Backend
     public static IComputerProbe Computer { get; } = new ComputerProbe();
 
     public static GuestAccessService CreateGuestAccess(Func<string, GuestOrigin?> originOf, IAccessPolicy access) =>
-        new(new GuestCredentialStore(), originOf, access);
+        new(new GuestCredentialStore(new UserFileVault(UserFiles)), originOf, access);
 
     /// <summary>Everything Cleanup looks at. Only reads.</summary>
     public static async Task<CleanupInventory> LoadCleanupInventoryAsync(CancellationToken cancellationToken)
@@ -97,22 +98,41 @@ internal static class Backend
     /// <summary>Makes the state folder safe to use. Runs before anything else touches it.</summary>
     public static SecureStateRoot.EnsureResult PrepareState()
     {
-        // The one of Windows itself, which only administrators can change, in case the state folder cannot be used.
-        ProcessEnvironment.UseTemporaryFolder(Path.Combine(Environment.SystemDirectory, @"config\systemprofile\AppData\Local\Temp"));
+        // Those of Windows itself, which only administrators can change, in case the state folder cannot be used.
+        var ofWindows = Path.Combine(Environment.SystemDirectory, @"config\systemprofile");
+        ProcessEnvironment.UseTemporaryFolder(Path.Combine(ofWindows, @"AppData\Local\Temp"));
+        WorkProfile.Use(ofWindows);
 
         var wasHere = Directory.Exists(StateDirectory);
         var state = SecureStateRoot.Ensure();
         ProcessEnvironment.UseTemporaryFolder(TemporaryFolder.Prepare(StateDirectory));
+        WorkProfile.Use(WorkProfileFolder.Prepare(StateDirectory));
 
         // Where version 0.1 kept them. Without a state folder it was never here, and the files are from somebody else.
         var old = wasHere && state.QuarantinedPath is null
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LabManager")
             : null;
-        var copied = UserFiles.TakeOver(old, "app-update-settings.json", "assistant-settings.json", "assistant-key.dpapi", "assistant-endpoint-pin.json", @"Assistant\*.json");
+        var copied = UserFiles.TakeOver(old,
+            ("app-update-settings.json", ""), (@"Assistant\*.json", ""),
+            (AssistantFiles.Settings, OfferedServer.Folder), (AssistantFiles.Key, OfferedServer.Folder));
         if (copied > 0) App.Log($"{copied} files with settings and conversations were copied from {old} to {UserFiles.PathOf("")}. The old ones are not used any more.");
 
+        TakeOverGuestAccounts();
         DeleteWhatIsBesideTheApp();
         return state;
+    }
+
+    private static void TakeOverGuestAccounts()
+    {
+        try
+        {
+            var moved = new UserFileVault(UserFiles).TakeOver(new OldCredentials());
+            if (moved > 0) App.Log($"{moved} accounts for guests were moved from the Windows Credential Manager to {UserFiles.PathOf(UserFileVault.FileName)}.");
+        }
+        catch (Exception ex)
+        {
+            App.Log($"Accounts for guests that version 0.1 saved are still in the Windows Credential Manager, and the next start tries again: {ex.Message}");
+        }
     }
 
     /// <summary>Version 0.1 wrote its log and the files of its browser there. An uninstallation would leave them.</summary>

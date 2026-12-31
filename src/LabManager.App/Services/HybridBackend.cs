@@ -13,7 +13,7 @@ namespace LabManager.App.Services;
 /// </summary>
 internal static class HybridBackend
 {
-    private static IGuestRunner Guests { get; } = new PowerShellDirectRunner(AppServices.Access, new GuestCredentialStore());
+    private static IGuestRunner Guests { get; } = new PowerShellDirectRunner(AppServices.Access, GuestServices.Access.Credentials);
 
     public static ILinkStore Store { get; } = new SecureLinkStore(Backend.StateDirectory);
 

@@ -97,7 +97,7 @@ public class AccessEnforcementTests
     [Fact]
     public async Task AtView_NothingEntersAGuest()
     {
-        var credentials = new GuestCredentialStore("LabManager:test:");
+        var credentials = new GuestCredentialStore(new UserFileVault(new MemoryFiles()));
         var guests = new GuestAccessService(
             credentials, _ => throw new InvalidOperationException("asked"), new FixedAccess(AccessLevel.View));
 

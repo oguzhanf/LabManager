@@ -201,6 +201,6 @@ switch ($PSCmdlet.ParameterSetName) {
         tools/build-installer.ps1 -WithoutSignature -Version $version
 
         $file = Get-Item "artifacts/LabManager-$version.msi"
-        Write-Annotation notice "$($file.Name), $([int] ($file.Length / 1MB)) MB. To get it: gh run download $env:GITHUB_RUN_ID -n $($file.Name)"
+        Write-Annotation notice "$($file.Name), $([int] ($file.Length / 1MB)) MB"
     }
 }

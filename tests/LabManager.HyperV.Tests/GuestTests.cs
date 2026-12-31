@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -5,13 +6,13 @@ using System.Text.Json;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Folders;
 using LabManager.Core.Models;
+using LabManager.Core.Storage;
 using LabManager.HyperV.Guest;
 
 namespace LabManager.HyperV.Tests;
 
-// None of these touch a VM. The only host processes started are powershell.exe running
-// trivial local scripts (stdin echo, syntax parse); the credential tests use a test-only
-// Credential Manager target that is deleted again.
+// None of these touch a VM. The only host processes started are powershell.exe running trivial local scripts (stdin echo,
+// syntax parse) and cmdkey.exe, for entries in the Credential Manager that only a test has and that are deleted again.
 public class GuestInvocationTests
 {
     private const string Secret = "S3cr3t!\"'`$(calc)";
@@ -760,72 +761,120 @@ public class SshTests : IDisposable
     }
 }
 
+internal sealed class MemoryFiles : IUserFiles
+{
+    public Dictionary<string, byte[]> All { get; } = [];
+
+    public string PathOf(string name) => name;
+    public IReadOnlyList<string> List(string folder) => [.. All.Keys];
+    public byte[]? Read(string name) => All.GetValueOrDefault(name);
+    public void Write(string name, byte[] content) => All[name] = content;
+    public void Delete(string name) => All.Remove(name);
+}
+
 public class GuestCredentialStoreTests
 {
-    // Test-only prefix, so nothing here can touch a real LabManager:guest: entry.
-    private static GuestCredentialStore NewStore() =>
-        new($"LabManagerTEST:{Guid.NewGuid():N}:");
+    private readonly MemoryFiles _files = new();
 
-    private static void Cleanup(GuestCredentialStore s, string vm = "vm1", string lab = "lab1")
-    {
-        s.Delete(GuestCredentialScope.Vm, vm);
-        s.Delete(GuestCredentialScope.Lab, lab);
-        s.Delete(GuestCredentialScope.Default);
-    }
-
-    [Fact]
-    public void Target_names_follow_the_scheme()
-    {
-        var s = new GuestCredentialStore();
-        Assert.Equal("LabManager:guest:vm:a", s.TargetFor(GuestCredentialScope.Vm, "a"));
-        Assert.Equal("LabManager:guest:lab:b", s.TargetFor(GuestCredentialScope.Lab, "b"));
-        Assert.Equal("LabManager:guest:default", s.TargetFor(GuestCredentialScope.Default));
-    }
+    /// <summary>A new one each time, as after a restart.</summary>
+    private GuestCredentialStore Store => new(new UserFileVault(_files));
 
     [Fact]
     public void Save_read_and_delete_round_trip()
     {
-        var s = NewStore();
+        Assert.Null(Store.Read(GuestCredentialScope.Vm, "vm1"));
+        Store.Save(GuestCredentialScope.Vm, "vm1", new GuestCredential(@"LAB\Admin", "pässw0rd \"quoted\""));
+
+        var read = Store.Read(GuestCredentialScope.Vm, "VM1");
+        Assert.Equal(@"LAB\Admin", read!.UserName);
+        Assert.Equal("pässw0rd \"quoted\"", read.Password);
+        Assert.Null(Store.Read(GuestCredentialScope.Lab, "vm1"));
+
+        Store.Save(GuestCredentialScope.Vm, "vm1", new GuestCredential("u2", "p2"));
+        Assert.Equal("p2", Store.Read(GuestCredentialScope.Vm, "vm1")!.Password);
+
+        Assert.True(Store.Delete(GuestCredentialScope.Vm, "vm1"));
+        Assert.False(Store.Delete(GuestCredentialScope.Vm, "vm1"));
+        Assert.Null(Store.Read(GuestCredentialScope.Vm, "vm1"));
+    }
+
+    [Fact]
+    public void The_file_is_encrypted_and_a_damaged_one_has_no_accounts()
+    {
+        Store.Save(GuestCredentialScope.Default, null, new GuestCredential("Administrator", "Somepass1"));
+
+        var content = _files.All[UserFileVault.FileName];
+        foreach (var encoding in new[] { Encoding.UTF8, Encoding.Unicode })
+            Assert.DoesNotContain("Somepass1", encoding.GetString(content));
+
+        content[^1] ^= 1;
+        Assert.Null(Store.Read(GuestCredentialScope.Default));
+        Store.Save(GuestCredentialScope.Default, null, new GuestCredential("Administrator", "Somepass2"));
+        Assert.Equal("Somepass2", Store.Read(GuestCredentialScope.Default)!.Password);
+    }
+
+    [Fact]
+    public void Accounts_in_the_Credential_Manager_are_moved_once_and_later_ones_only_deleted()
+    {
+        // Not the prefix of the app, so that nothing here touches an account that somebody has saved.
+        var prefix = $"LabManagerTEST:{Guid.NewGuid():N}:";
+        var old = new OldCredentials(prefix);
+
+        static void AddOutside(string target, string user, string password)
+        {
+            using var cmdkey = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmdkey.exe"),
+                [$"/generic:{target}", $"/user:{user}", $"/pass:{password}"]) { CreateNoWindow = true })!;
+            cmdkey.WaitForExit();
+            Assert.Equal(0, cmdkey.ExitCode);
+        }
+
         try
         {
-            Assert.Null(s.Read(GuestCredentialScope.Vm, "vm1"));
-            s.Save(GuestCredentialScope.Vm, "vm1", new GuestCredential(@"LAB\Admin", "pässw0rd \"quoted\""));
+            AddOutside(prefix + "vm:vm1", @"LAB\Admin", "first");
+            AddOutside(prefix + "default", "Administrator", "second");
 
-            var read = s.Read(GuestCredentialScope.Vm, "vm1");
-            Assert.Equal(@"LAB\Admin", read!.UserName);
-            Assert.Equal("pässw0rd \"quoted\"", read.Password);
+            Assert.Equal(2, new UserFileVault(_files).TakeOver(old));
+            Assert.Equal(new GuestCredential(@"LAB\Admin", "first"), Store.Read(GuestCredentialScope.Vm, "vm1"));
+            Assert.Equal(new GuestCredential("Administrator", "second"), Store.Read(GuestCredentialScope.Default));
+            Assert.Empty(old.ReadAll());
 
-            s.Save(GuestCredentialScope.Vm, "vm1", new GuestCredential("u2", "p2"));
-            Assert.Equal("p2", s.Read(GuestCredentialScope.Vm, "vm1")!.Password);
+            AddOutside(prefix + "vm:vm1", "Somebody", "planted");
+            AddOutside(prefix + "vm:vm2", "Somebody", "planted");
 
-            Assert.True(s.Delete(GuestCredentialScope.Vm, "vm1"));
-            Assert.False(s.Delete(GuestCredentialScope.Vm, "vm1"));
-            Assert.Null(s.Read(GuestCredentialScope.Vm, "vm1"));
+            Assert.Equal(0, new UserFileVault(_files).TakeOver(old));
+            Assert.Equal("first", Store.Read(GuestCredentialScope.Vm, "vm1")!.Password);
+            Assert.Null(Store.Read(GuestCredentialScope.Vm, "vm2"));
+            Assert.Empty(old.ReadAll());
         }
-        finally { Cleanup(s); }
+        finally
+        {
+            foreach (var name in old.ReadAll().Keys) old.Delete(name);
+        }
+    }
+
+    [Fact]
+    public void Nothing_to_take_over_counts_as_taken_over()
+    {
+        Assert.Equal(0, new UserFileVault(_files).TakeOver(new OldCredentials($"LabManagerTEST:{Guid.NewGuid():N}:")));
+        Assert.True(_files.All.ContainsKey(UserFileVault.FileName));
     }
 
     [Fact]
     public void Resolve_prefers_vm_then_lab_then_default()
     {
-        var s = NewStore();
-        try
-        {
-            Assert.Null(s.Resolve("vm1", "lab1"));
+        Assert.Null(Store.Resolve("vm1", "lab1"));
 
-            s.Save(GuestCredentialScope.Default, null, new GuestCredential("d", "d"));
-            Assert.Equal(GuestCredentialScope.Default, s.Resolve("vm1", "lab1")!.Scope);
+        Store.Save(GuestCredentialScope.Default, null, new GuestCredential("d", "d"));
+        Assert.Equal(GuestCredentialScope.Default, Store.Resolve("vm1", "lab1")!.Scope);
 
-            s.Save(GuestCredentialScope.Lab, "lab1", new GuestCredential("l", "l"));
-            Assert.Equal(GuestCredentialScope.Lab, s.Resolve("vm1", "lab1")!.Scope);
-            Assert.Equal(GuestCredentialScope.Default, s.Resolve("vm1", null)!.Scope);
+        Store.Save(GuestCredentialScope.Lab, "lab1", new GuestCredential("l", "l"));
+        Assert.Equal(GuestCredentialScope.Lab, Store.Resolve("vm1", "lab1")!.Scope);
+        Assert.Equal(GuestCredentialScope.Default, Store.Resolve("vm1", null)!.Scope);
 
-            s.Save(GuestCredentialScope.Vm, "vm1", new GuestCredential("v", "v"));
-            var match = s.Resolve("vm1", "lab1")!;
-            Assert.Equal(GuestCredentialScope.Vm, match.Scope);
-            Assert.Equal("v", match.Credential.UserName);
-        }
-        finally { Cleanup(s); }
+        Store.Save(GuestCredentialScope.Vm, "vm1", new GuestCredential("v", "v"));
+        var match = Store.Resolve("vm1", "lab1")!;
+        Assert.Equal(GuestCredentialScope.Vm, match.Scope);
+        Assert.Equal("v", match.Credential.UserName);
     }
 
     [Fact]
@@ -841,9 +890,8 @@ public class GuestCredentialStoreTests
         Assert.Null(GuestCredentialStore.OriginOf([foreign], "vm1"));
         Assert.Equal(new GuestOrigin("lab1", "contoso.com"), GuestCredentialStore.OriginOf([foreign, Define("lab1")], "VM1"));
 
-        var s = NewStore();
-        Assert.Contains("because somebody besides administrators can change it", Assert.Throws<InvalidOperationException>(() => s.ImportLabCredential(foreign)).Message);
-        Assert.Null(s.Read(GuestCredentialScope.Lab, "a"));
+        Assert.Contains("because somebody besides administrators can change it", Assert.Throws<InvalidOperationException>(() => Store.ImportLabCredential(foreign)).Message);
+        Assert.Null(Store.Read(GuestCredentialScope.Lab, "a"));
     }
 
     [Theory]
@@ -853,16 +901,11 @@ public class GuestCredentialStoreTests
     [InlineData("admin@contoso.com", "admin@contoso.com")]
     public void A_name_alone_is_an_account_of_the_domain_that_the_machine_is_in(string stored, string inTheDomain)
     {
-        var s = NewStore();
-        try
-        {
-            s.Save(GuestCredentialScope.Lab, "lab1", new GuestCredential(stored, "x"));
-            var guests = new GuestAccessService(s, vm => new GuestOrigin("lab1", vm == "dc1" ? "contoso.com" : ""), new FixedAccess(AccessLevel.View));
+        Store.Save(GuestCredentialScope.Lab, "lab1", new GuestCredential(stored, "x"));
+        var guests = new GuestAccessService(Store, vm => new GuestOrigin("lab1", vm == "dc1" ? "contoso.com" : ""), new FixedAccess(AccessLevel.View));
 
-            Assert.Equal(inTheDomain, guests.ResolveCredential("dc1")!.Credential.UserName);
-            Assert.Equal(stored, guests.ResolveCredential("standalone")!.Credential.UserName);
-        }
-        finally { Cleanup(s); }
+        Assert.Equal(inTheDomain, guests.ResolveCredential("dc1")!.Credential.UserName);
+        Assert.Equal(stored, guests.ResolveCredential("standalone")!.Credential.UserName);
     }
 
     [Fact]
@@ -878,27 +921,21 @@ public class GuestCredentialStoreTests
     [Fact]
     public void Importing_a_lab_credential_stores_it_under_the_lab()
     {
-        var s = NewStore();
-        try
+        var lab = new Lab
         {
-            var lab = new Lab
-            {
-                Name = "lab1",
-                DirectoryPath = @"C:\x",
-                Machines =
-                [
-                    new LabMachine { Name = "m0" },
-                    new LabMachine { Name = "m1", InstallationUserName = "localadmin", InstallationPassword = "Somepass1" },
-                    new LabMachine { Name = "m2", InstallationUserName = "Administrator", InstallationPassword = "Somepass2", Roles = [new MachineRole { Name = "RootDC" }] },
-                ],
-            };
+            Name = "lab1",
+            DirectoryPath = @"C:\x",
+            Machines =
+            [
+                new LabMachine { Name = "m0" },
+                new LabMachine { Name = "m1", InstallationUserName = "localadmin", InstallationPassword = "Somepass1" },
+                new LabMachine { Name = "m2", InstallationUserName = "Administrator", InstallationPassword = "Somepass2", Roles = [new MachineRole { Name = "RootDC" }] },
+            ],
+        };
 
-            // The account of the domain is that of its first domain controller.
-            Assert.Equal("Administrator", s.ImportLabCredential(lab).UserName);
-            Assert.Equal("Somepass2", s.Read(GuestCredentialScope.Lab, "lab1")!.Password);
-            Assert.Throws<InvalidOperationException>(() =>
-                s.ImportLabCredential(new Lab { Name = "empty", DirectoryPath = @"C:\y" }));
-        }
-        finally { Cleanup(s); }
+        // The account of the domain is that of its first domain controller.
+        Assert.Equal("Administrator", Store.ImportLabCredential(lab).UserName);
+        Assert.Equal("Somepass2", Store.Read(GuestCredentialScope.Lab, "lab1")!.Password);
+        Assert.Throws<InvalidOperationException>(() => Store.ImportLabCredential(new Lab { Name = "empty", DirectoryPath = @"C:\y" }));
     }
 }

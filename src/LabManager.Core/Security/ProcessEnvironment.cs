@@ -7,45 +7,44 @@ namespace LabManager.Core.Security;
 /// The environment variables and the current folder of this process, which everything it starts inherits.
 ///
 /// Every program of the user can set variables for all programs that start later. Some name libraries or programs that are
-/// loaded then, and here they would get administrator rights.
+/// loaded then, files that are written, or servers that are asked, and here that would happen with administrator rights.
 /// </summary>
 public static class ProcessEnvironment
 {
     /// <summary>
-    /// How the names of these begin. .NET has read its own before the first line of the app, so removing them protects what
-    /// the app starts.
+    /// All that stays from the user: who he is, where his files are, and the proxy that he may need to reach the Internet.
+    /// The computer has some of these as well, but for processes that belong to nobody.
     /// </summary>
-    private static readonly string[] LoadingCode =
+    private static readonly string[] OfTheUser =
     [
-        "COR_", "CORECLR_", "COMPLUS_", "COREHOST_", "DOTNET_", "APPDOMAIN_MANAGER_", // .NET, also inside Windows PowerShell
-        "PSF_", "PSFRAMEWORK_", // the settings of AutomatedLab
-        "WEBVIEW2_", "SSH_", "OPENSSL_",
+        "USERNAME", "USERDOMAIN", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP",
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
     ];
 
-    /// <summary>The computer has these as well, but for processes that belong to no user.</summary>
-    private static readonly string[] OfTheUser = ["USERNAME", "USERPROFILE", "TEMP", "TMP"];
-
     /// <summary>
-    /// For the first line of the app. Afterwards no variable of the user loads code or takes the place of one of the
-    /// computer, and PATH has only the folders that count for everybody.
+    /// For the first line of the app. Afterwards everything except <see cref="OfTheUser"/> is as the computer has it for
+    /// everybody, so PATH has no folder of the user. .NET has read its own variables before, so for them this protects what
+    /// the app starts.
     /// </summary>
     public static void Clean()
     {
-        foreach (string name in Environment.GetEnvironmentVariables().Keys)
-            if (LoadingCode.Any(start => name.StartsWith(start, StringComparison.OrdinalIgnoreCase))) Environment.SetEnvironmentVariable(name, null);
-
         // Windows takes these two from the process that asks, also inside of others.
         var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         Environment.SetEnvironmentVariable("SystemRoot", windows);
         Environment.SetEnvironmentVariable("SystemDrive", Path.GetPathRoot(windows)!.TrimEnd('\\'));
 
-        foreach (var (name, value) in ReadOfTheComputer())
-            if (!OfTheUser.Contains(name, StringComparer.OrdinalIgnoreCase)) Environment.SetEnvironmentVariable(name, value);
+        var ofTheComputer = ReadOfTheComputer().Where(v => !IsOfTheUser(v.Name)).ToDictionary(v => v.Name, v => v.Value, StringComparer.OrdinalIgnoreCase);
+
+        foreach (string name in Environment.GetEnvironmentVariables().Keys)
+            if (!ofTheComputer.ContainsKey(name) && !IsOfTheUser(name)) Environment.SetEnvironmentVariable(name, null);
+        foreach (var (name, value) in ofTheComputer) Environment.SetEnvironmentVariable(name, value);
 
         // It was the one of whoever started the app, and programs also look for their libraries there. The Start menu starts
         // it in its own folder, and a worker or an ssh window that still runs would keep that folder on an uninstallation.
         Environment.CurrentDirectory = Environment.SystemDirectory;
     }
+
+    private static bool IsOfTheUser(string name) => OfTheUser.Contains(name, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Where this process, and what it starts, keep temporary files.</summary>
     public static void UseTemporaryFolder(string folder)

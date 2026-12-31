@@ -284,6 +284,25 @@ switch ($PSCmdlet.ParameterSetName) {
             Start-Sleep -Seconds 5
             Save-Picture 'map'
         }
+        Step 'the map uses no browser that belongs to the user' {
+            $client = 'Microsoft\EdgeUpdate\ClientState\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+            $ofAll, $ofThisUser = "HKLM:\SOFTWARE\WOW6432Node\$client", "HKCU:\SOFTWARE\$client"
+            $folder = (Get-ItemProperty $ofAll).EBWebView
+            $null = New-Item $ofThisUser -Force
+            Set-ItemProperty $ofThisUser EBWebView $folder
+            Remove-ItemProperty $ofAll EBWebView
+            try {
+                Open-Page $window 'Home'
+                Open-Page $window 'Map'
+                Wait-For 'simple map' 30 { Select-String -Path $log -Pattern 'not installed for all users' -Quiet }
+                Start-Sleep -Seconds 3
+                Save-Picture 'map-without-browser'
+            }
+            finally {
+                Set-ItemProperty $ofAll EBWebView $folder
+                Remove-Item $ofThisUser -Recurse
+            }
+        }
         Step 'Capabilities offers AutomatedLab, and the app installs it' {
             Open-Page $window 'Capabilities'
             $offer = Wait-For "button 'Install AutomatedLab'" 120 { Find-Ui $window Button 'Install AutomatedLab' }
@@ -338,6 +357,8 @@ switch ($PSCmdlet.ParameterSetName) {
         $before = Get-Places
         $ofOldVersion = Join-Path $env:LOCALAPPDATA 'LabManager'
         $chat = 'Which labs do I have?'
+        $password = "Aa1!$([guid]::NewGuid())"
+        $server = 'http://127.0.0.1:8231' # nobody answers there
 
         Step 'install version 0.1.0' {
             Invoke-Installer '/i', "`"$old`""
@@ -351,6 +372,12 @@ switch ($PSCmdlet.ParameterSetName) {
                 id = $id; title = $chat; created = '2026-12-05T10:00:00+00:00'; updated = '2026-12-05T10:01:00+00:00'
                 messages = @(@{ role = 'user'; content = $chat }, @{ role = 'assistant'; content = 'There is no lab on this computer yet.' })
             } | ConvertTo-Json -Depth 4 | Set-Content "$ofOldVersion\Assistant\$id.json"
+
+            @{ SetupUrl = "$server/setup"; OverrideBaseUrl = ''; OverrideModel = ''; EnableThinking = $false } |
+                ConvertTo-Json | Set-Content "$ofOldVersion\assistant-settings.json"
+
+            # There is no guest either, so this is the account for every machine as this version saves it.
+            $null = cmdkey.exe /generic:LabManager:guest:default /user:Administrator "/pass:$password"
 
             $window = Open-App -OldVersion
             Save-Picture 'old-overview'
@@ -390,6 +417,22 @@ switch ($PSCmdlet.ParameterSetName) {
             $entry | Use-Ui
             $null = Wait-For 'text of the chat' 10 { Find-Ui $window Text $chat }
             Save-Picture 'chat'
+        }
+        Step 'it asks before it uses the model server of version 0.1.0' {
+            $settings = "$ofUser\assistant-settings.json"
+            $null = Wait-For "question that names $server" 10 { Find-Ui $window Text "*$server*" }
+            if (Test-Path $settings) { throw 'It uses the server before there is an answer.' }
+
+            Find-Ui $window Button 'Use it' | Use-Ui
+            $null = Wait-For 'setting with the server' 10 { (Test-Path $settings) -and (Select-String $settings -SimpleMatch "$server/setup" -Quiet) }
+            if (Get-ChildItem "$ofUser\Offered" -File) { throw 'It would ask again.' }
+            Save-Picture 'question-answered'
+        }
+        Step 'the account for guests has left the Credential Manager' {
+            if (cmdkey.exe /list | Select-String 'LabManager:guest' -Quiet) { throw 'It is still there.' }
+            $saved = [Security.Cryptography.ProtectedData]::Unprotect(
+                [IO.File]::ReadAllBytes("$ofUser\guest-accounts.dpapi"), [Text.Encoding]::UTF8.GetBytes('Lab Manager guest accounts'), 'CurrentUser')
+            if (-not [Text.Encoding]::UTF8.GetString($saved).Contains($password)) { throw 'The app has not taken it over.' }
         }
         Step 'close it, and look at what it wrote' {
             Close-App

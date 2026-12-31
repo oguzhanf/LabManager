@@ -51,7 +51,7 @@ public sealed class WorkerFunctions : IDisposable
                 "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes("[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false\n" + Server)),
             },
         };
-        ModuleFolders.Restrict(start);
+        WorkProfile.Apply(start);
         return Process.Start(start)!;
     }
 

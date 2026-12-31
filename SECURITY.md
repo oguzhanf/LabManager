@@ -46,19 +46,29 @@ The app runs as administrator. The profile of the user, the environment variable
 registry can be changed by every program that the user starts. So they do not decide what the app runs or
 believes:
 
-- **Environment variables.** At its start, the app removes those that make .NET, Windows PowerShell, the map or
-  ssh load something. Those that the computer has too get its values, so `PATH` has no folder of the user.
-  Everything that the app starts inherits this. The app also leaves the folder that it was started in.
+- **Environment variables.** At its start, the app takes those of the computer, so `PATH` has no folder of the user.
+  From the user it only keeps his name, the places of his profile and of temporary files, and the settings for a
+  proxy. Everything that the app starts inherits this. The app also leaves the folder that it was started in.
+- **The profile.** The worker, the jobs and every other PowerShell process of the app work with a profile of the
+  app, in a folder below the state folder. AutomatedLab and the modules that it uses read, change and delete files
+  in the profile, load programs from it, and keep a log there that can contain passwords of labs. When AutomatedLab
+  runs without the app, and also in version 0.1, that log is in `%APPDATA%\WindowsPowerShell\PSFramework\Logs`.
+  Delete the files in that folder if somebody else could read them.
 - **Temporary files, the log of the app and the files of the map's browser** are in the state folder, which only
   administrators can read and change.
 - **Programs of Windows** are started with their full path.
 - **ssh** reads no settings of the user or the computer, and knows only the host keys that the app has pinned.
   A session opens in the console window of Windows, not in Windows Terminal, which has its settings in the
   profile.
-- **The map** takes its browser from the installation for all users.
+- **The map** takes its browser only from the installation for all users. When there is none, the app draws a
+  simpler map.
+- **Accounts for guests**, with their passwords, are in a file of the state folder that is also encrypted for the
+  user. Version 0.1 kept them in the Credential Manager of Windows, where every program of the user can read them.
+  A newer version takes them over at its first start and deletes them there.
 - **Settings and conversations of the assistant, the update setting and the list of ISOs** are in the state
   folder, separately for each user. Version 0.1 kept them in `%LOCALAPPDATA%\LabManager`. They are copied
-  once, at the first start of a newer version. After that you can delete the old folder.
+  once, at the first start of a newer version. After that you can delete the old folder. The model server of that
+  version only counts when you say so: the Assistant page names its address and asks.
 - **The worker.** The app only talks to a worker that has administrator rights as well.
 - **Plan jobs** work only with the state folder of the app, whatever their command line says.
 
