@@ -52,7 +52,7 @@ $seenJobs = [Collections.Generic.HashSet[string]]::new()
 <# Runs one part, and says how it went. #>
 function Step([string] $What, [scriptblock] $Do, [switch] $IsNeeded) {
     Write-Host "::group::$What"
-    $before = $clock.Elapsed.TotalSeconds
+    $started = $clock.Elapsed.TotalSeconds
     $problem = $null
     try { & $Do | Out-Host }
     catch {
@@ -66,7 +66,7 @@ function Step([string] $What, [scriptblock] $Do, [switch] $IsNeeded) {
     if ($now -ne $roots) { Write-Host "Root certificates that this computer trusts: $roots before, $now now"; $script:roots = $now }
     Write-Host '::endgroup::'
 
-    $line = '{0}: {1}, {2:n0} s' -f $What, ($problem ? 'FAILED' : 'works'), ($clock.Elapsed.TotalSeconds - $before)
+    $line = '{0}: {1}, {2:n0} s' -f $What, ($problem ? 'FAILED' : 'works'), ($clock.Elapsed.TotalSeconds - $started)
     Write-Host ('{0:hh\:mm\:ss}  {1}' -f $clock.Elapsed, $line)
     $report.Add($line)
     if ($problem) {
@@ -338,11 +338,9 @@ function Test-Drag {
 
     Set-Field 'Find a system or role' 'Routing' | Out-Null
     Start-Sleep -Seconds 1
-    $roles = { @(Get-Elements Text | Where-Object { $_.Current.Name -eq 'Routing' }).Count }
-    $before = & $roles
-    Invoke-Drag (Get-Center (Find-Element Text 'Routing')) (Get-Center @(Get-Cards)[0])
+    Invoke-Drag (Get-Center (Find-Element Text 'Routing and Remote Access')) (Get-Center @(Get-Cards)[0])
     Save-Desktop 'dragged'
-    if (@(Get-Cards).Count -ne 1 -or (& $roles) -le $before) { throw 'After the second drag, the machine does not have the role.' }
+    if (@(Get-Cards).Count -ne 1 -or -not (Get-Elements Text | Where-Object { $_.Current.Name -eq 'Router' })) { throw 'After the second drag, the machine does not have the role.' }
     'A machine and a role can be dragged.'
 }
 # ---- What is checked ----
@@ -356,7 +354,7 @@ try {
     $null = $loading.Handle # keeps the exit code
 
     Step 'Build and install the app' { Install-App } -IsNeeded
-    $before = Get-Traces
+    $atFirst = Get-Traces
     Step 'Start the app' { Open-App; Start-Sleep -Seconds 10; Save-Desktop 'home' } -IsNeeded
     Step 'Install AutomatedLab' {
         Use-Fix 'Install AutomatedLab' 15
@@ -399,7 +397,7 @@ try {
             $server = (Get-VM | Where-Object Name -notlike '*DC*' | Select-Object -First 1).Name
             Step 'The internet from a machine' { Test-Internet $server }
             Step 'Certificates that this computer trusts' {
-                $new = @((Get-Traces).Certificates | Where-Object { $before.Certificates -notcontains $_ })
+                $new = @((Get-Traces).Certificates | Where-Object { $atFirst.Certificates -notcontains $_ })
                 "$($new.Count) are new."
                 if ($ofLab = $new -match '\blab1') { throw "This computer trusts a certificate of the lab: $($ofLab -join ', ')" }
             }
@@ -519,7 +517,7 @@ try {
         }
     }
 
-    Step 'What is left' { Show-NewTraces $before }
+    Step 'What is left' { Show-NewTraces $atFirst }
     Step 'What Capabilities says' {
         Open-Page 'Capabilities'
         Start-Sleep -Seconds 20
