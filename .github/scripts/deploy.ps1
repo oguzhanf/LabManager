@@ -155,6 +155,7 @@ function Wait-AppJob([string] $What, [int] $Minutes) {
                 $message = "$($entry.stage) $($entry.message) $($entry.details)".Trim()
                 Add-Content $copy ('{0:HH:mm:ss} {1} {2} {3}' -f [datetime] $entry.timestamp, $entry.type, $entry.level, $message)
                 if ($entry.type -eq 'progress' -or $entry.level -in 'Warning', 'Error') { Write-Host ('{0:hh\:mm\:ss}  {1}{2}' -f $clock.Elapsed, ($entry.level ? "$($entry.level): " : ''), $message) }
+                if ($entry.level -in 'Warning', 'Error') { $report.Add("  $($entry.level): $message") }
                 if ($entry.type -eq 'result') { return $entry.data }
                 if ($entry.type -in 'error', 'cancelled') { throw "The job '$What' ended with: $message" }
             }
@@ -319,9 +320,16 @@ function Invoke-Drag([double[]] $From, [double[]] $To) {
     Start-Sleep -Seconds 1
 }
 
+<# The middle of something, as soon as it stands still. #>
 function Get-Center($Element) {
-    $box = $Element.Current.BoundingRectangle
-    ($box.X + $box.Width / 2), ($box.Y + $box.Height / 2)
+    $last = ''
+    for ($i = 0; $i -lt 40; $i++) {
+        $box = $Element.Current.BoundingRectangle
+        if (-not $box.IsEmpty -and "$box" -eq $last) { return ($box.X + $box.Width / 2), ($box.Y + $box.Height / 2) }
+        $last = "$box"
+        Start-Sleep -Milliseconds 250
+    }
+    throw "'$($Element.Current.Name)' is not on the screen."
 }
 
 <# Drags a machine from the palette into the network of a new lab, and a role to that machine. #>
