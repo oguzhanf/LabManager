@@ -33,7 +33,8 @@ The app is unpackaged, self-contained and requests administrator rights, because
 need them.
 
 Every program of the user can set environment variables for the app. The first line of `Program.Main` calls
-`ProcessEnvironment.Clean`, for the app and for the processes of plan jobs, and all other processes inherit the result.
+`ProcessEnvironment.Clean`, for the app and for the processes of plan jobs, and all other processes inherit the result:
+the variables of the computer, and a few of the user that the class names.
 `TemporaryFolder` then makes them keep temporary files below the state folder. A new place that starts a program of
 Windows names it with its folder; a test looks for others.
 

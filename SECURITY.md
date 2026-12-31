@@ -46,9 +46,9 @@ The app runs as administrator. The profile of the user, the environment variable
 registry can be changed by every program that the user starts. So they do not decide what the app runs or
 believes:
 
-- **Environment variables.** At its start, the app removes those that make .NET, Windows PowerShell, the map or
-  ssh load something. Those that the computer has too get its values, so `PATH` has no folder of the user.
-  Everything that the app starts inherits this. The app also leaves the folder that it was started in.
+- **Environment variables.** At its start, the app takes those of the computer, so `PATH` has no folder of the user.
+  From the user it only keeps his name, the places of his profile and of temporary files, and the settings for a
+  proxy. Everything that the app starts inherits this. The app also leaves the folder that it was started in.
 - **Temporary files, the log of the app and the files of the map's browser** are in the state folder, which only
   administrators can read and change.
 - **Programs of Windows** are started with their full path.
