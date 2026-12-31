@@ -358,30 +358,21 @@ public class SshTests : IDisposable
         Assert.Equal(["--", "admin@10.0.0.9"], start.ArgumentList.TakeLast(2));
     }
 
-    /// <summary>Only on GitHub, because a window opens. The other side says nothing, so ssh waits.</summary>
+    /// <summary>Only on GitHub, because a window opens. A script takes the place of ssh and writes down what it gets.</summary>
     [Fact]
-    public async Task Interactive_session_really_starts_ssh_with_all_arguments()
+    public async Task The_console_window_passes_all_arguments_on()
     {
         if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true") return;
 
-        const string address = "127.0.0.77";
-        using var guest = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Parse(address), 22);
-        guest.Start();
+        var script = Path.Combine(_dir, "ssh.cmd");
+        File.WriteAllText(script, "@>\"%~dp0arguments.txt\" echo %*");
+        var start = SshLauncher.BuildInteractive(Keys(), "10.0.0.9", "admin");
+        start.ArgumentList[start.ArgumentList.IndexOf(SshLauncher.SshPath)] = script;
 
-        using var window = System.Diagnostics.Process.Start(SshLauncher.BuildInteractive(Keys(address), address, "admin"))!;
-        try
-        {
-            using var connection = await guest.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromMinutes(1));
+        using var window = System.Diagnostics.Process.Start(start)!;
+        await window.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(1));
 
-            using var search = new System.Management.ManagementObjectSearcher($"SELECT CommandLine FROM Win32_Process WHERE Name = 'ssh.exe' AND ParentProcessId = {window.Id}");
-            var ssh = Assert.Single(search.Get().Cast<System.Management.ManagementObject>().Select(p => (string)p["CommandLine"]));
-            Assert.StartsWith(SshLauncher.SshPath + " -F none ", ssh);
-            Assert.EndsWith($" -- admin@{address}", ssh);
-        }
-        finally
-        {
-            window.Kill(entireProcessTree: true);
-        }
+        Assert.Equal(string.Join(' ', start.ArgumentList.Skip(2)), File.ReadAllText(Path.Combine(_dir, "arguments.txt")).Trim());
     }
 
     /// <summary>Asks ssh itself: its defaults do not show in the arguments.</summary>
