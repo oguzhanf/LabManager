@@ -27,6 +27,10 @@ if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This script installs and uninstalls
 
 Set-Location (Split-Path (Split-Path $PSScriptRoot))
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+Add-Type -Namespace LabManager -Name User32 -MemberDefinition @'
+    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr window, uint message, IntPtr first, IntPtr second);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+'@
 
 $installer = (Get-Item artifacts/LabManager-*.msi | Select-Object -First 1).FullName
 $version = [IO.Path]::GetFileNameWithoutExtension($installer) -replace '^LabManager-'
@@ -98,6 +102,15 @@ function Find-Ui($In, [string] $Type, [string] $Name) {
 <# The same without knowing what it is. #>
 function Find-Any($In, [string] $Name) {
     $In.FindFirst('Descendants', [System.Windows.Automation.PropertyCondition]::new($element::NameProperty, $Name))
+}
+
+<# Clicks something in the window of Windows Installer. UI Automation sees its controls, but not that they are buttons. #>
+function Use-Setup([string] $Name, [int] $Seconds = 60) {
+    $control = Wait-For "'$Name' in the installer" $Seconds { Get-Window 'Lab Manager Setup' | Where-Object { $_ } | ForEach-Object { Find-Any $_ $Name } | Where-Object { $_.Current.IsEnabled } }
+    $null = [LabManager.User32]::SetForegroundWindow((Get-Window 'Lab Manager Setup').Current.NativeWindowHandle)
+    Start-Sleep -Seconds 1
+    Save-Picture "installer-$($Name.Split(' ')[-1].ToLower())"
+    $null = [LabManager.User32]::PostMessageW($control.Current.NativeWindowHandle, 0x00F5, 0, 0) # BM_CLICK
 }
 
 filter Use-Ui {
@@ -198,8 +211,10 @@ function Uninstall-App([string[]] $Before) {
 # ---- Using the app ----
 
 <# From the Start menu. Returns the window, as large as the screen. #>
-function Open-App {
-    Start-Process $startMenu
+function Open-App([switch] $OldVersion) {
+    # The Start menu starts version 0.1.0 in its own folder. There it takes its libraries for those of Windows, and cannot
+    # load AutomatedLab.
+    if ($OldVersion) { Start-Process "$program\LabManager.exe" -WorkingDirectory C:\ } else { Start-Process $startMenu }
     $script:app = Wait-For 'window of the app' 90 { Get-Process LabManager -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -NE 0 | Select-Object -First 1 }
     $window = $element::FromHandle($app.MainWindowHandle)
     $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).SetWindowVisualState('Maximized')
@@ -249,19 +264,12 @@ switch ($PSCmdlet.ParameterSetName) {
             Save-Picture 'warning-more'
             $run | Use-Ui
 
-            $accept = Wait-For 'license in the installer' 60 { Find-Ui (Get-Window 'Lab Manager Setup') CheckBox 'I accept the terms*' }
-            Show-Windows
-            $accept | Use-Ui
-            Save-Picture 'installer-license'
-
-            Find-Ui (Get-Window 'Lab Manager Setup') Button 'Install' | Use-Ui
+            Use-Setup 'I accept the terms in the License Agreement'
+            Use-Setup 'Install'
+            Use-Setup 'Finish' 300
             Start-Sleep -Seconds 3
-            Save-Picture 'installer-progress'
-            $finish = Wait-For 'end of the installation' 300 { Find-Ui (Get-Window 'Lab Manager Setup') Button 'Finish' }
-            Save-Picture 'installer-end'
-            $finish | Use-Ui
+            if (Get-Window 'Lab Manager Setup') { throw 'The installer does not close.' }
         }
-        if (-not (Get-Installed)) { Step 'install it without questions instead' { Invoke-Installer '/i', "`"$installer`"" } }
         Step 'Windows shows it as installed' { Test-Installed $version }
 
         $files = Get-ProgramFiles
@@ -344,23 +352,12 @@ switch ($PSCmdlet.ParameterSetName) {
                 messages = @(@{ role = 'user'; content = $chat }, @{ role = 'assistant'; content = 'There is no lab on this computer yet.' })
             } | ConvertTo-Json -Depth 4 | Set-Content "$ofOldVersion\Assistant\$id.json"
 
-            $window = Open-App
+            $window = Open-App -OldVersion
             Save-Picture 'old-overview'
             Open-Page $window 'Settings'
             Wait-For 'setting for updates' 10 { Find-Ui $window Button 'Automatically install Lab Manager updates*' } | Use-Ui
             Save-Picture 'old-settings'
-            try { $script:oldWorker = Wait-For 'worker' 90 { (Read-Worker).pid } }
-            catch {
-                Get-Content "$program\labmanager-diagnostics.log" | Out-Host
-                $output = Join-Path $env:RUNNER_TEMP 'worker.txt'
-                $env:PSModulePath = $null
-                $byHand = Start-Process -WorkingDirectory $program "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -PassThru -WindowStyle Hidden -RedirectStandardOutput $output -RedirectStandardError "$output.errors" -ArgumentList '-NoProfile',
-                    '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$program\Worker\worker.ps1`"", '-PipeName', 'LabManager.Worker.ByHand', '-StateDirectory', $state
-                if (-not $byHand.WaitForExit(60000)) { $byHand.Kill() }
-                Write-Host "By hand: $($byHand.ExitCode)"
-                Get-Content $output, "$output.errors" | Out-Host
-                $report.Add("The worker of version 0.1.0 does not start here: $((Get-Content "$output.errors") -join ' ')")
-            }
+            $script:oldWorker = Wait-For 'worker of version 0.1.0' 120 { (Read-Worker).pid }
             Close-App
             Get-ChildItem $ofOldVersion -Recurse -File | ForEach-Object { "$($_.FullName): $(Get-Content $_ -Raw)" }
             if ((Get-Content "$ofOldVersion\app-update-settings.json" -Raw | ConvertFrom-Json).AutoInstall) { throw 'It did not save the setting.' }
@@ -376,7 +373,7 @@ switch ($PSCmdlet.ParameterSetName) {
         Step 'open it, and it starts a worker of its own with AutomatedLab' {
             $script:window = Open-App
             Wait-For 'worker of this version' 180 { (Read-Worker).pipeName -like "LabManager.Worker.$version.*" }
-            if ($oldWorker -and (Get-Process -Id $oldWorker -ErrorAction SilentlyContinue)) { throw 'The worker of version 0.1.0 still runs.' }
+            if (Get-Process -Id $oldWorker -ErrorAction SilentlyContinue) { throw 'The worker of version 0.1.0 still runs.' }
             Save-Picture 'home'
         }
         Step 'it still has the setting and the chat' {
