@@ -198,15 +198,32 @@ switch ($PSCmdlet.ParameterSetName) {
         $route = Get-NetRoute -DestinationPrefix 0.0.0.0/0 | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
         $server = (Get-DnsClientServerAddress -InterfaceIndex $route.ifIndex -AddressFamily IPv4).ServerAddresses[0]
         $silent = [Diagnostics.Stopwatch]::new()
+        $repairs = 0
         "$(Get-Date -Format T) The guard asks $server, through '$($route.InterfaceAlias)'."
 
         while ($true) {
             $answers = [bool] (Resolve-DnsName github.com -Server $server -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue)
-            if ($answers -and $silent.IsRunning) { "$(Get-Date -Format T) It answers again, after $([int] $silent.Elapsed.TotalSeconds) s."; $silent.Reset() }
+            if ($answers -and $silent.IsRunning) { "$(Get-Date -Format T) It answers again, after $([int] $silent.Elapsed.TotalSeconds) s."; $silent.Reset(); $repairs = 0; $isShown = $false }
             if (-not $answers -and -not $silent.IsRunning) { "$(Get-Date -Format T) It does not answer."; $silent.Start() }
 
+            if ($silent.Elapsed.TotalSeconds -gt 20 -and -not $isShown) {
+                $isShown = $true
+                Get-NetAdapter -IncludeHidden | Where-Object Status -NE 'Not Present' | ForEach-Object { "  $($_.ifIndex) $($_.Name): $($_.InterfaceDescription), $($_.Status)" }
+                Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object { "  $($_.IPAddress)/$($_.PrefixLength) on $($_.InterfaceAlias), $($_.AddressState)" }
+                Get-NetRoute -AddressFamily IPv4 | Where-Object NextHop -NE 0.0.0.0 | ForEach-Object { "  $($_.DestinationPrefix) through $($_.NextHop) on $($_.InterfaceAlias), metric $($_.RouteMetric)" }
+                Get-VMSwitch | ForEach-Object { "  switch $($_.Name): $($_.SwitchType) $($_.NetAdapterInterfaceDescription)" }
+                Get-NetNat | ForEach-Object { "  NAT $($_.Name): $($_.InternalIPInterfaceAddressPrefix), active $($_.Active)" }
+                Get-Service WinNat, SharedAccess, hns, vmms, Dnscache, Dhcp, DHCPServer -ErrorAction SilentlyContinue | ForEach-Object { "  $($_.Name) is $($_.Status)" }
+            }
+
             if ($silent.Elapsed.TotalSeconds -gt 240) {
-                "$(Get-Date -Format T) The guard puts the connection back."
+                $repairs++
+                "$(Get-Date -Format T) The guard puts the connection back, attempt $repairs."
+                if ($repairs -gt 1) {
+                    Get-NetNat | Remove-NetNat -Confirm:$false
+                    Get-VMSwitch | Where-Object Name -Like 'net*' | Remove-VMSwitch -Force
+                    Restart-NetAdapter -Name $route.InterfaceAlias
+                }
                 Get-VMSwitch -SwitchType External | Remove-VMSwitch -Force
                 $set = Get-NetIPAddress -InterfaceAlias $route.InterfaceAlias -AddressFamily IPv4 -PolicyStore PersistentStore -ErrorAction SilentlyContinue
                 foreach ($address in @($set)) { Remove-NetIPAddress -InputObject $address -Confirm:$false }
@@ -268,6 +285,7 @@ switch ($PSCmdlet.ParameterSetName) {
         foreach ($file in Get-ChildItem TestResults -Filter *.trx) {
             foreach ($test in ([xml] (Get-Content $file -Raw)).TestRun.Results.UnitTestResult | Where-Object { $_.Output.StdOut } | Sort-Object testName) {
                 Write-Host "::group::$($test.outcome): $($test.testName)"
+                Write-Host "From $(Get-Date $test.startTime -Format T) to $(Get-Date $test.endTime -Format T)"
                 Write-Host "$($test.Output.StdOut)".Trim()
                 Write-Host '::endgroup::'
             }

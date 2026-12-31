@@ -105,6 +105,8 @@ jobs:
           persist-credentials: false
       - name: Add another computer
         run: .github/scripts/live.ps1 -AddComputer
+      - name: Guard the connection
+        run: .github/scripts/live.ps1 -GuardConnection
       - name: Change its networks like the app does
         env:
           LABMANAGER_LIVE_CHANGES: 1
