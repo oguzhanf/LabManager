@@ -50,9 +50,9 @@ function Limit([string] $Text, [int] $Length) {
     if ($Text.Length -gt $Length) { $Text.Substring(0, $Length) + '…' } else { $Text }
 }
 
-<# Says how to get what is in the folder 'pictures'. #>
-function Show-Pictures([string] $Of) {
-    Write-Annotation notice "$(@(Get-ChildItem pictures -Filter *.png).Count) pictures of $Of. To get them: gh run download $env:GITHUB_RUN_ID -n pictures -D artifacts/pictures"
+<# Says how to get the pictures in a folder. #>
+function Show-Pictures([string] $Of, [string] $Folder = 'pictures') {
+    Write-Annotation notice "$(@(Get-ChildItem $Folder -Filter *.png -ErrorAction SilentlyContinue).Count) pictures of $Of. To get them: gh run download $env:GITHUB_RUN_ID -n pictures -D artifacts/pictures"
 }
 
 <# Says whether it worked. #>
@@ -178,13 +178,13 @@ switch ($PSCmdlet.ParameterSetName) {
 
         Set-DisplayResolution -Width 1920 -Height 1080 -Force
         try {
-            tools/sample-forms.ps1 -Forms $forms -Themes ($themes ? $themes : 'Light') -OutDir pictures -NoBuild
+            tools/sample-forms.ps1 -Forms $forms -Themes ($themes ? $themes : 'Light') -OutDir pictures/forms -NoBuild
         }
         catch {
             Write-Annotation error "$_"
             $isGood = $false
         }
-        Show-Pictures ($forms ? "the forms $($forms -join ', ')" : 'all forms')
+        Show-Pictures ($forms ? "the forms $($forms -join ', ')" : 'all forms') pictures/forms
         if (-not $isGood) { exit 1 }
     }
 }
