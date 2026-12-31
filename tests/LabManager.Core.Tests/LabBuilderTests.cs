@@ -146,7 +146,7 @@ public partial class LabBuilderTests
         ]);
 
         var plan = HostLabReview.Deploy(draft, new ValidationResult([], 2, 4, 0), Now, draft.VmPath);
-        var shown = string.Join('\n', plan.Steps.SelectMany(s => s.Changes.SelectMany(c => new[] { c.Name, c.After }).Append(s.Title)).Append(plan.Summary));
+        var shown = string.Join('\n', plan.Steps.SelectMany(s => s.Changes.SelectMany(c => new[] { c.Name, c.After }).Append(s.Title).Append(PlanText.WhereOf(s.Resource))).Append(plan.Summary));
         bool Shows(string value) => shown.Contains(value, StringComparison.Ordinal);
 
         Assert.Equal(["SQL1-D1"], // AutomatedLab's name for the data disk of SQL1
