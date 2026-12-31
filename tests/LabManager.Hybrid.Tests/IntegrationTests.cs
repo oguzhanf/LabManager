@@ -252,7 +252,7 @@ public class LinkToolTests : IDisposable
         var id = (await CallAsync("plan_link_repair", ("name", "LAB1 to hub"))).GetProperty("planId").GetString()!;
         var apply = _registry.Find("apply_link_plan")!;
         Assert.Null(await apply.PreCheck!(Args(("planId", id)), default));
-        Assert.Contains("Replace the shared key of 'cn-lab1'", apply.Describe!(Args(("planId", id))).Code);
+        Assert.Contains(apply.Describe!(Args(("planId", id))).Fields!, f => f.Value.Contains("Replace the shared key of 'cn-lab1'", StringComparison.Ordinal));
 
         await CallAsync("apply_link_plan", ("planId", id));
         Assert.True((await _world.RunAsync(Assert.Single(_started).Plan)).Succeeded);

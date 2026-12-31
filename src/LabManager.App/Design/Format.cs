@@ -1,4 +1,5 @@
 using System.Globalization;
+using LabManager.Core.Plans;
 
 namespace LabManager.App.Design;
 
@@ -16,13 +17,7 @@ public static class Format
     };
 
     /// <summary>An expected time, without false precision: "1 min", "40 min", "1 h 15 min".</summary>
-    public static string Expected(TimeSpan span)
-    {
-        var minutes = (int)Math.Max(1, Math.Round(span.TotalMinutes));
-        return minutes < 60 ? $"{minutes} min"
-            : minutes % 60 == 0 ? $"{minutes / 60} h"
-            : $"{minutes / 60} h {minutes % 60} min";
-    }
+    public static string Expected(TimeSpan span) => PlanText.Duration(span);
 
     /// <summary>"just now", "5 min ago", "3 h ago", then the day and time.</summary>
     public static string When(DateTimeOffset time)
@@ -61,8 +56,7 @@ public static class Format
     }
 
     /// <summary>"142.35 USD".</summary>
-    public static string Money(decimal amount, string currency) =>
-        $"{amount.ToString("N2", CultureInfo.CurrentCulture)} {currency}";
+    public static string Money(decimal amount, string currency) => PlanText.Money(amount, currency);
 
     /// <summary>"1 machine", "4 machines".</summary>
     public static string Count(int number, string one, string? many = null) =>

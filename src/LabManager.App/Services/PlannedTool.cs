@@ -7,7 +7,7 @@ namespace LabManager.App.Services;
 
 /// <summary>
 /// An assistant tool that changes something through a change plan. The plan is built before the user is asked, the
-/// approval card shows every step and warning of it, and exactly that plan is applied. Any feature can use it.
+/// approval card shows all of it, and exactly that plan is applied. Any feature can use it.
 /// </summary>
 internal static class PlannedTool
 {
@@ -58,19 +58,8 @@ internal static class PlannedTool
         {
             Area = area,
             PreCheck = Check,
-            Describe = args => Describe(PlanOf(args)),
+            Describe = args => PlanCard.Describe(PlanOf(args)),
             ConfirmTarget = risk == ToolRisk.Destructive ? args => PlanOf(args).ConfirmationName ?? PlanOf(args).Title : null,
         };
     }
-
-    private static ApprovalContent Describe(ChangePlan plan) => new(Fields:
-    [
-        new ApprovalField("Plan", plan.Title),
-        .. plan.Steps.Where(s => s.Action != ChangeAction.NoChange).SelectMany((s, i) => (IEnumerable<ApprovalField>)
-        [
-            new($"Step {i + 1}", s.Title),
-            .. s.Changes.Select(c => new ApprovalField($"  {c.Name}", c.Before is null ? c.After ?? "" : $"{c.Before} → {c.After ?? "removed"}")),
-        ]),
-        .. plan.Warnings.Select(w => new ApprovalField("Note", w)),
-    ]);
 }

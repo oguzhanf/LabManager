@@ -127,7 +127,13 @@ internal static class AzureTools
             [
                 ToolParam.Str("kind", "What it is. 'leftovers' is what diagnose_azure lists for a resource group.", values: [.. Deletions.Keys]),
                 ToolParam.Str("name", "Its name. A part of something is named with it: 'hub/servers', 'nsg-web/allow-https', 'cloud.contoso.com/A/files'."),
-            ], (args, azure, ct) => Deletions[args.GetString("kind").ToLowerInvariant()](azure, args.GetString("name").Trim(), ct));
+            ],
+            async (args, azure, ct) =>
+            {
+                var (find, plan) = Deletions[args.GetString("kind").ToLowerInvariant()];
+                var id = find(azure, args.GetString("name").Trim());
+                return AzureLookup.WithFullName(await plan(azure, id, ct), id, azure);
+            });
 
         Change("azure_finish_lab", "Create what a lab in Azure still misses and install its roles again.", ToolRisk.Mutating, [ToolParam.Str("lab", "The lab.")],
             async (args, _, ct) => Review(await AzureChanges.FinishAsync(Lab(args.GetString("lab")), ct)));
@@ -174,6 +180,10 @@ internal static class AzureTools
             return [[.. List(args, "machines").Select(name => Machine(azure, name))]];
         }
 
+        // What the user sees is what is started or stopped, even when a name fits another machine by then.
+        var found = new ConditionalWeakTable<ToolArgs, IReadOnlyList<IReadOnlyList<AzureMachine>>>();
+        IReadOnlyList<IReadOnlyList<AzureMachine>> OrderOf(ToolArgs args) => found.TryGetValue(args, out var order) ? order : throw new InvalidOperationException("The machines of this call are not known.");
+
         registry.Register(new AgentTool("azure_power", "Start, stop or restart machines in Azure. Stopping gives the hardware back, so that only the disks are still billed.", ToolRisk.Mutating,
             [
                 ToolParam.Str("action", "What to do.", values: ["start", "stop", "restart"]),
@@ -181,7 +191,7 @@ internal static class AzureTools
             ],
             async (args, context, cancellationToken) =>
             {
-                var order = await FindAsync(args, cancellationToken);
+                var order = OrderOf(args);
                 var action = args.GetString("action").ToLowerInvariant();
                 try
                 {
@@ -200,13 +210,20 @@ internal static class AzureTools
             PreCheck = async (args, cancellationToken) =>
             {
                 if (args.Has("lab") == args.Has("machines")) return "Name either machines or a lab.";
-                try { return (await FindAsync(args, cancellationToken)).Any(g => g.Count > 0) ? null : "None of these machines is in Azure."; }
+                try
+                {
+                    var order = await FindAsync(args, cancellationToken);
+                    found.AddOrUpdate(args, order);
+                    return order.Any(g => g.Count > 0) ? null : "None of these machines is in Azure.";
+                }
                 catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { return ex.Message; }
             },
             Describe = args => new ApprovalContent(Fields:
             [
                 new("Action", args.GetString("action")),
-                args.Has("lab") ? new("All machines of the lab", args.GetString("lab")) : new("Machines", string.Join(", ", List(args, "machines"))),
+                .. args.Has("lab") ? [new ApprovalField("Lab", args.GetString("lab"))] : Array.Empty<ApprovalField>(),
+                .. OrderOf(args).SelectMany(g => g).Select(m => new ApprovalField("Machine", PlanText.WhereOf(new PlanResource("Virtual machine", m.Name, m.Id, $"{m.ResourceGroup}, {m.Location}, {m.Size}")))),
+                .. args.GetString("action").Equals("start", StringComparison.OrdinalIgnoreCase) ? [new ApprovalField("Costs", "Azure bills these sizes while the machines run.")] : Array.Empty<ApprovalField>(),
             ]),
         });
     }
@@ -305,25 +322,28 @@ internal static class AzureTools
         return AzureFeature.MachinePlans.SetShutdownAsync([machine], time, cancellationToken: cancellationToken);
     }
 
-    /// <summary>What can be deleted, by the word the model uses.</summary>
-    private static readonly IReadOnlyDictionary<string, Func<AzureInventory, string, CancellationToken, Task<ChangePlan>>> Deletions =
-        new Dictionary<string, Func<AzureInventory, string, CancellationToken, Task<ChangePlan>>>
+    /// <summary>What can be deleted, by the word the model uses: the id that a name leads to, and the plan for that id.</summary>
+    private static readonly IReadOnlyDictionary<string, (Func<AzureInventory, string, string> Find, Func<AzureInventory, string, CancellationToken, Task<ChangePlan>> Plan)> Deletions =
+        new Dictionary<string, (Func<AzureInventory, string, string>, Func<AzureInventory, string, CancellationToken, Task<ChangePlan>>)>
         {
-            ["machine"] = (azure, name, ct) => AzureChanges.DeleteAsync(Machine(azure, name), ct),
-            ["network"] = (azure, name, ct) => Plans.DeleteNetworkAsync(Network(azure, name).Id, ct),
-            ["subnet"] = (azure, name, ct) => Plans.DeleteSubnetAsync(AzureLookup.FindPart(azure.Networks, n => n.Subnets, name, "virtual network", "subnet").Child.Id, ct),
-            ["peering"] = (azure, name, ct) => Plans.DisconnectAsync(AzureLookup.FindPart(azure.Networks, n => n.Peerings, name, "virtual network", "peering").Child.Id, ct),
-            ["security_group"] = (azure, name, ct) => Plans.DeleteSecurityGroupAsync(AzureLookup.Find(azure.SecurityGroups, g => g.Id, name, "network security group").Id, ct),
-            ["rule"] = (azure, name, ct) => Plans.DeleteRuleAsync(AzureLookup.FindPart(azure.SecurityGroups, g => g.Rules, name, "network security group", "rule").Child.Id, ct),
-            ["route_table"] = (azure, name, ct) => Plans.DeleteRouteTableAsync(AzureLookup.Find(azure.RouteTables, t => t.Id, name, "route table").Id, ct),
-            ["route"] = (azure, name, ct) => Plans.DeleteRouteAsync(AzureLookup.FindPart(azure.RouteTables, t => t.Routes, name, "route table", "route").Child.Id, ct),
-            ["nat_gateway"] = (azure, name, ct) => Plans.DeleteNatGatewayAsync(AzureLookup.Find(azure.NatGateways, n => n.Id, name, "NAT gateway").Id, ct),
-            ["bastion"] = (azure, name, ct) => Plans.DeleteBastionAsync(AzureLookup.Find(azure.BastionHosts, b => b.Id, name, "Bastion host").Id, ct),
-            ["public_address"] = (azure, name, ct) => Plans.DeleteAddressAsync(AzureLookup.Find(azure.PublicAddresses, a => a.Id, name, "public IP address").Id, ct),
-            ["dns_zone"] = (azure, name, ct) => Plans.DeleteZoneAsync(AzureLookup.Find(azure.PrivateZones, z => z.Id, name, "private DNS zone").Id, ct),
-            ["dns_record"] = (azure, name, ct) => name.Split('/') is [var zone, var type, var record]
-                ? Plans.DeleteRecordAsync($"{AzureLookup.Find(azure.PrivateZones, z => z.Id, zone, "private DNS zone").Id}/{type.ToUpperInvariant()}/{record}", ct)
-                : throw new ArgumentException("Name a record like 'cloud.contoso.com/A/files'."),
-            ["leftovers"] = (azure, name, ct) => AzureFeature.Leftovers.RemoveAsync(AzureLookup.Find(azure.Groups, g => g.Id, name, "resource group").Id, ct),
+            ["machine"] = ((azure, name) => Machine(azure, name).Id, (azure, id, ct) => AzureChanges.DeleteAsync(azure.Machines.First(m => ArmId.Same(m.Id, id)), ct)),
+            ["network"] = ((azure, name) => Network(azure, name).Id, (_, id, ct) => Plans.DeleteNetworkAsync(id, ct)),
+            ["subnet"] = ((azure, name) => AzureLookup.FindPart(azure.Networks, n => n.Subnets, name, "virtual network", "subnet").Child.Id, (_, id, ct) => Plans.DeleteSubnetAsync(id, ct)),
+            ["peering"] = ((azure, name) => AzureLookup.FindPart(azure.Networks, n => n.Peerings, name, "virtual network", "peering").Child.Id, (_, id, ct) => Plans.DisconnectAsync(id, ct)),
+            ["security_group"] = ((azure, name) => AzureLookup.Find(azure.SecurityGroups, g => g.Id, name, "network security group").Id, (_, id, ct) => Plans.DeleteSecurityGroupAsync(id, ct)),
+            ["rule"] = ((azure, name) => AzureLookup.FindPart(azure.SecurityGroups, g => g.Rules, name, "network security group", "rule").Child.Id, (_, id, ct) => Plans.DeleteRuleAsync(id, ct)),
+            ["route_table"] = ((azure, name) => AzureLookup.Find(azure.RouteTables, t => t.Id, name, "route table").Id, (_, id, ct) => Plans.DeleteRouteTableAsync(id, ct)),
+            ["route"] = ((azure, name) => AzureLookup.FindPart(azure.RouteTables, t => t.Routes, name, "route table", "route").Child.Id, (_, id, ct) => Plans.DeleteRouteAsync(id, ct)),
+            ["nat_gateway"] = ((azure, name) => AzureLookup.Find(azure.NatGateways, n => n.Id, name, "NAT gateway").Id, (_, id, ct) => Plans.DeleteNatGatewayAsync(id, ct)),
+            ["bastion"] = ((azure, name) => AzureLookup.Find(azure.BastionHosts, b => b.Id, name, "Bastion host").Id, (_, id, ct) => Plans.DeleteBastionAsync(id, ct)),
+            ["public_address"] = ((azure, name) => AzureLookup.Find(azure.PublicAddresses, a => a.Id, name, "public IP address").Id, (_, id, ct) => Plans.DeleteAddressAsync(id, ct)),
+            ["dns_zone"] = ((azure, name) => AzureLookup.Find(azure.PrivateZones, z => z.Id, name, "private DNS zone").Id, (_, id, ct) => Plans.DeleteZoneAsync(id, ct)),
+            ["dns_record"] = (RecordId, (_, id, ct) => Plans.DeleteRecordAsync(id, ct)),
+            ["leftovers"] = ((azure, name) => AzureLookup.Find(azure.Groups, g => g.Id, name, "resource group").Id, (_, id, ct) => AzureFeature.Leftovers.RemoveAsync(id, ct)),
         };
+
+    /// <param name="name">"cloud.contoso.com/A/files", or with the resource group of the zone in front.</param>
+    private static string RecordId(AzureInventory azure, string name) => name.Split('/', StringSplitOptions.TrimEntries) is [.. { Length: 1 or 2 } zone, var type, var record]
+        ? $"{AzureLookup.Find(azure.PrivateZones, z => z.Id, string.Join('/', zone), "private DNS zone").Id}/{type.ToUpperInvariant()}/{record}"
+        : throw new ArgumentException("Name a record like 'cloud.contoso.com/A/files'.");
 }

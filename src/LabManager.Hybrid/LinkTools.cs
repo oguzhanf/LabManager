@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Text;
 using LabManager.Agent.Tools;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Plans;
@@ -152,8 +151,12 @@ public sealed class LinkTools(LinkService service, StartPlan start)
     {
         var name = args.GetString("name").Trim();
         var links = (await service.ListAsync(ct)).Links;
-        return links.FirstOrDefault(l => Same(l.Link.Name, name))
-            ?? throw new InvalidOperationException($"There is no link '{name}'. Links: {(links.Count == 0 ? "none" : string.Join(", ", links.Select(l => $"'{l.Link.Name}'")))}.");
+        return links.Where(l => Same(l.Link.Name, name)).ToList() switch
+        {
+            [var only] => only,
+            [] => throw new InvalidOperationException($"There is no link '{name}'. Links: {(links.Count == 0 ? "none" : string.Join(", ", links.Select(l => $"'{l.Link.Name}'")))}."),
+            var several => throw new InvalidOperationException($"{several.Count} links are called '{name}'. The user has to choose one on the page of the links."),
+        };
     }
 
     // --- Plans ---------------------------------------------------------------------------------
@@ -190,23 +193,9 @@ public sealed class LinkTools(LinkService service, StartPlan start)
         return ToolResult.JobStarted(jobId, plan.Title);
     }
 
-    /// <summary>The approval card shows every step of the plan, not what the model says about it.</summary>
-    private ApprovalContent Describe(ToolArgs args)
-    {
-        if (Find(args, out var plan) is not null) return new ApprovalContent(Fields: [new("Plan", args.GetString("planId"))]);
-
-        var text = new StringBuilder();
-        foreach (var step in plan!.Steps.Where(s => s.Action != ChangeAction.NoChange))
-        {
-            text.Append("- ").AppendLine(step.Title);
-            foreach (var change in step.Changes) text.Append("    ").Append(change.Name).Append(": ").Append(change.Before ?? "not set").Append(" -> ").AppendLine(change.After ?? "not set");
-        }
-        foreach (var warning in plan.Warnings) text.Append("! ").AppendLine(warning);
-
-        var fields = new List<ApprovalField> { new("Plan", plan.Title) };
-        if (plan.Cost is { } cost) fields.Add(new("Cost", $"About {cost.MonthlyTotal:0.00} {cost.Currency} a month. {cost.Basis}"));
-        return new ApprovalContent(Fields: fields, Code: text.ToString(), CodeLanguage: "text", CodeLabel: "What the plan does");
-    }
+    /// <summary>The approval card shows the plan, not what the model says about it.</summary>
+    private ApprovalContent Describe(ToolArgs args) =>
+        Find(args, out var plan) is { } problem ? throw new InvalidOperationException(problem) : PlanCard.Describe(plan!);
 
     private static bool Same(string one, string other) => one.Equals(other.Trim(), StringComparison.OrdinalIgnoreCase);
 }

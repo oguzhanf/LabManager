@@ -215,6 +215,25 @@ public sealed class AzureIntegrationTests : IDisposable
     }
 
     [Fact]
+    public async Task TheNameToType_FitsNoOtherResource()
+    {
+        var second = InMemoryArm.Id("azlab1", ArmTypes.VirtualNetworks, "hub");
+        _azure.Add(second, """{"location":"westeurope","properties":{"addressSpace":{"addressPrefixes":["10.77.0.0/16"]}}}""");
+        var azure = await ReadAsync();
+        string Name(string id) => AzureLookup.NameFor(id, azure);
+
+        Assert.All(azure.Networks, n => Assert.Same(n, AzureLookup.Find(azure.Networks, o => o.Id, Name(n.Id), "virtual network")));
+        Assert.All(azure.Networks.SelectMany(n => n.Subnets), s => Assert.Same(s, AzureLookup.FindPart(azure.Networks, n => n.Subnets, Name(s.Id), "virtual network", "subnet").Child));
+        Assert.Equal(["azlab1", "azlab1/servers", "rg-hub/hub", "rg-hub/hub/shared"],
+            new[] { InMemoryArm.Id("azlab1", ArmTypes.VirtualNetworks, "azlab1"), InMemoryArm.Id("azlab1", ArmTypes.VirtualNetworks, "azlab1") + "/subnets/servers", Hub, $"{Hub}/subnets/shared" }.Select(Name));
+        Assert.Equal("cloud.contoso.com/A/files", Name(InMemoryArm.Id("rg-hub", ArmTypes.PrivateZones, "cloud.contoso.com") + "/A/files"));
+        Assert.Equal("azlab-old", Name(ArmId.Group(InMemoryArm.Subscription, "azlab-old")));
+
+        var plan = await new AzureNetworkPlans(_session, new AzureLimits(_session), new AzurePrices(new SamplePrices())).DeleteNetworkAsync(second, default);
+        Assert.Equal(("hub", "azlab1/hub"), (plan.ConfirmationName, AzureLookup.WithFullName(plan, second, azure).ConfirmationName));
+    }
+
+    [Fact]
     public async Task WhatTheAssistantReads_FitsIntoAnAnswer()
     {
         const int longest = 6000; // the agent loop cuts off the rest

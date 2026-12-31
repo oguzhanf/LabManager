@@ -101,11 +101,8 @@ public sealed partial class PlanReview : UserControl
 
     private void ShowTime(ChangePlan plan)
     {
-        var known = plan.Steps.Where(s => s.Action != ChangeAction.NoChange).Select(s => s.ExpectedDuration).ToList();
-        var total = known.Aggregate(TimeSpan.Zero, (sum, d) => sum + (d ?? TimeSpan.Zero));
-
-        TimePanel.Visibility = Show.If(total > TimeSpan.Zero);
-        TimeText.Text = (known.Contains(null) ? "At least " : "") + Format.Expected(total);
+        TimeText.Text = PlanText.TimeOf(plan) ?? "";
+        TimePanel.Visibility = Show.IfText(TimeText.Text);
     }
 
     private void ShowCost(CostEstimate? cost)
@@ -113,12 +110,9 @@ public sealed partial class PlanReview : UserControl
         CostPanel.Visibility = CostSection.Visibility = Show.IfAny(cost);
         if (cost is null) return;
 
-        CostText.Text = $"{(cost.IsComplete ? "" : "At least ")}{Format.Money(cost.MonthlyTotal, cost.Currency)} a month";
-        CostHeader.Description = $"For a full month of running all the time. {cost.Basis}";
-        CostList.Facts = cost.Lines
-            .Select(l => new Fact(l.Item, (l.Monthly is { } price ? Format.Money(price, cost.Currency) : "Price not found")
-                + (l.Detail.Length > 0 ? $"  ({l.Detail})" : "")))
-            .ToList();
+        CostText.Text = PlanText.TotalOf(cost);
+        CostHeader.Description = PlanText.BasisOf(cost);
+        CostList.Facts = cost.Lines.Select(l => new Fact(l.Item, PlanText.PriceOf(l, cost.Currency))).ToList();
         CostNotIncluded.Text = $"Not included: {string.Join(", ", cost.NotIncluded)}.";
         CostNotIncluded.Visibility = Show.If(cost.NotIncluded.Count > 0);
     }
@@ -157,8 +151,7 @@ public sealed class PlanStepItem(ChangeStep step)
     public StatusLook Look { get; } = Status.Of(step.Action);
     public string Title { get; } = step.Title;
 
-    public string Where { get; } = string.Join(" · ",
-        new[] { step.Resource.Kind, step.Resource.Name, step.Resource.Location }.Where(p => !string.IsNullOrEmpty(p)));
+    public string Where { get; } = PlanText.WhereOf(step.Resource);
 
     public string Time { get; } = step.ExpectedDuration is { } d ? Format.Expected(d) : "";
 
@@ -166,14 +159,7 @@ public sealed class PlanStepItem(ChangeStep step)
     public bool HasChanges => Changes.Count > 0;
 
     /// <summary>Set when the step loses something or cannot be undone.</summary>
-    public StatusLook? Risk { get; } = step switch
-    {
-        { Action: ChangeAction.NoChange } => null,
-        { IsDestructive: true, IsReversible: false } => new(StatusKind.Critical, "Loses data, cannot be undone"),
-        { IsDestructive: true } => new(StatusKind.Critical, "Loses a working setup"),
-        { IsReversible: false } => new(StatusKind.Caution, "Cannot be undone"),
-        _ => null,
-    };
+    public StatusLook? Risk { get; } = PlanText.RiskOf(step) is { } risk ? new(step.IsDestructive ? StatusKind.Critical : StatusKind.Caution, risk) : null;
 
     public bool HasRisk => Risk is not null;
 
@@ -183,16 +169,9 @@ public sealed class PlanStepItem(ChangeStep step)
 /// <summary>A value a step sets: "10.0.0.0/24", or "VpnGw1AZ → VpnGw2AZ".</summary>
 public sealed class PlanChangeItem(PropertyChange change, ChangeAction action)
 {
-    private const string NotSet = "not set";
+    private readonly (string? Before, string? After) _values = PlanText.ValuesOf(change, action);
 
-    public string Name => change.Name;
-
-    public string Before => action switch
-    {
-        ChangeAction.Create => "",
-        ChangeAction.Delete => change.Before ?? NotSet,
-        _ => (change.Before ?? NotSet) + "  →  ",
-    };
-
-    public string After => action == ChangeAction.Delete ? "" : change.After ?? NotSet;
+    public string Name { get; } = change.Name;
+    public string Before => _values is ({ } before, { }) ? before + "  →  " : _values.Before ?? "";
+    public string After => _values.After ?? "";
 }

@@ -293,6 +293,11 @@ change needs confirmation. Tools are classified as read-only, mutating (approval
 confirmation). Every tool that changes something names its area, and the access levels decide which tools the model
 gets to see. They are checked again when it calls one.
 
+A tool that applies a change plan shows all of the plan on its approval card (`PlanCard`), in the words of the review
+(`PlanText`): where each resource is, what the plan costs and what cannot be undone. The model only names a resource, and
+another resource group can have one of the same name. So to delete something in Azure, the user types a name that fits no
+other resource, if necessary with the resource group.
+
 ## Updates
 
 AutomatedLab is installed or updated by the app, with a status-bar notice. The app can also check GitHub

@@ -2,6 +2,7 @@ using LabManager.Azure.Arm;
 using LabManager.Azure.Labs;
 using LabManager.Azure.Networking;
 using LabManager.Core.Models;
+using LabManager.Core.Plans;
 
 namespace LabManager.Azure.Inventory;
 
@@ -39,6 +40,41 @@ public static class AzureLookup
         return (parent, parts(parent).FirstOrDefault(p => ArmId.Same(p.Name, name))
             ?? throw new ArgumentException($"'{parent.Name}' has no {what} '{name}'. It has {string.Join(", ", parts(parent).Select(p => p.Name)) switch { "" => "none", var names => names }}."));
     }
+
+    /// <summary>
+    /// The other way round, the shortest name that fits only this resource: "hub", "hub/shared" for a part, or "rg-hub/hub" when
+    /// another resource group has one of the same type and name. A record of a DNS zone is "cloud.contoso.com/A/files".
+    /// </summary>
+    public static string NameFor(string resourceId, AzureInventory azure)
+    {
+        const string providers = "/providers/";
+        var start = resourceId.LastIndexOf(providers, StringComparison.OrdinalIgnoreCase);
+        if (start < 0) return ArmId.NameOf(resourceId); // a resource group
+
+        // Microsoft.Network, virtualNetworks, hub, subnets, shared
+        var parts = resourceId[(start + providers.Length)..].Split('/');
+        var isRecord = parts.Length > 3 && ArmId.Same($"{parts[0]}/{parts[1]}", ArmTypes.PrivateZones) && !ArmId.Same($"{parts[0]}/{parts[1]}/{parts[3]}", ArmTypes.PrivateZoneLinks);
+        var name = string.Join('/', parts.Skip(2).Where((_, i) => isRecord || i % 2 == 0));
+
+        var owner = resourceId[..(start + providers.Length)] + string.Join('/', parts.Take(3));
+        var isShared = IdsOf(azure).Any(id => !ArmId.Same(id, owner) && ArmId.Same(ArmId.NameOf(id), parts[2]) && ArmId.Same(ArmId.TypeOf(id), $"{parts[0]}/{parts[1]}"));
+        return isShared ? $"{ArmId.GroupOf(resourceId)}/{name}" : name;
+    }
+
+    /// <summary>
+    /// A plan that deletes something, with a name to type that fits nothing else. On a page the user has chosen the resource,
+    /// but the assistant only names it.
+    /// </summary>
+    /// <param name="deleted">The id of what the user wants to have deleted.</param>
+    public static ChangePlan WithFullName(ChangePlan plan, string deleted, AzureInventory azure) =>
+        plan.ConfirmationName is not null && plan.Steps.Any(s => s.Action == ChangeAction.Delete && ArmId.Same(s.Resource.Id, deleted))
+            ? plan with { ConfirmationName = NameFor(deleted, azure) } : plan;
+
+    /// <summary>Everything that has a resource group, without its parts.</summary>
+    private static IEnumerable<string> IdsOf(AzureInventory azure) => new IEnumerable<AzureResource>[]
+        {
+            azure.Networks, azure.SecurityGroups, azure.RouteTables, azure.NatGateways, azure.BastionHosts, azure.PublicAddresses, azure.LoadBalancers, azure.PrivateZones, azure.Adapters, azure.Disks, azure.Snapshots,
+        }.SelectMany(all => all).Select(r => r.Id).Concat(azure.Machines.Select(m => m.Id));
 }
 
 /// <summary>

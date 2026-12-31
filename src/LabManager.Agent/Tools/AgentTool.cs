@@ -131,8 +131,8 @@ public sealed record ApprovalContent(
 
 /// <summary>
 /// What the user is asked to approve. <see cref="Summary"/> is model-written (one sanitised line, unverified).
-/// <see cref="Fields"/> are sanitised one-line values. <see cref="Code"/> is the full text with control and
-/// bidi characters made visible; the UI shows it first.
+/// <see cref="Fields"/> are sanitised, their labels too: names of resources can be in both. <see cref="Code"/> is the full
+/// text with control and bidi characters made visible; the UI shows it first.
 /// </summary>
 public sealed record ApprovalRequest(
     string ToolCallId,
@@ -149,7 +149,7 @@ public sealed record ApprovalRequest(
     public static ApprovalRequest Build(string toolCallId, AgentTool tool, ApprovalContent content, string? confirmTarget) =>
         new(toolCallId, tool.Name, tool.Risk, tool.Description,
             content.Summary is { Length: > 0 } sm ? ApprovalText.Line(sm, ApprovalText.SummaryLimit) : null,
-            (content.Fields ?? []).Select(f => new ApprovalField(f.Label, ApprovalText.Visible(f.Value))).ToList(),
+            (content.Fields ?? []).Select(f => new ApprovalField(ApprovalText.Visible(f.Label), ApprovalText.Visible(f.Value))).ToList(),
             content.Code is { } code ? ApprovalText.Visible(code) : null,
             content.CodeLanguage,
             content.CodeLabel,
