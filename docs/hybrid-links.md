@@ -101,8 +101,8 @@ Route tables and security groups in the peered networks are not looked at, and n
 - The virtual network has a policy-based or ExpressRoute gateway.
 - The account may not create what the link needs.
 - The other links of the gateway cannot be read, so nobody knows whether their addresses fit.
-- The definition of a linked lab is damaged, or other people can change it. It decides which traffic goes to Azure, so it
-  is not used then. The link can still be removed.
+- The definition of a linked lab is damaged, or somebody besides administrators can change it. It decides which traffic
+  goes to Azure, so it is not used then. The link can still be removed.
 - Something else has made a resource or a VPN interface with a name that the link needs.
 
 ### Gateway size and cost
@@ -141,7 +141,7 @@ The diagnosis looks at both ends, runs one check for each cause, and shows what 
 | UDP 500 and 4500 | No answer from Azure, and where the packets stop: in the machine, in this host's network in Azure, or behind it | No |
 | Encryption settings | The two ends have no settings in common | Yes |
 | Shared key | The keys differ, or the link uses AutomatedLab's built-in key | Yes |
-| Definition of the lab | It is damaged, or other people can change it | No |
+| Definition of the lab | It is damaged, or somebody besides administrators can change it | No. For the second, "Lab definitions" on the Capabilities page shows what can be done |
 | Overlapping ranges | Two ranges that share addresses | Only when no lab uses one of them any more |
 | Address ranges | A range missing from the local network gateway or the VPN interface, a network that shares the gateway since, or a lab that was built again with another network | Yes |
 | Networks that share the gateway | A peered network that is allowed to use the gateway and does not | No. The other side of the peering has to change |
