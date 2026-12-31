@@ -35,7 +35,7 @@ tools/wait-for-build.ps1   # waits for the last commit, then shows what 'gh run 
   - `[install]` installs and updates AutomatedLab from the PowerShell Gallery, and sets up what else it needs, the way
     the app does.
   - `[live]` runs the tests that need a real Hyper-V host. `.github/scripts/live.ps1` puts on the machine what they need.
-    `[networks]` and `[folders]` run only those that change the networks or the folders of a host.
+    `[networks]`, `[folders]` and `[labs]` run only those for the networks, the folders or the labs of a host.
 
 To see the app, ask for pictures in the message of the last commit. GitHub keeps them for three days, and the
 annotations have the command that downloads them.

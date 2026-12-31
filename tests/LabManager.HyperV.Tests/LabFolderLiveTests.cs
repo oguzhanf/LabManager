@@ -235,21 +235,27 @@ public sealed partial class LabFolderLiveTests(ITestOutputHelper output) : IAsyn
 
     // ---- how it is done ----
 
-    /// <summary>Plans it and applies it as a job does: the plan has been through JSON.</summary>
     private async Task<ChangePlan> ProtectAsync(string folder, LabFolderKind kind)
     {
         var plan = await new FolderPlans(Runner, Path.Combine(_root, "state")).ProtectAsync(folder, kind, ["lab1"]);
+        await ApplyAsync(plan, new FolderPlanExecutor(Runner), output);
+
+        AssertProtected(folder, kind);
+        return plan;
+    }
+
+    /// <summary>Applies a plan as a job does: it has been through JSON.</summary>
+    internal static async Task ApplyAsync(ChangePlan plan, IPlanExecutor executor, ITestOutputHelper output)
+    {
+        output.WriteLine($"Plan: {plan.Title}");
         foreach (var change in plan.Steps.SelectMany(s => s.Changes)) output.WriteLine($"  {change.Name}: {change.Before} -> {change.After}");
         foreach (var warning in plan.Warnings) output.WriteLine($"  Warning: {warning}");
         Assert.Empty(plan.Blockers);
 
         var result = await new PlanRunner(new FixedAccess(AccessLevel.Manage)).RunAsync(
-            PlanJson.FromElement<ChangePlan>(PlanJson.ToElement(plan)), new PlanApproval(plan.Id), new FolderPlanExecutor(Runner),
+            PlanJson.FromElement<ChangePlan>(PlanJson.ToElement(plan)), new PlanApproval(plan.Id), executor,
             onEvent: e => { if (e is PlanEvent.Log line) output.WriteLine($"  {line.Message}"); });
         Assert.True(result.Succeeded, result.Error);
-
-        AssertProtected(folder, kind);
-        return plan;
     }
 
     private static void AssertProtected(string folder, LabFolderKind kind)

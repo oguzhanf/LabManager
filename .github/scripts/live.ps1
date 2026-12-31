@@ -8,6 +8,8 @@
   .github/scripts/live.ps1 -Describe
 .EXAMPLE
   .github/scripts/live.ps1 -AddLab
+.EXAMPLE
+  .github/scripts/live.ps1 -AddAutomatedLab
 #>
 [CmdletBinding()]
 param(
@@ -16,6 +18,9 @@ param(
 
     # Adds what the tests for a real host look for: AutomatedLab, and a lab with a machine that is turned off.
     [Parameter(ParameterSetName = 'AddLab', Mandatory)] [switch] $AddLab,
+
+    # Adds only AutomatedLab, for tests that make a lab themselves.
+    [Parameter(ParameterSetName = 'AddAutomatedLab', Mandatory)] [switch] $AddAutomatedLab,
 
     # Prints what the tests wrote, which build.ps1 only shows for those that failed.
     [Parameter(ParameterSetName = 'ShowOutput', Mandatory)] [switch] $ShowOutput
@@ -46,6 +51,12 @@ function Start-EmptyMachine {
         Stop-VM -Name empty -TurnOff -Force -ErrorAction SilentlyContinue
         Remove-VM -Name empty -Force
     }
+}
+
+<# In Windows PowerShell, as the app does: PowerShell 7 would install it where the app does not look. #>
+function Install-AutomatedLab {
+    powershell.exe -NoProfile -Command "`$ProgressPreference = 'SilentlyContinue'; Install-Module AutomatedLab -Scope AllUsers -AllowClobber -SkipPublisherCheck -Force; (Get-Module AutomatedLab -ListAvailable).Version.ToString()"
+    if ($LASTEXITCODE -ne 0) { throw "AutomatedLab could not be installed (code $LASTEXITCODE)." }
 }
 
 switch ($PSCmdlet.ParameterSetName) {
@@ -102,10 +113,10 @@ switch ($PSCmdlet.ParameterSetName) {
             "Free space: $($space -join ', ')")
     }
 
+    'AddAutomatedLab' { Install-AutomatedLab }
+
     'AddLab' {
-        # In Windows PowerShell, as the app does: PowerShell 7 would install it where the app does not look.
-        powershell.exe -NoProfile -Command "`$ProgressPreference = 'SilentlyContinue'; Install-Module AutomatedLab -Scope AllUsers -AllowClobber -SkipPublisherCheck -Force; (Get-Module AutomatedLab -ListAvailable).Version.ToString()"
-        if ($LASTEXITCODE -ne 0) { throw "AutomatedLab could not be installed (code $LASTEXITCODE)." }
+        Install-AutomatedLab
 
         # There is no LabSources, as on every new computer. The app has to load AutomatedLab all the same.
 

@@ -1,0 +1,248 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Xml.Linq;
+using LabManager.Automation;
+using LabManager.Core.Capabilities;
+using LabManager.Core.Folders;
+using LabManager.Core.LabStore;
+using LabManager.Core.Plans;
+using LabManager.HyperV.Folders;
+using LabManager.HyperV.Readiness;
+using Xunit.Abstractions;
+
+namespace LabManager.HyperV.Tests;
+
+/// <summary>
+/// Jobs of the app on a lab of the real AutomatedLab, with a machine on a real Hyper-V host. The machine has no operating
+/// system, so AutomatedLab can start it and make checkpoints, and waits in vain for Windows in it.
+/// </summary>
+[Collection("Real host")]
+public sealed class LabJobLiveTests(ITestOutputHelper output) : IAsyncLifetime
+{
+    private const string Lab = "live1", Machine = "live1-dc01";
+    private const string ProtectStore = "Protect the lab definitions", TakeOver = $"Take over '{Lab}'";
+
+    private static readonly PowerShellProcessRunner Runner = new();
+    private static readonly FixedAccess Access = new(AccessLevel.Manage);
+
+    // Where the app and AutomatedLab have them on every computer.
+    private static readonly string State = WorkerHost.DefaultStateDirectory;
+    private static readonly string Store = Path.GetDirectoryName(LabStoreReader.DefaultStorePath)!;
+    private static readonly string Definition = Path.Combine(LabStoreReader.DefaultStorePath, Lab);
+
+    private static readonly CheckedLabStore Labs = new(LabStoreReader.DefaultStorePath, LabTrustChecker.CreateOpener(LabStoreReader.DefaultStorePath));
+    private static readonly WorkerHost Worker = new();
+    private static readonly JobHost Jobs = new(Worker, Labs);
+
+    private readonly string _root = $@"D:\live-{Guid.NewGuid():N}"[..16];
+    private string Machines => Path.Combine(_root, "AutomatedLab-VMs");
+
+    /// <summary>A lab store with the rights that Windows gives it, as after using only AutomatedLab: everybody can read it and add a lab.</summary>
+    public async Task InitializeAsync()
+    {
+        new FolderTree(LabFolderKind.Machines).Create(Machines);
+        WriteDefinition();
+
+        var disk = Path.Combine(Machines, Machine, $"{Machine}.vhdx");
+        await RealHost.AskAsync($"""
+            $null = New-Item '{Path.GetDirectoryName(disk)}' -ItemType Directory
+            $null = New-VHD -Path '{disk}' -SizeBytes 1GB -Dynamic
+            $null = New-VM -Name {Machine} -Path '{Machines}' -Generation 2 -MemoryStartupBytes 512MB -VHDPath '{disk}'
+            """);
+
+        SecureStateRoot.Ensure();
+        await LabFolderLiveTests.ApplyAsync(await new HostSetup(Runner).BuildPlanAsync(HostSetup.AllowLabRemoting), new HostSetupExecutor(Runner), output);
+    }
+
+    public Task DisposeAsync() => RealHost.AskAsync($$"""
+        $ErrorActionPreference = 'Continue'
+        Get-VM | Where-Object { $_.Name -like '{{Lab}}-*' } | ForEach-Object { if ($_.State -ne 'Off') { Stop-VM -VM $_ -TurnOff -Force }; Remove-VM -VM $_ -Force }
+        Remove-Item '{{_root}}', '{{Store}}', '{{State}}*' -Recurse -Force
+        Get-LocalUser | Where-Object { $_.Name -like 'live-*' } | Remove-LocalUser
+        exit 0
+        """);
+
+    /// <summary>What AutomatedLab has written for a lab on another computer, with one of its machines and another name.</summary>
+    private void WriteDefinition()
+    {
+        Directory.CreateDirectory(Definition);
+        foreach (var file in (string[])["Lab.xml", "Machines.xml", "Disks.xml", "lab2-dc01.xml"])
+        {
+            var text = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "lab2", file));
+            var content = XDocument.Parse(text.Replace("lab2", Lab).Replace(@"D:\AutomatedLab-VMs", Machines));
+            content.Descendants("Machine").Where(m => (string?)m.Element("Name") != Machine).Remove();
+            content.Save(Path.Combine(Definition, file.Replace("lab2", Lab)));
+        }
+    }
+
+    /// <summary>Everybody can make a lab, for example one in Azure, and it belongs to him then.</summary>
+    [ThrowawayHostFact]
+    public async Task ALabOfSomebodyElse_IsUsed_OnceItIsTakenOver()
+    {
+        var other = await AddUserAsync("live-other");
+        await RealHost.AskAsync($$"""
+            $null = icacls '{{Definition}}' /grant '*{{other}}:(OI)(CI)F' /t
+            $null = icacls '{{Definition}}' /setowner '*{{other}}' /t
+            """);
+        Assert.NotEmpty(FindRightsOf(other, Definition));
+        await AssertRefusedAsync();
+
+        Assert.Equal([ProtectStore, TakeOver], await FixDefinitionsAsync());
+
+        await AssertJobsWorkAsync();
+    }
+
+    [ThrowawayHostFact]
+    public Task AfterTheUserLookedIntoTheFolders_JobsWork_OnceTheLabsAreProtected() =>
+        AssertJobsWorkAfterALookAsync(WindowsIdentity.GetCurrent().User!.Value, ProtectStore);
+
+    [ThrowawayHostFact]
+    public async Task AfterAnotherAdministratorLookedIntoTheFolders_JobsWork_OnceTheLabIsTakenOver() =>
+        await AssertJobsWorkAfterALookAsync(await AddUserAsync("live-admin", isAdministrator: true), ProtectStore, TakeOver);
+
+    private async Task AssertJobsWorkAfterALookAsync(string account, params string[] fixes)
+    {
+        Assert.Equal([ProtectStore], await FixDefinitionsAsync());
+        var earlier = await RunAsync("RunScript", ("description", "Live check"), ("script", "'works'"));
+
+        await LookIntoFoldersAsync(account);
+
+        // This job needs no lab. The right on the state folder is taken away again when it starts.
+        await RunAsync("RunScript", ("description", "Live check"), ("script", "'works'"));
+        AssertStateIsKept(account);
+        Assert.Contains(earlier.JobId, Jobs.ListSnapshots().Select(j => j.JobId));
+
+        await AssertRefusedAsync();
+        Assert.Equal(fixes, await FixDefinitionsAsync());
+        await AssertJobsWorkAsync();
+
+        // The same when the app starts.
+        await LookIntoFoldersAsync(account);
+        var start = SecureStateRoot.Ensure();
+        Assert.Equal((null, 0), (start.QuarantinedPath, start.QuarantinedChildren.Count));
+        AssertStateIsKept(account);
+    }
+
+    /// <summary>
+    /// What Explorer does when an administrator looks into the folders and chooses Continue: his account gets every right on
+    /// each folder, and on everything in it. Explorer itself does not ask here, because the account of the tests has every
+    /// right already.
+    /// </summary>
+    private async Task LookIntoFoldersAsync(string account)
+    {
+        await RealHost.AskAsync($$"""
+            foreach ($folder in '{{State}}', '{{Store}}') { $null = icacls $folder /grant '*{{account}}:(OI)(CI)F' /t; if ($LASTEXITCODE) { throw "icacls ended with code $LASTEXITCODE" } }
+            """);
+
+        var (inState, inStore) = (FindRightsOf(account, State), FindRightsOf(account, Store));
+        output.WriteLine($"Has rights now: {string.Join(", ", inState.Concat(inStore))}");
+        Assert.Contains(State, inState);
+        Assert.Contains(Path.Combine(Definition, "Lab.xml"), inStore);
+    }
+
+    private static void AssertStateIsKept(string account)
+    {
+        Assert.Empty(FindRightsOf(account, State));
+        Assert.Empty(Directory.GetDirectories(Path.GetDirectoryName(State)!, $"{Path.GetFileName(State)}.untrusted-*"));
+    }
+
+    /// <summary>What in a folder an account owns or has a right on.</summary>
+    private static IReadOnlyList<string> FindRightsOf(string account, string folder)
+    {
+        bool HasRights(FileSystemInfo item)
+        {
+            FileSystemSecurity rights = item is DirectoryInfo directory ? directory.GetAccessControl() : ((FileInfo)item).GetAccessControl();
+            return rights.GetOwner(typeof(SecurityIdentifier))?.Value == account
+                || rights.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().Any(r => r.IdentityReference.Value == account);
+        }
+
+        var root = new DirectoryInfo(folder);
+        return [.. root.EnumerateFileSystemInfos("*", SearchOption.AllDirectories).Prepend(root).Where(HasRights).Select(i => i.FullName)];
+    }
+
+    /// <returns>His SID.</returns>
+    private static async Task<string> AddUserAsync(string name, bool isAdministrator = false) => Assert.Single(await RealHost.AskAsync($$"""
+        $user = New-LocalUser -Name '{{name}}' -Password (ConvertTo-SecureString "Aa1!$([guid]::NewGuid())" -AsPlainText -Force)
+        if ('{{isAdministrator}}' -eq 'True') { Add-LocalGroupMember -SID 'S-1-5-32-544' -Member $user }
+        $user.SID.Value
+        """));
+
+    // ---- how the app does it ----
+
+    /// <summary>Applies what Capabilities offers for the lab definitions, one after the other, until they are ready.</summary>
+    /// <returns>What it offered.</returns>
+    private async Task<IReadOnlyList<string>> FixDefinitionsAsync()
+    {
+        var plans = new FolderPlans(Runner, State);
+        var done = new List<string>();
+        while (true)
+        {
+            var labs = Labs.ReadAllLabs();
+            var report = FolderReadiness.Definitions(FolderTree.Inspect(Store, LabFolderKind.Definitions, CancellationToken.None),
+                [.. labs.Select(l => l.Name)], [.. labs.Where(l => l.ParseError is not null).Select(l => l.Name)], plans);
+            output.WriteLine($"Capabilities: {report.State}. {report.Summary} It offers: {string.Join(", ", report.Fixes.Select(f => f.Title))}");
+
+            if (report.Fixes.Count == 0)
+            {
+                Assert.Equal(ReadinessState.Ready, report.State);
+                return done;
+            }
+
+            Assert.True(done.Count < 5, "It offers the same again and again.");
+            done.Add(report.Fixes[0].Title);
+            await LabFolderLiveTests.ApplyAsync(await report.Fixes[0].BuildPlanAsync(CancellationToken.None), new FolderPlanExecutor(Runner), output);
+        }
+    }
+
+    private async Task AssertRefusedAsync()
+    {
+        var problem = await Assert.ThrowsAsync<InvalidOperationException>(() => StartAsync("CheckpointLab", ("labName", Lab), ("checkpointName", "refused")));
+        output.WriteLine($"Refused: {problem.Message}");
+        Assert.Contains("is not used, because somebody besides administrators can change it", problem.Message);
+    }
+
+    private async Task AssertJobsWorkAsync()
+    {
+        await RunAsync("CheckpointLab", ("labName", Lab), ("checkpointName", "job"));
+        Assert.Equal(["job"], await RealHost.AskAsync($"(Get-VMSnapshot -VMName {Machine}).Name"));
+
+        // This job waits for Windows in the machine, so it is cancelled as soon as the machine runs.
+        var start = await StartAsync("StartLabVM", ("labName", Lab), ("machineName", Machine));
+        var state = "";
+        for (var i = 0; i < 60 && state != "Running" && Jobs.GetSnapshot(start).IsRunning; i++)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2));
+            state = Assert.Single(await RealHost.AskAsync($"(Get-VM -Name {Machine}).State.ToString()"));
+        }
+        await Jobs.CancelAsync(start);
+
+        WriteLog(start);
+        Assert.Equal(("Running", JobStatus.Cancelled), (state, Jobs.GetSnapshot(start).Status));
+    }
+
+    private static Task<string> StartAsync(string command, params (string Name, string Value)[] parameters)
+    {
+        var all = parameters.ToDictionary(p => p.Name, p => (object?)p.Value);
+        all["folders"] = new { labSources = "", machines = @"D:\AutomatedLab-VMs" };
+        return Jobs.StartJobAsync(command, all, Access);
+    }
+
+    /// <summary>Starts a job and waits until it has succeeded.</summary>
+    private async Task<JobSnapshot> RunAsync(string command, params (string Name, string Value)[] parameters)
+    {
+        var id = await StartAsync(command, parameters);
+        using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        await foreach (var _ in Jobs.FollowAsync(id, limit.Token)) { }
+
+        WriteLog(id);
+        var job = Jobs.GetSnapshot(id);
+        Assert.True(job.Status == JobStatus.Succeeded, $"{job.Title}: {job.Status}. {job.ErrorMessage}");
+        return job;
+    }
+
+    private void WriteLog(string id)
+    {
+        foreach (var record in new JobLogReader(Worker.GetJobLogPath(id)).ReadAll())
+            output.WriteLine($"  {record.Type} {record.Level} {record.Command}{record.Message} {record.Details}".TrimEnd());
+    }
+}
