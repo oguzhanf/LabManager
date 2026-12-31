@@ -939,7 +939,8 @@ function Invoke-RemoveAzureLabCommand {
     if ("$($lab.AzureSettings.DefaultSubscription.SubscriptionId)" -ne $script:AzureJob.subscriptionId) { throw "'$labName' is in another subscription." }
 
     # Remove-Lab takes every group that had the lab's name as a tag when it was defined, and whoever may set tags can put
-    # that on any group. So AutomatedLab only gets to see the one that the definition names as the lab's.
+    # that on any group. So AutomatedLab only gets to see the one that the definition names as the lab's. It must not get
+    # the name of the lab below: it would read the definition again, with all groups.
     $group = "$($lab.AzureSettings.DefaultResourceGroup.ResourceGroupName)"
     if (-not $group -or $script:AzureJob.groups -notcontains $group) { throw "AutomatedLab would delete the resource group '$group', which was not in the review. Nothing was deleted." }
     foreach ($other in @($lab.AzureSettings.ResourceGroups | Where-Object { "$($_.ResourceGroupName)" -ne $group })) { $null = $lab.AzureSettings.ResourceGroups.Remove($other) }
@@ -951,7 +952,7 @@ function Invoke-RemoveAzureLabCommand {
     Send-Progress -Stage 'Remove' -Message "Deleting the resource group '$group' and everything in it" -StageIndex $script:AzureJob.stage -StageCount 0
     $before = $global:ErrorActionPreference
     $global:ErrorActionPreference = 'Continue'
-    try { Remove-Lab -Name $labName -Confirm:$false } finally { $global:ErrorActionPreference = $before }
+    try { Remove-Lab -Confirm:$false } finally { $global:ErrorActionPreference = $before }
 
     if (Invoke-Azure -Method GET -Path "/subscriptions/$($script:AzureJob.subscriptionId)/resourceGroups/$($group)?api-version=2021-04-01") {
         throw "The resource group '$group' is still there. AutomatedLab did not delete it."

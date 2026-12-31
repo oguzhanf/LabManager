@@ -182,7 +182,9 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
     function Import-LabDefinition { [CmdletBinding()] param($Name) $global:Definition = New-FakeLab -Name $Name }
     function Import-Lab { [CmdletBinding()] param($Name, $Path, [switch]$NoValidation, [switch]$NoDisplay)
         if (-not (Test-LabHostRemoting)) { throw 'Windows PowerShell is in NonInteractive mode. Read and Prompt functionality is not available.' } # it asks here
-        $global:Lab = if ($global:PreparedLab) { $global:PreparedLab } elseif ($Path) { $global:Definition } else { New-FakeLab -Name $Name } }
+        # From the disk each time, so a change to the lab that was loaded before is gone.
+        $global:Lab = if ($global:PreparedLab) { [System.Management.Automation.PSSerializer]::Deserialize([System.Management.Automation.PSSerializer]::Serialize($global:PreparedLab, 6)) }
+            elseif ($Path) { $global:Definition } else { New-FakeLab -Name $Name } }
     function Get-Lab { [CmdletBinding()] param() $global:Lab }
     function Get-LabVM { [CmdletBinding()] param([string[]]$ComputerName, [string[]]$Role, [switch]$All)
         $global:Machines | Where-Object { (-not $ComputerName -or $ComputerName -contains $_.Name) -and (-not $Role -or @($_.Roles | Where-Object { $Role -contains $_.Name }).Count) } }
@@ -206,6 +208,7 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
     # Remove-Lab: the groups it picks, this host's switches of the same name, and then the definition.
     function Remove-Lab {
         [CmdletBinding(SupportsShouldProcess)] param($Name)
+        if ($Name) { Import-Lab -Name $Name -NoValidation -NoDisplay }
         $lab = Get-Lab
         if ($lab.DefaultVirtualizationEngine -eq 'HyperV') { Remove-HostLab; return }
         $doomed = @($lab.AzureSettings.ResourceGroups | Where-Object { $_.Tags.AutomatedLab -eq $lab.Name })
