@@ -1,18 +1,22 @@
 <#
 .SYNOPSIS
-  Checks the built app from outside: that settings of other programs do not count, and that the licenses are in it.
+  Checks the built app from outside: that settings of other programs do not count, that the licenses are in it, and on
+  GitHub that it starts.
 .DESCRIPTION
   The app runs as administrator, and every program of the user can set variables for it and start it. This does both and
   looks at how the app ends. It needs administrator rights, like the app, and changes nothing on the computer: the app
   ends before it opens a window.
 
-  GitHub runs it after the build of the solution.
+  GitHub runs it after the build of the solution. There it also opens the app.
 .EXAMPLE
   tools/verify-app.ps1 -Folder artifacts/publish
 #>
 param(
     # The folder with the app. Without it, the newest build that is not the one with sample data.
-    [string] $Folder
+    [string] $Folder,
+
+    # Opens the app too. It then creates its state folder, so this is for a computer that is thrown away afterwards.
+    [switch] $WithStart = $env:GITHUB_ACTIONS -eq 'true'
 )
 $ErrorActionPreference = 'Stop'
 
@@ -80,6 +84,38 @@ Test-App 'the licenses are there' {
     $text = Get-Content (Join-Path $Folder 'Licenses\Microsoft.Web.WebView2.txt') -Raw
     if ($text -notmatch 'Redistribution and use in source and binary forms') { 'the one of WebView2 has another text' }
     $null = Get-Item (Join-Path $Folder 'Licenses\THIRD-PARTY-NOTICES.md')
+}
+
+if ($WithStart) {
+    Test-App 'the app opens, and copies the settings of version 0.1' {
+        $state = Join-Path $env:ProgramData 'LabManager'
+        $old = Join-Path $env:LOCALAPPDATA 'LabManager'
+        $log = Join-Path $Folder 'labmanager-diagnostics.log'
+        New-Item -ItemType Directory -Force $state, $old | Out-Null
+        Set-Content (Join-Path $old 'app-update-settings.json') '{ "AutoInstall": false }'
+
+        $process = Start-Process (Join-Path $Folder 'LabManager.exe') -PassThru
+        try {
+            $deadline = (Get-Date).AddSeconds(90)
+            while (-not $process.HasExited -and $process.MainWindowHandle -eq 0 -and (Get-Date) -lt $deadline) {
+                Start-Sleep -Milliseconds 200
+                $process.Refresh()
+            }
+
+            # The first page, and the checks of what this computer has.
+            Start-Sleep -Seconds 15
+            if ($process.HasExited) { "it ended with $($process.ExitCode)" }
+            elseif ($process.MainWindowHandle -eq 0) { 'it has no window' }
+        }
+        finally {
+            if (-not $process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+        }
+
+        $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        if (-not (Test-Path "$state\Users\$user\app-update-settings.json")) { 'the settings were not copied' }
+        if (-not (Test-Path "$state\Profiles\Temp")) { 'there is no folder for temporary files' }
+        if (Test-Path $log) { Get-Content $log | Select-String 'exception|cannot secure' | Select-Object -First 5 | ForEach-Object Line }
+    }
 }
 
 exit [int] ($failed -gt 0)

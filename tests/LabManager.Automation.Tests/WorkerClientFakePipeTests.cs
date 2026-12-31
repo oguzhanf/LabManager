@@ -31,6 +31,28 @@ public class WorkerClientFakePipeTests
         Assert.Contains("Another program", error.Message);
     }
 
+    /// <summary>Windows PowerShell makes the pipe here as worker.ps1 does. The other tests have one of .NET.</summary>
+    [Fact]
+    public async Task ThePipeOfTheWorker_IsAccepted()
+    {
+        var name = $"LabManager.Test.{Guid.NewGuid():N}";
+        var start = new System.Diagnostics.ProcessStartInfo(WorkerHost.WindowsPowerShellPath) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var argument in (string[])["-NoProfile", "-NonInteractive", "-Command",
+            $"$pipe = New-Object System.IO.Pipes.NamedPipeServerStream('{name}', 'InOut', 1, 'Byte', 'None'); $pipe.WaitForConnection(); Start-Sleep 30"])
+            start.ArgumentList.Add(argument);
+
+        using var worker = System.Diagnostics.Process.Start(start)!;
+        try
+        {
+            await using var client = await WorkerClient.ConnectAsync(name, TimeSpan.FromSeconds(30));
+            Assert.True(client.IsConnected);
+        }
+        finally
+        {
+            worker.Kill();
+        }
+    }
+
     [Fact]
     public async Task ARecordSplitAcrossTwoWrites_IsReassembled()
     {

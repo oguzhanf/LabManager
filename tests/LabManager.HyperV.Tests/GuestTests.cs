@@ -358,6 +358,32 @@ public class SshTests : IDisposable
         Assert.Equal(["--", "admin@10.0.0.9"], start.ArgumentList.TakeLast(2));
     }
 
+    /// <summary>Only on GitHub, because a window opens. Nobody answers at this address, so ssh waits.</summary>
+    [Fact]
+    public async Task Interactive_session_really_starts_ssh_with_all_arguments()
+    {
+        if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true") return;
+
+        using var window = System.Diagnostics.Process.Start(SshLauncher.BuildInteractive(Keys("192.0.2.1"), "192.0.2.1", "admin"))!;
+        try
+        {
+            string? started = null;
+            for (var tries = 0; started is null && tries < 100; tries++)
+            {
+                await Task.Delay(100);
+                using var search = new System.Management.ManagementObjectSearcher($"SELECT CommandLine FROM Win32_Process WHERE Name = 'ssh.exe' AND ParentProcessId = {window.Id}");
+                started = search.Get().Cast<System.Management.ManagementObject>().Select(p => (string?)p["CommandLine"]).FirstOrDefault();
+            }
+
+            Assert.StartsWith(SshLauncher.SshPath + " -F none ", started);
+            Assert.EndsWith(" -- admin@192.0.2.1", started);
+        }
+        finally
+        {
+            window.Kill(entireProcessTree: true);
+        }
+    }
+
     /// <summary>Asks ssh itself: its defaults do not show in the arguments.</summary>
     [Fact]
     public async Task Ssh_knows_only_the_settings_and_host_keys_of_the_app()
