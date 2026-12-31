@@ -95,6 +95,11 @@ function Find-Ui($In, [string] $Type, [string] $Name) {
     }
 }
 
+<# The same without knowing what it is. #>
+function Find-Any($In, [string] $Name) {
+    $In.FindFirst('Descendants', [System.Windows.Automation.PropertyCondition]::new($element::NameProperty, $Name))
+}
+
 filter Use-Ui {
     $found = $null
     foreach ($pattern in 'Invoke', 'Toggle', 'SelectionItem', 'ExpandCollapse') {
@@ -120,7 +125,7 @@ function Show-Windows {
     $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
     foreach ($window in Get-Windows) {
         Write-Host "Window '$($window.Current.Name)' ($($window.Current.ClassName))"
-        if ($window.Current.Name -notmatch 'Lab Manager|Security|protected|SmartScreen') { continue }
+        if ($window.Current.Name -notmatch 'Lab Manager' -and $window.Current.ClassName -ne 'ApplicationFrameWindow') { continue }
 
         $waiting = [Collections.Stack]::new(@($window))
         $shown = 0
@@ -236,20 +241,17 @@ switch ($PSCmdlet.ParameterSetName) {
             Set-Content $installer -Stream Zone.Identifier -Value '[ZoneTransfer]', 'ZoneId=3'
             Start-Process explorer.exe -ArgumentList "`"$installer`""
 
-            $seen = [Collections.Generic.HashSet[string]]::new()
-            Wait-For 'license in the installer' 120 {
-                foreach ($window in Get-Windows) {
-                    $name = $window.Current.Name
-                    $isQuestion = $name -match 'Security|protected|SmartScreen'
-                    if ($seen.Add($name)) {
-                        Write-Host "Window '$name' ($($window.Current.ClassName))"
-                        if ($isQuestion) { Save-Picture "question-$($seen.Count)"; Show-Windows }
-                    }
-                    if ($isQuestion) { foreach ($answer in 'More info', 'Run anyway', 'Run', 'Open') { Find-Ui $window Button $answer | Use-Ui } }
-                }
-                Find-Ui (Get-Window 'Lab Manager Setup') CheckBox 'I accept the terms*'
-            } | Use-Ui
+            # Windows does not know who made it. Its window has no name.
+            $more = Wait-For 'warning of Windows' 120 { Get-Windows | Where-Object { $_.Current.ClassName -eq 'ApplicationFrameWindow' } | ForEach-Object { Find-Any $_ 'More info' } }
+            Save-Picture 'warning'
+            $more | Use-Ui
+            $run = Wait-For 'button to run it all the same' 20 { Get-Windows | Where-Object { $_.Current.ClassName -eq 'ApplicationFrameWindow' } | ForEach-Object { Find-Any $_ 'Run anyway' } }
+            Save-Picture 'warning-more'
+            $run | Use-Ui
+
+            $accept = Wait-For 'license in the installer' 60 { Find-Ui (Get-Window 'Lab Manager Setup') CheckBox 'I accept the terms*' }
             Show-Windows
+            $accept | Use-Ui
             Save-Picture 'installer-license'
 
             Find-Ui (Get-Window 'Lab Manager Setup') Button 'Install' | Use-Ui
@@ -352,7 +354,7 @@ switch ($PSCmdlet.ParameterSetName) {
                 Get-Content "$program\labmanager-diagnostics.log" | Out-Host
                 $output = Join-Path $env:RUNNER_TEMP 'worker.txt'
                 $env:PSModulePath = $null
-                $byHand = Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -PassThru -WindowStyle Hidden -RedirectStandardOutput $output -RedirectStandardError "$output.errors" -ArgumentList '-NoProfile',
+                $byHand = Start-Process -WorkingDirectory $program "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -PassThru -WindowStyle Hidden -RedirectStandardOutput $output -RedirectStandardError "$output.errors" -ArgumentList '-NoProfile',
                     '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$program\Worker\worker.ps1`"", '-PipeName', 'LabManager.Worker.ByHand', '-StateDirectory', $state
                 if (-not $byHand.WaitForExit(60000)) { $byHand.Kill() }
                 Write-Host "By hand: $($byHand.ExitCode)"
