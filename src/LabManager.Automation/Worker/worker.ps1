@@ -792,7 +792,7 @@ function Invoke-GetHostVirtualSwitchesCommand {
 # Roles lets a stage be skipped when the lab has no machine for it (each
 # Install-Lab call has fixed overhead). A stage without Roles always runs.
 #
-# Restarts names the roles that Windows only finishes after a restart, see Wait-RoleSetup.
+# Restarts names the switches for roles that Windows only finishes after a restart, see Wait-RoleSetup.
 $script:InstallPhases = @(
     @{ Name = 'NetworkSwitches'; Switches = @('NetworkSwitches'); Label = 'Creating virtual switches' }
     @{ Name = 'BaseImages'; Switches = @('BaseImages'); Label = 'Preparing base images' }
@@ -892,15 +892,16 @@ function Invoke-InstallPhase {
     .SYNOPSIS
         Runs one stage of Install-Lab. The next one may ask the machines something, so they have to be ready for that.
     #>
-    param([hashtable]$Phase)
+    param([hashtable]$Phase, [string[]]$Without)
 
     $splat = @{}
-    foreach ($switch in $Phase.Switches) { $splat[$switch] = $true }
+    foreach ($switch in $Phase.Switches | Where-Object { $Without -notcontains $_ }) { $splat[$switch] = $true }
     $null = Install-Lab @splat
 
-    if ($Phase['Restarts']) {
+    $restarted = @($Phase['Restarts'] | Where-Object { $_ -and $splat.ContainsKey($_) })
+    if ($restarted) {
         $installed = Get-InstalledMachineNames
-        Wait-RoleSetup -Machines @(Get-LabVM -Role $Phase['Restarts'] | ForEach-Object { "$($_.Name)" } | Where-Object { $installed -contains $_ })
+        Wait-RoleSetup -Machines @(Get-LabVM -Role $restarted | ForEach-Object { "$($_.Name)" } | Where-Object { $installed -contains $_ })
     }
 }
 
@@ -908,8 +909,10 @@ function Invoke-InstallPhases {
     <#
     .SYNOPSIS
         Runs Install-Lab one stage at a time, reporting the stage that is running.
+    .PARAMETER Without
+        Switches of Install-Lab that are left out.
     #>
-    param($Wanted, [int]$StageOffset = 0, [int]$ExtraStages = 0)
+    param($Wanted, [string[]]$Without, [int]$StageOffset = 0, [int]$ExtraStages = 0)
 
     $phases = @(Get-RequestedPhases -Wanted $Wanted | Where-Object { Test-PhaseNeeded -Phase $_ })
     $total = $phases.Count + $ExtraStages
@@ -922,7 +925,7 @@ function Invoke-InstallPhases {
 
         # Write-Host lands on the information stream in 5.1, which is how
         # AutomatedLab's own progress output gets captured and republished.
-        if ($phase.Name -eq 'BaseImages') { Install-BaseImages } else { Invoke-InstallPhase -Phase $phase }
+        if ($phase.Name -eq 'BaseImages') { Install-BaseImages } else { Invoke-InstallPhase -Phase $phase -Without $Without }
         $finished += $phase.Name
     }
 
@@ -1794,7 +1797,9 @@ function Invoke-ModifyLabCommand {
         $null = Import-Lab -Path (Get-LabDefinition).LabFilePath -NoValidation -NoDisplay -ErrorAction Stop
 
         $wanted = Get-ModifyPhaseNames -AddedNames $added
-        $phases = Invoke-InstallPhases -Wanted $wanted -StageOffset ($step + 1) -ExtraStages 1
+        # With the domains, AutomatedLab would also restart every router of the lab.
+        $without = if (-not (Get-LabVM -Role Routing | Where-Object { $added -contains $_.Name })) { 'Routing' }
+        $phases = Invoke-InstallPhases -Wanted $wanted -Without $without -StageOffset ($step + 1) -ExtraStages 1
 
         Send-Progress -Stage 'Start' -Message 'Starting the new machines' -StageIndex ($step + 2 + @($phases).Count) -StageCount ($step + 2 + @($phases).Count)
         $null = Start-LabVM -ComputerName $added -Wait

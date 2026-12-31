@@ -146,6 +146,13 @@ public static class LabModifyPlanner
 {
     private static readonly string[] DomainControllerRoles = ["RootDC", "FirstChildDC", "DC"];
 
+    /// <summary>
+    /// How the names of roles begin that AutomatedLab sets up on all machines of a lab together. It restarts these machines,
+    /// also those that have had the role before.
+    /// </summary>
+    private static readonly string[] RolesSetUpTogether =
+        ["Routing", "HyperV", "FailoverNode", "SQLServer", "SharePoint", "Scom", "Dynamics", "ConfigurationManager", "Tfs20", "AzDevOps", "VisualStudio2015"];
+
     public static LabModifyPlan Plan(LabDraft baseline, LabDraft draft, HostCapacity host, ModifyContext context)
     {
         var issues = new List<ValidationIssue>();
@@ -220,8 +227,16 @@ public static class LabModifyPlanner
 
         CheckDomainsKeepTheirControllers(baseline, draft, remove, Error);
 
-        // Validator, with the resize increase counted as new load.
         var added = draft.Machines.Where(m => !m.IsExisting).ToList();
+        foreach (var machine in added)
+        {
+            var together = RolesSetUpTogether.Where(role => HasRoleLike(machine, role)).ToList();
+            var restarted = kept.Where(m => m.IsDeployed && together.Any(role => HasRoleLike(m, role))).Select(m => m.Name).ToList();
+            if (restarted.Count > 0)
+                Warn($"{machine.Name}: AutomatedLab also restarts {string.Join(", ", restarted)}, because it sets up all machines with the same role together.", machine.Name);
+        }
+
+        // Validator, with the resize increase counted as new load.
         var options = new ModifyOptions
         {
             RemovedMachines = remove.Select(r => r.Name).ToList(),
@@ -249,6 +264,8 @@ public static class LabModifyPlanner
             Validation = validation,
         };
     }
+
+    private static bool HasRoleLike(MachineDraft machine, string start) => machine.Roles.Any(r => r.Name.StartsWith(start, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Networks and domains belong to the lab; modify mode leaves them alone.</summary>
     private static void CheckLockedLabParts(LabDraft baseline, LabDraft draft, Action<string, string?> error)

@@ -150,16 +150,18 @@ public sealed class WorkerHostLabTests : IClassFixture<WorkerFunctions>, IDispos
 
         var output = await RunAsync(Deployed + """
             $global:Calls.Clear(); Add-Machines 'lab1-SRV1'; Note 'the second change'
-            Add-Machines 'lab1-SQL1 -Role SQLServer2022', 'lab1-RTR1 -Role Routing', 'lab1-DC2 -Role DC'
+            Add-Machines 'lab1-SQL1 -Role SQLServer2022', 'lab1-RTR1 -Role Routing', 'lab1-DC2 -Role DC'; Note 'the third change'
+            Add-Machines 'lab1-DC3 -Role DC'
             """);
 
         Assert.DoesNotContain(output, l => l.StartsWith("FAILED ", StringComparison.Ordinal));
         string[] calls = [.. output.Where(l => l.StartsWith("CALL ", StringComparison.Ordinal)).Select(l => l["CALL ".Length..])];
-        var second = Array.IndexOf(calls, "the second change");
+        var (second, third) = (Array.IndexOf(calls, "the second change"), Array.IndexOf(calls, "the third change"));
         IEnumerable<string> Phases(string[] of) => of.Where(c => c.StartsWith("Install-Lab ", StringComparison.Ordinal)).Select(c => c["Install-Lab ".Length..]);
 
         Assert.Equal(["NetworkSwitches", "BaseImages", "VMs"], Phases(calls[..second]));
-        Assert.Equal(["NetworkSwitches", "BaseImages", "VMs", "AdTrusts, DHCP, Domains, Routing", "SQLServers"], Phases(calls[second..]));
+        Assert.Equal(["NetworkSwitches", "BaseImages", "VMs", "AdTrusts, DHCP, Domains, Routing", "SQLServers"], Phases(calls[second..third]));
+        Assert.Equal(["NetworkSwitches", "BaseImages", "VMs", "AdTrusts, DHCP, Domains"], Phases(calls[third..])); // with Routing, the router would restart
 
         // Otherwise nobody can sign in with the password of the lab after six weeks. A domain controller has no account of its own.
         Assert.Contains(calls, c => c.StartsWith("in lab1-SQL1, lab1-RTR1: ", StringComparison.Ordinal) && c.Contains("PasswordExpires = $false", StringComparison.Ordinal));

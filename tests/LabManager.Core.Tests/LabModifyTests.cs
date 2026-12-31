@@ -66,7 +66,7 @@ public class LabModifyTests
         };
 
     /// <summary>DC01 (root DC, off), SRV01 (member, running), CL01 (member, defined but not deployed).</summary>
-    private static LabOverview Lab(bool duplicate = false, bool sharedSrv = false, bool collideSrv = false)
+    private static LabOverview Lab(bool duplicate = false, bool sharedSrv = false, bool collideSrv = false, params MachineOverview[] more)
     {
         var machines = new List<MachineOverview>
         {
@@ -75,6 +75,7 @@ public class LabModifyTests
                 shared: sharedSrv ? ["otherlab"] : null, collision: collideSrv),
             Machine("CL01", "corp.local", [], "192.168.90.6", null),
         };
+        machines.AddRange(more);
 
         return new LabOverview
         {
@@ -243,6 +244,24 @@ public class LabModifyTests
 
         // The draft keeps what the user edited: the clone carries the explicit address.
         Assert.Equal(NicAddressing.Auto, draft.Machines.Single(m => m.Name == "SRV02").Nics.Single().Addressing);
+    }
+
+    /// <summary>A router can carry the tunnel of a hybrid link, and SQLServer2022 is set up together with SQLServer2019.</summary>
+    [Fact]
+    public void Machines_that_AutomatedLab_restarts_for_a_new_one_are_named()
+    {
+        var (baseline, draft, context) = Open(Lab(more:
+        [
+            Machine("RTR01", "corp.local", ["Routing"], "192.168.90.7", VmState.Running),
+            Machine("RTR02", "corp.local", ["Routing"], "192.168.90.8", null),
+            Machine("SQL01", "corp.local", ["SQLServer2019"], "192.168.90.9", VmState.Running),
+        ]));
+        AddNew(draft, "RTR03", "Routing");
+        AddNew(draft, "SQL02", "SQLServer2022");
+        AddNew(draft, "DC02", "DC");
+
+        Assert.Equal(["RTR03: AutomatedLab also restarts RTR01", "SQL02: AutomatedLab also restarts SQL01"],
+            Plan(baseline, draft, context).Issues.Where(i => i.Severity == IssueSeverity.Warning && i.Message.Contains("restarts")).Select(i => i.Message.Split(',')[0]));
     }
 
     [Fact]
