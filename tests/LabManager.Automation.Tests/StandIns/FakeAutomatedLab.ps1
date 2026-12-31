@@ -174,7 +174,7 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
     }
     function Add-LabMachineDefinition { [CmdletBinding()] param($Name, $Size, $Role, $HostType = 'Azure')
         $port = 5000 + 4 * $global:Machines.Count
-        $null = $global:Machines.Add([pscustomobject]@{ Name = $Name; ResourceName = $Name; HostType = $HostType; Size = $Size; SkipDeployment = $false; Disks = @(); Roles = @([pscustomobject]@{ Name = $Role }); LoadBalancerRdpPort = $port; InstallationUser = [pscustomobject]@{ Password = 'Example "Passw0rd' }; OperatingSystem = [pscustomobject]@{ BaseDiskPath = $null } }) }
+        $null = $global:Machines.Add([pscustomobject]@{ Name = $Name; ResourceName = $Name; HostType = $HostType; Size = $Size; SkipDeployment = $false; Disks = @(); Roles = $(if ($Role) { , @([pscustomobject]@{ Name = $Role }) }); LoadBalancerRdpPort = $port; InstallationUser = [pscustomobject]@{ Password = 'Example "Passw0rd' }; OperatingSystem = [pscustomobject]@{ BaseDiskPath = $null } }) }
     function Get-LabMachineDefinition { [CmdletBinding()] param([string[]]$ComputerName, [switch]$All) $global:Machines | Where-Object { -not $ComputerName -or $ComputerName -contains $_.Name } }
     function Get-LabDefinition { [CmdletBinding()] param() $global:Definition }
     function Export-LabDefinition { [CmdletBinding()] param([switch]$Force, [switch]$ExportDefaultUnattendedXml)
@@ -223,10 +223,14 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
         [CmdletBinding()] param()
         $lab = Get-Lab; $folder = Join-Path $env:ProgramData "AutomatedLab\Labs\$($lab.Name)"
         if ($global:Fail['machine']) { Write-Error $global:Fail['machine'] } else { $global:Vms = @($global:Vms | Where-Object { $_ -notlike "$($lab.Name)-*" }) }
+        Write-Error "Cannot remove machine '$($lab.Name)-NEVERMADE' because lab meta data could not be retrieved"
         if (-not $global:Definition) { (New-Object System.Collections.ArrayList).AddRange($null) }   # Get-LabVHDX asks for the machines of the definition
         foreach ($s in $lab.VirtualNetworks) {
             if (Test-Path "$folder\Network_$($s.Name).xml") { $global:Switches = @($global:Switches | Where-Object { $_ -ne $s.Name }) }
-            else { Write-Error "Cannot remove virtual network '$($s.Name)' because it does not belong to this lab" }
+            else {
+                Write-Error "The file '$folder\Network_$($s.Name).xml' did not exist. Cannot import metadata of network switch '$($s.Name)'"
+                Write-Error "Cannot remove virtual network '$($s.Name)' because lab meta data for this object could not be retrieved"
+            }
         }
         Remove-Item "$folder\Lab.xml", "$folder\Machines.xml"
         if (-not (Get-ChildItem $folder)) { Remove-Item $folder }

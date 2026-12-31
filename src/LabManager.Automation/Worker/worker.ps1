@@ -1056,9 +1056,9 @@ function Remove-HyperVLab {
     }
     finally { $global:ErrorActionPreference = $before }
 
-    # It says this about every switch that it did not make, although nothing is wrong then.
+    # It reports every switch that it did not make as an error, although nothing is wrong then.
     foreach ($name in $switches | Where-Object { Test-VMSwitch -Name $_ }) { Send-Log -Message "The virtual switch '$name' stays: this lab did not make it, or other machines use it." }
-    $errors = @($errors | Where-Object { $_ -notlike 'Cannot remove virtual network *' })
+    $errors = @($errors | Where-Object { $_ -notlike 'Cannot remove virtual network *' -and $_ -notlike '* metadata of network switch *' })
     $reason = if ($errors) { " AutomatedLab says: $($errors[0])" }
 
     $left = @($Machines | Where-Object { Get-VM -Name $_ -ErrorAction SilentlyContinue })
@@ -1073,7 +1073,8 @@ function Remove-HyperVLab {
     }
     if ((Test-Path -LiteralPath $folder) -and -not (Get-ChildItem -LiteralPath $folder -Force)) { Remove-Item -LiteralPath $folder }
 
-    foreach ($message in $errors) { Send-Log -Level 'Warning' -Message $message }
+    # The same for a machine that was never made. All others are gone, as seen above.
+    foreach ($message in $errors | Where-Object { $_ -notlike 'Cannot remove machine *' }) { Send-Log -Level 'Warning' -Message $message }
 }
 
 function Test-VMSwitch {
@@ -1301,7 +1302,8 @@ function Get-ModifyPhaseNames {
 
     $roles = @()
     foreach ($machine in @(Get-LabMachineDefinition -ComputerName $AddedNames)) {
-        $roles += @($machine.Roles | ForEach-Object { "$($_.Name)" })
+        # Without a role, a machine has no list at all.
+        $roles += @($machine.Roles | Where-Object { $_ } | ForEach-Object { "$($_.Name)" })
     }
 
     $names = New-Object System.Collections.ArrayList
