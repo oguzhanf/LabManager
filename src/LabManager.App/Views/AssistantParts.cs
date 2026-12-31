@@ -25,7 +25,6 @@ internal sealed partial class AnswerView : UserControl
     public AnswerView()
     {
         IsTabStop = false;
-        HorizontalContentAlignment = HorizontalAlignment.Stretch;
         Content = _view;
         _timer = DispatcherQueue.CreateTimer();
         _timer.Interval = Redraw;
