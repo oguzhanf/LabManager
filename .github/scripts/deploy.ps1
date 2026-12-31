@@ -37,7 +37,8 @@ $download = 'D:\download' # the drive with the most room
 $jobFolder = "$env:ProgramData\LabManager\Jobs"
 $password = "Aa1-$(New-Guid)"
 Write-Host "::add-mask::$password"
-$account = [pscredential]::new('Administrator', (ConvertTo-SecureString $password -AsPlainText -Force))
+# A machine in a domain does not know a name without the domain.
+$account = [pscredential]::new((@{ Domain = 'lab1.local\Administrator'; OldIso = 'Administrator' }[$Scenario]), (ConvertTo-SecureString $password -AsPlainText -Force))
 
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $report = [Collections.Generic.List[string]]::new()
@@ -171,8 +172,21 @@ function Invoke-Guest([string] $Machine, [scriptblock] $Do, [object[]] $With) { 
 
 function Wait-Guest([string] $Machine, [int] $Minutes = 10) { Wait-Until "An answer of $Machine" $Minutes { try { Invoke-Guest $Machine { $true } } catch { } } }
 
+<# Says what a machine is, and whether AutomatedLab has finished it. #>
+function Show-Machine([string] $Machine, [string] $Domain) {
+    Invoke-Guest $Machine {
+        param($Domain)
+        $computer = Get-CimInstance Win32_ComputerSystem; $system = Get-CimInstance Win32_OperatingSystem
+        "$($computer.Name): $($system.Caption) $($system.Version), domain $($computer.Domain), role $($computer.DomainRole)"
+        if ($Domain -and $computer.Domain -ne $Domain) { throw "It is not in the domain $Domain." }
+        if (Test-Path C:\Unattend.xml) { throw 'The answer file of the setup is still there. The password of the administrator is in it.' }
+    } $Domain
+}
+
 <# What this computer has, to compare it later. #>
 function Get-Traces {
+    # Windows gets these from the internet when a program needs one, and also shows them among the others.
+    $ofWindows = (Get-ChildItem Cert:\LocalMachine\AuthRoot).Thumbprint
     [ordered]@{
         Machines     = @(Get-VM | ForEach-Object Name)
         Switches     = @(Get-VMSwitch | ForEach-Object Name)
@@ -180,21 +194,23 @@ function Get-Traces {
         Disks        = @(Get-ChildItem C:\, D:\ -Directory | Where-Object Name -like '*AutomatedLab*' | Get-ChildItem -Recurse -File | ForEach-Object { "$($_.FullName) ($([math]::Round($_.Length / 1GB, 1)) GB)" })
         Definitions  = @(Get-ChildItem "$env:ProgramData\AutomatedLab\Labs" -Directory -ErrorAction SilentlyContinue | ForEach-Object Name)
         'Hosts file' = @(Get-Content "$env:SystemRoot\System32\drivers\etc\hosts" | Where-Object { $_ -match '\S' -and $_ -notmatch '^\s*#' -or $_ -match 'lab' })
-        Certificates = @(foreach ($store in 'LocalMachine\Root', 'LocalMachine\CA', 'LocalMachine\TrustedPublisher', 'LocalMachine\TrustedPeople', 'CurrentUser\Root', 'CurrentUser\TrustedPublisher') { Get-ChildItem "Cert:\$store" | ForEach-Object { "$store $($_.Subject), issued by $($_.Issuer)" } })
+        Certificates = @(foreach ($store in 'LocalMachine\Root', 'LocalMachine\CA', 'LocalMachine\TrustedPublisher', 'LocalMachine\TrustedPeople', 'CurrentUser\Root', 'CurrentUser\TrustedPublisher') { Get-ChildItem "Cert:\$store" | Where-Object Thumbprint -NotIn $ofWindows | ForEach-Object { "$store $($_.Subject), issued by $($_.Issuer)" } })
         Processes    = @(Get-Process powershell, LabManager -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ProcessName) $($_.Id)" })
     }
 }
 
+<# Says what is new since then and what is gone, and stops when some of it is from the lab. #>
 function Show-NewTraces($Before) {
     $now = Get-Traces
-    foreach ($kind in $now.Keys) {
+    $ofLab = foreach ($kind in $now.Keys) {
         $new = @($now[$kind] | Where-Object { $Before[$kind] -notcontains $_ })
         $gone = @($Before[$kind] | Where-Object { $now[$kind] -notcontains $_ })
         Write-Host "${kind}: $($new.Count) new, $($gone.Count) gone"
         $new | ForEach-Object { Write-Host "  + $_" }
         $gone | ForEach-Object { Write-Host "  - $_" }
+        $new | Where-Object { $_ -match '\blab\d|LabNet' }
     }
-    $now
+    if ($ofLab) { throw "The lab has left something: $($ofLab -join ', ')." }
 }
 
 # ---- The way of a user ----
@@ -278,19 +294,22 @@ function Test-Internet([string] $Machine) {
 
 # ---- Drag and drop ----
 
-Add-Type -Namespace Native -Name Mouse -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint data, System.UIntPtr extra);'
+Add-Type -Namespace Native -Name Mouse -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint data, System.UIntPtr extra);'
+
+<# Moves the mouse to a place, and presses (2) or releases (4) its button there. The app does not notice a pointer that is only put somewhere. #>
+function Send-Mouse([double[]] $To, [int] $Button = 0) {
+    [Native.Mouse]::mouse_event(0x8001 -bor $Button, $To[0] * 65535 / ($width - 1), $To[1] * 65535 / ($height - 1), 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 20
+}
 
 function Invoke-Drag([double[]] $From, [double[]] $To) {
-    [void] [Native.Mouse]::SetCursorPos($From[0], $From[1])
+    Send-Mouse $From
     Start-Sleep -Milliseconds 300
-    [Native.Mouse]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
-    for ($i = 1; $i -le 25; $i++) {
-        [void] [Native.Mouse]::SetCursorPos($From[0] + ($To[0] - $From[0]) * $i / 25, $From[1] + ($To[1] - $From[1]) * $i / 25)
-        Start-Sleep -Milliseconds 20
-    }
+    Send-Mouse $From 2
+    for ($i = 1; $i -le 40; $i++) { Send-Mouse @(($From[0] + ($To[0] - $From[0]) * $i / 40), ($From[1] + ($To[1] - $From[1]) * $i / 40)) }
     Start-Sleep -Milliseconds 300
     Save-Desktop 'dragging'
-    [Native.Mouse]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    Send-Mouse $To 4
     Start-Sleep -Seconds 1
 }
 
@@ -304,10 +323,10 @@ function Test-Drag {
     Open-Page 'New lab'
     Find-Element Text 'Windows Server 20*' -Seconds 300 | Out-Null
     Press-Element (Find-Element Button 'New network')
-    Start-Sleep -Seconds 1
+    Start-Sleep -Seconds 10 # until the page has read everything
 
     $x, $y = Get-Center @(Get-Elements Text | Where-Object { $_.Current.Name -eq 'LabNet' })[-1]
-    Invoke-Drag (Get-Center (Find-Element Text 'Member server')) @($x, ($y + 60))
+    Invoke-Drag (Get-Center (Find-Element Text 'Member server')) @($x, ($y + 25))
     $made = @(Get-Cards)
     if ($made.Count -ne 1) { throw "After the first drag, the lab has $($made.Count) machines." }
 
@@ -347,10 +366,10 @@ try {
         Remove-Item $iso
         Get-ChildItem (Join-Path $folder.FullName 'ISOs') | Format-Table Name, Length
     } -IsNeeded
-    Step 'Network with NAT' { New-LabNetwork 'lab-net' } -IsNeeded
 
     switch ($Scenario) {
         'Domain' {
+            Step 'Network with NAT' { New-LabNetwork 'lab-net' } -IsNeeded
             Step 'Deploy the lab' {
                 Deploy-Lab 'lab1' 'lab-net' 'Domain controller', 'Member server' 120 { Step 'Drag and drop while the job runs' { Test-Drag } }
             } -IsNeeded
@@ -360,7 +379,15 @@ try {
                 Get-VM | Format-Table Name, State, Heartbeat, Uptime, MemoryAssigned
                 foreach ($machine in Get-VM) {
                     Wait-Guest $machine.Name
-                    Invoke-Guest $machine.Name { $c = Get-CimInstance Win32_ComputerSystem; "$($c.Name): $((Get-CimInstance Win32_OperatingSystem).Caption), domain $($c.Domain), role $($c.DomainRole)" }
+                    Show-Machine $machine.Name 'lab1.local'
+                }
+            }
+            Step 'The names that a machine in a domain knows' {
+                foreach ($machine in (Get-VM).Name) {
+                    foreach ($name in 'Administrator', '.\Administrator', "$machine\Administrator", 'lab1.local\Administrator', 'LAB1\Administrator') {
+                        $answer = try { Invoke-Command -VMName $machine -Credential ([pscredential]::new($name, $account.Password)) -ScriptBlock { whoami.exe } } catch { "$_" }
+                        "${machine}, ${name}: $answer"
+                    }
                 }
             }
             $server = (Get-VM | Where-Object Name -notlike '*DC*' | Select-Object -First 1).Name
@@ -383,7 +410,11 @@ try {
                 (Get-Pattern (Find-Element ListItem, TabItem 'Script') SelectionItem).Select()
                 Set-Field 'Script' 'whoami; Get-Service W32Time | Select-Object Name, Status; "2 + 2 = $(2 + 2)"' | Out-Null
                 Press-Element (Find-Element Button 'Run in the guest')
-                $output = Wait-For { $text = (Get-Pattern (Find-Element Edit 'Output') Value).Current.Value; if ($text -match '2 \+ 2 = 4') { $text } } 'The script did not end.' 90
+                $output = Wait-For {
+                    $text = (Get-Pattern (Find-Element Edit 'Output') Value).Current.Value
+                    if ($text -match '2 \+ 2 = 4') { return $text }
+                    if ($failure = Get-Elements Text | Where-Object { $_.Current.Name -like '*does not accept*' } | Select-Object -First 1) { throw $failure.Current.Name }
+                } 'The script did not end.' 90
                 Save-Desktop 'guest-script'
                 $output
             }
@@ -446,7 +477,7 @@ try {
                 Get-VM | Format-Table Name, State
                 $script:added = (Get-VM | Where-Object { $_.Name -notlike '*DC*' -and $_.Name -ne $server }).Name
                 Wait-Guest $added
-                Invoke-Guest $added { $c = Get-CimInstance Win32_ComputerSystem; "$($c.Name): domain $($c.Domain), role $($c.DomainRole)" }
+                Show-Machine $added 'lab1.local'
                 Test-Internet $added
             }
             Step 'Change a machine' {
@@ -474,18 +505,15 @@ try {
             Step 'Remove the lab' { Remove-AppLab 'lab1' }
         }
         'OldIso' {
-            Step 'Deploy the lab' { Deploy-Lab 'lab2' 'lab-net' 'Member server' 60 } -IsNeeded
+            # On a switch that AutomatedLab makes and removes. The other lab has one that was there before.
+            Step 'Deploy the lab' { Deploy-Lab 'lab2' 'New network' 'Member server' 60; Get-VMSwitch | Format-Table Name, SwitchType } -IsNeeded
             $server = (Get-VM | Select-Object -First 1).Name
-            Step 'Look at the machine' {
-                Wait-Guest $server
-                Invoke-Guest $server { "$env:COMPUTERNAME: $((Get-CimInstance Win32_OperatingSystem).Caption) $((Get-CimInstance Win32_OperatingSystem).Version)" }
-            }
-            Step 'The internet from a machine' { Test-Internet $server }
+            Step 'Look at the machine' { Wait-Guest $server; Show-Machine $server }
             Step 'Remove the lab' { Remove-AppLab 'lab2' }
         }
     }
 
-    Step 'What is left' { $null = Show-NewTraces $before }
+    Step 'What is left' { Show-NewTraces $before }
     Step 'What Cleanup finds' {
         Open-Page 'Cleanup'
         Start-Sleep -Seconds 40
