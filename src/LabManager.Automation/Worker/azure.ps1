@@ -687,6 +687,18 @@ function Invoke-AzurePhases {
     $script:AzureJob.phasesRun = @($run | ForEach-Object { $_.Name })
 }
 
+function Assert-AzureRoles {
+    <#
+    .SYNOPSIS
+        Makes sure that machines have the Windows features of their roles. Does nothing for a lab without such roles.
+    #>
+    param([string[]]$Names)
+
+    if (Get-LabVM -ComputerName $Names | Where-Object { $_.Roles | Where-Object { $_ -and $script:RoleFeatures.ContainsKey("$($_.Name)") } }) {
+        Invoke-AzureStage -Name 'Features' -Message 'Looking whether all roles are there' -Body { Assert-RoleFeatures -Machines $Names }
+    }
+}
+
 function Set-AzureShutdown {
     <#
     .SYNOPSIS
@@ -823,6 +835,7 @@ function Install-DefinedAzureLab {
 
     New-AzureMachines -Names $names
     Invoke-AzurePhases -Wanted $Parameters['phases']
+    if (-not $Parameters['phases']) { Assert-AzureRoles -Names $names }
     Set-AzureShutdown -Names $names -Time "$($Parameters['shutdownTime'])" -TimeZone "$($Parameters['shutdownTimeZone'])"
 
     Complete-AzureJob -Result @{ labName = $labName; scriptPath = $scriptPath; machines = $names; phasesRun = $script:AzureJob.phasesRun }
@@ -845,6 +858,7 @@ function Invoke-InstallAzureLabCommand {
     $names = @($script:AzureJob.machines | ForEach-Object { "$($_.name)" })
     New-AzureMachines -Names $names
     Invoke-AzurePhases -Wanted $Parameters['phases']
+    if (-not $Parameters['phases']) { Assert-AzureRoles -Names $names }
     Set-AzureShutdown -Names $names -Time "$($Parameters['shutdownTime'])" -TimeZone "$($Parameters['shutdownTimeZone'])"
 
     Complete-AzureJob -Result @{ labName = $script:AzureJob.labName; machines = $names; phasesRun = $script:AzureJob.phasesRun }
@@ -895,6 +909,7 @@ function Invoke-ModifyAzureLabCommand {
     Invoke-AzureStage -Name 'Start' -Message 'Starting the new machines' -Body { $null = Start-LabVM -ComputerName $added -Wait; Disable-PasswordExpiry -Machines $added }
     $roles = @($phases | Where-Object { $_ -notin 'NetworkSwitches', 'BaseImages', 'VMs', 'Domains' })
     if ($roles.Count -gt 0) { Invoke-AzurePhases -Wanted $roles }
+    Assert-AzureRoles -Names $added
     Set-AzureShutdown -Names $added -Time "$($Parameters['shutdownTime'])" -TimeZone "$($Parameters['shutdownTimeZone'])"
 
     Complete-AzureJob -Result @{ labName = $labName; added = $added; backupPath = $backup }

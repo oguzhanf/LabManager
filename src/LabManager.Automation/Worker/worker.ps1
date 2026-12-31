@@ -944,6 +944,54 @@ function Assert-LabRules {
     throw "AutomatedLab refuses this lab, and nothing was created. $(if ($reasons) { $reasons -join '. ' } else { 'It did not say why' })."
 }
 
+# The Windows features without which a role is not there. AutomatedLab installs these in the background, and does not look at
+# what comes out.
+$script:RoleFeatures = @{ Routing = 'Routing'; WebServer = 'Web-Server'; FileServer = 'FS-FileServer'; HyperV = 'Hyper-V' }
+
+function Find-MissingFeatures {
+    <#
+    .SYNOPSIS
+        The features that a machine does not have. Waits while Windows still finishes the installation of some.
+    #>
+    param([string]$Machine, [string[]]$Names)
+
+    Invoke-LabCommand -ComputerName $Machine -ActivityName 'Looking for the features of its roles' -NoDisplay -PassThru -ArgumentList (, $Names) -ScriptBlock {
+        $needsRestart = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'
+        $until = (Get-Date).AddMinutes(10)
+        while ((Get-WindowsFeature | Where-Object { "$($_.InstallState)" -eq 'InstallPending' }) -and -not (Test-Path $needsRestart) -and (Get-Date) -lt $until) { Start-Sleep -Seconds 10 }
+        $args[0] | Where-Object { -not (Get-WindowsFeature -Name $_).Installed }
+    }
+}
+
+function Assert-RoleFeatures {
+    <#
+    .SYNOPSIS
+        Makes sure that machines have the Windows features of their roles, or stops and says what Windows says.
+    .DESCRIPTION
+        Windows finishes a feature after a restart. When AutomatedLab restarts the machine again before that, the feature can
+        be gone. The machine is then there without its role, and nothing says so.
+    #>
+    param([string[]]$Machines)
+
+    foreach ($machine in @(Get-LabVM -ComputerName $Machines | Where-Object { "$($_.OperatingSystem.Installation)" -ne 'Client' })) {
+        $names = [string[]]@($machine.Roles | Where-Object { $_ -and $script:RoleFeatures.ContainsKey("$($_.Name)") } | ForEach-Object { $script:RoleFeatures["$($_.Name)"] })
+        if (-not $names) { continue }
+        $missing = [string[]]@(Find-MissingFeatures -Machine $machine.Name -Names $names)
+        if (-not $missing) { continue }
+
+        Send-Log -Level 'Warning' -Message "AutomatedLab has not installed $($missing -join ', ') in '$($machine.Name)'. This is done now."
+        $said = Invoke-LabCommand -ComputerName $machine.Name -ActivityName 'Installing the features of its roles' -NoDisplay -PassThru -ArgumentList (, $missing) -ScriptBlock {
+            try { $null = Install-WindowsFeature -Name $args[0] -IncludeAllSubFeature -IncludeManagementTools -WarningAction SilentlyContinue -ErrorAction Stop } catch { "$_" }
+        }
+        $null = Restart-LabVM -ComputerName $machine.Name -Wait
+        $missing = [string[]]@(Find-MissingFeatures -Machine $machine.Name -Names $missing)
+        if ($missing) { throw "'$($machine.Name)' is there, but Windows does not install $($missing -join ', ') in it. $said".Trim() }
+
+        # AutomatedLab sets up routing after the installation, so that had no effect.
+        if ($names -contains 'Routing') { $null = Install-Lab -Routing }
+    }
+}
+
 function Disable-PasswordExpiry {
     <#
     .SYNOPSIS
@@ -1041,7 +1089,10 @@ function Invoke-DeployLabCommand {
     $null = Import-Lab -Path (Get-LabDefinition).LabFilePath -NoValidation -NoDisplay -ErrorAction Stop
 
     $run = Invoke-InstallPhases -Wanted $Parameters['phases'] -StageOffset 2 -ExtraStages 2
-    if (-not $Parameters['phases']) { Remove-AnswerFiles -Machines (Get-InstalledMachineNames) }
+    if (-not $Parameters['phases']) {
+        Remove-AnswerFiles -Machines (Get-InstalledMachineNames)
+        Assert-RoleFeatures -Machines (Get-InstalledMachineNames)
+    }
 
     Set-CommandResult @{ labName = $labName; scriptPath = $scriptPath; phasesRun = @($run) }
 }
@@ -1060,7 +1111,10 @@ function Invoke-InstallLabCommand {
     }
 
     $run = Invoke-InstallPhases -Wanted $Parameters['phases']
-    if (-not $Parameters['phases']) { Remove-AnswerFiles -Machines (Get-InstalledMachineNames) }
+    if (-not $Parameters['phases']) {
+        Remove-AnswerFiles -Machines (Get-InstalledMachineNames)
+        Assert-RoleFeatures -Machines (Get-InstalledMachineNames)
+    }
 
     Set-CommandResult @{ labName = $labName; phasesRun = @($run) }
 }
@@ -1691,6 +1745,7 @@ function Invoke-ModifyLabCommand {
         $null = Start-LabVM -ComputerName $added -Wait
         Disable-PasswordExpiry -Machines $added
         Remove-AnswerFiles -Machines $added
+        Assert-RoleFeatures -Machines $added
     }
 
     if ($problems.Count -gt 0) {

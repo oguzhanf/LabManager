@@ -70,14 +70,17 @@ public sealed class WorkerHostLabTests : IClassFixture<WorkerFunctions>, IDispos
         Assert.Contains("FAILED These machines of 'lab1' are still there: lab1-DC1. AutomatedLab says: The machine is locked.", output);
     }
 
-    /// <summary>A lab with one machine, and a function that adds others to it.</summary>
-    private const string Deployed = """
+    private const string Deploy = """
         $folders = [pscustomobject]@{ labSources = "$env:ProgramData\LabSources"; machines = "$env:ProgramData\Machines" }
         Invoke-Job 'DeployLab' @{
             labName = 'lab1'; installationPassword = 'Example-Passw0rd'; folders = $folders
             script = "New-LabDefinition -Name 'lab1' -DefaultVirtualizationEngine HyperV`nAdd-LabMachineDefinition -Name 'lab1-DC1' -HostType HyperV -Role RootDC"
         }
 
+        """;
+
+    /// <summary>A lab with one machine, and a function that adds others to it.</summary>
+    private const string Deployed = Deploy + """
         function global:Import-LabDefinition { param($Name) $global:Definition = New-FakeLab -Name $Name -Engine 'HyperV' -VmPath "$env:ProgramData\Machines" }
         function global:Get-VM { }
         Set-Content "$env:ProgramData\AutomatedLab\Labs\lab1\Machines.xml" '<Machines><Machine><Name>lab1-DC1</Name></Machine></Machines>'
@@ -105,7 +108,7 @@ public sealed class WorkerHostLabTests : IClassFixture<WorkerFunctions>, IDispos
     {
         if (!OperatingSystem.IsWindows()) return;
 
-        var output = await RunAsync("$global:Fail['rules'] = 'The routing role must be in a root domain.', 'Admin user name may not be machine name'\n" + Deployed);
+        var output = await RunAsync("$global:Fail['rules'] = 'The routing role must be in a root domain.', 'Admin user name may not be machine name'\n" + Deploy);
 
         Assert.Contains("FAILED AutomatedLab refuses this lab, and nothing was created. lab1-DC1: The routing role must be in a root domain. lab1-DC1: Admin user name may not be machine name.", output);
         Assert.DoesNotContain(output, l => l.StartsWith("CALL Install-Lab", StringComparison.Ordinal));
@@ -121,7 +124,7 @@ public sealed class WorkerHostLabTests : IClassFixture<WorkerFunctions>, IDispos
         var output = await RunAsync("""
             $global:Fail['rules'] = "The machine 'lab1-DC1' does not have at least 2 network interfaces for routing", 'The DNS server client address 192.0.2.53 does not point to a valid DNS server in the lab'
 
-            """ + Deployed);
+            """ + Deploy);
 
         Assert.Single(output, l => l.StartsWith("DONE ", StringComparison.Ordinal));
         Assert.Contains("CALL Install-Lab VMs", output);
@@ -132,7 +135,7 @@ public sealed class WorkerHostLabTests : IClassFixture<WorkerFunctions>, IDispos
     {
         if (!OperatingSystem.IsWindows()) return;
 
-        var output = await RunAsync("$global:Fail['stray break'] = $true\n" + Deployed);
+        var output = await RunAsync("$global:Fail['stray break'] = $true\n" + Deploy);
 
         Assert.Contains(output, l => l.StartsWith("FAILED AutomatedLab stopped in the middle of 'Installing domains, routing and DHCP'", StringComparison.Ordinal));
     }
@@ -158,5 +161,23 @@ public sealed class WorkerHostLabTests : IClassFixture<WorkerFunctions>, IDispos
 
         // Otherwise nobody can sign in with the password of the lab after six weeks. A domain controller has no account of its own.
         Assert.Contains(calls, c => c.StartsWith("in lab1-SQL1, lab1-RTR1: ", StringComparison.Ordinal) && c.Contains("PasswordExpires = $false", StringComparison.Ordinal));
+    }
+
+    /// <summary>AutomatedLab restarts a machine while Windows still finishes a feature, and does not look whether it is there.</summary>
+    [Theory]
+    [InlineData("'Routing'", "DONE ")]
+    [InlineData("'Routing', 'The source files could not be found.', 'Routing'", "FAILED 'lab1-RTR1' is there, but Windows does not install Routing in it. The source files could not be found.")]
+    public async Task AMachineWithoutTheFeatureOfItsRole_GetsIt_OrTheJobSaysWhyNot(string answers, string end)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var output = await RunAsync(Deployed + $"""
+            $global:Answers.AddRange(@({answers}))
+            Add-Machines 'lab1-RTR1 -Role Routing'
+            """);
+
+        Assert.StartsWith(end, output.Last(l => l.StartsWith("DONE ", StringComparison.Ordinal) || l.StartsWith("FAILED ", StringComparison.Ordinal)));
+        Assert.Contains("CALL Restart-LabVM lab1-RTR1", output);
+        Assert.Equal(end == "DONE ", output.Contains("CALL Install-Lab Routing")); // sets it up
     }
 }

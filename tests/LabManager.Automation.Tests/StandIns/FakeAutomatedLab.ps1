@@ -6,6 +6,7 @@ $global:Azure = @{}                                        # every resource, by 
 $global:Sent = $null; $global:SentParameters = @{}         # the last template that reached Azure
 $global:Sub = '/subscriptions/22222222-2222-2222-2222-222222222222'
 $global:Fail = @{}                                         # what goes wrong, by place
+$global:Answers = New-Object System.Collections.ArrayList  # what machines answer, one command after the other
 
 function global:Note { param([string]$Text) $null = $global:Calls.Add($Text) }
 
@@ -175,7 +176,7 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
     function Add-LabMachineDefinition { [CmdletBinding()] param($Name, $Size, $Role, $HostType = 'Azure')
         foreach ($m in @($global:Machines | Where-Object { $_.Name -eq $Name })) { $global:Machines.Remove($m) }   # the definition was loaded again since
         $port = 5000 + 4 * $global:Machines.Count
-        $null = $global:Machines.Add([pscustomobject]@{ Name = $Name; ResourceName = $Name; HostType = $HostType; Size = $Size; SkipDeployment = $false; Disks = @(); Roles = $(if ($Role) { , @([pscustomobject]@{ Name = $Role }) }); LoadBalancerRdpPort = $port; InstallationUser = [pscustomobject]@{ Password = 'Example "Passw0rd' }; OperatingSystem = [pscustomobject]@{ BaseDiskPath = $null } }) }
+        $null = $global:Machines.Add([pscustomobject]@{ Name = $Name; ResourceName = $Name; HostType = $HostType; Size = $Size; SkipDeployment = $false; Disks = @(); Roles = $(if ($Role) { , @([pscustomobject]@{ Name = $Role }) }); LoadBalancerRdpPort = $port; InstallationUser = [pscustomobject]@{ Password = 'Example "Passw0rd' }; OperatingSystem = [pscustomobject]@{ BaseDiskPath = $null; Installation = 'Server' } }) }
     function Get-LabMachineDefinition { [CmdletBinding()] param([string[]]$ComputerName, [switch]$All) $global:Machines | Where-Object { -not $ComputerName -or $ComputerName -contains $_.Name } }
     function Get-LabDefinition { [CmdletBinding()] param() $global:Definition }
     function Export-LabDefinition { [CmdletBinding()] param([switch]$Force, [switch]$ExportDefaultUnattendedXml)
@@ -196,7 +197,10 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
         $wanted = @($Role | ForEach-Object { if ($_ -eq 'SQLServer') { 'SQLServer2019', 'SQLServer2022' } else { $_ } })   # some roles stand for several
         $global:Machines | Where-Object { (-not $ComputerName -or $ComputerName -contains $_.Name) -and (-not $Role -or @($_.Roles | Where-Object { $_ -and $wanted -contains $_.Name }).Count) } }
     function Start-LabVM { [CmdletBinding()] param([string[]]$ComputerName, [switch]$All, [switch]$Wait) Note "Start-LabVM $($ComputerName -join ', ')" }
-    function Invoke-LabCommand { [CmdletBinding()] param([string[]]$ComputerName, $ActivityName, [scriptblock]$ScriptBlock, [object[]]$ArgumentList, [switch]$NoDisplay) Note "in $($ComputerName -join ', '): $("$ScriptBlock".Trim())" }
+    function Restart-LabVM { [CmdletBinding()] param([string[]]$ComputerName, [switch]$Wait) Note "Restart-LabVM $($ComputerName -join ', ')" }
+    function Invoke-LabCommand { [CmdletBinding()] param([string[]]$ComputerName, $ActivityName, [scriptblock]$ScriptBlock, [object[]]$ArgumentList, [switch]$NoDisplay, [switch]$PassThru)
+        Note "in $($ComputerName -join ', '): $("$ScriptBlock".Trim())"
+        if ($PassThru -and $global:Answers.Count) { $global:Answers[0]; $global:Answers.RemoveAt(0) } }
     function Sync-LabAzureLabSources { [CmdletBinding()] param($Filter, [switch]$NoDisplay) Note "upload $Filter" }
     function Install-Lab {
         [CmdletBinding()] param([switch]$NetworkSwitches, [switch]$BaseImages, [switch]$VMs, [switch]$AzureServices, [switch]$Domains, [switch]$Routing, [switch]$DHCP, [switch]$AdTrusts, [switch]$SQLServers, [switch]$WebServers, [switch]$StartRemainingMachines, [switch]$PostInstallations, [switch]$InstallRdsCertificates, [switch]$InstallSshKnownHosts, [switch]$PostDeploymentTests)

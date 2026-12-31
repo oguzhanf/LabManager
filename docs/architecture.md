@@ -248,6 +248,8 @@ that AutomatedLab leaves:
 - The answer file of the Windows setup has the password of the administrator in it. A job removes it from new machines.
 - The password of a machine's own administrator would expire after six weeks. AutomatedLab prevents that in a new lab, and
   a job for machines that are added to one.
+- For some roles, AutomatedLab installs Windows features in the background, and does not look at what comes out. A job
+  looks into the machines, installs what is missing, and fails with the answer of Windows when that does not work.
 - `Remove-Lab` reports errors on its way and counts on going on. So the job lets it, and then looks whether the machines
   and the definition are gone.
 - At the start of a new lab, AutomatedLab would download LabSources and the tools of Sysinternals again. This is off.
