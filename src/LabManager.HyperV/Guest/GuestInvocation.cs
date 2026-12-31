@@ -100,7 +100,7 @@ internal static class GuestInvocation
         new(
             powerShellPath,
             [
-                "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-ExecutionPolicy", "Bypass",
+                "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                 "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(Bootstrap)),
             ],
             request.ToStdinJson());

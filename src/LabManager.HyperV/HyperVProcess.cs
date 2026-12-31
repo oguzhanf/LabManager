@@ -66,7 +66,7 @@ public sealed record HyperVOperationResult
 
         if (line is null)
         {
-            var text = (output.StdErr.Length > 0 ? output.StdErr : output.StdOut).Trim();
+            var text = PowerShellErrors.Read(output.StdErr) is { Length: > 0 } errors ? errors : output.StdOut.Trim();
 
             return new HyperVOperationResult
             {
@@ -147,8 +147,7 @@ public sealed class PowerShellProcessRunner(string? stateDirectory = null) : IHy
         if (profile is null) ModuleFolders.Restrict(psi);
         else CleanProfile.Apply(psi, profile.Path);
 
-        // Without a format, PowerShell writes errors as XML when the command is encoded.
-        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-NoLogo", "-OutputFormat", "Text", "-ExecutionPolicy", "Bypass", "-EncodedCommand" })
+        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-NoLogo", "-ExecutionPolicy", "Bypass", "-EncodedCommand" })
             psi.ArgumentList.Add(arg);
 
         psi.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(invocation.Script)));

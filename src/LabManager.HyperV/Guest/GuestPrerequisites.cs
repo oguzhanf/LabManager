@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using LabManager.Core.PowerShell;
 
 namespace LabManager.HyperV.Guest;
 
@@ -138,7 +139,7 @@ public sealed class GuestPrerequisites(string? powerShellPath = null) : IGuestCh
     {
         var spec = new GuestProcessSpec(
             _powerShell,
-            ["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-ExecutionPolicy", "Bypass",
+            ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
              "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(CollectScript))],
             vmName);
 
@@ -166,7 +167,7 @@ public sealed class GuestPrerequisites(string? powerShellPath = null) : IGuestCh
         }
         catch (JsonException)
         {
-            var detail = string.IsNullOrWhiteSpace(result.Stderr) ? "no usable output" : result.Stderr.Trim();
+            var detail = PowerShellErrors.Read(result.Stderr) is { Length: > 0 } errors ? errors : "no usable output";
             return new GuestReadiness { Blocker = new GuestError(GuestErrorCode.HostError, $"Could not read VM facts: {detail}") };
         }
     }

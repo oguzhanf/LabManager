@@ -1,4 +1,5 @@
 using System.Text.Json;
+using LabManager.Core.PowerShell;
 
 namespace LabManager.HyperV.Guest;
 
@@ -101,10 +102,10 @@ public sealed class GuestSession(string? powerShellPath = null)
         {
             if (result.Cancelled) return Finish(GuestErrorCode.Cancelled, "Cancelled.");
             if (result.TimedOut) return Finish(GuestErrorCode.Timeout, "The operation timed out.");
-            if (failure is not null) return new GuestRunResult { Lines = lines.ToList(), Error = failure };
+            if (failure is not null) return new GuestRunResult { Lines = lines.ToList(), Error = Explain(failure, request) };
             if (!sawDone)
             {
-                var detail = string.IsNullOrWhiteSpace(result.Stderr) ? $"exit code {result.ExitCode}" : result.Stderr.Trim();
+                var detail = PowerShellErrors.Read(result.Stderr) is { Length: > 0 } errors ? errors : $"exit code {result.ExitCode}";
                 return Finish(GuestErrorCode.HostError, $"The host process ended without a result: {detail}");
             }
 
@@ -114,4 +115,10 @@ public sealed class GuestSession(string? powerShellPath = null)
         GuestRunResult Finish(GuestErrorCode code, string message) =>
             new() { Lines = lines.ToList(), Error = new GuestError(code, message) };
     }
+
+    /// <summary>Windows only says that the credential is invalid. How the name is written decides where it looks for the account.</summary>
+    internal static GuestError Explain(GuestError error, GuestRequest request) => error.Code != GuestErrorCode.BadCredential ? error : error with
+    {
+        Message = $@"{request.VmName} does not accept '{request.UserName}' with the stored password. An account of the machine itself is written as .\name, and one of a domain as domain\name.",
+    };
 }

@@ -84,8 +84,6 @@ public static class CleanupHostScanner
         ModuleFolders.Restrict(info);
         info.ArgumentList.Add("-NoProfile");
         info.ArgumentList.Add("-NonInteractive");
-        info.ArgumentList.Add("-OutputFormat"); // or errors are XML
-        info.ArgumentList.Add("Text");
         info.ArgumentList.Add("-EncodedCommand");
         info.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(Script)));
 
@@ -103,7 +101,7 @@ public static class CleanupHostScanner
         }
 
         if (process.ExitCode != 0)
-            throw new InvalidOperationException($"Hyper-V scan failed: {(await stderr).Trim()}");
+            throw new InvalidOperationException($"Hyper-V scan failed: {PowerShellErrors.Read(await stderr)}");
 
         return Parse(await stdout);
     }
