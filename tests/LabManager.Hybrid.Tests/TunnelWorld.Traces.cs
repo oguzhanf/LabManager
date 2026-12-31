@@ -29,6 +29,7 @@ internal sealed partial class TunnelWorld
         Get-ChildItem C:\Windows\System32\ras\*.pbk -ErrorAction SilentlyContinue | Select-String '^\[(.+)\]' | ForEach-Object { "phone book $($_.Matches[0].Groups[1].Value)" }
         netsh.exe routing ip nat dump | Where-Object { $_ -match '^\s*(add|set) ' } | ForEach-Object { "nat $("$_".Trim())" }
         foreach ($store in @(), @('-user')) { certutil.exe @store -csp 'Microsoft Software Key Storage Provider' -key | Where-Object { $_ -match 'LabManager' } | ForEach-Object { "private key $("$_".Trim())" } }
+        Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue | ForEach-Object { "task $($_.TaskName)" }
         Get-ChildItem $env:TEMP\labmanager-* -ErrorAction SilentlyContinue | ForEach-Object { "file $($_.Name)" }
         """;
 

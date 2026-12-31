@@ -64,46 +64,14 @@ public class TunnelLiveTests(ITestOutputHelper output)
             await world.AssertTrafficAsync();
         });
 
-        // One packet can get lost while the two ends agree on new keys.
-        foreach (var (from, to) in ((string, string)[])[(AzureMachine, MachineAddress), (Machine, AzureMachineAddress)])
+        // Azure cannot open the tunnel, so it has to stay usable without traffic.
+        await world.TryAsync("Azure reaches the lab after 12 minutes without traffic", async () =>
         {
-            var failures = world.Failures;
-            await world.TryAsync($"{from} gets answers after 12 minutes without traffic", async () =>
-            {
-                await world.IdleAsync(minutes: 12);
-                Assert.InRange(await world.PingAsync(from, to), 3, 4);
-            });
-            if (world.Failures > failures) await world.TryAsync("What wakes the tunnel up", () => ExploreIdleAsync(world));
-        }
+            await world.IdleAsync(minutes: 12);
+            Assert.Equal(4, await world.PingAsync(AzureMachine, MachineAddress));
+        });
 
         world.AssertAllWorked();
-    }
-
-    /// <summary>For whoever looks for the cause.</summary>
-    private static async Task ExploreIdleAsync(TunnelWorld world)
-    {
-        async Task PingBothWaysAsync(string when)
-        {
-            for (var i = 1; i <= 3; i++) world.Log($"  {when}, {i}: Azure to the lab {await world.PingAsync(AzureMachine, MachineAddress)} of 4");
-            for (var i = 1; i <= 3; i++) world.Log($"  {when}, {i}: the lab to Azure {await world.PingAsync(Machine, AzureMachineAddress)} of 4");
-            world.Log($"  {when}, at last: Azure to the lab {await world.PingAsync(AzureMachine, MachineAddress)} of 4");
-        }
-
-        await PingBothWaysAsync("After the idle time");
-
-        await world.DoAsync(Router, "Set-NetFirewallSetting -MaxSAIdleTimeSeconds 3600");
-        await world.DoAsync(AzureGateway, HangUp);
-        await world.WaitForTunnelAsync(isUp: true);
-        await world.AssertTrafficAsync();
-        await world.IdleAsync(minutes: 8);
-        await PingBothWaysAsync("With an idle limit of an hour in the gateway machine");
-
-        for (var i = 0; i < 9; i++)
-        {
-            await world.LinesAsync(Router, $"ping.exe -n 1 -w 1000 {AzureMachineAddress}");
-            await world.IdleAsync(minutes: 1);
-        }
-        await PingBothWaysAsync("With a ping of the gateway machine every minute");
     }
 
     // ---- repairs ----

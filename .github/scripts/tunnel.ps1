@@ -188,7 +188,9 @@ $logEverything = {
 
 <# Azure's gateway: a VPN server, and an answer to the question which public address somebody has. #>
 $becomeAzure = {
-    Set-NetFirewallProfile -All -Enabled False
+    # Everything gets in, only its own address in the virtual network does not answer pings.
+    Set-NetFirewallProfile -All -Enabled True -DefaultInboundAction Allow
+    New-NetFirewallRule -DisplayName 'No answer to pings' -Direction Inbound -Protocol ICMPv4 -LocalAddress 10.0.0.4 -Action Block | Out-Null
     # Routing and Remote Access also listens on port 443, for another kind of VPN. The address service needs that port.
     netsh.exe http add iplisten ipaddress=127.0.0.1 | Out-Null
     Import-Module RemoteAccess
