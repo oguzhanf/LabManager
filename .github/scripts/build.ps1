@@ -29,7 +29,10 @@ param(
     [Parameter(ParameterSetName = 'Pictures', Mandatory)] [string] $PicturesFor,
 
     # A commit message with [forms] in it, [forms rule nat] for these forms only, or [forms rule Dark] for dark pictures.
-    [Parameter(ParameterSetName = 'Forms', Mandatory)] [string] $FormsFor
+    [Parameter(ParameterSetName = 'Forms', Mandatory)] [string] $FormsFor,
+
+    # Builds an installer for trying it out. It is no release: no installed copy takes it as an update.
+    [Parameter(ParameterSetName = 'Installer', Mandatory)] [switch] $Installer
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -187,5 +190,16 @@ switch ($PSCmdlet.ParameterSetName) {
         }
         Show-Pictures ($forms ? "the forms $($forms -join ', ')" : 'all forms') pictures/forms
         if (-not $isGood) { exit 1 }
+    }
+
+    'Installer' {
+        # Each run has a number of its own. With it, the version is above the last release, and below the next one when
+        # that gets another second number. So Windows installs each over the one before.
+        $last = [version] (Select-Xml '//Version' Directory.Build.props).Node.InnerText
+        $version = "$($last.Major).$($last.Minor).$env:GITHUB_RUN_NUMBER"
+        tools/build-installer.ps1 -WithoutSignature -Version $version
+
+        $file = Get-Item "artifacts/LabManager-$version.msi"
+        Write-Annotation notice "$($file.Name), $([int] ($file.Length / 1MB)) MB. To get it: gh run download $env:GITHUB_RUN_ID -n $($file.Name)"
     }
 }

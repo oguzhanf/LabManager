@@ -22,7 +22,7 @@ By contributing, you agree that your contribution is licensed under the MIT lice
 ## Builds on GitHub
 
 GitHub builds every push to a branch: the solution, the sample build and all test projects, as administrator on
-Windows Server. That takes two to three minutes.
+Windows Server. That takes three to four minutes.
 
 ```powershell
 git push origin my-branch
@@ -33,10 +33,15 @@ tools/wait-for-build.ps1   # waits for the last commit, then shows what 'gh run 
 - A newer push to the same branch cancels the older build.
 - After the build, `tools/verify-app.ps1` starts the app with settings that another program could have made, and checks
   that they do not count. Then it opens the app itself, the one without sample data.
-- Two more jobs take some minutes longer, so they only run when the message of the last commit asks for them:
+- Three more jobs take longer, so they only run when the message of the last commit asks for them:
   - `[install]` installs and updates AutomatedLab from the PowerShell Gallery, and sets up what else it needs, the way
     the app does. Then it opens the app and waits for the worker.
   - `[live]` runs the tests that need a real Hyper-V host. `.github/scripts/live.ps1` puts on the machine what they need.
+  - `[installer]` builds an installer to try out, which GitHub keeps for 14 days, and does with it what a user does.
+    `.github/scripts/try-installer.ps1` installs it on a computer without Lab Manager, over version 0.1.0 and below a
+    later version, uses the app, uninstalls it and lists what is left. The pictures of that are kept for three days. The
+    third number of its version is the number of the run. It is no release: it has no signature, so no installed copy
+    takes it as an update.
 
 To see the app, ask for pictures in the message of the last commit. GitHub keeps them for three days, and the
 annotations have the command that downloads them.

@@ -1,7 +1,7 @@
 #Requires -Version 7
 <#
 .SYNOPSIS
-  Publishes Lab Manager (Release, win-x64, self-contained) and builds the signed MSI into artifacts/.
+  Publishes Lab Manager (Release, win-x64, self-contained) and builds the MSI into artifacts/, signed for the updates of the app.
 .DESCRIPTION
   Writes artifacts/LabManager-<version>.msi, .msi.sha256 and .msi.sig.
   The version comes from <Version> in Directory.Build.props. Does not install anything.
@@ -15,7 +15,19 @@
   src/LabManager.App/update-public-key.txt and embedded in the app; commit that file when it changes.
 
   The MSI itself is not Authenticode-signed, so Windows SmartScreen warns on first run.
+.EXAMPLE
+  tools/build-installer.ps1
+.EXAMPLE
+  tools/build-installer.ps1 -WithoutSignature -Version 0.1.57
 #>
+param(
+  # For trying it out: writes no .sig, and neither needs a key nor creates one. The app still has the public key of the
+  # releases, so it installs the next one by itself.
+  [switch] $WithoutSignature,
+
+  # Instead of the one in Directory.Build.props.
+  [string] $Version
+)
 $ErrorActionPreference = 'Stop'
 
 $root      = Split-Path $PSScriptRoot -Parent
@@ -60,24 +72,28 @@ function Get-UpdateSigningKey {
   return $ecdsa
 }
 
-$signer    = Get-UpdateSigningKey
-$publicKey = [Convert]::ToBase64String($signer.ExportSubjectPublicKeyInfo())
-$current   = if (Test-Path $publicFile) { (Get-Content $publicFile -Raw).Trim() } else { '' }
-if ($current -ne $publicKey) {
-  [IO.File]::WriteAllText($publicFile, "$publicKey`n", [Text.UTF8Encoding]::new($false))
-  Write-Host "Wrote the current public key to $publicFile. Commit it." -ForegroundColor Yellow
+if (-not $WithoutSignature) {
+  $signer    = Get-UpdateSigningKey
+  $publicKey = [Convert]::ToBase64String($signer.ExportSubjectPublicKeyInfo())
+  $current   = if (Test-Path $publicFile) { (Get-Content $publicFile -Raw).Trim() } else { '' }
+  if ($current -ne $publicKey) {
+    [IO.File]::WriteAllText($publicFile, "$publicKey`n", [Text.UTF8Encoding]::new($false))
+    Write-Host "Wrote the current public key to $publicFile. Commit it." -ForegroundColor Yellow
+  }
 }
 
 if (Test-Path $artifacts) { Remove-Item $artifacts -Recurse -Force }
 New-Item -ItemType Directory -Path $publish, $wixOut | Out-Null
+$otherVersion = @(if ($Version) { "-p:Version=$Version" })
 
 # Deterministic + ContinuousIntegrationBuild turn on the PathMap in Directory.Build.props, so no
 # local paths end up in the binaries. DebugType=none keeps .pdb files out of the output.
-# update-public-key.txt (written above) is embedded in the app by this build.
+# update-public-key.txt is embedded in the app by this build.
 dotnet publish (Join-Path $root 'src\LabManager.App\LabManager.App.csproj') `
   -c Release -r win-x64 --self-contained true `
   -p:DebugType=none -p:DebugSymbols=false `
   -p:Deterministic=true -p:ContinuousIntegrationBuild=true `
+  @otherVersion `
   -o $publish
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)" }
 
@@ -87,7 +103,8 @@ if ($pdbs) { throw "Publish output contains .pdb files: $($pdbs.Name -join ', ')
 dotnet build (Join-Path $root 'installer\LabManager.Installer.wixproj') `
   -c Release `
   "-p:AppPublishDir=$publish\" `
-  "-p:OutputPath=$wixOut\"
+  "-p:OutputPath=$wixOut\" `
+  @otherVersion
 if ($LASTEXITCODE -ne 0) { throw "MSI build failed ($LASTEXITCODE)" }
 
 $built = Get-ChildItem $wixOut -Recurse -Filter 'LabManager-*.msi' | Select-Object -First 1
@@ -100,22 +117,24 @@ Move-Item $built.FullName $msi
 $hash = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText("$msi.sha256", "$hash  $($built.Name)`n", [Text.UTF8Encoding]::new($false))
 
-# Detached signature over the SHA-256 digest (the digest the app computes after it downloads the MSI).
-# SignHash returns the IEEE P1363 form (r then s, 64 bytes); the .sig file holds it as base64.
-$digest    = [Convert]::FromHexString($hash)
-$signature = $signer.SignHash($digest)
-[IO.File]::WriteAllText("$msi.sig", [Convert]::ToBase64String($signature) + "`n", [Text.UTF8Encoding]::new($false))
+if (-not $WithoutSignature) {
+  # Detached signature over the SHA-256 digest (the digest the app computes after it downloads the MSI).
+  # SignHash returns the IEEE P1363 form (r then s, 64 bytes); the .sig file holds it as base64.
+  $digest    = [Convert]::FromHexString($hash)
+  $signature = $signer.SignHash($digest)
+  [IO.File]::WriteAllText("$msi.sig", [Convert]::ToBase64String($signature) + "`n", [Text.UTF8Encoding]::new($false))
 
-# Self-check against the public key file that was embedded in this build.
-$check = [System.Security.Cryptography.ECDsa]::Create()
-$read = 0
-$check.ImportSubjectPublicKeyInfo([Convert]::FromBase64String((Get-Content $publicFile -Raw).Trim()), [ref]$read)
-if (-not $check.VerifyHash($digest, $signature)) { throw 'The new signature does not verify against src/LabManager.App/update-public-key.txt.' }
-$check.Dispose()
-$signer.Dispose()
+  # Self-check against the public key file that was embedded in this build.
+  $check = [System.Security.Cryptography.ECDsa]::Create()
+  $read = 0
+  $check.ImportSubjectPublicKeyInfo([Convert]::FromBase64String((Get-Content $publicFile -Raw).Trim()), [ref]$read)
+  if (-not $check.VerifyHash($digest, $signature)) { throw 'The new signature does not verify against src/LabManager.App/update-public-key.txt.' }
+  $check.Dispose()
+  $signer.Dispose()
+}
 
 Remove-Item $wixOut -Recurse -Force
 
 Write-Host "MSI:    $msi ($([math]::Round((Get-Item $msi).Length / 1MB, 1)) MB)"
 Write-Host "SHA256: $hash"
-Write-Host "SIG:    $msi.sig (verified against the embedded public key)"
+Write-Host $($WithoutSignature ? 'SIG:    none, so no installed copy takes this as an update' : "SIG:    $msi.sig (verified against the embedded public key)")

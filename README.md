@@ -71,7 +71,12 @@ community and is released under the MIT license. Lab Manager is not affiliated w
    **More info**, then **Run anyway**, if you trust the release. You can compare the file with the
    `.sha256` published next to it.
 
-The installer puts the app in `%ProgramFiles%\Lab Manager` and adds a Start menu shortcut.
+The installer puts the app in `%ProgramFiles%\Lab Manager` and adds a Start menu shortcut. A newer version replaces the
+one that is installed, and keeps settings, conversations and jobs.
+
+Uninstalling removes only the app. Your labs, machines and networks, AutomatedLab and its folders stay as they are. What
+Lab Manager has saved stays in `%ProgramData%\LabManager` for the next installation: settings, conversations, job logs,
+guest credentials and the SSH key for guests. Delete that folder if you do not need them any more.
 
 ### Update signing
 
@@ -93,11 +98,12 @@ dotnet test LabManager.slnx --no-build
 
 GitHub does both for every push, see [CONTRIBUTING.md](CONTRIBUTING.md#builds-on-github).
 
-To build the installer, run `tools/build-installer.ps1` in PowerShell 7. It publishes the app, builds
+To build the installer of a release, run `tools/build-installer.ps1` in PowerShell 7. It publishes the app, builds
 `artifacts/LabManager-X.Y.Z.msi` with the WiX toolset (restored from NuGet) and writes the `.sha256` and
 `.sig` files. It signs with the key in `%LOCALAPPDATA%\LabManager-release\update-signing-key.bin` and creates
 a new key there if none exists, then writes the public half to `src/LabManager.App/update-public-key.txt`.
 A copy you build with your own key updates only from releases that you sign. The script does not install anything.
+For an installer to try out, add `-WithoutSignature -Version 0.1.57`: that needs no key and leaves the public one alone.
 
 Tests marked as live need a Hyper-V host and are skipped unless you set `LABMANAGER_LIVE_TESTS=1`.
 
@@ -150,8 +156,9 @@ for the design and [docs/design-system.md](docs/design-system.md) for the look o
 
 ## Reporting issues
 
-Please open an issue at <https://github.com/oguzhanf/LabManager/issues>. Remove passwords, keys and host
-names from logs before you attach them.
+Please open an issue at <https://github.com/oguzhanf/LabManager/issues>. The app writes its log to
+`%ProgramData%\LabManager\labmanager-diagnostics.log`. Remove passwords, keys and host names from logs before you
+attach them.
 
 ## Third-party software
 

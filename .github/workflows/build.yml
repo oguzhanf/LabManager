@@ -94,6 +94,42 @@ jobs:
         if: ${{ !cancelled() }}
         run: .github/scripts/live.ps1 -ShowOutput
 
+  # Builds what a user installs, and does with it what a user does. It is no release.
+  installer:
+    name: Installer
+    if: contains(github.event.head_commit.message, '[installer]')
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build it
+        run: .github/scripts/build.ps1 -Installer
+      - name: Keep it
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: artifacts/*.msi
+          archive: false # The file itself: its name is the name of the artifact.
+          retention-days: 14
+          if-no-files-found: error
+      - name: Install it on a new computer
+        run: .github/scripts/try-installer.ps1 -OnNewComputer
+      - name: Build version 0.1.0 and a later one
+        if: ${{ !cancelled() }}
+        run: .github/scripts/try-installer.ps1 -BuildOthers
+      - name: Install it over version 0.1.0, and the later one over it
+        if: ${{ !cancelled() }}
+        run: .github/scripts/try-installer.ps1 -OverOldVersion
+      - name: Keep the pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-pictures
+          path: pictures
+          retention-days: 3
+          if-no-files-found: ignore
+
   sample:
     name: Sample build
     runs-on: windows-2025
