@@ -22,8 +22,8 @@ $results = Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'results'
 $work = 'D:\live' # the drive with the most room
 New-Item $results, $work -ItemType Directory -Force | Out-Null
 
-# Windows Server 2022, evaluation, English.
-$windows = 'https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x409&culture=en-us&country=US'
+# Windows Server 2025, evaluation, English. The one of 2022 is older than the boot files that the tools of this machine want.
+$windows = 'https://go.microsoft.com/fwlink/?linkid=2293312&clcid=0x409&culture=en-us&country=us'
 
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $laps = [ordered]@{}
@@ -60,8 +60,14 @@ function New-WindowsDisk([string] $Path, [string] $Iso, [int] $Index, [string] $
 
         $output = dism.exe /Apply-Image "/ImageFile:${media}:\sources\install.wim" "/Index:$Index" /ApplyDir:W:\
         if ($LASTEXITCODE -ne 0) { throw "Windows could not be put on the disk: $($output | Select-Object -Last 5)" }
+        # AutomatedLab does it like this. The tool of a new Windows can refuse an older one.
         $output = bcdboot.exe W:\Windows /s S: /f UEFI /v
-        if ($LASTEXITCODE -ne 0) { throw "The disk could not be made ready to start (code $LASTEXITCODE): $($output -join "`n")`n$(Get-Volume S, W | Format-Table | Out-String)" }
+        Write-Host "       bcdboot of this machine: code $LASTEXITCODE, EFI_EX in the image: $(Test-Path W:\Windows\Boot\EFI_EX)"
+        if ($LASTEXITCODE -ne 0) {
+            $output | Out-Host
+            $output = W:\Windows\System32\bcdboot.exe W:\Windows /s S: /f UEFI /v
+            if ($LASTEXITCODE -ne 0) { throw "The disk could not be made ready to start (code $LASTEXITCODE): $($output -join "`n")" }
+        }
 
         New-Item W:\Windows\Panther -ItemType Directory -Force | Out-Null
         Set-Content W:\Windows\Panther\unattend.xml @"
