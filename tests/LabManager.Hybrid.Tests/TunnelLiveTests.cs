@@ -14,12 +14,22 @@ public class TunnelLiveTests(ITestOutputHelper output)
         var world = new TunnelWorld(output);
         var before = await world.ReadTracesAsync();
 
-        await LinkAsync(world, "A new link with a gateway of the size Basic, in a lab without a way out", GatewaySizes.Basic, hostUsesLink: true);
+        await LinkAsync(world, "A new link with a gateway of the size Basic, in a lab without a way out", GatewaySizes.Basic, hostUsesLink: true, withNames: true);
         await world.TryAsync("A file gets to the other side, both ways", () => AssertFilesAsync(world));
         await world.TryAsync("This host reaches the machine in Azure", async () =>
             Assert.Equal(4, (await AskHostAsync($"ping.exe -n 4 -w 3000 {AzureMachineAddress}; exit 0")).Count(l => l.Contains("TTL="))));
+        await world.TryAsync("Both sides and this host find the names of the other side", () => AssertNamesAsync(world));
         await world.TryAsync("Both ends say that all is well", () => AssertIsHealthyAsync(world));
         await world.TryAsync("How large a packet can be", () => MeasurePacketsAsync(world));
+
+        await world.TryAsync("Found and repaired: the DNS server of the lab does not ask Azure any more", async () =>
+        {
+            await world.DoAsync(Machine, $"Remove-DnsServerZone -Name {AzureZone} -Force; Clear-DnsServerCache -Force");
+            Assert.Equal("names", (await world.DiagnoseAsync()).Diagnosis.Cause?.Id);
+
+            await world.ApplyAsync(await world.Service.PlanRepairAsync(await world.FindLinkAsync(), null, KeySource.Generated, null, default));
+            await AssertNamesAsync(world);
+        });
 
         await world.TryAsync("Removing the link takes away what it has made", async () =>
         {
@@ -47,7 +57,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
     {
         var world = new TunnelWorld(output);
         await DescribeRouterAsync(world);
-        await LinkAsync(world, "A new link", GatewaySizes.Basic, hostUsesLink: false);
+        await LinkAsync(world, "A new link", GatewaySizes.Basic);
 
         await world.TryAsync("The tunnel comes back after a restart of the gateway machine", async () =>
         {
@@ -145,7 +155,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
     public async Task ABrokenLink_IsDiagnosedAndRepaired_WhateverBrokeIt()
     {
         var world = new TunnelWorld(output);
-        await LinkAsync(world, "A new link", GatewaySizes.Basic, hostUsesLink: false);
+        await LinkAsync(world, "A new link", GatewaySizes.Basic);
 
         foreach (var broken in Breakages)
         {
@@ -196,7 +206,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
         await DescribeRouterAsync(world);
         var before = await world.ReadTracesAsync();
 
-        await LinkAsync(world, "A new link with a gateway of the size VpnGw1AZ, on the router of the lab", GatewaySizes.VpnGw1AZ, hostUsesLink: false);
+        await LinkAsync(world, "A new link with a gateway of the size VpnGw1AZ, on the router of the lab", GatewaySizes.VpnGw1AZ);
         await world.TryAsync("The lab still reaches the internet", () => AssertInternetAsync(world));
         await world.TryAsync("A file gets to the other side, both ways", () => AssertFilesAsync(world));
         await world.TryAsync("Both ends say that all is well", () => AssertIsHealthyAsync(world));
@@ -268,11 +278,11 @@ public class TunnelLiveTests(ITestOutputHelper output)
     private static async Task DescribeRouterAsync(TunnelWorld world) =>
         world.Log($"---- {Router}, as AutomatedLab leaves it\n{string.Join('\n', await world.LinesAsync(Router, DescribeService))}");
 
-    private static async Task LinkAsync(TunnelWorld world, string what, string gatewaySize, bool hostUsesLink)
+    private static async Task LinkAsync(TunnelWorld world, string what, string gatewaySize, bool hostUsesLink = false, bool withNames = false)
     {
         await world.TryAsync(what, async () =>
         {
-            await world.ApplyAsync(await world.PlanNewAsync(gatewaySize, hostUsesLink));
+            await world.ApplyAsync(await world.PlanNewAsync(gatewaySize, hostUsesLink, withNames));
             await world.WaitForTunnelAsync(isUp: true);
         }, isNeeded: true);
         await world.TryAsync("Machines on both sides reach each other", () => world.AssertTrafficAsync(), isNeeded: true);
@@ -296,6 +306,13 @@ public class TunnelLiveTests(ITestOutputHelper output)
         Assert.Equal("Connected", entry.StatusText);
         Assert.True(entry.IsUp);
         Assert.True(entry.Tunnel?.Value is { BytesIn: > 100_000_000, BytesOut: > 100_000_000 }, "The interface has not counted the files.");
+    }
+
+    private static async Task AssertNamesAsync(TunnelWorld world)
+    {
+        Assert.Equal(AzureMachineAddress, await world.ResolveAsync(Machine, $"server.{AzureZone}", MachineAddress));
+        Assert.Equal(MachineAddress, await world.ResolveAsync(AzureMachine, $"server.{LabZone}", AzureMachineAddress));
+        Assert.Contains(AzureMachineAddress, await AskHostAsync($"Clear-DnsClientCache; (Resolve-DnsName server.{AzureZone} -Type A -DnsOnly).IPAddress"));
     }
 
     /// <summary>For the documentation: Azure drops packets in pieces, and this tells which ones fit.</summary>

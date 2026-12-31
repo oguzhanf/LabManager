@@ -15,7 +15,12 @@ internal sealed partial class TunnelWorld
 
         """;
 
-    private const string MachineTraces = ShowBoth + """
+    private const string ForwarderTraces = """
+        if (Get-Command Get-DnsServerZone -ErrorAction SilentlyContinue) { Get-DnsServerZone | Where-Object { $_.ZoneType -eq 'Forwarder' } | ForEach-Object { "forwarder $($_.ZoneName)" } }
+
+        """;
+
+    private const string MachineTraces = ShowBoth + ForwarderTraces + """
         Show-Both address { param($store) Get-NetIPAddress -AddressFamily IPv4 -PolicyStore $store -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notmatch $automatic } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" } }
         Show-Both route { param($store) Get-NetRoute -AddressFamily IPv4 -PolicyStore $store -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -notmatch $own } | ForEach-Object { "$($_.DestinationPrefix) through $($_.NextHop)" } }
         Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.ServerAddresses } | ForEach-Object { "dns servers $($_.ServerAddresses -join ', ')" }
@@ -47,6 +52,7 @@ internal sealed partial class TunnelWorld
         var lines = new List<string>();
         foreach (var machine in _inventory.GetVirtualMachines().Select(m => m.Name).Where(n => n.StartsWith("lab")).Order())
             lines.AddRange((await LinesAsync(machine, MachineTraces)).Select(l => $"{machine} {l}"));
+        lines.AddRange((await LinesAsync(AzureMachine, ForwarderTraces)).Select(l => $"{AzureMachine} {l}"));
         lines.AddRange((await AskHostAsync(HostTraces)).Select(l => $"this host {l}"));
         lines.AddRange(Directory.EnumerateFiles(Path.Combine(Folder, "state")).Select(f => $"state {Path.GetFileName(f)}"));
         foreach (var id in Arm.Ids.Order(StringComparer.OrdinalIgnoreCase))

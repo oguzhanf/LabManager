@@ -45,6 +45,9 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
     /// <summary>What the simulator gives to the first public IP, and what the NAT of this host makes of the lab.</summary>
     public const string AzureAddress = "203.0.113.100", OwnAddress = "203.0.113.1";
 
+    /// <summary>The names that the DNS server on each side knows. Both have one for "server", which is the server itself.</summary>
+    public const string LabZone = "lab1.contoso.com", AzureZone = "azure.contoso.com";
+
     public const string MachineAddress = "192.168.100.10", SecondMachineAddress = "192.168.110.10", AzureRange = "10.0.0.0/16", AzureMachineAddress = "10.0.1.4";
 
     private const string Folder = @"D:\live";
@@ -250,7 +253,8 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
     // ---- plans ----
 
     /// <summary>The way of the form for a new link: what there is to choose from, and the first of each.</summary>
-    public async Task<ChangePlan> PlanNewAsync(string gatewaySize, bool hostUsesLink)
+    /// <param name="withNames">Each side asks the DNS server of the other one for its names.</param>
+    public async Task<ChangePlan> PlanNewAsync(string gatewaySize, bool hostUsesLink, bool withNames)
     {
         var labs = await Service.ReadLabsAsync(default);
         foreach (var lab in labs) Log($"{lab.Name}: {string.Join(", ", lab.Networks.Select(n => n.Range))}; machines {string.Join(", ", lab.Machines.Select(m => $"{m.Machine.Name} ({m.OperatingSystem}{(m.IsRouter ? ", router" : "")}{m.Problem})"))}{lab.Problem}");
@@ -266,8 +270,33 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
         return await Service.PlanCreateAsync(new LinkChoices
         {
             Network = network, Labs = [lab1], Gateway = gateway.Machine, PublicEndpoint = new PublicEndpoint { Address = address!.Single, Source = address.Source },
-            GatewaySize = gatewaySize, HostUsesLink = hostUsesLink,
+            GatewaySize = gatewaySize, HostUsesLink = hostUsesLink, Names = withNames ? NamesOf(lab1) : new NameResolution(),
         }, KeySource.Generated, null, default);
+    }
+
+    private NameResolution NamesOf(LabChoice lab)
+    {
+        Arm.Add("Microsoft.Compute/virtualMachines", AzureMachine, """{ "location": "westeurope", "properties": {} }""");
+        Arm.RunCommand = RunInAzure;
+        return new NameResolution
+        {
+            Lab = [new LabForwarder(lab.Machines.Single(m => m.Machine.Name == Machine).Machine, AzureZone, [Ipv4Address.Parse(AzureMachineAddress)])],
+            Azure = [new AzureForwarder(Arm.Ids.Single(i => i.EndsWith($"/virtualMachines/{AzureMachine}")), LabZone, [Ipv4Address.Parse(MachineAddress)])],
+        };
+    }
+
+    /// <summary>Does what Azure's Run Command does in a machine: the script is a file there, and its data is text on the command line.</summary>
+    private string RunInAzure(string machine, string script)
+    {
+        var parameters = new Dictionary<string, object?> { ["script"] = script, ["data"] = Arm.LastRunCommandData };
+        var result = _session.RunScriptAsync(machine, _account, """
+            Set-Content C:\script0.ps1 $Params.script -Encoding UTF8
+            powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Unrestricted -File C:\script0.ps1 -Data $Params.data
+            Remove-Item C:\script0.ps1
+            """, parameters, null, TimeSpan.FromMinutes(5)).GetAwaiter().GetResult();
+        var said = string.Join('\n', result.Lines.Select(l => l.Text));
+        Log($"        {machine}, as Azure runs a command: {said}{result.Error?.Message}");
+        return said;
     }
 
     /// <summary>The way of the form for a change: the link as it is, with these labs.</summary>
@@ -453,6 +482,14 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
             Assert.Equal((4, 4), (small, large));
         }
     }
+
+    /// <summary>The address that a DNS server gives for a name. A new forwarder can take a moment.</summary>
+    public async Task<string?> ResolveAsync(string machine, string name, string server) =>
+        (await AskAsync(machine, """
+            $until = (Get-Date).AddSeconds(60)
+            while (-not ($found = Resolve-DnsName $Params.name -Server $Params.server -Type A -DnsOnly -ErrorAction SilentlyContinue) -and (Get-Date) -lt $until) { Start-Sleep -Seconds 3 }
+            Write-Result @{ address = "$($found.IPAddress)" }
+            """, ("name", name), ("server", server))).GetProperty("address").GetString();
 
     /// <summary>Sends a file, and returns the address that the receiver saw.</summary>
     public async Task<string> SendFileAsync(string from, string to, string address, int megabytes)

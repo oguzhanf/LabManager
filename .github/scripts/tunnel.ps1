@@ -20,7 +20,8 @@
 #>
 [CmdletBinding()]
 param(
-    # Basic: a gateway of the size Basic, and a lab that has no way out yet. Creates, uses and removes the link.
+    # Basic: a gateway of the size Basic, and a lab that has no way out yet. Creates, uses and removes the link. Each side has
+    #   a DNS server that asks the other one.
     # Lasting: the same link, over a restart, an outage and some minutes without traffic. The machine is set up like
     #   AutomatedLab's role Routing. It has no desktop, so AutomatedLab's NAT does not work there.
     # Repairs: the same link, broken in every way that the diagnosis knows.
@@ -294,13 +295,33 @@ try {
         $features = @{ 'azgw' = @{ Name = 'DirectAccess-VPN', 'Routing', 'RSAT-RemoteAccess-PowerShell' } }
         # The same restarts as in Install-LabRouting, and the same features without the tools for other roles.
         if ($Scenario -in 'Router', 'Lasting') { $features['lab1-RT1'] = @{ Name = 'Routing', 'RSAT-RemoteAccess'; IncludeAllSubFeature = $true } }
+        $zones = if ($Scenario -eq 'Basic') { @{ 'lab1-M1' = 'lab1.contoso.com', '192.168.100.10'; 'azm1' = 'azure.contoso.com', '10.0.1.4' } } else { @{} }
+        foreach ($name in $zones.Keys) { $features[$name] = @{ Name = 'DNS', 'RSAT-DNS-Server' } }
         $jobs = foreach ($name in $features.Keys) {
             Invoke-Command -VMName $name -Credential $account -AsJob -ArgumentList $features[$name] { param($Wanted) "Needs a restart: $((Install-WindowsFeature @Wanted).RestartNeeded)" }
         }
         $jobs | Receive-Job -Wait -AutoRemoveJob | Out-Host
         Restart-Guest $features.Keys
         foreach ($name in $features.Keys) {
-            Wait-Until "The end of the installation in $name" 10 { try { -not (Invoke-Guest $name { Get-WindowsFeature | Where-Object InstallState -EQ InstallPending }) } catch { } }
+            Wait-Until "The end of the installation in $name" 10 {
+                try {
+                    Invoke-Guest $name {
+                        param($Wanted)
+                        $all = @(Get-WindowsFeature)
+                        [bool]$all -and -not ($all | Where-Object { $_.InstallState -eq 'InstallPending' -or ($_.Name -in $Wanted -and $_.InstallState -ne 'Installed') })
+                    } (, $features[$name].Name)
+                }
+                catch { }
+            }
+        }
+
+        foreach ($name in $zones.Keys) {
+            Wait-Until "An answer of the DNS server $name" 5 { try { Invoke-Guest $name { [bool](Get-DnsServerZone -ErrorAction Stop) } } catch { } }
+            Invoke-Guest $name {
+                param($Zone, $Address)
+                Add-DnsServerPrimaryZone -Name $Zone -ZoneFile "$Zone.dns"
+                Add-DnsServerResourceRecordA -ZoneName $Zone -Name server -IPv4Address $Address
+            } $zones[$name]
         }
 
         Invoke-Guest azgw $becomeAzure | Out-Host
