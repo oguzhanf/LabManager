@@ -9,19 +9,28 @@ namespace LabManager.Core.Tests;
 public sealed partial class ProgramStartTests
 {
     [Fact]
-    public void TheAppNamesProgramsWithTheirFolder()
+    public void TheAppNamesProgramsWithTheirFolder() => Assert.Empty(Find(NameWithoutFolder(), "*.cs"));
+
+    /// <summary>ShellBrowser asks the desktop to open it. These two leave open what rights the browser gets.</summary>
+    [Fact]
+    public void LinksOpenInTheBrowserOfTheDesktop() => Assert.Empty(Find(OtherWayToOpenALink(), "*.cs").Concat(Find(OtherWayToOpenALink(), "*.xaml")));
+
+    private static List<string> Find(Regex wanted, string files)
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "LabManager.slnx"))) root = root.Parent;
 
         var source = Path.Combine(root!.FullName, "src");
-        var files = Directory.EnumerateFiles(source, "*.cs", SearchOption.AllDirectories)
+        var found = Directory.EnumerateFiles(source, files, SearchOption.AllDirectories)
             .Where(file => !file.Contains(@"\obj\") && !file.Contains(@"\bin\")).ToList();
 
-        Assert.NotEmpty(files);
-        Assert.Empty(files.SelectMany(file => NameWithoutFolder().Matches(File.ReadAllText(file)).Select(m => $"{Path.GetRelativePath(source, file)}: {m.Value}")));
+        Assert.NotEmpty(found);
+        return found.SelectMany(file => wanted.Matches(File.ReadAllText(file)).Select(m => $"{Path.GetRelativePath(source, file)}: {m.Value}")).ToList();
     }
 
     [GeneratedRegex(@"(ProcessStartInfo|Process\.Start)\(\s*""[^""\\/]+""|(GuestProcessSpec|RunAsync)\(\s*""[^""\\/]+\.exe""|FileName = ""[^""\\/]+\.exe""")]
     private static partial Regex NameWithoutFolder();
+
+    [GeneratedRegex("NavigateUri=|LaunchUriAsync")]
+    private static partial Regex OtherWayToOpenALink();
 }
