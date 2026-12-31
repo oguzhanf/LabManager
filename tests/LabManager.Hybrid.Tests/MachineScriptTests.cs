@@ -262,7 +262,7 @@ public class ChangingScriptTests : ScriptTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task TurningOnSiteToSite_PutsLostNatSettingsBack_OrFailsWithWhatIsMissing(bool isAccepted)
+    public async Task TurningOnSiteToSite_WaitsUntilItAnswers_AndPutsLostNatSettingsBack_OrFailsWithWhatIsMissing(bool isAccepted)
     {
         // netsh reports no error when it does not accept a line of a file.
         _sandbox.StandIns = $$"""
@@ -272,7 +272,9 @@ public class ChangingScriptTests : ScriptTests
             function Install-RemoteAccess($VpnType) { Record "install $VpnType"; $script:installed = $true }
             function Set-Service($Name, $StartupType) { Record "set $Name $StartupType" }
             function Get-Service { [pscustomobject]@{ Status = 'Stopped' } }
-            function Start-Service($Name) { Record "start $Name" }
+            function Start-Service($Name) { Record "start $Name"; $script:started = $true }
+            function Get-VpnS2SInterface { if ($script:started) { $script:started = $false; Record 'not ready'; throw 'Routing and Remote access server is either not configured or not running.' } }
+            function Start-Sleep { }
             function netsh.exe {
                 if ($args[0] -eq '-f') { Record "netsh $((Get-Content -LiteralPath $args[1]) -join '; ')"; $script:restored = $script:accepts }
                 else { '# NAT'; 'install'; 'set global tcptimeoutmins=1440'; if (-not $script:installed -or $script:restored) { 'add interface name="External" mode=FULL' } }
@@ -284,7 +286,7 @@ public class ChangingScriptTests : ScriptTests
 
         Assert.Equal(
         [
-            "install VpnS2S", "set RemoteAccess Automatic", "start RemoteAccess",
+            "install VpnS2S", "set RemoteAccess Automatic", "start RemoteAccess", "not ready",
             "netsh pushd routing ip nat; install; add interface name=\"External\" mode=FULL; popd",
         ], _sandbox.Calls);
     }

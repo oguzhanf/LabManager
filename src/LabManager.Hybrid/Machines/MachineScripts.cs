@@ -64,13 +64,29 @@ internal static class MachineScripts
 
         """;
 
+    /// <summary>
+    /// The service says that it runs some seconds before Routing and Remote Access answers. After a restart of the machine
+    /// that can take a minute.
+    /// </summary>
+    private const string WaitForRemoteAccess = """
+        function Wait-RemoteAccess {
+            $until = (Get-Date).AddSeconds(60)
+            while ($true) {
+                try { Get-VpnS2SInterface -ErrorAction Stop | Out-Null; return }
+                catch { if ((Get-Date) -gt $until) { throw } }
+                Start-Sleep -Seconds 2
+            }
+        }
+
+        """;
+
     // --- Reading ---------------------------------------------------------------------
 
     /// <summary>
     /// The gateway machine: Windows, adapters, Routing and Remote Access and its VPN interfaces. With
     /// <c>remote</c>, the address of the Azure gateway, also what Windows recorded about failed attempts.
     /// </summary>
-    public const string ReadGateway = Head + PhoneBook + $$"""
+    public const string ReadGateway = Head + PhoneBook + WaitForRemoteAccess + $$"""
         $os = Get-CimInstance -ClassName Win32_OperatingSystem
         $result = [ordered]@{
             os = [string]$os.Caption; build = [int]$os.BuildNumber; isServer = ($os.ProductType -ne 1)
@@ -103,6 +119,7 @@ internal static class MachineScripts
             try { $result.siteToSite = [string](Get-RemoteAccess).VpnS2SStatus -eq 'Installed' } catch { }
 
             if ($result.siteToSite -and $result.service -eq 'Running') {
+                Wait-RemoteAccess
                 $result.interfaces = @(foreach ($i in @(Get-VpnS2SInterface)) {
                     $traffic = Get-VpnS2SInterfaceStatistics -Name $i.Name -ErrorAction SilentlyContinue
                     [ordered]@{
@@ -247,7 +264,7 @@ internal static class MachineScripts
     /// also gives the lab its internet access, so its NAT settings are put back if they were lost. netsh does not say
     /// whether that worked, so the script looks again.
     /// </summary>
-    public const string TurnOnSiteToSite = Head + """
+    public const string TurnOnSiteToSite = Head + WaitForRemoteAccess + """
         Import-Module -Name RemoteAccess
         function Read-Nat { & netsh.exe routing ip nat dump 2>$null | Where-Object { $_ -match '^\s*(add|set) ' } | ForEach-Object { ([string]$_).Trim() } }
         $before = @(Read-Nat)
@@ -256,6 +273,7 @@ internal static class MachineScripts
 
         Set-Service -Name RemoteAccess -StartupType Automatic
         if ([string](Get-Service -Name RemoteAccess).Status -ne 'Running') { Start-Service -Name RemoteAccess }
+        Wait-RemoteAccess
 
         $now = @(Read-Nat)
         $lost = @($before | Where-Object { $now -notcontains $_ })
@@ -305,7 +323,7 @@ internal static class MachineScripts
     /// Creates or changes the VPN interface. Without <c>key</c> and <c>encryption</c>, an existing interface keeps
     /// its own.
     /// </summary>
-    public const string SetInterface = Head + PhoneBook + """
+    public const string SetInterface = Head + PhoneBook + WaitForRemoteAccess + """
         Import-Module -Name RemoteAccess
 
         # Turns off parameter logging for the module whose command gets the shared key.
@@ -315,6 +333,7 @@ internal static class MachineScripts
         Stop-ParameterLog (Get-Module -Name RemoteAccess)
         Stop-ParameterLog (Get-Command -Name Add-VpnS2SInterface).Module
 
+        Wait-RemoteAccess
         $existing = @(Get-VpnS2SInterface | Where-Object { $_.Name -eq $Params.name }) | Select-Object -First 1
         if ($existing -and $Params.replace) {
             Remove-VpnS2SInterface -Name $Params.name -Force
@@ -352,6 +371,7 @@ internal static class MachineScripts
             [void][LabManager.PhoneBook]::WritePrivateProfileString($Params.name, 'IdleDisconnectSeconds', '0', $phoneBook)
             [void][LabManager.PhoneBook]::WritePrivateProfileString($Params.name, 'RedialOnLinkFailure', '1', $phoneBook)
             Restart-Service -Name RemoteAccess -Force
+            Wait-RemoteAccess
         }
         Write-Result ([ordered]@{ created = (-not $existing) })
         """;

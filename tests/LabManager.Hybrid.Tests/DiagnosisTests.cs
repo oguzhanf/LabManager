@@ -70,6 +70,12 @@ public class LinkDiagnoserTests
         Assert.Equal("Azure does not answer on UDP 4500.", behindTheHost.Text);
         Assert.Contains(behindTheHost.Evidence, e => e.Contains("has sent packets to the gateway in Azure on UDP 500 and 4500"));
 
+        // It uses 4500 only after an answer on 500, so either of the two can be blocked, in different places.
+        var unclear = Check(Down(Healthy).With((HostFacts _) => Host(500)), "ports");
+        Assert.Equal("Azure does not answer on UDP 500 or 4500.", unclear.Text);
+        Assert.StartsWith("Something between this host and Azure drops the packets.", unclear.Advice);
+        Assert.EndsWith("something in 'lab1-GW1' or on this host drops UDP 4500.", unclear.Advice);
+
         var rule = "Rule 'DenyUdp' of the security group 'nsg-host' blocks UDP 4500 from this host.";
         var inAzure = Check(Down(Healthy).With((HostFacts h) => h with { IsInAzure = true, Azure = new AzureHostFacts { MachineId = "m", Blocks = [rule] } }), "ports");
         Assert.Equal((CheckResult.Problem, rule), (inAzure.Result, inAzure.Text));

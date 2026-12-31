@@ -351,9 +351,10 @@ public sealed class LinkDiagnoser
         }
 
         var silent = attempt switch { AttemptProgress.NoAnswerOn500 => "UDP 500", AttemptProgress.NoAnswerOn4500 => "UDP 4500", _ => "UDP 500 or 4500" };
-        int[] needed = attempt switch { AttemptProgress.NoAnswerOn500 => [500], AttemptProgress.NoAnswerOn4500 => [4500], _ => [500, 4500] };
+        var needed = attempt == AttemptProgress.NoAnswerOn4500 ? 4500 : 500;
         var host = _facts.Host.Value;
         var evidence = LastError().ToList();
+        var advice = "Something between this host and Azure drops the packets. Allow UDP 500 and 4500 in both directions there.";
 
         if (host?.Azure?.Blocks is { Count: > 0 } blocks)
         {
@@ -363,20 +364,26 @@ public sealed class LinkDiagnoser
 
         if (host?.NatPorts is { } passed && _machine is not null && WayOut.Of(_machine, host).Kind == WayOutKind.HostNat)
         {
-            var missing = needed.Where(p => !passed.Contains(p)).ToList();
             evidence.Add(passed.Count == 0 ? "The NAT of this host has seen no packets to the gateway in Azure." : $"The NAT of this host has sent packets to the gateway in Azure on UDP {string.Join(" and ", passed)}.");
 
-            if (missing.Count > 0)
+            if (!passed.Contains(needed))
             {
                 Problem(id, title, $"Azure does not answer on {silent}, and the packets do not even leave this host.",
-                    advice: $"Something in '{MachineName}' or on this host drops UDP {string.Join(" and ", missing)}. A rule of Windows' own firewall in the machine does not stop its VPN, so look for " +
+                    advice: $"Something in '{MachineName}' or on this host drops UDP {needed}. A rule of Windows' own firewall in the machine does not stop its VPN, so look for " +
                             "a security product, or for an access list on the network adapter of the machine in Hyper-V.", evidence: evidence);
                 return;
+            }
+
+            // Windows does not say which of the two was silent.
+            if (attempt == AttemptProgress.Unknown && !passed.Contains(4500))
+            {
+                evidence.Add("None went out on UDP 4500, which Windows uses as soon as UDP 500 is answered.");
+                advice += $" If they are allowed, something in '{MachineName}' or on this host drops UDP 4500.";
             }
         }
 
         if (host?.Azure?.NotRead is { } unread) evidence.Add($"The network of this host in Azure could not be checked: {unread}");
-        Problem(id, title, $"Azure does not answer on {silent}.", advice: "Something between this host and Azure drops the packets. Allow UDP 500 and 4500 in both directions there.", evidence: evidence);
+        Problem(id, title, $"Azure does not answer on {silent}.", advice: advice, evidence: evidence);
     }
 
     private void CheckEncryption()
