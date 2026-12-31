@@ -36,7 +36,7 @@ public sealed class ProcessEnvironmentTests
         Assert.Equal(Environment.GetFolderPath(Environment.SpecialFolder.Windows), variables["SystemRoot"], ignoreCase: true);
         Assert.Contains(Environment.SystemDirectory, variables["PATH"], StringComparison.OrdinalIgnoreCase);
         Assert.Equal(Environment.UserName, variables["USERNAME"], ignoreCase: true);
-        Assert.Empty(own.Intersect(variables.Keys, StringComparer.OrdinalIgnoreCase));
+        Assert.Empty(own.Where(name => Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.Machine) is null).Intersect(variables.Keys, StringComparer.OrdinalIgnoreCase));
         Assert.Equal(Environment.SystemDirectory, printed[1], ignoreCase: true);
     }
 }

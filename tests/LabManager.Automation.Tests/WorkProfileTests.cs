@@ -9,7 +9,10 @@ public sealed class WorkProfileTests : IDisposable
 
     public void Dispose() => Directory.Delete(_state, recursive: true);
 
-    /// <summary>AutomatedLab and the modules it uses ask for these places in all three ways, and AutomatedLab starts processes of its own.</summary>
+    /// <summary>
+    /// AutomatedLab and the modules it uses ask for these places in all three ways, and AutomatedLab starts processes of its
+    /// own. None of them asks Windows for the folder of the profile itself, which it takes from the account.
+    /// </summary>
     [Fact]
     public async Task PowerShellFindsTheWholeProfileInTheFolder_AlsoInTheProcessesThatAScriptStarts()
     {
@@ -18,7 +21,7 @@ public sealed class WorkProfileTests : IDisposable
         foreach (var argument in (string[])["-NoProfile", "-NonInteractive", "-Command", """
             $look = {
                 $HOME; $env:USERPROFILE; $env:APPDATA; $env:LOCALAPPDATA
-                foreach ($name in 'UserProfile', 'ApplicationData', 'LocalApplicationData') { [Environment]::GetFolderPath($name) }
+                foreach ($name in 'ApplicationData', 'LocalApplicationData') { [Environment]::GetFolderPath($name) }
             }
             & $look
             Start-Job $look | Receive-Job -Wait
@@ -28,7 +31,7 @@ public sealed class WorkProfileTests : IDisposable
         using var process = Process.Start(start)!;
         var places = (await process.StandardOutput.ReadToEndAsync().WaitAsync(TimeSpan.FromMinutes(2))).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-        Assert.Equal(14, places.Length);
+        Assert.Equal(12, places.Length);
         Assert.All(places, place => Assert.StartsWith(folder, place, StringComparison.OrdinalIgnoreCase));
     }
 }

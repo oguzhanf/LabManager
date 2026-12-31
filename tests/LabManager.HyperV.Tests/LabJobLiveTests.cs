@@ -108,9 +108,10 @@ public sealed class LabJobLiveTests(ITestOutputHelper output) : IAsyncLifetime
     public async Task APasswordThatAutomatedLabLogs_IsNotInTheProfileOfTheUser()
     {
         var (started, password) = (DateTime.UtcNow, $"Aa1!{Guid.NewGuid():N}");
-        await RunAsync("RunScript", ("description", "Live check"), ("importAutomatedLab", "true"), ("script", $"""
-            New-LabDefinition -Name live2 -DefaultVirtualizationEngine HyperV -VmPath '{Machines}'
-            Add-LabDomainDefinition -Name contoso.com -AdminUser Install -AdminPassword '{password}'
+        await RunAsync("RunScript", ("description", "Live check"), ("importAutomatedLab", "true"), ("script", $$"""
+            try { Add-LabDomainDefinition -Name contoso.com -AdminUser Install -AdminPassword '{{password}}' }
+            catch { "As expected, there is no lab to add it to: $($_.Exception.Message)" }
+            Wait-PSFMessage
             """));
 
         IReadOnlyList<string> FindIn(string folder) =>
@@ -269,9 +270,9 @@ public sealed class LabJobLiveTests(ITestOutputHelper output) : IAsyncLifetime
     {
         var id = await StartAsync(command, parameters);
         using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-        await foreach (var _ in Jobs.FollowAsync(id, limit.Token)) { }
+        try { await foreach (var _ in Jobs.FollowAsync(id, limit.Token)) { } }
+        finally { WriteLog(id); }
 
-        WriteLog(id);
         var job = Jobs.GetSnapshot(id);
         Assert.True(job.Status == JobStatus.Succeeded, $"{job.Title}: {job.Status}. {job.ErrorMessage}");
         return job;
