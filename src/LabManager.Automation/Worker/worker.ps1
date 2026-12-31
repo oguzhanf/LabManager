@@ -436,6 +436,10 @@ function Import-AutomatedLab {
 
     $prepare = Disable-StoredSettings -Module $settings
     Import-Module -Name $settings.Path -ErrorAction Stop
+
+    # While it loads, AutomatedLab reads the samples in LabSources, and it stops when there is no such folder. So it gets one
+    # without samples. Set-LabFolders names the right one before each command.
+    Set-PSFConfig -Module AutomatedLab -Name LabSourcesLocation -Value $settings.ModuleBase
     Import-Module AutomatedLab -ErrorAction Stop
 
     # AutomatedLab starts processes that load it again. A default is needed in each module, because modules do not see

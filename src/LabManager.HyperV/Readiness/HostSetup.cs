@@ -140,6 +140,9 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
     /// <summary>
     /// Loads AutomatedLab without the settings stored for it. They decide in which folders it works, and others can change
     /// them. PSFramework reads them once, and this tells it that it has done so. The same as in worker.ps1.
+    ///
+    /// While it loads, AutomatedLab reads the samples in LabSources, and it stops when there is no such folder. So it gets
+    /// one without samples. A step that needs LabSources names the right one afterwards.
     /// </summary>
     internal const string ImportAutomatedLab = """
         $settings = Get-Module -ListAvailable -Name PSFramework | Sort-Object Version -Descending | Select-Object -First 1
@@ -147,6 +150,7 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
         Add-Type -Path (Join-Path $settings.ModuleBase 'bin\PSFramework.dll')
         [PSFramework.Configuration.ConfigurationHost]::ImportFromRegistryDone = $true
         Import-Module -Name $settings.Path
+        Set-PSFConfig -Module AutomatedLab -Name LabSourcesLocation -Value $settings.ModuleBase
         Import-Module AutomatedLab
         """;
 

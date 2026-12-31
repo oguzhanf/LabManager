@@ -216,9 +216,14 @@ public class ReadinessTests
         var script = HyperVScripts.ComposeWithoutHyperV($$"""
             $folder = $P.modules
             {{FakeModules.Create}}
+            {{FakeModules.NoLabSources}}
             $env:PSModulePath = "$folder;$PSHOME\Modules"
-            function global:Set-PSFConfig { param($Module, $Name, $Value) $global:place = "$Module.$Name = $Value" }
-            function global:New-LabSourcesFolder { param([switch]$Force) $global:rights = (Get-Acl -LiteralPath $P.folder).Sddl; {{download}} }
+            function global:New-LabSourcesFolder {
+                param([switch]$Force)
+                $global:place = Get-PSFConfigValue -FullName AutomatedLab.LabSourcesLocation
+                $global:rights = (Get-Acl -LiteralPath $P.folder).Sddl
+                {{download}}
+            }
             {{setup.Replace(new FolderRules(LabFolderKind.Sources).NewFolder, new FolderRules(LabFolderKind.Sources, RightsFolder.Me).NewFolder)}}
             $global:LmResult = @{ place = $global:place; rights = $global:rights }
             """);
@@ -233,7 +238,7 @@ public class ReadinessTests
 
         var data = result.GetData<Dictionary<string, string>>()!;
         var rights = new RawSecurityDescriptor(data["rights"]);
-        Assert.Equal($@"AutomatedLab.LabSourcesLocation = {folder[@"Labs\LabSources"]}", data["place"]);
+        Assert.Equal(folder[@"Labs\LabSources"], data["place"]);
         Assert.True(rights.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclProtected));
         Assert.Empty(new FolderRules(LabFolderKind.Sources, RightsFolder.Me).OthersWhoCanChange(rights, isDirectory: true));
         Assert.True(folder.Inspect(@"Labs\LabSources", LabFolderKind.Sources).IsProtected);
@@ -262,7 +267,7 @@ public class ReadinessTests
     }
 
     [Fact]
-    public async Task SetupSteps_LoadAutomatedLab_WithoutTheSettingsStoredForIt()
+    public async Task SetupSteps_LoadAutomatedLab_WithoutTheSettingsStoredForIt_AndWithoutLabSources()
     {
         var folder = Directory.CreateTempSubdirectory("lm-setup-").FullName;
         try
@@ -270,6 +275,7 @@ public class ReadinessTests
             var script = HyperVScripts.ComposeWithoutHyperV($$"""
                 $folder = $P.folder
                 {{FakeModules.Create}}
+                {{FakeModules.NoLabSources}}
                 $env:PSModulePath = "$folder;$PSHOME\Modules"
                 {{HostSetup.ImportAutomatedLab}}
                 $global:LmResult = @{ settings = (Get-UsedSettings) }

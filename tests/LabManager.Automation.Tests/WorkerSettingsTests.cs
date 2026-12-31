@@ -50,6 +50,24 @@ public sealed class WorkerSettingsTests : IDisposable
     }
 
     [Fact]
+    public async Task AComputerWithoutLabSources_LoadsAutomatedLab_AndEachCommandNamesTheFolder()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var answers = await RunAsync($$"""
+            {{FakeModules.NoLabSources}}
+            Import-AutomatedLab
+            "loaded: $((Get-Module AutomatedLab).Version)"
+            foreach ($folder in 'D:\LabSources', '') {
+                Set-LabFolders -Parameters @{ folders = @{ labSources = $folder; machines = '' } }
+                "used: '$(Get-PSFConfigValue -FullName AutomatedLab.LabSourcesLocation)'"
+            }
+            """);
+
+        Assert.Equal(["loaded: 5.61.0", @"used: 'D:\LabSources'", "used: ''"], answers);
+    }
+
+    [Fact]
     public async Task AVersionThatCannotLeaveThemOut_IsNotLoaded()
     {
         if (!OperatingSystem.IsWindows()) return;

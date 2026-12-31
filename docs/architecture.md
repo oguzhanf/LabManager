@@ -264,6 +264,8 @@ it builds machines on base images. So only administrators and Windows may change
 - The settings that are stored for AutomatedLab are not loaded, because other programs can change them. Every command to
   the worker names the folders instead. `LabFolderService` takes what the user chose in Settings, which is in
   `lab-folders.json` in the state folder, or else what it finds on the drives.
+- While AutomatedLab loads, it reads the samples in the lab sources, and it does not load when there is no such folder. So
+  it is loaded with a folder that has no samples, and also works on a new computer.
 
 ## Assistant
 
