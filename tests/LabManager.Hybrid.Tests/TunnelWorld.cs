@@ -225,6 +225,9 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
         # What the key exchange says about itself.
         Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4650, 4651, 4652, 4653, 4654, 4655, 4979, 4980, 4981, 4982, 4983, 4984; StartTime = $start } -MaxEvents 6 -ErrorAction SilentlyContinue |
             ForEach-Object { "event $($_.TimeCreated.ToString('HH:mm:ss')) $($_.Id): $(("$($_.Message)" -replace '\s+', ' '))" }
+        # When a channel for data was made, and when it ended.
+        Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 5451, 5452, 5453; StartTime = $start } -MaxEvents 8 -ErrorAction SilentlyContinue |
+            ForEach-Object { "event $($_.TimeCreated.ToString('HH:mm:ss.fff')) $($_.Id): $(("$($_.Message)" -replace '\s+', ' '))" }
         """;
 
     private const string DescribeHost = """
@@ -366,6 +369,26 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
             await Task.Delay(TimeSpan.FromSeconds(5));
         }
         Log($"  The lab reaches Azure after {(_clock.Elapsed - start).TotalSeconds:0} s");
+    }
+
+    /// <summary>
+    /// Leaves the tunnel alone for some minutes, and writes down how many encrypted channels for data are left at each end.
+    /// Nothing of this goes through the tunnel.
+    /// </summary>
+    public async Task IdleAsync(int minutes)
+    {
+        async Task<int> ChannelsOfAsync(string machine) =>
+            (await AskAsync(machine, "Write-Result @{ channels = @(Get-NetIPsecQuickModeSA -ErrorAction SilentlyContinue).Count }")).GetProperty("channels").GetInt32();
+
+        var start = _clock.Elapsed;
+        var last = "";
+        while (_clock.Elapsed - start < TimeSpan.FromMinutes(minutes))
+        {
+            var now = $"{await ChannelsOfAsync(Router)} channels in {Router}, {await ChannelsOfAsync(AzureGateway)} in {AzureGateway}";
+            if (now != last) Log($"  Idle for {(_clock.Elapsed - start).TotalSeconds:0} s: {now}");
+            last = now;
+            await Task.Delay(TimeSpan.FromSeconds(15));
+        }
     }
 
     /// <summary>Waits until nothing gets from the lab to Azure any more, and Windows has a reason for a tunnel that is down.</summary>
@@ -563,6 +586,7 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
                 $settings = @{
                     Name = 'lab'; Protocol = 'IKEv2'; Destination = $Params.peer; IPv4Subnet = [string[]]@($Params.ranges); SharedSecret = $key
                     AuthenticationMethod = 'PSKOnly'; ResponderAuthenticationMethod = 'PSKOnly'; CustomPolicy = $true
+                    IdleDisconnectSeconds = 0 # a route-based gateway in Azure does not end a tunnel that nobody uses
                 }
                 foreach ($p in $Params.encryption.PSObject.Properties) { $settings[$p.Name] = $p.Value }
                 Add-VpnS2SInterface @settings
