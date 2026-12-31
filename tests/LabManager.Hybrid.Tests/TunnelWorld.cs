@@ -411,23 +411,44 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
     }
 
     /// <summary>
-    /// Leaves the tunnel alone for some minutes, and writes down how many encrypted channels for data are left at each end.
-    /// Nothing of this goes through the tunnel.
+    /// Leaves the tunnel alone for some minutes, and writes down at each end how many encrypted channels for data are left, what
+    /// has gone through them, and when the ping was sent. Nothing of this goes through the tunnel.
     /// </summary>
-    public async Task IdleAsync(int minutes)
+    /// <returns>How long there was no channel.</returns>
+    public async Task<TimeSpan> IdleAsync(int minutes)
     {
-        async Task<int> ChannelsOfAsync(string machine) =>
-            (await AskAsync(machine, "Write-Result @{ channels = @(Get-NetIPsecQuickModeSA -ErrorAction SilentlyContinue).Count }")).GetProperty("channels").GetInt32();
+        async Task<(int Channels, string Text)> LookAsync(string machine)
+        {
+            var seen = await AskAsync(machine, """
+                $traffic = Get-VpnS2SInterface | Get-VpnS2SInterfaceStatistics
+                $task = Get-ScheduledTask -TaskPath '\' -TaskName 'Lab Manager keeps * open' -ErrorAction SilentlyContinue | Get-ScheduledTaskInfo
+                Write-Result @{
+                    channels = @(Get-NetIPsecQuickModeSA -ErrorAction SilentlyContinue).Count
+                    text = "$($traffic.BytesReceived) bytes in, $($traffic.BytesTransmitted) out$(if ($task) { ", last ping $('{0:HH:mm:ss}' -f $task.LastRunTime), result $($task.LastTaskResult), missed $($task.NumberOfMissedRuns)" })"
+                }
+                """);
+            return (seen.GetProperty("channels").GetInt32(), $"{machine} {seen.GetProperty("channels")} channels, {seen.GetProperty("text")}");
+        }
 
         var start = _clock.Elapsed;
-        var last = "";
+        var (last, closed, before) = ("", TimeSpan.Zero, start);
         while (_clock.Elapsed - start < TimeSpan.FromMinutes(minutes))
         {
-            var now = $"{await ChannelsOfAsync(Router)} channels in {Router}, {await ChannelsOfAsync(AzureGateway)} in {AzureGateway}";
+            var looks = await Task.WhenAll(LookAsync(Router), LookAsync(AzureGateway));
+            var now = string.Join("; ", looks.Select(l => l.Text));
             if (now != last) Log($"  Idle for {(_clock.Elapsed - start).TotalSeconds:0} s: {now}");
-            last = now;
-            await Task.Delay(TimeSpan.FromSeconds(15));
+            if (looks.Any(l => l.Channels == 0)) closed += _clock.Elapsed - before;
+            (last, before) = (now, _clock.Elapsed);
+            await Task.Delay(TimeSpan.FromSeconds(5));
         }
+
+        foreach (var machine in (string[])[Router, AzureGateway])
+            Log($"---- {machine}, its channels\n{string.Join('\n', await LinesAsync(machine, $$"""
+                "clock $((Get-Date).ToString('HH:mm:ss.fff'))"
+                Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 5451, 5452, 4655; StartTime = (Get-Date).AddMinutes(-{{minutes + 1}}) } -MaxEvents 30 -ErrorAction SilentlyContinue |
+                    ForEach-Object { "event $($_.TimeCreated.ToString('HH:mm:ss.fff')) $($_.Id): $("$($_.Message)".Split('.')[0])" }
+                """))}");
+        return closed;
     }
 
     /// <summary>Waits until nothing gets from the lab to Azure any more. What Windows says about it by then is a matter of the diagnosis.</summary>

@@ -59,11 +59,20 @@ public class TunnelLiveTests(ITestOutputHelper output)
         await DescribeRouterAsync(world);
         await LinkAsync(world, "A new link", GatewaySizes.Basic);
 
+        // Azure cannot open the tunnel, so it has to stay usable without traffic.
+        await world.TryAsync("Azure reaches the lab after 12 minutes without traffic", async () =>
+        {
+            var closed = await world.IdleAsync(minutes: 12);
+            Assert.Equal(4, await world.PingAsync(AzureMachine, MachineAddress));
+            Assert.True(closed < TimeSpan.FromSeconds(30), $"The tunnel had no channel for {closed.TotalSeconds:0} s.");
+        });
+
         await world.TryAsync("The tunnel comes back after a restart of the gateway machine", async () =>
         {
             await world.RestartAsync(Router);
             await world.WaitForTunnelAsync(isUp: true, minutes: 10);
             await world.AssertTrafficAsync();
+            Assert.True(await world.IdleAsync(minutes: 7) < TimeSpan.FromSeconds(30), "The tunnel does not stay open after the restart.");
         });
 
         await world.TryAsync("The tunnel comes back after some minutes without a connection", async () =>
@@ -73,13 +82,6 @@ public class TunnelLiveTests(ITestOutputHelper output)
             await AskHostAsync("Get-VMNetworkAdapter -VMName azgw | Where-Object { -not $_.SwitchName } | Connect-VMNetworkAdapter -SwitchName wan");
             await world.WaitForTrafficAsync(minutes: 10);
             await world.AssertTrafficAsync();
-        });
-
-        // Azure cannot open the tunnel, so it has to stay usable without traffic.
-        await world.TryAsync("Azure reaches the lab after 12 minutes without traffic", async () =>
-        {
-            await world.IdleAsync(minutes: 12);
-            Assert.Equal(4, await world.PingAsync(AzureMachine, MachineAddress));
         });
 
         world.AssertAllWorked();
