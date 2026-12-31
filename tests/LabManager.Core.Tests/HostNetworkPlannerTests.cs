@@ -163,6 +163,26 @@ public class HostNetworkPlannerTests
         Assert.Equal("lab1", HostNetworkPlan.Create("Delete NAT", part).ConfirmationName);
     }
 
+    [Fact]
+    public void OldPortMappingsUnderTheSameName_GoWhenTheNatNetworkIsMadeAgain_AndTheReviewSaysSo()
+    {
+        var old = Port(8080, "192.168.100.40", 80) with { NatName = NatChange.SharedName };
+        var other = old with { NatName = "other", ExternalPort = 8081 };
+        var now = Lab1 with { LeftoverMappings = [old, other] };
+
+        var part = HostNetworkPlanner.ShareNat(now, P("192.168.100.0/24"));
+        Assert.EndsWith("are removed: TCP 8080.", Assert.Single(part.Warnings));
+
+        var made = now.WithNat(NatChange.SharedName, "192.168.100.0/24");
+        Assert.Equal(StepCheckState.NotApplied, Change<NatChange>(part).Check(made).State);
+        Assert.Equal(StepCheckState.Applied, Change<NatChange>(part).Check(made with { LeftoverMappings = [other] }).State);
+
+        // An old one does not take the port.
+        var again = HostNetworkPlanner.SetPortMapping(made, Port(8080, "192.168.100.41", 80));
+        Assert.Empty(again.Blockers);
+        Assert.EndsWith("are removed: TCP 8080.", again.Warnings[^1]);
+    }
+
     // ---- port mappings ----
 
     [Fact]

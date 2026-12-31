@@ -26,12 +26,14 @@ public class NetworkScriptTests
         function global:New-NetNat($Name, $InternalIPInterfaceAddressPrefix) {
             if ($InternalIPInterfaceAddressPrefix -eq $global:Refuse) { throw 'The parameter is incorrect.' }
             Say "New-NetNat $Name $InternalIPInterfaceAddressPrefix"
-            $null = $global:Nats.Add([pscustomobject]@{ Name = $Name })
+            $null = $global:Nats.Add([pscustomobject]@{ Name = $Name; Active = $true })
         }
         function global:Remove-NetNat($InputObject, [switch]$Confirm) {
             RequireObject $InputObject 'Remove-NetNat'
             Say "Remove-NetNat $($InputObject.Name)"
             $global:Nats.Remove($InputObject)
+            # Like Windows: its port mappings stay and do nothing any more.
+            foreach ($mapping in $global:Mappings) { if ($mapping.NatName -eq $InputObject.Name) { $mapping.Active = $false } }
         }
         function global:Get-NetNatStaticMapping { $global:Mappings.ToArray() }
         function global:Add-NetNatStaticMapping($NatName, $Protocol, $ExternalIPAddress, [uint16]$ExternalPort, $InternalIPAddress, [uint16]$InternalPort, $RemoteExternalIPAddressPrefix) {
@@ -41,10 +43,11 @@ public class NetworkScriptTests
         function global:Remove-NetNatStaticMapping($InputObject, [switch]$Confirm) {
             RequireObject $InputObject 'Remove-NetNatStaticMapping'
             Say "Remove-NetNatStaticMapping $($InputObject.StaticMappingID)"
+            $global:Mappings.Remove($InputObject)
         }
-        function global:HaveMapping($Id, $Nat, $Protocol, $Port) {
+        function global:HaveMapping($Id, $Nat, $Protocol, $Port, $Active = $true) {
             $null = $global:Mappings.Add([pscustomobject]@{
-                StaticMappingID = $Id; NatName = $Nat; ExternalIPAddress = '0.0.0.0'; ExternalPort = $Port
+                StaticMappingID = $Id; NatName = $Nat; ExternalIPAddress = '0.0.0.0'; ExternalPort = $Port; Active = $Active
                 CimInstanceProperties = @{ Protocol = [pscustomobject]@{ Value = $Protocol } } })
         }
 
@@ -87,6 +90,7 @@ public class NetworkScriptTests
 
     private static object SharedNat(params object[] restoredMappings) => new
     {
+        Names = new[] { "lab1", "LabManager-NAT" },
         Remove = new[] { "lab1" },
         Create = new { Name = "LabManager-NAT", Range = "192.168.100.0/23" },
         NatName = "LabManager-NAT",
@@ -94,7 +98,7 @@ public class NetworkScriptTests
         Restore = new[] { new { Name = "lab1", Range = "192.168.100.0/24", Mappings = restoredMappings } },
     };
 
-    private const string Lab1Exists = "$null = $global:Nats.Add([pscustomobject]@{ Name = 'lab1' })\n";
+    private const string Lab1Exists = "$null = $global:Nats.Add([pscustomobject]@{ Name = 'lab1'; Active = $true })\n";
 
     [Fact]
     public async Task SetNat_ReplacesTheNetworkAndAddsItsPortMappings()
@@ -108,6 +112,38 @@ public class NetworkScriptTests
             "New-NetNat LabManager-NAT 192.168.100.0/23",
             "Add-NetNatStaticMapping LabManager-NAT TCP 0.0.0.0:8080 192.168.100.40:80 0.0.0.0/0",
         ], calls);
+    }
+
+    [Fact]
+    public async Task SetNat_DeletesThePortMappingsThatWindowsWouldKeep_AndNoOthers()
+    {
+        const string existing = """
+            HaveMapping 1 'lab1' 6 8080
+            HaveMapping 2 'LabManager-NAT' 6 8080 $false
+            HaveMapping 3 'other' 6 8080 $false
+
+            """;
+
+        var (calls, result) = await RunAsync(NatStandIns + Lab1Exists + existing, NetworkScripts.SetNat, SharedNat());
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(["Remove-NetNat lab1", "Remove-NetNatStaticMapping 1", "Remove-NetNatStaticMapping 2"], calls[..3]);
+        Assert.DoesNotContain("Remove-NetNatStaticMapping 3", calls);
+    }
+
+    [Fact]
+    public async Task RemoveLeftoverMappings_LeavesThemAlone_WhileTheServiceIsStopped()
+    {
+        const string existing = """
+            $null = $global:Nats.Add([pscustomobject]@{ Name = 'stopped'; Active = $false })
+            HaveMapping 1 'stopped' 6 8080 $false
+            HaveMapping 2 'deleted' 6 8080 $false
+
+            """;
+
+        var (calls, _) = await RunAsync(NatStandIns + existing, NetworkScripts.RemoveLeftoverMappings, new { NatNames = new[] { "stopped", "deleted" } });
+
+        Assert.Equal(["Remove-NetNatStaticMapping 2"], calls);
     }
 
     [Theory]
@@ -127,7 +163,7 @@ public class NetworkScriptTests
     public async Task SetNat_WithNothingToDo_CallsNothing()
     {
         var (calls, result) = await RunAsync(NatStandIns + Lab1Exists, NetworkScripts.SetNat,
-            new { Remove = Array.Empty<string>(), Create = (object?)null, NatName = (string?)null, Mappings = Array.Empty<object>(), Restore = Array.Empty<object>() });
+            new { Names = new[] { "lab1" }, Remove = Array.Empty<string>(), Create = (object?)null, NatName = (string?)null, Mappings = Array.Empty<object>(), Restore = Array.Empty<object>() });
 
         Assert.True(result.Success, result.Error);
         Assert.Empty(calls);
@@ -141,12 +177,13 @@ public class NetworkScriptTests
             HaveMapping 2 'lab1' 17 8080
             HaveMapping 3 'lab1' 6 8081
             HaveMapping 4 'other' 6 8080
+            HaveMapping 5 'lab1' 6 8082 $false
 
             """;
         var change = new { Remove = Mapping("lab1", 8080, "192.168.100.40"), Add = Mapping("lab1", 8080, "192.168.100.41") };
 
         var (calls, _) = await RunAsync(NatStandIns + existing, NetworkScripts.SetPortMapping, change);
-        Assert.Equal(["Remove-NetNatStaticMapping 1", "Add-NetNatStaticMapping lab1 TCP 0.0.0.0:8080 192.168.100.41:80 0.0.0.0/0"], calls);
+        Assert.Equal(["Remove-NetNatStaticMapping 1", "Remove-NetNatStaticMapping 5", "Add-NetNatStaticMapping lab1 TCP 0.0.0.0:8080 192.168.100.41:80 0.0.0.0/0"], calls);
 
         var (failed, result) = await RunAsync(NatStandIns + existing + "$global:Refuse = '192.168.100.41'\n", NetworkScripts.SetPortMapping, change);
         Assert.Equal("Add-NetNatStaticMapping lab1 TCP 0.0.0.0:8080 192.168.100.40:80 0.0.0.0/0", failed[^1]);

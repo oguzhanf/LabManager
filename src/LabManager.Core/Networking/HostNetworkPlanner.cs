@@ -79,11 +79,20 @@ public static partial class HostNetworkPlanner
         warnings.AddRange(FindSwitchesThatGainOrLoseNat(now, range, wanted));
         warnings.AddRange(FindUnreachableThroughNat(now, range));
 
-        return NetworkPlanPart.For(new NatChange
+        var change = new NatChange
         {
             Before = before,
             After = new NatSettings { Name = NatChange.SharedName, Range = range, Mappings = mappings[true].Select(m => m with { NatName = NatChange.SharedName }).ToList() },
-        }, warnings, FindNatRangeProblems(now, range).ToList());
+        };
+
+        return NetworkPlanPart.For(change, [.. warnings, .. FindLeftovers(now, change.Names)], FindNatRangeProblems(now, range).ToList());
+    }
+
+    /// <summary>The script cleans up under the names it works with, because Windows can refuse a new port mapping otherwise.</summary>
+    private static IEnumerable<string> FindLeftovers(HostNetwork now, IReadOnlyList<string> natNames)
+    {
+        var old = now.LeftoverMappings.Where(m => natNames.Any(n => NatSettings.IsName(n, m.NatName))).Select(PortMappingChange.Describe).Distinct().ToList();
+        if (old.Count > 0) yield return $"Port mappings of a NAT network that was deleted earlier do nothing any more, and are removed: {string.Join(", ", old)}.";
     }
 
     public static NetworkPlanPart DeleteNat(HostNetwork now, string name)
@@ -102,7 +111,10 @@ public static partial class HostNetworkPlanner
             .Select(i => $"'{now.FindSwitch(i.SwitchId)!.Name}'").Distinct().ToList();
 
         return NetworkPlanPart.For(new NatChange { Before = [NatSettings.From(nat, now)] },
-            behind.Count == 0 ? [] : [$"Machines on {string.Join(", ", behind)} lose their connection to other networks."]);
+        [
+            .. behind.Count == 0 ? [] : new[] { $"Machines on {string.Join(", ", behind)} lose their connection to other networks." },
+            .. FindLeftovers(now, [nat.Name]),
+        ]);
     }
 
     /// <summary>
@@ -176,7 +188,17 @@ public static partial class HostNetworkPlanner
             blockers.Add($"This host uses {PortMappingChange.Describe(after)} itself. Choose another port.");
 
         return NetworkPlanPart.For(new PortMappingChange { Before = replaces, After = after },
-            ["This host itself cannot use the mapped port to reach the machine. From here, use the machine's own address."], blockers);
+            ["This host itself cannot use the mapped port to reach the machine. From here, use the machine's own address.", .. FindLeftovers(now, [nat.Name])], blockers);
+    }
+
+    /// <summary>Deletes all port mappings that were left behind when their NAT network was deleted.</summary>
+    public static NetworkPlanPart DeleteLeftoverMappings(HostNetwork now)
+    {
+        if (now.FindProblem(HostNetworkParts.Nat) is { } problem) return NetworkPlanPart.Blocked($"The port mappings cannot be deleted. {problem}");
+
+        return now.LeftoverMappings.Count == 0
+            ? NetworkPlanPart.Blocked("There are no old port mappings any more.")
+            : NetworkPlanPart.For(new LeftoverMappingsChange { Mappings = now.LeftoverMappings });
     }
 
     public static NetworkPlanPart DeletePortMapping(HostNetwork now, PortMapping mapping)

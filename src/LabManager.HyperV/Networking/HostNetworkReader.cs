@@ -189,7 +189,7 @@ public sealed class HostNetworkReader(
     private static void ReadNat(HostNetworkRows rows)
     {
         rows.Nats = Query(Network, "SELECT * FROM MSFT_NetNat", null,
-            n => new NatRow(Text(n, "Name"), Text(n, "InternalIPInterfaceAddressPrefix")));
+            n => new NatRow(Text(n, "Name"), Text(n, "InternalIPInterfaceAddressPrefix"), Flag(n, "Active")));
 
         // An empty answer only counts when it comes from an administrator.
         if (rows.Nats.Count == 0 && !Environment.IsPrivilegedProcess)
@@ -197,7 +197,7 @@ public sealed class HostNetworkReader(
 
         rows.Mappings = Query(Network, "SELECT * FROM MSFT_NetNatStaticMapping", null, m => new MappingRow(
             Text(m, "NatName"), Number(m, "Protocol"), Text(m, "ExternalIPAddress"), Number(m, "ExternalPort"),
-            Text(m, "InternalIPAddress"), Number(m, "InternalPort"), Text(m, "RemoteExternalIPAddressPrefix")));
+            Text(m, "InternalIPAddress"), Number(m, "InternalPort"), Text(m, "RemoteExternalIPAddressPrefix"), Flag(m, "Active")));
     }
 
     private static List<HostPortInUse> ReadPortsInUse()

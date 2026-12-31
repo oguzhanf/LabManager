@@ -222,6 +222,7 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
         {
             NatChange nat => SetNatAsync(nat, now),
             PortMappingChange port => SetPortMappingAsync(port, now),
+            LeftoverMappingsChange old => RunScriptAsync("RemoveLeftoverMappings", NetworkScripts.RemoveLeftoverMappings, new { NatNames = old.Mappings.Select(m => m.NatName).Distinct() }),
             RouteChange route => SetRouteAsync(route, now),
             NameRuleChange rule => SetNameRuleAsync(rule, now),
             SwitchChange hostSwitch => SetSwitchAsync(hostSwitch, now),
@@ -257,6 +258,7 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
 
         return RunScriptAsync("SetNat", NetworkScripts.SetNat, new
         {
+            change.Names,
             Remove = old.Select(n => n.Name),
             Create = after is null || exists ? null : new { after.Name, Range = after.Range.ToString() },
             NatName = after?.Name,

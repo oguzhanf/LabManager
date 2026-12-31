@@ -24,12 +24,12 @@ internal sealed record RouteRow(string Destination, string NextHop, int Index, i
 internal sealed record DnsRow(int Index, string[] Servers, string Suffix, bool Registers);
 
 /// <summary>One MSFT_NetNat row.</summary>
-internal sealed record NatRow(string Name, string InternalPrefix);
+internal sealed record NatRow(string Name, string InternalPrefix, bool IsActive = true);
 
 /// <summary>One MSFT_NetNatStaticMapping row.</summary>
 internal sealed record MappingRow(
     string NatName, int Protocol, string ExternalAddress, int ExternalPort, string InternalAddress, int InternalPort,
-    string RemotePrefix);
+    string RemotePrefix, bool IsActive = true);
 
 /// <summary>One Msvm_VirtualEthernetSwitch row.</summary>
 internal sealed record SwitchRow(string Id, string Name);
@@ -105,8 +105,8 @@ internal static partial class HostNetworkAssembler
             NatNetworks = rows.Nats
                 .Select(n => new NatNetwork { Name = n.Name, Range = Ipv4Prefix.TryParseHost(n.InternalPrefix, out _, out var range) ? range : null })
                 .OrderBy(n => n.Name, StringComparer.OrdinalIgnoreCase).ToList(),
-            PortMappings = rows.Mappings.Select(ToMapping).OfType<PortMapping>()
-                .OrderBy(m => m.ExternalPort).ThenBy(m => m.Protocol).ToList(),
+            PortMappings = Mappings(rows, leftovers: false),
+            LeftoverMappings = Mappings(rows, leftovers: true),
             NameRules = rows.NameRules.Select(ToNameRule)
                 .OrderBy(r => r.Namespaces.FirstOrDefault(), StringComparer.OrdinalIgnoreCase).ToList(),
             SystemNetworks = SystemNetworks(rows, switches, interfaces),
@@ -343,6 +343,12 @@ internal static partial class HostNetworkAssembler
 
     // ---- NAT and name resolution ----
 
+    private static List<PortMapping> Mappings(HostNetworkRows rows, bool leftovers) => rows.Mappings
+        // While the NAT service is stopped, nothing is active. That says nothing about the mappings.
+        .Where(m => leftovers == (!m.IsActive && !rows.Nats.Any(n => !n.IsActive && NatSettings.IsName(n.Name, m.NatName))))
+        .Select(ToMapping).OfType<PortMapping>()
+        .OrderBy(m => m.ExternalPort).ThenBy(m => m.Protocol).ToList();
+
     private static PortMapping? ToMapping(MappingRow row) =>
         Ipv4Address.TryParse(row.InternalAddress, out var inside)
             ? new PortMapping
@@ -373,7 +379,10 @@ internal static partial class HostNetworkAssembler
     private static List<SystemNetwork> SystemNetworks(
         HostNetworkRows rows, IReadOnlyList<HostSwitch> switches, IReadOnlyList<HostInterface> interfaces)
     {
-        var networks = rows.SystemNetworks.Select(ParseSystemNetwork).OfType<SystemNetwork>().ToList();
+        var networks = rows.SystemNetworks.Select(ParseSystemNetwork).OfType<SystemNetwork>()
+            .Where(n => !IsSwitchOfHyperV(n, rows, switches))
+            // The short form that "docker network ls" shows.
+            .Select(n => DockerIdPattern().IsMatch(n.Name) ? n with { Name = n.Name[..12] } : n).ToList();
 
         // Two switches have ids that are the same on every computer, so they are known even when Windows refuses to
         // list the networks of its features.
@@ -392,6 +401,26 @@ internal static partial class HostNetworkAssembler
             })
             .OrderBy(n => n.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
+
+    /// <summary>
+    /// Windows lists every switch of Hyper-V next to the networks of its features, with a range that it made up and
+    /// nobody uses. Such an entry must not look like an owner, or nothing could change the switch of a lab.
+    ///
+    /// Containers can have networks of the same three types. What gives them away is a name from Docker, or an adapter
+    /// that the Host Network Service put on the switch.
+    /// </summary>
+    private static bool IsSwitchOfHyperV(SystemNetwork network, HostNetworkRows rows, IReadOnlyList<HostSwitch> switches) =>
+        // An external switch is "Transparent" here.
+        network.Type is "Internal" or "Private" or "Transparent"
+        && switches.Any(s => string.Equals(s.Id, network.Id, StringComparison.OrdinalIgnoreCase))
+        && !DockerIdPattern().IsMatch(network.Name)
+        && !rows.SwitchPorts.Any(p =>
+            string.Equals(HyperVInventory.VmIdFromInstanceId(p.InstanceId), network.Id, StringComparison.OrdinalIgnoreCase)
+            && (p.Name.StartsWith("Host Vnic", StringComparison.OrdinalIgnoreCase) || p.Name.StartsWith("Container NIC", StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>The name of a network that someone made with "docker network create".</summary>
+    [GeneratedRegex("^[0-9a-f]{64}$", RegexOptions.IgnoreCase)]
+    private static partial Regex DockerIdPattern();
 
     /// <summary>Reads a network document in the HCN 2.x schema. Null when it is not one.</summary>
     internal static SystemNetwork? ParseSystemNetwork(string json)
@@ -412,7 +441,9 @@ internal static partial class HostNetworkAssembler
             {
                 Id = id,
                 Name = Find(root, "Name")?.ToString() is { Length: > 0 } name ? name : id,
-                Type = Find(root, "Type")?.ToString() switch { "0" => "NAT", "1" => "ICS", "2" => "Transparent", var type => type ?? "" },
+                // Windows leaves out a value that is the default, and NAT is the default type.
+                Type = Find(root, "Type")?.ToString() switch { null or "0" => "NAT", "1" => "ICS", "2" => "Transparent", var type => type },
+                SwitchId = ExtractGuid(Find(Find(Find(root, "Health"), "Extra"), "SwitchGuid")?.ToString() ?? ""),
                 Ranges = ranges,
             };
         }
@@ -422,11 +453,11 @@ internal static partial class HostNetworkAssembler
         }
     }
 
-    private static JsonElement? Find(JsonElement element, string name)
+    private static JsonElement? Find(JsonElement? element, string name)
     {
-        if (element.ValueKind != JsonValueKind.Object) return null;
+        if (element is not { ValueKind: JsonValueKind.Object } parent) return null;
 
-        foreach (var property in element.EnumerateObject())
+        foreach (var property in parent.EnumerateObject())
             if (property.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return property.Value;
 
         return null;

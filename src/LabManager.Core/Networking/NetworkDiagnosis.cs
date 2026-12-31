@@ -465,6 +465,19 @@ public static class NetworkDiagnosis
                 Repairs = [new NetworkRepair("Delete the port mapping", v => HostNetworkPlanner.DeletePortMapping(v.Network, mapping))],
             };
         }
+
+        if (now.LeftoverMappings.Count > 0)
+            yield return new NetworkFinding
+            {
+                Id = "port.leftover",
+                Severity = FindingSeverity.Suggestion,
+                Title = now.LeftoverMappings.Count == 1
+                    ? "A port mapping does nothing, because its NAT network was deleted."
+                    : $"{now.LeftoverMappings.Count} port mappings do nothing, because their NAT network was deleted.",
+                Detail = "Windows keeps the port mappings of a NAT network that is deleted, and never uses them again.",
+                Evidence = now.LeftoverMappings.Select(m => Wrong(PortMappingChange.Describe(m), $"{m.InternalAddress}, in '{m.NatName}'")).ToList(),
+                Repairs = [new NetworkRepair(now.LeftoverMappings.Count == 1 ? "Delete it" : "Delete them", v => HostNetworkPlanner.DeleteLeftoverMappings(v.Network))],
+            };
     }
 
     private static IEnumerable<NetworkFinding> CheckRoutes(NetworkOverview view)

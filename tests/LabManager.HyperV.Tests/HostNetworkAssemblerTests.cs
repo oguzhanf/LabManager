@@ -187,6 +187,22 @@ public class HostNetworkAssemblerTests
         Assert.Equal((PortProtocol.Udp, 5353, "0.0.0.0/0"), (mapping.Protocol, mapping.InternalPort, mapping.RemoteRange.ToString()));
     }
 
+    [Fact]
+    public void PortMappingsOfADeletedNatNetwork_AreKeptApart_ButNotWhileTheServiceIsStopped()
+    {
+        static MappingRow Row(string nat, bool active) => new(nat, 6, "0.0.0.0", 8080, "192.168.100.10", 80, "", active);
+
+        var network = HostNetworkAssembler.Assemble(new HostNetworkRows
+        {
+            // "lab1" was deleted and made again.
+            Nats = [new("lab1", "192.168.100.0/24"), new("stopped", "192.168.101.0/24", IsActive: false)],
+            Mappings = [Row("lab1", active: false), Row("lab1", active: true), Row("deleted", active: false), Row("stopped", active: false)],
+        });
+
+        Assert.Equal(["lab1", "stopped"], network.PortMappings.Select(m => m.NatName));
+        Assert.Equal(["lab1", "deleted"], network.LeftoverMappings.Select(m => m.NatName));
+    }
+
     // ---- networks of Windows features ----
 
     private const string Container = """
@@ -207,6 +223,57 @@ public class HostNetworkAssemblerTests
         Assert.Equal(("NAT", "172.20.0.0/16", SystemFeature.Other), (owner.Type, Assert.Single(owner.Ranges).ToString(), owner.Feature));
         Assert.Contains("container network 'nat'", network.FindLock(network.Switches[0]));
         Assert.Null(HostNetworkAssembler.Assemble(OneLab()).FindLock(network.Switches[0]));
+    }
+
+    /// <param name="type">Null for NAT: Windows leaves out what is the default.</param>
+    private static string Document(string id, string name, string? type, string switchId) =>
+        $$"""
+        {"ID":"{{id.ToLowerInvariant()}}","Name":"{{name}}","Health":{"Extra":{"SwitchGuid":"{{switchId.ToLowerInvariant()}}"}},
+         "SchemaVersion":{"Major":2,"Minor":0},{{(type is null ? "" : $"\"Type\":\"{type}\",")}}"Ipams":[{"Subnets":[{"IpAddressPrefix":"172.22.32.0/20"}]}]}
+        """;
+
+    [Theory]
+    [InlineData("Internal")]
+    [InlineData("Private")]
+    [InlineData("Transparent")] // an external switch
+    public void TheEntryThatWindowsMakesForEverySwitch_IsNoOwner_AndItsRangeIsNotInUse(string type)
+    {
+        var rows = OneLab();
+        rows.SystemNetworks = [Document(Lab1Switch, "lab1", type, Lab1Switch)];
+
+        var network = HostNetworkAssembler.Assemble(rows);
+
+        Assert.Empty(network.SystemNetworks);
+        Assert.Null(network.FindLock(network.Switches[0]));
+    }
+
+    [Theory]
+    [InlineData("ICS", "sandbox", "lab1", "ICS")]
+    [InlineData(null, "nat", "lab1", "NAT")]
+    [InlineData("Transparent", "15f9c4c2a1d5bc85cd2ac17d1db07546e8114df866e2875648491d2f8e615805", "lab1", "Transparent")] // "docker network create"
+    [InlineData("Internal", "web", "Host Vnic 0A1B5A75-A539-485E-8897-2C419875132C", "Internal")]
+    [InlineData("Internal", "web", "Container NIC 4f1a2b3c", "Internal")]
+    public void ASwitchOfAContainerNetwork_IsLeftAlone(string? type, string name, string port, string expectedType)
+    {
+        var rows = OneLab();
+        rows.SwitchPorts = [HostPort(Lab1Switch, "port1", port)];
+        rows.SystemNetworks = [Document(Lab1Switch, name, type, Lab1Switch)];
+
+        var network = HostNetworkAssembler.Assemble(rows);
+
+        Assert.Equal((expectedType, name[..Math.Min(name.Length, 12)]), (network.SystemNetworks[0].Type, network.SystemNetworks[0].Name));
+        Assert.Contains("belongs to the container network", network.FindLock(network.Switches[0]));
+    }
+
+    [Fact]
+    public void ASwitchOfHyperV_ThatContainersUseToo_IsLeftAlone()
+    {
+        var rows = OneLab();
+        rows.SystemNetworks = [Document(Lab1Switch, "lab1", "Internal", Lab1Switch), Document(IdOf("web"), "web", null, Lab1Switch)];
+
+        var network = HostNetworkAssembler.Assemble(rows);
+
+        Assert.Equal("web", network.FindOwner(Assert.Single(network.Switches))?.Name);
     }
 
     [Fact]

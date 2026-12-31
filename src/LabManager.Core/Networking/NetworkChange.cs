@@ -13,6 +13,7 @@ namespace LabManager.Core.Networking;
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "$change")]
 [JsonDerivedType(typeof(NatChange), "nat")]
 [JsonDerivedType(typeof(PortMappingChange), "port")]
+[JsonDerivedType(typeof(LeftoverMappingsChange), "leftoverPorts")]
 [JsonDerivedType(typeof(RouteChange), "route")]
 [JsonDerivedType(typeof(NameRuleChange), "nameRule")]
 [JsonDerivedType(typeof(SwitchChange), "switch")]

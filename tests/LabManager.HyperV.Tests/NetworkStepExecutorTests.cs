@@ -81,9 +81,14 @@ public class NetworkStepExecutorTests
                     {
                         NatNetworks = Now.NatNetworks.Where(n => !removed.Contains(n.Name)).ToList(),
                         PortMappings = Now.PortMappings.Where(m => !removed.Contains(m.NatName)).ToList(),
+                        LeftoverMappings = Now.LeftoverMappings.Where(m => p.GetProperty("Names").EnumerateArray().All(n => n.GetString() != m.NatName)).ToList(),
                     };
                     if (Has(p, "Create")) Now = Now.WithNat(Text(p.GetProperty("Create"), "Name"), Text(p.GetProperty("Create"), "Range"));
                     Now = Now with { PortMappings = [.. Now.PortMappings, .. p.GetProperty("Mappings").EnumerateArray().Select(ToMapping)] };
+                    break;
+
+                case "RemoveLeftoverMappings":
+                    Now = Now with { LeftoverMappings = Now.LeftoverMappings.Where(m => p.GetProperty("NatNames").EnumerateArray().All(n => n.GetString() != m.NatName)).ToList() };
                     break;
 
                 case "SetRoute":
@@ -284,7 +289,10 @@ public class NetworkStepExecutorTests
     [Fact]
     public async Task ASharedNatNetwork_ReplacesTheOneOfTheLab_AndASecondRunChangesNothing()
     {
-        var host = new FakeHost(Lab1.WithNat("lab1", "192.168.100.0/24", Port(8080, "192.168.100.40", 80)));
+        var host = new FakeHost(Lab1.WithNat("lab1", "192.168.100.0/24", Port(8080, "192.168.100.40", 80)) with
+        {
+            LeftoverMappings = [Port(8081, "192.168.100.41", 80) with { NatName = "lab1" }],
+        });
         var part = HostNetworkPlanner.ShareNat(host.Now, P("192.168.101.0/24"));
 
         var (first, _) = await RunAsync(part, Services(host));
@@ -292,6 +300,7 @@ public class NetworkStepExecutorTests
         Assert.True(first.Succeeded, first.Error);
         Assert.Equal([new NatNetwork { Name = NatChange.SharedName, Range = P("192.168.100.0/23") }], host.Now.NatNetworks);
         Assert.Equal(8080, Assert.Single(host.Now.PortMappings).ExternalPort);
+        Assert.Empty(host.Now.LeftoverMappings);
 
         var (second, _) = await RunAsync(part, Services(host));
 
@@ -381,6 +390,7 @@ public class NetworkStepExecutorTests
     [InlineData("start service", "StartService")]
     [InlineData("set machine vlan", "SetNicVlan")]
     [InlineData("give out addresses", "SetDhcpServer, SetDhcpScope")]
+    [InlineData("delete old ports", "RemoveLeftoverMappings")]
     public async Task EachChange_IsMade_AndSeenAfterwards(string request, string operations)
     {
         var start = View(Lab1.WithNat("lab1", "192.168.100.0/24")).Network with
@@ -388,6 +398,7 @@ public class NetworkStepExecutorTests
             Platform = new HostPlatform { IsServer = true },
             Services = [new HostService(HostService.WinNat, HostServiceState.Stopped)],
             Interfaces = request == "enable adapter" ? Lab1.Interfaces.Select(i => i.Id == Lab1Adapter ? i with { IsEnabled = false } : i).ToList() : Lab1.Interfaces,
+            LeftoverMappings = [Port(8080, "192.168.100.40", 80) with { NatName = "lab0" }],
         };
         var view = View(start);
         var dc1 = view.Host.DistinctMachines.Single();
@@ -401,6 +412,7 @@ public class NetworkStepExecutorTests
             "set dns" => HostNetworkPlanner.SetDnsClient(view, Lab1Adapter, new DnsClientSettings { Servers = [A("192.168.100.10")], Suffix = "contoso.com" }),
             "enable adapter" => HostNetworkPlanner.EnableAdapter(view, Lab1Adapter),
             "start service" => HostNetworkPlanner.StartService(view, HostService.WinNat),
+            "delete old ports" => HostNetworkPlanner.DeleteLeftoverMappings(view.Network),
             "give out addresses" => HostNetworkPlanner.SetDhcpScope(view, IdOf("switch lab1"),
                 new DhcpScope { Network = P("192.168.100.0/24"), First = A("192.168.100.100"), Last = A("192.168.100.199") }),
             _ => HostNetworkPlanner.SetMachineVlan(view, dc1, dc1.Host!.NetworkAdapters[0], 20),
