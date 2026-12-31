@@ -8,6 +8,8 @@
   .github/scripts/live.ps1 -Describe
 .EXAMPLE
   .github/scripts/live.ps1 -AddLab
+.EXAMPLE
+  .github/scripts/live.ps1 -AddComputer
 #>
 [CmdletBinding()]
 param(
@@ -16,6 +18,10 @@ param(
 
     # Adds what the tests for a real host look for: AutomatedLab, and a lab with a machine that is turned off.
     [Parameter(ParameterSetName = 'AddLab', Mandatory)] [switch] $AddLab,
+
+    # Adds another computer for the tests of networks: a small Linux system in WSL. The tests put it on a switch, and it
+    # can sign in to this computer through Remote Desktop.
+    [Parameter(ParameterSetName = 'AddComputer', Mandatory)] [switch] $AddComputer,
 
     # Prints what the tests wrote, which build.ps1 only shows for those that failed.
     [Parameter(ParameterSetName = 'ShowOutput', Mandatory)] [switch] $ShowOutput
@@ -124,6 +130,41 @@ switch ($PSCmdlet.ParameterSetName) {
         Copy-Item tests\LabManager.Core.Tests\Fixtures\lab2 $store -Recurse
         New-VMSwitch -Name externalswitch -SwitchType Internal | Out-Null
         New-VM -Name lab2-dc01 -Generation 2 -MemoryStartupBytes 1GB -NoVHD -SwitchName externalswitch | Format-Table Name, State, Generation
+    }
+
+    'AddComputer' {
+        $files = (New-Item D:\OtherComputer -ItemType Directory -Force).FullName
+        $source = 'https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64'
+
+        $releases = (Invoke-RestMethod "$source/latest-releases.yaml") -split '(?m)^-'
+        $release = $releases | Where-Object { $_ -match 'flavor: alpine-minirootfs' } | Select-Object -First 1
+        $name = [regex]::Match($release, 'file: (\S+)').Groups[1].Value
+        Invoke-WebRequest "$source/$name" -OutFile "$files\$name"
+        if ((Get-FileHash "$files\$name").Hash -ne [regex]::Match($release, 'sha256: (\S+)').Groups[1].Value) { throw "$name is not the file that Alpine published." }
+
+        $env:WSL_UTF8 = 1
+        wsl.exe --import linux "$files\disk" "$files\$name" --version 2
+        if ($LASTEXITCODE -ne 0) { throw "The Linux system could not be added (code $LASTEXITCODE)." }
+
+        # As long as it has the network that WSL makes, it reaches the internet.
+        wsl.exe -d linux -u root apk add --quiet --no-cache freerdp xvfb xvfb-run
+        if ($LASTEXITCODE -ne 0) { throw "The Remote Desktop client could not be added (code $LASTEXITCODE)." }
+
+        $password = [Security.Cryptography.RandomNumberGenerator]::GetString('abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789', 24) + 'aA1!'
+        Write-Host "::add-mask::$password"
+        [IO.File]::WriteAllText("$files\sign-in.sh", "exec xvfb-run -a xfreerdp3 /v:192.168.150.1 /u:lab /p:'$password' /cert:ignore > /tmp/sign-in.log 2>&1`n")
+
+        # In Windows PowerShell, because this module does not load everywhere in PowerShell 7.
+        powershell.exe -NoProfile -Command {
+            param($password)
+            $ErrorActionPreference = 'Stop'
+            New-LocalUser -Name lab -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+            foreach ($group in 'Administrators', 'Remote Desktop Users') { Add-LocalGroupMember -Group $group -Member lab }
+        } -args $password
+        if ($LASTEXITCODE -ne 0) { throw "The user could not be added (code $LASTEXITCODE)." }
+
+        Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' -Name fDenyTSConnections -Value 0
+        New-NetFirewallRule -DisplayName 'Remote Desktop from the other computer' -Direction Inbound -Protocol TCP -LocalPort 3389 -RemoteAddress 192.168.150.0/24 -Action Allow | Out-Null
     }
 
     'ShowOutput' {

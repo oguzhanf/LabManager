@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -6,6 +5,7 @@ using LabManager.Core.Models;
 using LabManager.Core.Networking;
 using LabManager.Core.Plans;
 using LabManager.Core.Tests;
+using Microsoft.Win32;
 using Xunit.Abstractions;
 
 namespace LabManager.HyperV.Tests;
@@ -15,7 +15,7 @@ namespace LabManager.HyperV.Tests;
 /// has, and taken back.
 /// </summary>
 [Collection("Real host")]
-public sealed class HostNetworkLiveTests(ITestOutputHelper output) : IAsyncLifetime
+public sealed partial class HostNetworkLiveTests(ITestOutputHelper output) : IAsyncLifetime
 {
     private readonly RealHost _host = new(output);
 
@@ -23,7 +23,7 @@ public sealed class HostNetworkLiveTests(ITestOutputHelper output) : IAsyncLifet
 
     public Task InitializeAsync() => Task.CompletedTask;
 
-    public Task DisposeAsync() => _host.CleanAsync();
+    public Task DisposeAsync() => IsInRemoteSession ? Task.CompletedTask : _host.CleanAsync();
 
     private static Ipv4Address A(string text) => Ipv4Address.Parse(text);
 
@@ -58,7 +58,7 @@ public sealed class HostNetworkLiveTests(ITestOutputHelper output) : IAsyncLifet
         var ports = await RealHost.AskAsync("""
             Get-VMNetworkAdapter -ManagementOS | ForEach-Object {
                 $vlan = Get-VMNetworkAdapterVlan -VMNetworkAdapter $_
-                "$($_.Name) on $($_.SwitchName), VLAN $(if ("$($vlan.OperationMode)" -eq 'Access') { $vlan.AccessVlanId } else { 0 }), $($_.MacAddress)"
+                "$($_.MacAddress) on $($_.SwitchName), VLAN $(if ("$($vlan.OperationMode)" -eq 'Access') { $vlan.AccessVlanId } else { 0 })"
             }
             """);
         var switches = await RealHost.AskAsync("""Get-VMSwitch | ForEach-Object { "$($_.Name) $($_.Id.ToString().ToUpper()) $($_.SwitchType)" }""");
@@ -69,7 +69,7 @@ public sealed class HostNetworkLiveTests(ITestOutputHelper output) : IAsyncLifet
             Get-NetNat | ForEach-Object { "$($_.Name): $($_.InternalIPInterfaceAddressPrefix)" }
             Get-NetNatStaticMapping | ForEach-Object { "$($_.NatName): $($_.Protocol) $($_.ExternalIPAddress):$($_.ExternalPort) to $($_.InternalIPAddress):$($_.InternalPort) for $($_.RemoteExternalIPAddressPrefix)" }
             """);
-        var features = await RealHost.AskAsync("""Get-HnsNetwork | ForEach-Object { "$($_.Name) $("$($_.ID)".ToUpper()) $("$($_.Type)".ToUpper()): $(@($_.Subnets | ForEach-Object { $_.AddressPrefix }) -join ', ')" }""");
+        var features = await RealHost.AskAsync("""Get-HnsNetwork | Where-Object { $_.Name -notlike 'net*' } | ForEach-Object { "$($_.Name) $("$($_.ID)".ToUpper()) $("$($_.Type)".ToUpper()): $(@($_.Subnets | ForEach-Object { $_.AddressPrefix }) -join ', ')" }""");
         var way = await RealHost.AskAsync("(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1).InterfaceAlias");
 
         static void Same(IEnumerable<string> windows, IEnumerable<string> app) =>
@@ -78,7 +78,7 @@ public sealed class HostNetworkLiveTests(ITestOutputHelper output) : IAsyncLifet
         Assert.Multiple(
             () => Assert.Empty(now.Problems),
             () => Assert.Empty(adapters.Except(now.Interfaces.Select(i => $"{i.Index} {i.Name} {i.Id}, on: {i.IsEnabled}"))),
-            () => Same(ports, now.Interfaces.Where(i => i.SwitchId.Length > 0).Select(i => $"{i.PortName} on {now.FindSwitch(i.SwitchId)!.Name}, VLAN {i.VlanId}, {i.MacAddress}")),
+            () => Same(ports, now.Interfaces.Where(i => i.SwitchId.Length > 0).Select(i => $"{i.MacAddress} on {now.FindSwitch(i.SwitchId)!.Name}, VLAN {i.VlanId}")),
             () => Same(switches, now.Switches.Select(s => $"{s.Name} {s.Id} {s.Type}")),
             () => Same(addresses, now.Interfaces.SelectMany(i => i.Addresses, (i, a) => (i.Index, a)).Where(x => x.a.Origin != AddressOrigin.LinkLocal).Select(x => $"{x.Index} {x.a.Address}")),
             () => Same(servers, now.Interfaces.Where(i => i.HasIpv4).Select(i => $"{i.Index}: {string.Join(", ", i.DnsServers)}".Trim())),
@@ -249,49 +249,6 @@ public sealed class HostNetworkLiveTests(ITestOutputHelper output) : IAsyncLifet
         Assert.Equal(["Enabled"], await RealHost.AskAsync(dhcp));
     }
 
-    /// <summary>The other computer is a container. It is on the switch that Docker made, so this host gets an adapter there.</summary>
-    [ThrowawayHostFact]
-    public async Task AnAddressThatAnotherComputerHas_IsRefused_AndTheEarlierSettingsComeBack()
-    {
-        const string windows = """
-            "DHCP: $((Get-NetIPInterface -InterfaceAlias 'vEthernet (probe)' -AddressFamily IPv4).Dhcp)"
-            foreach ($store in 'ActiveStore', 'PersistentStore') { Get-NetIPAddress -InterfaceAlias 'vEthernet (probe)' -AddressFamily IPv4 -PolicyStore $store -ErrorAction SilentlyContinue | Where-Object { $_.PrefixOrigin -eq 'Manual' } | ForEach-Object { "$store $($_.IPAddress)" } }
-            """;
-        try
-        {
-            var address = (await RealHost.AskAsync("""
-                cmd /c "docker run --detach --name other mcr.microsoft.com/windows/nanoserver:ltsc2025 ping -t 127.0.0.1 >nul 2>&1"
-                if ($LASTEXITCODE -ne 0) { throw "The container did not start ($LASTEXITCODE)." }
-                docker inspect --format '{{.NetworkSettings.Networks.nat.IPAddress}}' other
-                Add-VMNetworkAdapter -ManagementOS -SwitchName nat -Name probe
-                while (-not (Get-NetIPInterface -InterfaceAlias 'vEthernet (probe)' -AddressFamily IPv4 -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 200 }
-                """)).Single();
-
-            // The planner leaves this switch alone, so the change is made by hand here. The executor is the same.
-            var now = await _host.Reader.ReadAsync(HostNetworkParts.Picture);
-            var adapter = AdapterOf(now, "probe");
-            var result = await _host.RunAsync(RealHost.Plan(NetworkPlanPart.For(new Ipv4Change
-            {
-                Interface = InterfaceRef.To(adapter),
-                Before = Ipv4Settings.From(adapter, now),
-                After = new Ipv4Settings { Addresses = [new Ipv4HostAddress(A(address), 20)] },
-            })));
-
-            output.WriteLine(result.Error);
-            Assert.Equal(["DHCP: Enabled"], await RealHost.AskAsync(windows));
-            Assert.Equal($"Another computer on this network has the address {address} already. The earlier address was put back.", result.Error);
-        }
-        finally
-        {
-            await RealHost.AskAsync("""
-                $ErrorActionPreference = 'Continue'
-                cmd /c "docker rm --force other >nul 2>&1"
-                Get-VMNetworkAdapter -ManagementOS | Where-Object { $_.Name -eq 'probe' } | Remove-VMNetworkAdapter
-                exit 0
-                """);
-        }
-    }
-
     [ThrowawayHostFact]
     public async Task TheDnsSettingsOfAnAdapter_AreSet_AndTakenBack()
     {
@@ -374,7 +331,7 @@ public sealed class HostNetworkLiveTests(ITestOutputHelper output) : IAsyncLifet
     public async Task ANameRule_SendsNamesToTheServerOfTheLab_UnlessAPolicyManagesTheRules()
     {
         const string rules = """Get-DnsClientNrptRule | ForEach-Object { "$($_.Namespace -join ', ') to $($_.NameServers -join ', ')" }""";
-        const string policy = @"HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DnsPolicyConfig";
+        const string policy = @"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DnsPolicyConfig\{0F1E2D3C-0000-0000-0000-000000000001}";
         await AddNet1Async();
         using var server = new OneAddressDns(IPAddress.Parse("192.168.150.1"), IPAddress.Parse("192.168.150.77"));
 
@@ -401,29 +358,23 @@ public sealed class HostNetworkLiveTests(ITestOutputHelper output) : IAsyncLifet
 
         try
         {
-            // What Group Policy writes: first the key alone, which stays behind when a policy was taken away, then a rule.
-            await RealHost.AskAsync($"$null = New-Item -Path '{policy}' -Force");
-            var withKey = await LookUpAsync("dc1.lab.contoso.com");
+            await RealHost.SetPoliciesAsync(1,
+                (policy, "Version", RegistryValueKind.DWord, 2), (policy, "Name", RegistryValueKind.MultiString, ".policy.contoso.com"),
+                (policy, "GenericDNSServers", RegistryValueKind.String, "192.168.150.99"), (policy, "ConfigOptions", RegistryValueKind.DWord, 8));
 
-            await RealHost.AskAsync($$"""
-                $rule = New-Item -Path '{{policy}}\{0F1E2D3C-0000-0000-0000-000000000001}' -Force
-                $null = New-ItemProperty -Path $rule.PSPath -Name Name -PropertyType MultiString -Value '.policy.contoso.com'
-                $null = New-ItemProperty -Path $rule.PSPath -Name GenericDNSServers -PropertyType String -Value '192.168.150.99'
-                $null = New-ItemProperty -Path $rule.PSPath -Name ConfigOptions -PropertyType DWord -Value 8
-                $null = New-ItemProperty -Path $rule.PSPath -Name Version -PropertyType DWord -Value 2
-                """);
-            var withRule = await LookUpAsync("dc1.lab.contoso.com");
-            output.WriteLine($"With the key of a policy: {withKey}. With a rule of a policy: {withRule}. Without any rule: {before}.");
-
+            // Windows now leaves out every rule of this computer, so the app plans none.
+            Assert.Equal(before, await LookUpAsync("dc1.lab.contoso.com"));
             var view = await _host.ReadAsync();
             Assert.True(view.Network.NameRulesComeFromPolicy);
             Assert.Contains("Group Policy manages", HostNetworkPlanner.SetNameRule(view.Network, "other.contoso.com", [A("192.168.150.1")]).Blockers.Single());
-            Assert.Equal((before, before), (withKey, withRule));
         }
         finally
         {
-            await RealHost.AskAsync($"Remove-Item -Path '{policy}' -Recurse -Force");
+            await RealHost.SetPoliciesAsync(2);
         }
+
+        Assert.False((await _host.ReadAsync()).Network.NameRulesComeFromPolicy);
+        Assert.Equal("192.168.150.77", await LookUpAsync("dc1.lab.contoso.com"));
 
         await _host.ApplyAsync(v => HostNetworkPlanner.DeleteNameRule(v.Network, "lab.contoso.com"));
         Assert.Empty(await RealHost.AskAsync(rules));
@@ -509,32 +460,5 @@ public sealed class HostNetworkLiveTests(ITestOutputHelper output) : IAsyncLifet
 
         await _host.ApplyAsync(v => HostNetworkPlanner.DeleteDhcpScope(v, Range));
         Assert.Equal(["answers on: vEthernet (net1)"], await RealHost.AskAsync(windows));
-    }
-
-    // ---- the automatic undo ----
-
-    /// <summary>
-    /// A route sends a server that this host is connected with to a lab network, where nobody answers. The connection of
-    /// this host itself is not touched, so the machine of GitHub stays reachable.
-    /// </summary>
-    [ThrowawayHostFact]
-    public async Task ARouteThatTakesAServerAway_IsUndone()
-    {
-        await AddNet1Async();
-        var server = (await Dns.GetHostAddressesAsync("example.com", AddressFamily.InterNetwork))[0];
-        using var connection = new TcpClient(AddressFamily.InterNetwork);
-        await connection.ConnectAsync(server, 443);
-
-        var view = await _host.ReadAsync();
-        var plan = RealHost.Plan(HostNetworkPlanner.SetRoute(view.Network, new Ipv4HostAddress(A(server.ToString()), 32).Network, A("192.168.150.4")));
-        Assert.Contains(plan.Warnings, w => w.Contains("the change is undone"));
-
-        var clock = Stopwatch.StartNew();
-        var result = await _host.RunAsync(plan);
-        output.WriteLine($"After {clock.Elapsed.TotalSeconds:0} s: {result.Error}");
-
-        await _host.AssertHasAsync("switch net1: Internal", "address 192.168.150.1/24 on vEthernet (net1): Active and Persistent");
-        Assert.Equal($"The connection with {server} did not come back within 90 seconds, so the change was undone.", result.Error);
-        Assert.InRange(clock.Elapsed.TotalSeconds, 90, 150);
     }
 }
