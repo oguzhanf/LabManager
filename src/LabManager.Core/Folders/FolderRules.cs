@@ -55,13 +55,15 @@ public sealed class FolderRules(LabFolderKind kind, string administrators = AclT
 
     /// <summary>
     /// The rights of a new folder, as SDDL. Every machine may read the files directly in the folder for machines: these are
-    /// the base images. Its own disks are in folders below, and Hyper-V gives each machine access to its own.
+    /// the base images. Its own disks are in folders below, and Hyper-V gives each machine access to its own. A machine that
+    /// runs writes the files of a checkpoint itself, so every machine may add something, and may do everything with what it
+    /// has added. Hyper-V's own folder for disks has the same rights.
     /// </summary>
     public string NewFolder =>
         $"O:{administrators}G:{administrators}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;{administrators})" + kind switch
         {
             LabFolderKind.Sources => "(A;OICI;0x1200a9;;;BU)",
-            LabFolderKind.Machines => $"(A;OINPIO;0x1200a9;;;{AllMachines})",
+            LabFolderKind.Machines => $"(A;OINPIO;0x1200a9;;;{AllMachines})(A;CI;0x12008f;;;{AllMachines})(A;OICIIO;GA;;;CO)",
             _ => "",
         };
 
@@ -165,10 +167,10 @@ public sealed class FolderRules(LabFolderKind kind, string administrators = AclT
         var wasAlone = now.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclProtected);
         var staysAlone = wasAlone && kind != LabFolderKind.Machines && HasFullControl(own, AclTrust.System) && HasFullControl(own, administrators);
 
-        var list = new RawAcl(GenericAcl.AclRevision, own.Count);
-        foreach (var entry in staysAlone ? own : [.. own, .. PassOn(folder, isDirectory)]) list.InsertAce(list.Count, entry);
-
         var owner = now.Owner is { } current && !IsOther(current.Value) ? current : new SecurityIdentifier(administrators);
+        var list = new RawAcl(GenericAcl.AclRevision, own.Count);
+        foreach (var entry in staysAlone ? own : [.. own, .. PassOn(folder, isDirectory, owner)]) list.InsertAce(list.Count, entry);
+
         var isClean = owner == now.Owner && staysAlone == wasAlone && now.DiscretionaryAcl is { } before && Bytes(before).SequenceEqual(Bytes(list));
 
         var result = isClean ? null : new RawSecurityDescriptor(Flags(staysAlone), owner, now.Group, null, list);
@@ -181,15 +183,21 @@ public sealed class FolderRules(LabFolderKind kind, string administrators = AclT
         && !e.AceFlags.HasFlag(AceFlags.InheritOnly));
 
     /// <summary>What an item gets from its folder, by the rules of Windows.</summary>
-    private static IEnumerable<CommonAce> PassOn(RawSecurityDescriptor folder, bool toDirectory)
+    /// <param name="owner">Who the item belongs to.</param>
+    private IEnumerable<CommonAce> PassOn(RawSecurityDescriptor folder, bool toDirectory, SecurityIdentifier owner)
     {
-        // An entry for the owner of a new item would become one for administrators, who have every right already.
-        foreach (var entry in Entries(folder).Where(e => !IsOwnerOfNewItem(e.SecurityIdentifier.Value)))
+        foreach (var entry in Entries(folder))
         {
             var (files, folders) = (entry.AceFlags & AceFlags.ObjectInherit, entry.AceFlags & AceFlags.ContainerInherit);
             var goesOn = !entry.AceFlags.HasFlag(AceFlags.NoPropagateInherit);
 
-            if (!toDirectory)
+            if (IsOwnerOfNewItem(entry.SecurityIdentifier.Value))
+            {
+                // It becomes one for the owner. Administrators and Windows have every right already, so only machines need it.
+                if ((toDirectory ? folders : files) != 0 && IsOfHyperV(owner.Value)) yield return With(entry, AceFlags.Inherited, owner);
+                if (toDirectory && goesOn && (files | folders) != 0) yield return With(entry, AceFlags.Inherited | files | folders | AceFlags.InheritOnly);
+            }
+            else if (!toDirectory)
             {
                 if (files != 0) yield return With(entry, AceFlags.Inherited);
             }
@@ -232,8 +240,8 @@ public sealed class FolderRules(LabFolderKind kind, string administrators = AclT
         ? ControlFlags.DiscretionaryAclProtected
         : ControlFlags.DiscretionaryAclAutoInherited | ControlFlags.DiscretionaryAclAutoInheritRequired);
 
-    private static CommonAce With(CommonAce entry, AceFlags flags) => new(flags, entry.AceQualifier,
-        flags.HasFlag(AceFlags.InheritOnly) ? entry.AccessMask : Single(entry.AccessMask), entry.SecurityIdentifier, entry.IsCallback, entry.GetOpaque());
+    private static CommonAce With(CommonAce entry, AceFlags flags, SecurityIdentifier? who = null) => new(flags, entry.AceQualifier,
+        flags.HasFlag(AceFlags.InheritOnly) ? entry.AccessMask : Single(entry.AccessMask), who ?? entry.SecurityIdentifier, entry.IsCallback, entry.GetOpaque());
 
     /// <summary>The single rights. Windows only looks at these when it checks an entry.</summary>
     private static int Single(int rights) => (rights & 0x0FFFFFFF)

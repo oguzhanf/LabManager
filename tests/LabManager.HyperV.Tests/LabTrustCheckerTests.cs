@@ -6,6 +6,7 @@ using LabManager.Core.Inventory;
 using LabManager.Core.LabStore;
 using LabManager.Core.Networking;
 using LabManager.Core.Tests;
+using LabManager.HyperV.Folders;
 using Microsoft.Win32.SafeHandles;
 
 namespace LabManager.HyperV.Tests;
@@ -168,10 +169,8 @@ public sealed class LabTrustCheckerTests : IDisposable
     [Fact]
     public void RealAclCheck_TempFolderOwnedByThisUser_IsNotTrusted()
     {
-        // Temp folders grant the current user write access, which is exactly what must be refused. The reason is shown.
-        var reason = LabTrustChecker.CheckFolder(_lab, _store);
-        Assert.NotNull(reason);
-        Assert.DoesNotContain("S-1-5-", reason);
+        // Temp folders grant the current user write access, which is exactly what must be refused. Nobody knows him by his SID.
+        Assert.Contains(Accounts.Describe([Accounts.Own]), LabTrustChecker.CheckFolder(_lab, _store));
     }
 
     [Fact]

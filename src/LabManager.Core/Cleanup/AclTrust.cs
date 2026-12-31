@@ -43,7 +43,7 @@ public static class AclTrust
     // or taking ownership is not.
     private const long FolderTolerated = 0x2 | 0x4 | 0x10 | 0x100;
 
-    /// <param name="nameOf">Names an account for people. Without it, the reason has the SID.</param>
+    /// <param name="nameOf">What to call an account in the reason. Without it, its SID.</param>
     /// <returns>Null when trusted, otherwise the reason it is not.</returns>
     public static string? Evaluate(string? ownerSid, IEnumerable<AceInfo> aces, bool isFolder = false, Func<string, string>? nameOf = null)
     {

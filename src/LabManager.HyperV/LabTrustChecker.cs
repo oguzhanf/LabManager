@@ -20,7 +20,6 @@ namespace LabManager.HyperV;
 public static class LabTrustChecker
 {
     private static readonly FolderRules StoreRules = new(LabFolderKind.Definitions);
-
     /// <summary>A reader gate bound to a lab store root. See <see cref="OpenTrusted"/>.</summary>
     public static LabFileOpener CreateOpener(string storeRoot) => path => OpenTrusted(path, storeRoot);
 
@@ -227,7 +226,7 @@ public static class LabTrustChecker
             (uint)a.AccessMask,
             (a.AceFlags & AceFlags.InheritOnly) != 0));
 
-        return AclTrust.Evaluate(descriptor.Owner?.Value, aces, isDirectory, nameOf: sid => Accounts.Describe([sid]));
+        return AclTrust.Evaluate(descriptor.Owner?.Value, aces, isDirectory, sid => Accounts.Describe([sid]));
     }
 
     private const uint GenericRead = 0x80000000;

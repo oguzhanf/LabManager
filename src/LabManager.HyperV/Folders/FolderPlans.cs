@@ -99,7 +99,7 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
         if (ofUser.Count > 0) warnings.Add($"Your other programs could change {string.Join(", ", ofUser)} until now, also without administrator rights. Lab Manager uses what is there now.");
         warnings.AddRange(left.Select(l => $"The lab '{l.Name}' stays as it is, and Lab Manager does not use it, because {Accounts.Describe([l.Who])} can change it. You can take it over afterwards."));
 
-        return ToPlan(path, new FolderPayload { Path = path, Kind = kind, Others = others, Backup = NewBackup() },
+        return ToPlan(path, new FolderPayload { Path = path, Kind = kind, Others = others, Backup = NewBackup(path) },
             $"Protect '{path}'", $"Lets only administrators and Windows {WhatIsLimited(kind)} this folder and what is in it. Nothing in it is moved or deleted.", changes, warnings, blockers);
     }
 
@@ -119,7 +119,7 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
         List<PropertyChange> changes = [new("Belongs to", Accounts.Describe([report.Owner]), Accounts.Describe([AclTrust.Administrators])), new("Can change it", Others(others), "Administrators and Windows")];
         changes.AddRange(report.Foreign.Take(5).Select(f => new PropertyChange(f.Path, Accounts.Describe([f.Who]), "Administrators")));
 
-        return ToPlan(path, new FolderPayload { Path = path, Kind = LabFolderKind.Definitions, IsOneLab = true, Others = others, Backup = NewBackup() },
+        return ToPlan(path, new FolderPayload { Path = path, Kind = LabFolderKind.Definitions, IsOneLab = true, Others = others, Backup = NewBackup(path) },
             $"Take over the lab '{lab}'", $"Gives the definition of '{lab}' to administrators, so that Lab Manager uses it.", changes,
             [
                 $"{Capital(Accounts.Describe(others))} decided what is in this lab. A definition can name scripts that AutomatedLab runs on this computer as administrator, and machines that it deletes. Only take it over when you know who made it and what is in it.",
@@ -191,7 +191,7 @@ public sealed class FolderPlans(IHyperVProcessRunner runner, string stateDirecto
     private string? FindPeople(IReadOnlyCollection<string> others) =>
         others.Where(o => o != _own).ToList() is { Count: > 0 } people ? Accounts.Describe(people) : null;
 
-    private string NewBackup() => Path.Combine(stateDirectory, "FolderRights", $"{DateTime.Now:yyyyMMdd-HHmmss}.txt");
+    private string NewBackup(string path) => Path.Combine(stateDirectory, "FolderRights", $"{DateTime.Now:yyyyMMdd-HHmmss} {Path.GetFileName(path)}.txt");
 
     /// <summary>Everybody whom the plan takes something from.</summary>
     internal static IEnumerable<string> OthersIn(FolderReport report, IEnumerable<ForeignItem> items) =>
