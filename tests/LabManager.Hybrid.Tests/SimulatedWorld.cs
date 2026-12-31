@@ -63,6 +63,7 @@ internal sealed class SimulatedMachine(MachineRef machine, string? switchId, str
     /// <summary>Why no script can run in it, or null.</summary>
     public string? Unreachable { get; set; }
 
+    /// <summary>What Hyper-V says. Some time goes by between two looks.</summary>
     public TimeSpan Uptime { get; set; } = TimeSpan.FromHours(5);
     public Dictionary<string, SimulatedInterface> Interfaces { get; } = [];
 
@@ -227,7 +228,7 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
                 return new { needsRestart = m.WaitsForRestart };
 
             case MachineScripts.Restart:
-                m.Uptime = TimeSpan.FromSeconds(5);
+                m.Uptime = TimeSpan.Zero;
                 m.WaitsForRestart = false;
                 return new { restarting = true };
 
@@ -419,7 +420,7 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
 
     private static HostVirtualMachine ToHostMachine(SimulatedMachine m) => new()
     {
-        Id = m.Ref.Id.ToString("D").ToUpperInvariant(), Name = m.Ref.Name, State = VmState.Running, Generation = 2, Uptime = m.Uptime,
+        Id = m.Ref.Id.ToString("D").ToUpperInvariant(), Name = m.Ref.Name, State = VmState.Running, Generation = 2, Uptime = m.Uptime += TimeSpan.FromSeconds(10),
         NetworkAdapters = m.Adapters.Select((a, i) => new HostNetworkAdapter { Id = $"nic{i}", Name = "Network Adapter", MacAddress = a.Mac, SwitchId = a.SwitchId }).ToList(),
     };
 
