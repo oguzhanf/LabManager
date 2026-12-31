@@ -21,9 +21,10 @@
 [CmdletBinding()]
 param(
     # Basic: a gateway of the size Basic, and a lab that has no way out yet. Creates, uses and removes the link.
-    # Repairs: the same, and breaks the link in every way that the diagnosis knows.
+    # Lasting: the same link, over a restart, an outage and some minutes without traffic.
+    # Repairs: the same link, broken in every way that the diagnosis knows.
     # Router: VpnGw1AZ, and a machine that is also the router of the lab, set up like AutomatedLab's role Routing.
-    [Parameter(Mandatory)] [ValidateSet('Basic', 'Repairs', 'Router')] [string] $Scenario
+    [Parameter(Mandatory)] [ValidateSet('Basic', 'Lasting', 'Repairs', 'Router')] [string] $Scenario
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'

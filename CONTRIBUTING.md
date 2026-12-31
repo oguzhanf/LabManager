@@ -41,8 +41,8 @@ tools/wait-for-build.ps1   # waits for the last commit, then shows what 'gh run 
   - `[connection]` changes the connection of the machine itself. `[live]` leaves this out, because GitHub loses the
     machine for a while.
   - `[tunnel]` links a lab with a Windows Server that plays the VPN gateway of Azure. `.github/scripts/tunnel.ps1` makes
-    the machines, which takes 7 minutes. There are three setups, `Basic`, `Repairs` and `Router`, and `[tunnel Basic]`
-    runs only one.
+    the machines, which takes 8 minutes. There are four setups, `Basic`, `Lasting`, `Repairs` and `Router`, and
+    `[tunnel Basic]` runs only one.
   - `[installer]` builds an installer to try out, which GitHub keeps for 14 days, and does with it what a user does.
     `.github/scripts/try-installer.ps1` installs it on a computer without Lab Manager, over version 0.1.0 and below a
     later version, uses the app, uninstalls it and lists what is left. The pictures of that are kept for three days. The

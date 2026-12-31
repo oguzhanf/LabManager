@@ -9,7 +9,7 @@ namespace LabManager.Hybrid.Tests;
 public class TunnelLiveTests(ITestOutputHelper output)
 {
     [TunnelFact("Basic")]
-    public async Task ALink_WithAGatewayOfTheSizeBasic_ConnectsComesBackAndGoes()
+    public async Task ALink_WithAGatewayOfTheSizeBasic_CarriesTrafficAndLeavesNothingBehind()
     {
         var world = new TunnelWorld(output);
         var before = await world.ReadTracesAsync();
@@ -20,6 +20,23 @@ public class TunnelLiveTests(ITestOutputHelper output)
             Assert.Equal(4, (await AskHostAsync($"ping.exe -n 4 -w 3000 {AzureMachineAddress}; exit 0")).Count(l => l.Contains("TTL="))));
         await world.TryAsync("Both ends say that all is well", () => AssertIsHealthyAsync(world));
         await world.TryAsync("How large a packet can be", () => MeasurePacketsAsync(world));
+
+        await world.TryAsync("Removing the link takes away what it has made", async () =>
+        {
+            await world.ApplyAsync(await world.Service.PlanRemovalAsync(await world.FindLinkAsync(), null, default));
+            Assert.Empty((await world.Service.ListAsync(default)).Links);
+            await AssertIsAsBeforeAsync(world, before);
+        });
+
+        await world.TryAsync("No log has a secret", world.AssertNoSecretInLogsAsync);
+        world.AssertAllWorked();
+    }
+
+    [TunnelFact("Lasting")]
+    public async Task ALink_StaysUp_AndComesBackByItself()
+    {
+        var world = new TunnelWorld(output);
+        await LinkAsync(world, "A new link", GatewaySizes.Basic, hostUsesLink: false);
 
         await world.TryAsync("The tunnel comes back after a restart of the gateway machine", async () =>
         {
@@ -38,20 +55,13 @@ public class TunnelLiveTests(ITestOutputHelper output)
             await world.AssertTrafficAsync();
         });
 
+        // Azure cannot open the tunnel, so it must not close when nobody uses it.
         await world.TryAsync("The tunnel stays up without traffic", async () =>
         {
-            await Task.Delay(TimeSpan.FromMinutes(7));
+            await Task.Delay(TimeSpan.FromMinutes(12));
             Assert.Equal(4, await world.PingAsync(AzureMachine, MachineAddress));
         });
 
-        await world.TryAsync("Removing the link takes away what it has made", async () =>
-        {
-            await world.ApplyAsync(await world.Service.PlanRemovalAsync(await world.FindLinkAsync(), null, default));
-            Assert.Empty((await world.Service.ListAsync(default)).Links);
-            await AssertIsAsBeforeAsync(world, before);
-        });
-
-        await world.TryAsync("No log has a secret", world.AssertNoSecretInLogsAsync);
         world.AssertAllWorked();
     }
 

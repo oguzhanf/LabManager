@@ -244,7 +244,8 @@ jobs:
       matrix:
         # All of them for [tunnel], and one for [tunnel Basic].
         scenario: >-
-          ${{ fromJSON(contains(github.event.head_commit.message, '[tunnel]') && '["Basic", "Repairs", "Router"]'
+          ${{ fromJSON(contains(github.event.head_commit.message, '[tunnel]') && '["Basic", "Lasting", "Repairs", "Router"]'
+          || contains(github.event.head_commit.message, '[tunnel Lasting]') && '["Lasting"]'
           || contains(github.event.head_commit.message, '[tunnel Repairs]') && '["Repairs"]'
           || contains(github.event.head_commit.message, '[tunnel Router]') && '["Router"]'
           || '["Basic"]') }}
