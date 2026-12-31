@@ -100,6 +100,6 @@ public class TunnelLiveTests(ITestOutputHelper output)
         var (more, less) = (after.Except(before).ToList(), before.Except(after).ToList());
         foreach (var line in more) world.Log($"  New: {line}");
         foreach (var line in less) world.Log($"  Gone: {line}");
-        Assert.Empty(more.Concat(less).Where(l => !Stays.Any(l.StartsWith)));
+        Assert.DoesNotContain(more.Concat(less), l => !Stays.Any(l.StartsWith));
     }
 }

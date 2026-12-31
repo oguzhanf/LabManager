@@ -107,23 +107,41 @@ function Invoke-Guest([string] $Machine, [scriptblock] $Do, [object[]] $With) { 
 
 function Wait-Guest([string] $Machine) { Wait-Until "An answer of $Machine" 15 { try { Invoke-Guest $Machine { $true } } catch { } } }
 
-<# What the screen of a machine shows, for when it does not answer. #>
-function Save-Screen([string] $Machine) {
-    try {
-        $space = 'root\virtualization\v2'
-        $system = Get-CimInstance -Namespace $space -ClassName Msvm_ComputerSystem -Filter "ElementName='$Machine'"
-        $settings = Get-CimAssociatedInstance $system -Association Msvm_SettingsDefineState -ResultClassName Msvm_VirtualSystemSettingData
-        $answer = Get-CimInstance -Namespace $space -ClassName Msvm_VirtualSystemManagementService |
-            Invoke-CimMethod -MethodName GetVirtualSystemThumbnailImage -Arguments @{ TargetSystem = [ref] $settings; WidthPixels = [uint16] 1024; HeightPixels = [uint16] 768 }
+function Get-StartOf([string] $Machine) { Invoke-Guest $Machine { (Get-CimInstance Win32_OperatingSystem).LastBootUpTime } }
 
-        Add-Type -AssemblyName System.Drawing.Common
-        $picture = [Drawing.Bitmap]::new(1024, 768, [Drawing.Imaging.PixelFormat]::Format16bppRgb565)
-        $data = $picture.LockBits([Drawing.Rectangle]::new(0, 0, 1024, 768), 'WriteOnly', $picture.PixelFormat)
-        [Runtime.InteropServices.Marshal]::Copy([byte[]] $answer.ImageData, 0, $data.Scan0, $answer.ImageData.Count)
-        $picture.UnlockBits($data)
-        $picture.Save((Join-Path $results "$Machine.png"))
+<# Restarts machines, and waits until they take commands again. #>
+function Restart-Guest([string[]] $Machines) {
+    $before = @{}
+    foreach ($name in $Machines) {
+        $before[$name] = Get-StartOf $name
+        Invoke-Guest $name { shutdown.exe /r /t 1 }
     }
-    catch { Write-Host "No picture of ${Machine}: $_" }
+    foreach ($name in $Machines) {
+        # Their clocks can be corrected, and with them the time at which they started.
+        Wait-Until "The restart of $name" 10 { try { (Get-StartOf $name) -gt $before[$name].AddSeconds(20) } catch { } }
+    }
+}
+
+<# What the screen of a machine shows, for when it does not answer. PowerShell 7 cannot hand over the reference that this needs. #>
+function Save-Screen([string] $Machine) {
+    powershell.exe -NoProfile -Command {
+        param($Machine, $File)
+        try {
+            $space = 'root\virtualization\v2'
+            $system = Get-CimInstance -Namespace $space -ClassName Msvm_ComputerSystem -Filter "ElementName='$Machine'"
+            $settings = Get-CimAssociatedInstance $system -Association Msvm_SettingsDefineState -ResultClassName Msvm_VirtualSystemSettingData
+            $answer = Get-CimInstance -Namespace $space -ClassName Msvm_VirtualSystemManagementService |
+                Invoke-CimMethod -MethodName GetVirtualSystemThumbnailImage -Arguments @{ TargetSystem = [ref] $settings; WidthPixels = [uint16] 1024; HeightPixels = [uint16] 768 }
+
+            Add-Type -AssemblyName System.Drawing
+            $picture = New-Object Drawing.Bitmap 1024, 768, ([Drawing.Imaging.PixelFormat]::Format16bppRgb565)
+            $data = $picture.LockBits((New-Object Drawing.Rectangle 0, 0, 1024, 768), 'WriteOnly', $picture.PixelFormat)
+            [Runtime.InteropServices.Marshal]::Copy([byte[]] $answer.ImageData, 0, $data.Scan0, $answer.ImageData.Count)
+            $picture.UnlockBits($data)
+            $picture.Save($File)
+        }
+        catch { "No picture of ${Machine}: $_" }
+    } -args $Machine, (Join-Path $results "$Machine.png") | Out-Host
 }
 
 <# Gives each adapter of a machine its address. Windows only knows them by their MAC address. #>
@@ -163,7 +181,6 @@ $logEverything = {
 <# Azure's gateway: a VPN server, and an answer to the question which public address somebody has. #>
 $becomeAzure = {
     Set-NetFirewallProfile -All -Enabled False
-    Install-WindowsFeature DirectAccess-VPN, Routing, RSAT-RemoteAccess-PowerShell | Out-Null
     Import-Module RemoteAccess
     Install-RemoteAccess -VpnType VpnS2S | Out-Null
     Set-Service RemoteAccess -StartupType Automatic
@@ -199,7 +216,6 @@ $becomeAzure = {
 <# What AutomatedLab 5.61.0 does for the role Routing, in Install-LabRouting: NAT on the adapter to the outside. #>
 $becomeRouter = {
     param($Outside)
-    Install-WindowsFeature Routing, RSAT-RemoteAccess -IncludeAllSubFeature | Out-Null
     Set-Service -Name RemoteAccess -StartupType Automatic
     Start-Service -Name RemoteAccess
     $externalAdapter = Get-CimInstance -Class Win32_NetworkAdapter -Filter ('MACAddress = "{0}"' -f $Outside) | Select-Object -ExpandProperty NetConnectionID
@@ -246,7 +262,6 @@ try {
     }
     Part 'Setup of the machines' {
         foreach ($name in $machines.Keys) { Set-Addresses $name }
-        $azure = Invoke-Command -VMName azgw -Credential $account -ScriptBlock $becomeAzure -AsJob
         foreach ($name in 'lab1-RT1', 'lab1-M1') { Invoke-Guest $name $logEverything }
         & $logEverything
 
@@ -254,17 +269,23 @@ try {
         foreach ($name in 'lab1-RT1', 'azgw') {
             Invoke-Guest $name { foreach ($phase in 'Main', 'Quick', 'Extended') { auditpol.exe /set "/subcategory:IPsec $phase Mode" /success:enable /failure:enable | Out-Null } }
         }
+    }
+    Part 'Routing and Remote Access' {
+        $features = @{ 'azgw' = @{ Name = 'DirectAccess-VPN', 'Routing', 'RSAT-RemoteAccess-PowerShell' } }
+        # The same features and the same restarts as in Install-LabRouting.
+        if ($Scenario -eq 'Router') { $features['lab1-RT1'] = @{ Name = 'RSAT', 'Routing', 'RSAT-RemoteAccess'; IncludeAllSubFeature = $true } }
+        $jobs = foreach ($name in $features.Keys) {
+            Invoke-Command -VMName $name -Credential $account -AsJob -ArgumentList $features[$name] { param($Wanted) "Needs a restart: $((Install-WindowsFeature @Wanted).RestartNeeded)" }
+        }
+        $jobs | Receive-Job -Wait -AutoRemoveJob | Out-Host
+        Restart-Guest $features.Keys
 
+        Invoke-Guest azgw $becomeAzure | Out-Host
         if ($Scenario -eq 'Router') {
             $outside = (Get-VMNetworkAdapter -VMName lab1-RT1 | Where-Object SwitchName -EQ inet).MacAddress -replace '(..)(?!$)', '$1:'
             Invoke-Guest lab1-RT1 $becomeRouter $outside | Out-Host
-            # AutomatedLab restarts it as well.
-            Invoke-Guest lab1-RT1 { Restart-Computer -Force }
-            Wait-Until 'The restart of lab1-RT1' 10 {
-                try { Invoke-Guest lab1-RT1 { (Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime -lt [timespan]::FromMinutes(2) } } catch { }
-            }
+            Restart-Guest lab1-RT1
         }
-        Receive-Job $azure -Wait -AutoRemoveJob | Out-Host
     }
 
     # The console of the tests is only there at the end. So they also write into a file, and this shows it as it grows.
