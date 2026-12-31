@@ -90,8 +90,11 @@ public class GraphComposerTests
         ],
     };
 
+    /// <summary>These tests are about what is on the map, and not about how fast a busy computer answers.</summary>
+    private static readonly TimeSpan Patience = TimeSpan.FromMinutes(1);
+
     private static Task<ComposedGraph> ComposeAsync(IAccessPolicy access, params IGraphContributor[] contributors) =>
-        new GraphComposer(contributors, access, TimeSpan.FromSeconds(5)).ComposeAsync(Host);
+        new GraphComposer(contributors, access, Patience).ComposeAsync(Host);
 
     [Fact]
     public async Task OneFeatureCanLinkTheHostToAnotherFeaturesNodes()
@@ -148,7 +151,7 @@ public class GraphComposerTests
                 Edge(IdOf("azlab1-DC1"), "net1"), Edge("net1", "nat1"), Edge("net1", "vpn"), Edge("stranger", "net1"), Edge("net1", "net2", GraphEdgeKind.Tunnel),
             ],
         };
-        var composer = new GraphComposer([new Contributor(CapabilityArea.Azure, () => azure)], MemoryAccessStore.Policy());
+        var composer = new GraphComposer([new Contributor(CapabilityArea.Azure, () => azure)], MemoryAccessStore.Policy(), Patience);
 
         var map = await composer.ComposeForLabAsync(overview, "AZLAB1");
 

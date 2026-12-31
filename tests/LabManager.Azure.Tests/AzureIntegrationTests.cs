@@ -44,7 +44,7 @@ public sealed class AzureIntegrationTests : IDisposable
     public async Task TheMap_ShowsNetworksGatewaysAndMachines_EachOnce()
     {
         var azure = await ReadAsync();
-        var map = await new GraphComposer([new Contributor(azure)], new FixedAccess()).ComposeAsync(Overview(azure));
+        var map = await new GraphComposer([new Contributor(azure)], new FixedAccess(), TimeSpan.FromMinutes(1)).ComposeAsync(Overview(azure));
 
         Assert.Empty(map.Problems); // nothing is there twice, and no line leads to something that is not
         var nodes = map.Graph.Nodes.Where(n => n.Id.StartsWith("azure:")).ToDictionary(n => n.Label);
