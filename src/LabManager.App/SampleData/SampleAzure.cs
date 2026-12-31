@@ -10,6 +10,9 @@ namespace LabManager.App.SampleData;
 internal static class SampleAzure
 {
     public const string LabId = "44444444-4444-4444-4444-444444444444";
+
+    /// <summary>The ID of "azlab-old", whose definition is gone.</summary>
+    public const string OldLabId = "77777777-7777-7777-7777-777777777777";
     public const string HostId = "99999999-9999-9999-9999-999999999999";
     public const string Region = "westeurope";
 
@@ -241,7 +244,7 @@ internal static class SampleAzure
     private static void AddLeftovers(InMemoryArm azure)
     {
         azure.AddGroup("azlab-old", Region, ("AutomatedLab", "azlab-old"), ("CreationTime", "2026-09-14 16:40:51"),
-            ("lab-manager-lab", "77777777-7777-7777-7777-777777777777"), ("lab-manager-host", HostId));
+            ("lab-manager-lab", OldLabId), ("lab-manager-host", HostId));
         azure.Add(InMemoryArm.Id("azlab-old", "Microsoft.Network/publicIPAddresses", "lbip0"), Fill("""
             {"location":"<region>","sku":{"name":"Standard"},"tags":<tags>,"properties":{"ipAddress":"198.51.100.40","publicIPAllocationMethod":"Static"}}
             """, Tags("azlab-old")));

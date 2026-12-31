@@ -113,7 +113,7 @@ function global:New-FakeLab {
         DefaultInstallationCredential = [pscustomobject]@{ UserName = 'labadmin'; Password = 'Example "Passw0rd' }
         Sources = [pscustomobject]@{ ISOs = (New-Object System.Collections.ArrayList) }
         AzureSettings = [pscustomobject]@{
-            ResourceGroups = $Groups
+            ResourceGroups = [System.Collections.ArrayList]@($Groups)
             DefaultSubscription = [pscustomobject]@{ SubscriptionId = '22222222-2222-2222-2222-222222222222' }; DefaultResourceGroup = [pscustomobject]@{ ResourceGroupName = $Name }
         }
     }

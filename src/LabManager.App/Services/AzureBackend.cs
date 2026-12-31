@@ -15,9 +15,14 @@ namespace LabManager.App.Services;
 /// </summary>
 internal static class AzureBackend
 {
-    public static IAzureSignIn CreateSession() => new AzureSession(new AzureSessionOptions { File = new SignInFile(), Browser = new ShellBrowser() });
+    /// <summary>One file per user: each administrator of this computer has a sign-in of his own.</summary>
+    public static IAzureSignIn CreateSession() =>
+        new AzureSession(new AzureSessionOptions { File = new StateFile($"azure-sign-in-{WindowsIdentity.GetCurrent().User}.dat"), Browser = new ShellBrowser() });
 
     public static AzurePrices CreatePrices() => new();
+
+    /// <summary>The labs this computer deployed, whoever of its administrators did it.</summary>
+    public static DeployedLabs CreateDeployedLabs() => new(new StateFile("azure-labs.json"));
 
     /// <summary>
     /// Lab definitions for deciding what is deleted in Azure, read the way Cleanup reads them: a file that others could
@@ -55,10 +60,9 @@ internal static class AzureBackend
     public static void StartProgram(string program, string arguments) =>
         ShellBrowser.Start(Path.Combine(Environment.SystemDirectory, program), arguments);
 
-    /// <summary>One file per user: each administrator of this computer has a sign-in of his own.</summary>
-    private sealed class SignInFile : ISignInFile
+    private sealed class StateFile(string name) : IProtectedFile
     {
-        private readonly SecureStateFile _file = new($"azure-sign-in-{WindowsIdentity.GetCurrent().User}.dat", Backend.StateDirectory);
+        private readonly SecureStateFile _file = new(name, Backend.StateDirectory);
 
         public byte[]? Read() => _file.Read();
 

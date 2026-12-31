@@ -64,8 +64,11 @@ public sealed class AzureFeature : FeatureModule, IAddressPlanFeature
     /// <summary>Plans that delete or resize machines of a lab.</summary>
     public static AzureLabPlans LabPlans { get; } = new(Session, Limits, Prices, MachinePlans, AzureBackend.TrustedLabs);
 
+    /// <summary>What this computer has written down about the labs it deployed.</summary>
+    public static DeployedLabs DeployedLabs { get; } = AzureBackend.CreateDeployedLabs();
+
     /// <summary>Finds and removes what labs left behind.</summary>
-    public static AzureLeftovers Leftovers { get; } = new(Session, Limits, Prices, MachinePlans, AzureBackend.TrustedLabs, AzureBackend.GetInstallationIdAsync);
+    public static AzureLeftovers Leftovers { get; } = new(Session, Limits, Prices, MachinePlans, AzureBackend.TrustedLabs, DeployedLabs, AzureBackend.GetInstallationIdAsync);
 
     public static AzureNetworkPlans NetworkPlans { get; } = new(Session, Limits, Prices);
 

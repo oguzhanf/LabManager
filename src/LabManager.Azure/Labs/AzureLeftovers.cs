@@ -1,3 +1,4 @@
+using System.Text.Json;
 using LabManager.Azure.Arm;
 using LabManager.Azure.Inventory;
 using LabManager.Azure.Limits;
@@ -71,9 +72,10 @@ public sealed record AzureLeftover
 /// Lab definitions, read in a way that notices files other people could have changed. A definition decides here what
 /// is deleted.
 /// </param>
+/// <param name="deployedLabs">What this computer has written down about the labs it deployed. Nothing else can be removed.</param>
 /// <param name="hostId">Names this installation of Lab Manager. The labs it deployed carry it as a tag.</param>
 public sealed class AzureLeftovers(
-    IAzureSession session, AzureLimits limits, AzurePrices prices, AzureMachinePlans machines, ILabStore labs, Func<Task<string>> hostId)
+    IAzureSession session, AzureLimits limits, AzurePrices prices, AzureMachinePlans machines, ILabStore labs, DeployedLabs deployedLabs, Func<Task<string>> hostId)
 {
     private readonly AzureCosts _costs = new(prices);
 
@@ -96,20 +98,30 @@ public sealed class AzureLeftovers(
         try { definitions = await Task.Run(labs.ReadAllLabs, cancellationToken); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
 
-        return Find(azure, definitions, await hostId());
+        IReadOnlyList<DeployedLab>? deployed = null;
+        try { deployed = await deployedLabs.GetAsync(azure, cancellationToken); }
+        catch (Exception ex) when (ex is InvalidOperationException or JsonException or IOException or UnauthorizedAccessException or TimeoutException) { }
+
+        return Find(azure, definitions, deployed, await hostId());
     }
 
     /// <param name="definitions">Every lab on this computer. Null when they could not be read.</param>
-    internal static IReadOnlyList<AzureLeftover> Find(AzureInventory azure, IReadOnlyList<Lab>? definitions, string hostId)
+    /// <param name="deployed">The labs this computer deployed. Null when that could not be read.</param>
+    internal static IReadOnlyList<AzureLeftover> Find(AzureInventory azure, IReadOnlyList<Lab>? definitions, IReadOnlyList<DeployedLab>? deployed, string hostId)
     {
         var found = new List<AzureLeftover>();
         var ofLabs = azure.Groups.Where(g => g.Tags.ContainsKey(AzureTags.AutomatedLab) || g.Tags.ContainsKey(AzureTags.Lab)).ToList();
 
         foreach (var group in ofLabs)
         {
-            var name = group.Tags.GetValueOrDefault(AzureTags.AutomatedLab, group.Name);
             var id = group.Tags.GetValueOrDefault(AzureTags.Lab, "");
-            var isOurs = id.Length > 0 && ArmId.Same(group.Tags.GetValueOrDefault(AzureTags.Host), hostId);
+
+            // The tags can be copies. What this computer has written down cannot.
+            var saysOurs = id.Length > 0 && ArmId.Same(group.Tags.GetValueOrDefault(AzureTags.Host), hostId);
+            var isOurs = saysOurs && deployed?.Any(l => l.Is(id, group.Id)) == true;
+
+            // The group of a lab that Lab Manager deployed has its name, and the tag could have been changed.
+            var name = isOurs ? group.Name : group.Tags.GetValueOrDefault(AzureTags.AutomatedLab, group.Name);
 
             // A definition that names the group keeps it, even when the IDs do not match.
             var lab = definitions?.FirstOrDefault(l => id.Length > 0 && ArmId.Same(l.LabManagerId, id))
@@ -120,7 +132,7 @@ public sealed class AzureLeftovers(
                 {
                     Kind = LeftoverKind.Lab, GroupId = group.Id, Region = group.Location, Lab = name,
                     Reason = isOurs ? $"This computer deployed '{name}', and its definition is gone." : $"This computer has no definition of '{name}'.",
-                    Kept = WhyKept(definitions, name, id, isOurs),
+                    Kept = WhyKept(definitions, deployed, name, id, saysOurs, isOurs),
                     Items = [.. ItemsOf(azure, group.Name)],
                 });
             else if (PartsOf(azure, group, lab, isOurs && ArmId.Same(lab.LabManagerId, id)).ToList() is { Count: > 0 } parts)
@@ -145,10 +157,14 @@ public sealed class AzureLeftovers(
         return found;
     }
 
-    private static string? WhyKept(IReadOnlyList<Lab>? definitions, string name, string id, bool isOurs) =>
+    /// <param name="saysOurs">The tags name this computer.</param>
+    /// <param name="isOurs">This computer has written down that it deployed the lab.</param>
+    private static string? WhyKept(IReadOnlyList<Lab>? definitions, IReadOnlyList<DeployedLab>? deployed, string name, string id, bool saysOurs, bool isOurs) =>
         definitions is null ? "The lab definitions on this computer cannot be read, so it is not known whether the lab is still in use."
         : definitions.Any(l => (l.ParseError ?? l.TrustProblem) is not null && ArmId.Same(l.Name, name)) ? $"The definition of '{name}' on this computer cannot be used, so the lab may still be there."
         : isOurs ? null
+        : saysOurs ? (deployed is null ? "The list of the labs that this computer deployed cannot be used, so nothing proves that this is one of them."
+            : "Its tags name this computer, but this computer has not written down that it deployed the lab. Whoever may set tags can copy them.") + " If it is yours, delete the resource group in the Azure portal."
         : id.Length > 0 ? "Lab Manager deployed it from another computer. Remove it there."
         : "Nothing says who made it. It can be a lab of somebody else.";
 
@@ -178,13 +194,13 @@ public sealed class AzureLeftovers(
     /// <param name="isCertain">True when this computer deployed the lab and the definition is the one of this group.</param>
     private static IEnumerable<LeftoverItem> PartsOf(AzureInventory azure, AzureResourceGroup group, Lab lab, bool isCertain)
     {
-        var name = group.Tags.GetValueOrDefault(AzureTags.AutomatedLab, lab.Name);
+        var name = isCertain ? lab.Name : group.Tags.GetValueOrDefault(AzureTags.AutomatedLab, lab.Name);
         var defined = lab.Machines.Select(m => m.ResourceName).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var disks = lab.Machines.SelectMany(m => m.Disks).Select(d => d.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         string? Kept(IReadOnlyDictionary<string, string> tags) =>
             (lab.TrustProblem ?? lab.ParseError) is not null ? $"The definition of '{lab.Name}' on this computer cannot be used."
-            : !isCertain ? "Lab Manager did not deploy this lab from this computer."
+            : !isCertain ? "Nothing on this computer says that Lab Manager deployed this lab from here."
             : !ArmId.Same(tags.GetValueOrDefault(AzureTags.AutomatedLab), name) || tags.ContainsKey(AzureTags.Link)
                 ? "It has no tag that says it is the lab's. Delete it in the Azure portal if nobody needs it."
             : null;

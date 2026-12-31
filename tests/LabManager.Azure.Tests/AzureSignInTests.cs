@@ -13,7 +13,7 @@ public class AzureSignInTests
     private const string SecondSubscription = "88888888-8888-8888-8888-888888888888";
 
     private readonly FakeSignInService _service = new();
-    private readonly MemorySignInFile _file = new();
+    private readonly MemoryFile _file = new();
     private readonly ArmStub _arm = new();
 
     public AzureSignInTests()

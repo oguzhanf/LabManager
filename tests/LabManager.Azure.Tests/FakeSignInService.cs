@@ -123,8 +123,8 @@ internal sealed class FakeSignInService : HttpMessageHandler, IMsalHttpClientFac
         new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
 }
 
-/// <summary>The sign-in file of one user, shared by every session a test creates for it.</summary>
-internal sealed class MemorySignInFile : ISignInFile
+/// <summary>A protected file, shared by everything a test creates for it.</summary>
+internal sealed class MemoryFile : IProtectedFile
 {
     private readonly SemaphoreSlim _lock = new(1, 1);
 

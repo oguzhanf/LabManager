@@ -395,7 +395,7 @@ public sealed class AzureJobTests : IClassFixture<WorkerFunctions>, IDisposable
 
     [Theory]
     [InlineData("Add-Resource azlab1 'Microsoft.Storage/storageAccounts' 'documents' @{}", "'documents' came into the resource group 'azlab1'")]
-    [InlineData("$global:PreparedLab = New-FakeLab azlab1 -Groups @([pscustomobject]@{ ResourceGroupName = 'azlab1'; Tags = @{ AutomatedLab = 'azlab1' } }, [pscustomobject]@{ ResourceGroupName = 'colleague'; Tags = @{ AutomatedLab = 'azlab1' } })", "would also delete the resource group 'colleague'")]
+    [InlineData("$request.groups = @('another')", "would delete the resource group 'azlab1', which was not in the review")]
     [InlineData("($global:Azure.Values | Where-Object { $_.id -like '*/virtualNetworks/*' }).properties.subnets[1].properties.ipConfigurations = @(@{ id = 'gateway' })", "'azlab1' has a gateway. Remove its link on the Hybrid links page first")]
     public async Task WhatCameSinceTheReview_StopsTheRemoval(string change, string because)
     {
@@ -407,6 +407,21 @@ public sealed class AzureJobTests : IClassFixture<WorkerFunctions>, IDisposable
         outcome.Failed("Nothing was deleted");
         Assert.DoesNotContain(outcome.Calls, c => c.StartsWith("delete", StringComparison.Ordinal));
         Assert.True(File.Exists(Path.Combine(LabFolder, "Lab.xml")));
+    }
+
+    /// <summary>By itself, AutomatedLab takes every group with the name of the lab as a tag, and anybody can have put it there.</summary>
+    [Fact]
+    public async Task AnotherGroupWithTheTagOfTheLab_Stays()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var outcome = await RunAsync(Deployed + Removal + """
+            $global:PreparedLab = New-FakeLab azlab1 -Groups @('colleague', 'azlab1' | ForEach-Object { [pscustomobject]@{ ResourceGroupName = $_; Tags = @{ AutomatedLab = 'azlab1' } } })
+            Invoke-Job 'RemoveAzureLab' $request
+            """);
+
+        Assert.StartsWith("DONE ", outcome.End);
+        Assert.Equal(["delete group azlab1"], outcome.Calls.Where(c => c.StartsWith("delete", StringComparison.Ordinal)));
     }
 
     [Fact]

@@ -921,10 +921,10 @@ function Invoke-ModifyAzureLabCommand {
 function Invoke-RemoveAzureLabCommand {
     <#
     .SYNOPSIS
-        Removes a lab with everything in its resource groups, and its definition.
+        Removes a lab with everything in its resource group, and its definition.
     .DESCRIPTION
         The review proved that all of it is this lab's. Here the job makes sure that nothing has changed since: the
-        same groups, and nothing in them that was not listed.
+        same group, and nothing in it that was not listed.
     #>
     param([hashtable]$Parameters)
 
@@ -938,27 +938,25 @@ function Invoke-RemoveAzureLabCommand {
     if ("$($lab.DefaultVirtualizationEngine)" -ne 'Azure') { throw "'$labName' is not a lab in Azure." }
     if ("$($lab.AzureSettings.DefaultSubscription.SubscriptionId)" -ne $script:AzureJob.subscriptionId) { throw "'$labName' is in another subscription." }
 
-    # The way Remove-Lab chooses: every group tagged with the lab's name when it was defined, or the lab's own.
-    $doomed = @($lab.AzureSettings.ResourceGroups | Where-Object { $_.Tags -and $_.Tags['AutomatedLab'] -eq $lab.Name } | ForEach-Object { "$($_.ResourceGroupName)" })
-    if ($doomed.Count -eq 0) { $doomed = @("$($lab.AzureSettings.DefaultResourceGroup.ResourceGroupName)") }
-    $unreviewed = @($doomed | Where-Object { $script:AzureJob.groups -notcontains $_ })
-    if ($unreviewed.Count -gt 0) { throw "AutomatedLab would also delete the resource group '$($unreviewed -join "', '")', which was not in the review. Nothing was deleted." }
+    # Remove-Lab takes every group that had the lab's name as a tag when it was defined, and whoever may set tags can put
+    # that on any group. So AutomatedLab only gets to see the one that the definition names as the lab's.
+    $group = "$($lab.AzureSettings.DefaultResourceGroup.ResourceGroupName)"
+    if (-not $group -or $script:AzureJob.groups -notcontains $group) { throw "AutomatedLab would delete the resource group '$group', which was not in the review. Nothing was deleted." }
+    foreach ($other in @($lab.AzureSettings.ResourceGroups | Where-Object { "$($_.ResourceGroupName)" -ne $group })) { $null = $lab.AzureSettings.ResourceGroups.Remove($other) }
 
-    foreach ($name in $doomed) { Assert-AzureGroupUnchanged -Name $name }
+    Assert-AzureGroupUnchanged -Name $group
     Send-Log -Message "Saved a copy of the lab definition to $(Backup-LabDefinitionFiles -LabName $labName)."
 
     $script:AzureJob.stage++
-    Send-Progress -Stage 'Remove' -Message "Deleting $($doomed.Count) resource group(s) and everything in them" -StageIndex $script:AzureJob.stage -StageCount 0
+    Send-Progress -Stage 'Remove' -Message "Deleting the resource group '$group' and everything in it" -StageIndex $script:AzureJob.stage -StageCount 0
     $before = $global:ErrorActionPreference
     $global:ErrorActionPreference = 'Continue'
     try { Remove-Lab -Name $labName -Confirm:$false } finally { $global:ErrorActionPreference = $before }
 
-    foreach ($name in $doomed) {
-        if (Invoke-Azure -Method GET -Path "/subscriptions/$($script:AzureJob.subscriptionId)/resourceGroups/$($name)?api-version=2021-04-01") {
-            throw "The resource group '$name' is still there. AutomatedLab did not delete it."
-        }
+    if (Invoke-Azure -Method GET -Path "/subscriptions/$($script:AzureJob.subscriptionId)/resourceGroups/$($group)?api-version=2021-04-01") {
+        throw "The resource group '$group' is still there. AutomatedLab did not delete it."
     }
-    Set-CommandResult @{ labName = $labName; groups = $doomed }
+    Set-CommandResult @{ labName = $labName; groups = @($group) }
 }
 
 function Assert-AzureGroupUnchanged {

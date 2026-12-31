@@ -453,11 +453,13 @@ public sealed partial class AzureLabReviewTests : IDisposable
         Assert.Empty((await _reviews.RemoveAsync("azlab1")).Review.Blockers);
     }
 
-    [Fact]
-    public async Task AColleaguesLabWithTheSameName_IsNeverDeletedWithIt()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(SampleAzure.LabId)] // whoever may set tags can copy it
+    public async Task AnotherGroupWithTheNameOfTheLab_IsNeverDeletedWithIt(string? labId)
     {
         // AutomatedLab would delete both groups, because both carry the name.
-        _azure.AddGroup("colleague", SampleAzure.Region, (AzureTags.AutomatedLab, "azlab1"));
+        _azure.AddGroup("colleague", SampleAzure.Region, [(AzureTags.AutomatedLab, "azlab1"), .. labId is null ? [] : new[] { (AzureTags.Lab, labId) }]);
         _store.Edit("Lab.xml", d =>
         {
             var other = d.Descendants("AzureRmResourceGroup").Last();
@@ -466,7 +468,12 @@ public sealed partial class AzureLabReviewTests : IDisposable
         });
         Assert.Equal(["azlab1", "colleague"], Definition.Azure!.ResourceGroups.Where(g => g.LabTag == "azlab1").Select(g => g.Name));
 
-        Assert.Contains("the resource group 'colleague' is this lab's", Assert.Single((await _reviews.RemoveAsync("azlab1")).Review.Blockers));
+        var job = await _reviews.RemoveAsync("azlab1");
+
+        Assert.Empty(job.Review.Blockers);
+        Assert.Equal(["azlab1"], (IReadOnlyList<string>)job.Parameters["groups"]!);
+        Assert.DoesNotContain(job.Review.Steps, s => s.Resource.Name == "colleague");
+        Assert.Contains(job.Review.Warnings, w => w.Contains("The resource group 'colleague' also has the tag of a lab named 'azlab1'. It stays"));
     }
 
     [Fact]

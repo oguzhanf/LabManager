@@ -16,22 +16,32 @@ namespace LabManager.Azure.Tests;
 
 /// <summary>
 /// Whose a resource is decides whether it can be removed. In the sample subscription, this computer deployed "azlab1" and
-/// "azlab-old", and only has the definition of the first. "team-lab" is somebody else's.
+/// "azlab-old" and has written that down, and only has the definition of the first. "team-lab" is somebody else's.
 /// </summary>
 public sealed class AzureLeftoverTests : IDisposable
 {
     private readonly InMemoryArm _azure = SampleAzure.Create();
     private readonly FakeAzureSession _session;
     private readonly TestLabStore _store = new();
+    private readonly MemoryFile _file = new();
+    private readonly DeployedLabs _deployed;
 
-    public AzureLeftoverTests() => _session = new FakeAzureSession(_azure);
+    public AzureLeftoverTests()
+    {
+        _session = new FakeAzureSession(_azure);
+        _deployed = new DeployedLabs(_file);
+        foreach (var (id, group) in new[] { (SampleAzure.LabId, "azlab1"), (SampleAzure.OldLabId, "azlab-old") }) _deployed.AddAsync(Job(id, group)).GetAwaiter().GetResult();
+    }
 
     public void Dispose() => _store.Dispose();
+
+    private static AzureLabJob Job(string labId, string group, string command = "DeployAzureLab") => new(command,
+        new Dictionary<string, object?> { ["labId"] = labId, ["subscriptionId"] = InMemoryArm.Subscription, ["resourceGroup"] = group }, null!);
 
     private AzureLeftovers Leftovers(ILabStore? labs = null, string hostId = SampleAzure.HostId)
     {
         var (limits, prices) = (new AzureLimits(_session), new AzurePrices(new SamplePrices()));
-        return new AzureLeftovers(_session, limits, prices, new AzureMachinePlans(_session, limits, prices), labs ?? _store.Reader, () => Task.FromResult(hostId));
+        return new AzureLeftovers(_session, limits, prices, new AzureMachinePlans(_session, limits, prices), labs ?? _store.Reader, _deployed, () => Task.FromResult(hostId));
     }
 
     private async Task<IReadOnlyList<AzureLeftover>> FindAsync(ILabStore? labs = null, string hostId = SampleAzure.HostId) =>
@@ -147,6 +157,67 @@ public sealed class AzureLeftoverTests : IDisposable
 
         Assert.Equal((LeftoverKind.Sources, false), (sources.Kind, sources.CanBeRemoved));
         Assert.Contains(sources.Kept!, Assert.Single((await PlanAsync("AutomatedLabSources")).Blockers));
+    }
+
+    // ---- What this computer has written down ----
+
+    /// <summary>Whoever may set tags can copy those of a lab. The group of somebody else would then look like one of ours.</summary>
+    [Theory]
+    [InlineData(SampleAzure.OldLabId, "azlab-old", "has not written down that it deployed the lab")]
+    [InlineData(SampleAzure.LabId, "azlab1", "Nothing on this computer says that Lab Manager deployed this lab")]
+    public async Task CopiedTags_AreNoProof(string labId, string lab, string expected)
+    {
+        _azure.AddGroup("team-data", SampleAzure.Region, (AzureTags.AutomatedLab, lab), (AzureTags.Lab, labId), (AzureTags.Host, SampleAzure.HostId));
+        AddDisk("team-data", "documents", lab);
+
+        var found = (await FindAsync()).Single(l => l.Group == "team-data");
+
+        Assert.False(found.CanBeRemoved);
+        Assert.Contains(expected, found.Kept ?? Assert.Single(found.Items).Kept);
+        Assert.Empty((await PlanAsync("team-data")).Steps);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AListThatCannotBeUsed_ProvesNothing(bool isDamaged)
+    {
+        if (isDamaged) _file.Content = [1, 2, 3];
+        else _file.Problem = new InvalidOperationException("It is not owned by Administrators.");
+
+        Assert.Contains("nothing proves that this is one of them", (await FindAsync()).Single(l => l.Lab == "azlab-old").Kept);
+        Assert.Empty((await PlanAsync("azlab-old")).Steps);
+
+        if (!isDamaged) await Assert.ThrowsAsync<InvalidOperationException>(() => _deployed.AddAsync(Job(SampleAzure.OldLabId, "azlab-old"))); // so the job does not start
+        else await _deployed.AddAsync(Job(SampleAzure.OldLabId, "azlab-old"));
+        Assert.Equal(isDamaged, (await FindAsync()).Single(l => l.Lab == "azlab-old").CanBeRemoved);
+    }
+
+    [Fact]
+    public async Task AGroupThatIsGone_IsForgotten_BeforeSomebodyElseHasItsName()
+    {
+        var clock = new ManualClock { Now = DateTimeOffset.UtcNow.AddDays(-1) };
+        var deployed = new DeployedLabs(_file, clock);
+        async Task<string[]> KnownAsync() => [.. (await deployed.GetAsync(await AzureReader.ReadAsync(new ArmApi(_session.GetArmClient()), _session.Current))).Select(l => l.ResourceGroup)];
+
+        await deployed.AddAsync(Job(SampleAzure.OldLabId, "azlab-old", "InstallAzureLab")); // again, and only once in the list
+        await deployed.AddAsync(Job("88888888-8888-8888-8888-888888888888", "azlab-gone"));
+        await deployed.AddAsync(Job("66666666-6666-6666-6666-666666666666", "azlab-new", "ModifyAzureLab")); // creates no group
+        clock.Now = DateTimeOffset.UtcNow;
+        await deployed.AddAsync(Job("55555555-5555-5555-5555-555555555555", "azlab-next")); // its job has not come that far
+
+        Assert.Equal(["azlab1", "azlab-old", "azlab-next"], await KnownAsync());
+
+        // The name is taken by a lab of somebody else now.
+        _azure.AddGroup("azlab-old", SampleAzure.Region, (AzureTags.AutomatedLab, "azlab-old"), (AzureTags.Lab, "99999999-9999-9999-9999-999999999999"));
+        Assert.Equal(["azlab1", "azlab-next"], await KnownAsync());
+        Assert.Equal(["azlab1", "azlab-next"], await KnownAsync());
+    }
+
+    private sealed class ManualClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; }
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     // ---- Removing ----

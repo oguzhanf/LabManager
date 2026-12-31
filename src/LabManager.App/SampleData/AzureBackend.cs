@@ -18,6 +18,15 @@ internal static class AzureBackend
 
     public static AzurePrices CreatePrices() => new(new SamplePrices());
 
+    /// <summary>With the two labs of the sample subscription that carry the tag of this computer.</summary>
+    public static DeployedLabs CreateDeployedLabs()
+    {
+        var labs = new DeployedLabs(new MemoryFile());
+        foreach (var (id, group) in new[] { (SampleAzure.LabId, "azlab1"), (SampleAzure.OldLabId, "azlab-old") })
+            labs.AddAsync(new AzureLabJob("DeployAzureLab", new Dictionary<string, object?> { ["labId"] = id, ["subscriptionId"] = InMemoryArm.Subscription, ["resourceGroup"] = group }, null!)).GetAwaiter().GetResult();
+        return labs;
+    }
+
     public static ILabStore TrustedLabs => Backend.LabStore;
 
     public static IReadOnlyList<AzureModule> FindModules() =>
@@ -28,6 +37,19 @@ internal static class AzureBackend
     public static void Open(Uri page) => throw new InvalidOperationException(Backend.Refusal);
 
     public static void StartProgram(string program, string arguments) => throw new InvalidOperationException(Backend.Refusal);
+
+    private sealed class MemoryFile : IProtectedFile
+    {
+        private byte[]? _content;
+
+        public byte[]? Read() => _content;
+
+        public void Write(byte[] content) => _content = content;
+
+        public void Delete() => _content = null;
+
+        public Task<IDisposable> LockAsync(TimeSpan timeout, CancellationToken cancellationToken) => Task.FromResult<IDisposable>(new MemoryStream());
+    }
 
     /// <summary>
     /// Signed in from the start. <c>--azure out</c>, <c>--azure expired</c>, <c>--azure confirm</c> and <c>--azure none</c> show what

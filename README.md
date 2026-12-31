@@ -114,6 +114,8 @@ tools/sample-screenshots.ps1 -Pages Home, Map, LabDetail:lab1 -NoBuild
   something needs its name typed.
 - Cleanup and lab operations check that a lab file is trusted before acting on it, and refuse when they
   cannot decide.
+- In Azure, the app deletes what is left of a lab only when this computer deployed the lab and has written that down.
+  Tags alone prove nothing, because other people can set them.
 - AutomatedLab runs scripts and programs from its folders as administrator. So the app creates the folders for lab
   definitions, lab sources and machines in such a way that only administrators can change them. It never changes a
   folder that exists without asking: Capabilities says who can change it and what does not work because of that, and

@@ -140,20 +140,21 @@ Modify lab adds machines, removes them and changes their size. The lab keeps its
 
 ### Removing a lab
 
-AutomatedLab deletes whole resource groups, and finds them by the name of the lab. In a shared subscription, that can be
-the lab of somebody else. So the review refuses unless all of this is true, and the job checks once more that the groups
-and what is in them are still the same:
+AutomatedLab deletes whole resource groups, and finds them by a tag with the name of the lab. In a shared subscription,
+that can be the lab of somebody else, and whoever may set tags can put it on any group. So AutomatedLab only gets to see
+the group that the definition names. The review refuses unless all of this is true, and the job checks once more that what
+is in the group is still the same:
 
-- **The group is this lab's.** It carries the lab's ID as a tag. A lab made without Lab Manager has no ID. Then its
-  definition has to name the group, and every machine and network in it.
+- **The group is this lab's.** It carries the lab's ID as a tag. A lab made without Lab Manager has no ID. Then the
+  definition has to name every machine and network in the group.
 - **Everything in the group is the lab's.** It has the lab's tag, or Azure says that it is a part of such a machine, for
   example its disk. A name that looks right proves nothing.
 - **No hybrid link uses it**, and its network has no VPN gateway. Azure would stop the deletion halfway. Remove the link
   first.
 - **No lock** protects it.
 
-What stays is the storage for LabSources, and the peering in any other network that was connected with the lab. The
-review names both.
+What stays is the storage for LabSources, the peering in any other network that was connected with the lab, and any other
+group with the tag of the lab. The review names them.
 
 ### Labs made without Lab Manager
 
@@ -211,15 +212,17 @@ VPN gateways are not in the costs on the Azure page.
 ## Leftovers
 
 The page shows what labs left behind in the subscription. Lab Manager removes only what is proven to be from a lab of this
-computer:
+computer. Tags are not enough for that, because whoever may set them can copy them. So before a deployment starts, the ID
+and the resource group of the lab are written down in the state folder, which only administrators can change.
 
 | What is left | When it can be removed |
 |---|---|
-| The resource group of a lab without a definition here | The group carries the ID of the lab and of this installation of Lab Manager |
-| Parts a lab does not use any more: disks, network adapters, public addresses, snapshots, machines that are not in its definition | This computer deployed the lab, nobody else could have changed its definition, and the part has the lab's tag |
+| The resource group of a lab without a definition here | This computer has written down that it deployed this lab to this group, and the tags of the group say the same |
+| Parts a lab does not use any more: disks, network adapters, public addresses, snapshots, machines that are not in its definition | The same, nobody else could have changed the definition, and the part has the lab's tag |
 | The storage for LabSources, when the subscription has no lab | Never. Labs of other people use it too. The page says which group to delete in the portal |
 
-Everything else is shown with the reason and left alone.
+Everything else is shown with the reason and left alone. After a new installation of Windows, that is also what this
+computer deployed before. Delete it in the Azure portal.
 
 ## Not supported
 
@@ -294,6 +297,10 @@ user reviews a new one. So a plan that was interrupted can be applied again.
 | `lab-manager-host` | On the resource group of a lab | The installation of Lab Manager that deployed it |
 | `lab-manager-link` | On everything a hybrid link created | Only the page of the links changes or deletes it |
 
+Whoever may set tags can copy all of them. What is deleted needs a proof on this computer as well: the definition of the
+lab, or an entry in `DeployedLabs` (`azure-labs.json` in the state folder). An entry is taken out again when the group is
+gone, because somebody else can have a group of that name later.
+
 ### What the jobs do about AutomatedLab
 
 This is from its source, versions 5.60.0 and 5.61.0.
@@ -304,7 +311,7 @@ This is from its source, versions 5.60.0 and 5.61.0.
 | Describes the whole lab in every deployment | Leaves out what exists, and refuses what was not in the review |
 | Opens ports 22, 3389, 5985 and 5986 to every address when a lab has several machines | Lets in only the confirmed addresses |
 | Has the password in its template as plain text | Makes it a secure parameter and replaces the copy on this computer |
-| Deletes every resource group that has the lab's name as a tag | Compares the groups and what is in them with the review right before |
+| Deletes every resource group that has the lab's name as a tag | Shows it only the group that the definition names, and compares what is in it with the review right before |
 | Deletes everything whose name starts with the name of a machine | Does not use that command. A plan deletes by ID |
 | Takes the newest image, also a paid edition, and does not know newer systems and sizes | Gives it the images and sizes of the review |
 | Looks for switches of this host with the names of the lab's networks | Hides Hyper-V from it and refuses every change there |

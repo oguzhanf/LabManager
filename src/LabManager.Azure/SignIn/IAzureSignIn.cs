@@ -91,20 +91,3 @@ public interface IBrowserLauncher
     void Open(Uri address);
 }
 
-/// <summary>
-/// Where the sign-in is kept between runs, and shared with the processes of plan jobs: one file that only
-/// administrators can read or change.
-/// </summary>
-public interface ISignInFile
-{
-    /// <returns>The content, or null when nothing is saved.</returns>
-    /// <exception cref="InvalidOperationException">Someone else could have written the file.</exception>
-    byte[]? Read();
-
-    void Write(byte[] content);
-
-    void Delete();
-
-    /// <summary>Keeps other processes from changing the file until the result is disposed.</summary>
-    Task<IDisposable> LockAsync(TimeSpan timeout, CancellationToken cancellationToken);
-}

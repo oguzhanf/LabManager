@@ -31,7 +31,7 @@ internal sealed record SavedSignIn
 /// The saved sign-in. Only administrators can read the file, and DPAPI encrypts it for the user as well, so
 /// another administrator cannot use the tokens either.
 /// </summary>
-internal sealed class SignInStore(ISignInFile file, string clientId)
+internal sealed class SignInStore(IProtectedFile file, string clientId)
 {
     private static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(15);
     private static readonly byte[] Purpose = "Lab Manager Azure sign-in"u8.ToArray();

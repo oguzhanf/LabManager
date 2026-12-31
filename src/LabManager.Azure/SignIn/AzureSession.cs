@@ -13,7 +13,8 @@ public sealed record AzureSessionOptions
     /// <summary>The app registration to sign in with. Null means that sign-in is not set up.</summary>
     public string? ClientId { get; init; } = AzureApplication.ClientId;
 
-    public required ISignInFile File { get; init; }
+    /// <summary>Where the sign-in is kept between runs.</summary>
+    public required IProtectedFile File { get; init; }
     public required IBrowserLauncher Browser { get; init; }
 
     /// <summary>For tests: answers for the sign-in service and for Azure Resource Manager.</summary>
@@ -25,7 +26,7 @@ public sealed record AzureSessionOptions
 /// The sign-in with Microsoft Entra ID, through the browser.
 ///
 /// The Windows account broker is not used: Microsoft documents that it fails in a process that runs as
-/// administrator, and for an app started as another user. Tokens stay in <see cref="ISignInFile"/>, so a plan
+/// administrator, and for an app started as another user. Tokens stay in <see cref="IProtectedFile"/>, so a plan
 /// job can bring the sign-in back in its own process without a window.
 /// </summary>
 public sealed partial class AzureSession : IAzureSignIn

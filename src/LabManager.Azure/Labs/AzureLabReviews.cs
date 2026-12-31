@@ -124,8 +124,8 @@ public sealed class AzureLabReviews(
     // ---- Removing a lab ----
 
     /// <summary>
-    /// Everything Remove-Lab will delete. AutomatedLab deletes whole resource groups, chosen by the name of the lab, so
-    /// each one has to be proven to be this lab's and to hold nothing else.
+    /// Everything Remove-Lab will delete. That is the whole resource group of the lab, so it has to be proven to be this
+    /// lab's and to hold nothing else.
     /// </summary>
     /// <exception cref="InvalidOperationException">See <see cref="DeployAsync"/>. Also when the definition cannot be trusted.</exception>
     public async Task<AzureLabJob> RemoveAsync(string labName, CancellationToken cancellationToken = default)
@@ -138,25 +138,21 @@ public sealed class AzureLabReviews(
         var inventory = await AzureReader.ReadAsync(api, session.Current, cancellationToken);
         var review = new LabReview(lab.Name, settings.SubscriptionId, settings.ResourceGroup, settings.Location);
 
-        // The way Remove-Lab chooses: every group that had the lab's name as a tag when the lab was defined, or the lab's own.
-        var groups = settings.ResourceGroups.Where(g => ArmId.Same(g.LabTag, lab.Name)).Select(g => g.Name).ToList();
-        if (groups.Count == 0) groups = [settings.ResourceGroup];
+        var content = await LabContent.ReadAsync(api, settings.SubscriptionId, settings.ResourceGroup, LabMark.Of(lab), inventory.Snapshots, cancellationToken);
+        await AddRemovalAsync(review, content, inventory, cancellationToken);
 
-        var resources = new List<string>();
-        foreach (var group in groups)
-        {
-            var content = await LabContent.ReadAsync(api, settings.SubscriptionId, group, LabMark.Of(lab), inventory.Snapshots, cancellationToken);
-            resources.AddRange(content.Resources.Select(r => r.Id));
-            await AddRemovalAsync(review, content, inventory, cancellationToken);
-        }
+        // By itself, Remove-Lab takes every group that had the lab's name as a tag when the lab was defined. Whoever may set tags
+        // can put it on any group, so the job shows AutomatedLab only the one that the definition names.
+        foreach (var other in settings.ResourceGroups.Where(g => ArmId.Same(g.LabTag, lab.Name) && !ArmId.Same(g.Name, settings.ResourceGroup) && inventory.Groups.Any(now => ArmId.Same(now.Name, g.Name))))
+            review.Warnings.Add($"The resource group '{other.Name}' also has the tag of a lab named '{lab.Name}'. It stays, because the definition of this lab names '{settings.ResourceGroup}'.");
 
         review.Add(ChangeAction.Delete, new PlanResource("Lab definition", lab.Name, null, "This computer"), "Delete the definition of the lab",
             note: "A copy is kept in the state folder of Lab Manager.", isLoss: true);
         review.Warnings.Add("The storage account for LabSources stays. It serves every lab in the subscription, and Azure bills it.");
 
         var parameters = await CommonAsync(review, lab.LabManagerId);
-        parameters["groups"] = groups;
-        parameters["resources"] = resources;
+        parameters["groups"] = new List<string> { settings.ResourceGroup };
+        parameters["resources"] = content.Resources.Select(r => r.Id).ToList();
         return new AzureLabJob("RemoveAzureLab", parameters,
             review.ToPlan($"Remove '{lab.Name}'", "AutomatedLab deletes the lab's resource group with everything in it.", null, _clock.GetUtcNow()));
     }

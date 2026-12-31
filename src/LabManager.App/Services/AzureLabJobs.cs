@@ -33,9 +33,12 @@ internal static class AzureLabJobs
     }
 
     /// <param name="approval">What the user agreed to. It has to fit the review of the job.</param>
-    public static Task<string> StartAsync(
+    public static async Task<string> StartAsync(
         AzureLabJob job, PlanApproval approval, string? installationPassword = null, CancellationToken cancellationToken = default)
     {
+        // It proves later that what is left of the lab can be deleted.
+        await AzureFeature.DeployedLabs.AddAsync(job, cancellationToken);
+
         var parameters = new Dictionary<string, object?>(job.Parameters)
         {
             // The job asks this program for a token whenever it needs one. See AzureTokenCommand.
@@ -43,6 +46,6 @@ internal static class AzureLabJobs
         };
         if (installationPassword is not null) parameters["installationPassword"] = installationPassword;
 
-        return App.Automation.StartReviewedJobAsync(job.Command, parameters, job.Review, approval, cancellationToken);
+        return await App.Automation.StartReviewedJobAsync(job.Command, parameters, job.Review, approval, cancellationToken);
     }
 }
