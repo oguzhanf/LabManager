@@ -64,6 +64,14 @@ jobs:
         env:
           LABMANAGER_INSTALL_TESTS: 1
         run: .github/scripts/build.ps1 -Tests HyperV -Named ModuleInstallTests
+      - name: Add a root certificate that only the user trusts
+        if: ${{ !cancelled() }}
+        env:
+          LABMANAGER_INSTALL_TESTS: 1
+        run: .github/scripts/build.ps1 -Tests Automation -Named UserCertificateTests
+      - name: Show what these tests wrote
+        if: ${{ !cancelled() }}
+        run: .github/scripts/live.ps1 -ShowOutput
       - name: Build the app
         run: .github/scripts/build.ps1 -Build src/LabManager.App
       - name: Open it, with the worker that needs AutomatedLab
@@ -211,12 +219,18 @@ jobs:
       - name: Build it
         run: .github/scripts/build.ps1 -Installer
       - name: Keep it
+        id: keep
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: artifacts/*.msi
-          archive: false # The file itself: its name is the name of the artifact.
+          archive: false # A browser gets the file itself. 'gh run download' only knows archives.
           retention-days: 14
           if-no-files-found: error
+      - name: Say where it is
+        env:
+          ADDRESS: ${{ steps.keep.outputs.artifact-url }}
+        run: |
+          Write-Host "::notice::The installer, for everybody who is signed in to GitHub: $env:ADDRESS"
       - name: Install it on a new computer
         run: .github/scripts/try-installer.ps1 -OnNewComputer
       - name: Build version 0.1.0 and a later one

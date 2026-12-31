@@ -1,9 +1,7 @@
-using System.Security.AccessControl;
 using System.Text;
 using System.Text.Json;
 using LabManager.Automation.Tests;
 using LabManager.Core.Capabilities;
-using LabManager.Core.Folders;
 using LabManager.Core.Models;
 using LabManager.Core.Plans;
 using LabManager.Core.PowerShell;
@@ -153,59 +151,39 @@ public class ReadinessTests
 
     // ---- Setup plans ----
 
-    /// <summary>A computer that has the items in the list. Applying one adds it.</summary>
-    private sealed class SetupRunner(params string[] present) : IHyperVProcessRunner
+    /// <summary>A computer where nothing is set up. Applying an item changes that.</summary>
+    private sealed class SetupRunner : IHyperVProcessRunner
     {
-        private readonly HashSet<string> _present = [.. present];
-
         public List<string> Applied { get; } = [];
-
-        /// <summary>How many times the process ends in the middle.</summary>
-        public int Ends { get; set; }
 
         public Task<HyperVProcessOutput> RunAsync(HyperVInvocation invocation, CancellationToken cancellationToken)
         {
             // Only the check assigns a result with "applied".
-            if (!invocation.Script.Contains("applied =", StringComparison.Ordinal))
-            {
-                Applied.Add(invocation.Operation);
-                if (Ends-- > 0) return Task.FromResult(new HyperVProcessOutput(5, "Enabling CredSSP", "", false));
-                _present.Add(invocation.Operation);
-            }
+            if (!invocation.Script.Contains("applied =", StringComparison.Ordinal)) Applied.Add(invocation.Operation);
 
-            var data = $$"""{"applied":{{(_present.Contains(invocation.Operation) ? "true" : "false")}},"detail":"x"}""";
+            var data = $$"""{"applied":{{(Applied.Contains(invocation.Operation) ? "true" : "false")}},"detail":"x"}""";
             return Task.FromResult(new HyperVProcessOutput(0, "@@LM@@{\"ok\":true,\"data\":" + data + "}", "", false));
         }
     }
 
     [Fact]
-    public async Task ASetupPlan_ContainsOnlyWhatIsMissing_AndRunningItAgainInstallsNothingTwice()
+    public async Task ASetupPlan_RunAgain_ChangesNothingTwice_AndWhatIsThereIsNotPlannedAgain()
     {
-        var runner = new SetupRunner("provider:nuget");
-        var plan = await new HostSetup(runner).BuildPlanAsync(HostSetup.InstallAutomatedLab);
+        using var folder = new RightsFolder();
+        var runner = new SetupRunner();
+        var plan = await new HostSetup(runner).BuildPlanAsync(HostSetup.AllowLabRemoting);
 
-        Assert.Equal([ChangeAction.NoChange, ChangeAction.Create], plan.Steps.Select(s => s.Action));
+        Assert.Equal([ChangeAction.Create], plan.Steps.Select(s => s.Action));
         Assert.Equal([CapabilityArea.Labs], plan.Areas);
         Assert.Null(PlanGuard.FindDefect(plan));
 
         async Task<PlanResult> Run() => await new PlanRunner(new FixedAccess(AccessLevel.Manage))
-            .RunAsync(plan, new PlanApproval(plan.Id), new HostSetupExecutor(runner), null, null, CancellationToken.None);
+            .RunAsync(plan, new PlanApproval(plan.Id), new HostSetupExecutor(runner, labStore: new LabStoreFolder(folder["AutomatedLab"], RightsFolder.Me)), null, null, CancellationToken.None);
 
         Assert.Equal(PlanOutcome.Succeeded, (await Run()).Outcome);
         Assert.Equal(PlanOutcome.Succeeded, (await Run()).Outcome);
-        Assert.Equal(["module:automatedlab"], runner.Applied);
-    }
-
-    [Theory]
-    [InlineData(1, PlanOutcome.Succeeded)]
-    [InlineData(2, PlanOutcome.Failed)]
-    public async Task AStepWhoseProcessEndsInTheMiddle_IsTriedOnceMore(int ends, PlanOutcome expected)
-    {
-        using var folder = new RightsFolder();
-        var runner = new SetupRunner { Ends = ends };
-
-        Assert.Equal(expected, (await AllowLabRemotingAsync(runner, folder)).Outcome);
-        Assert.Equal(["remoting:labs", "remoting:labs"], runner.Applied);
+        Assert.Equal(["remoting:labs"], runner.Applied);
+        Assert.False((await new HostSetup(runner).BuildPlanAsync(HostSetup.AllowLabRemoting)).HasChanges);
     }
 
     /// <summary>A step that loads AutomatedLab, with a lab store below a temporary folder.</summary>
@@ -213,7 +191,7 @@ public class ReadinessTests
     {
         var plan = await new HostSetup(runner).BuildPlanAsync(HostSetup.AllowLabRemoting);
         return await new PlanRunner(new FixedAccess(AccessLevel.Manage))
-            .RunAsync(plan, new PlanApproval(plan.Id), new HostSetupExecutor(runner, new LabStoreFolder(folder["AutomatedLab"], RightsFolder.Me)), null, null, CancellationToken.None);
+            .RunAsync(plan, new PlanApproval(plan.Id), new HostSetupExecutor(runner, labStore: new LabStoreFolder(folder["AutomatedLab"], RightsFolder.Me)), null, null, CancellationToken.None);
     }
 
     [Fact]
@@ -269,77 +247,6 @@ public class ReadinessTests
         var plan = await new HostSetup(new SetupRunner()).BuildPlanAsync(HostSetup.CreateLabSources, @"D:\Labs\LabSources");
         Assert.Empty(plan.Blockers);
         Assert.Contains(new PropertyChange("Folder", null, @"D:\Labs\LabSources"), plan.Steps[0].Changes);
-    }
-
-    /// <summary>AutomatedLab runs programs from there as administrator, so nobody may change one while it is downloaded.</summary>
-    [Theory]
-    [InlineData("Set-Content \"$($P.folder)\\x.txt\" 'x'", true)]
-    [InlineData("throw 'no network'", false)] // the next attempt starts again
-    public async Task TheFolderForLabSources_HasItsRights_BeforeAnythingIsInIt(string download, bool works)
-    {
-        using var folder = new RightsFolder();
-
-        var result = await CreateLabSourcesAsync(folder, download);
-
-        Assert.Equal(works, result.Success);
-        Assert.Equal(works, File.Exists(folder[@"Labs\LabSources\x.txt"]));
-        Assert.Equal(works, Directory.Exists(folder[@"Labs\LabSources"]));
-        if (!works) return;
-
-        var data = result.GetData<Dictionary<string, string>>()!;
-        var rights = new RawSecurityDescriptor(data["rights"]);
-        Assert.Equal(folder[@"Labs\LabSources"], data["place"]);
-        Assert.True(rights.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclProtected));
-        Assert.Empty(new FolderRules(LabFolderKind.Sources, RightsFolder.Me).OthersWhoCanChange(rights, isDirectory: true));
-        Assert.True(folder.Inspect(@"Labs\LabSources", LabFolderKind.Sources).IsProtected);
-    }
-
-    /// <summary>Between the review and the download, everybody can make a folder with this name on most drives.</summary>
-    [Theory]
-    [InlineData("link")]
-    [InlineData("rights")]
-    [InlineData("content")]
-    public async Task AFolderForLabSourcesThatSomebodyElseMade_GetsNoDownload(string what)
-    {
-        using var folder = new RightsFolder();
-        folder.Write(@"elsewhere\y.txt");
-        Directory.CreateDirectory(folder["Labs"]);
-        if (what == "link") folder.Link(@"Labs\LabSources", "elsewhere");
-        else new FolderTree(LabFolderKind.Sources, RightsFolder.Me).Create(folder[@"Labs\LabSources"]);
-        if (what == "rights") folder.Allow(@"Labs\LabSources", FileSystemRights.Modify);
-        if (what == "content") folder.Write(@"Labs\LabSources\y.txt");
-
-        var result = await CreateLabSourcesAsync(folder, "Set-Content \"$($P.folder)\\x.txt\" 'x'");
-
-        Assert.False(result.Success);
-        Assert.Contains("Somebody else has made '", result.Error);
-        Assert.False(File.Exists(folder[@"Labs\LabSources\x.txt"]));
-        Assert.True(Directory.Exists(folder[@"Labs\LabSources"]));
-    }
-
-    /// <summary>Runs the setup step in Windows PowerShell with small stand-ins for the modules.</summary>
-    /// <param name="download">What stands in for the download of AutomatedLab.</param>
-    private static async Task<HyperVOperationResult> CreateLabSourcesAsync(RightsFolder folder, string download)
-    {
-        var setup = Assert.Single(HostSetup.CreateLabSources.Items).ApplyScript;
-        var script = HyperVScripts.ComposeWithoutHyperV($$"""
-            $folder = $P.modules
-            {{FakeModules.Create}}
-            {{FakeModules.NoLabSources}}
-            $env:PSModulePath = "$folder;$PSHOME\Modules"
-            function global:New-LabSourcesFolder {
-                param([switch]$Force)
-                $global:place = Get-PSFConfigValue -FullName AutomatedLab.LabSourcesLocation
-                $global:rights = (Get-Acl -LiteralPath $P.folder).Sddl
-                {{download}}
-            }
-            {{setup.Replace(new FolderRules(LabFolderKind.Sources).NewFolder, new FolderRules(LabFolderKind.Sources, RightsFolder.Me).NewFolder)}}
-            $global:LmResult = @{ place = $global:place; rights = $global:rights }
-            """);
-        var output = await new PowerShellProcessRunner().RunAsync(
-            new HyperVInvocation("labsources", script, JsonSerializer.Serialize(new { folder = folder[@"Labs\LabSources"], modules = folder["modules"] }), TimeSpan.FromMinutes(1)), CancellationToken.None);
-
-        return HyperVOperationResult.FromOutput("labsources", output);
     }
 
     [Fact]

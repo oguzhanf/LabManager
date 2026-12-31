@@ -1,4 +1,5 @@
 using System.Security.Principal;
+using LabManager.Agent.Strata;
 using LabManager.App.Features;
 using LabManager.Automation;
 using LabManager.Core.Capabilities;
@@ -6,6 +7,7 @@ using LabManager.Core.Cleanup;
 using LabManager.Core.LabStore;
 using LabManager.Core.PowerShell;
 using LabManager.Core.Security;
+using LabManager.Core.Storage;
 using LabManager.HyperV;
 using LabManager.HyperV.Guest;
 using LabManager.HyperV.Readiness;
@@ -60,14 +62,17 @@ internal static class Backend
     /// <summary>The sources of modules that the PowerShell of the user knows. Only for offering them.</summary>
     public static RegisteredSources ReadRegisteredSources() => RegisteredSources.Read(RegisteredSources.DefaultPath);
 
-    /// <summary>Carries the question for the newest version of a module.</summary>
-    public static HttpMessageHandler CreateModuleHandler() => new HttpClientHandler();
+    /// <summary>Installs PowerShell modules, and asks where they come from for new versions.</summary>
+    public static ModuleInstaller Modules { get; } = CreateModuleInstaller();
+
+    /// <param name="folder">Null for the modules of all users.</param>
+    public static ModuleInstaller CreateModuleInstaller(string? folder = null) => new(TrustedHttp.CreateHandler(followsRedirects: true), folder);
 
     /// <summary>What the capability checks find on this computer.</summary>
     public static IComputerProbe Computer { get; } = new ComputerProbe();
 
     public static GuestAccessService CreateGuestAccess(Func<string, string?> labOfVm, IAccessPolicy access) =>
-        new(new GuestCredentialStore(), labOfVm, access);
+        new(new GuestCredentialStore(new UserFileVault(UserFiles)), labOfVm, access);
 
     /// <summary>Everything Cleanup looks at. Only reads.</summary>
     public static async Task<CleanupInventory> LoadCleanupInventoryAsync(CancellationToken cancellationToken)
@@ -77,7 +82,7 @@ internal static class Backend
     }
 
     /// <summary>Carries the assistant's requests. No redirects: one must never take the API key to another host.</summary>
-    public static HttpMessageHandler CreateAssistantHandler() => new HttpClientHandler { AllowAutoRedirect = false };
+    public static HttpMessageHandler CreateAssistantHandler() => TrustedHttp.CreateHandler();
 
     /// <summary>Answers a quick worker command without a worker. Null: ask the worker.</summary>
     public static Func<string, object?>? WorkerAnswers => null;
@@ -97,22 +102,41 @@ internal static class Backend
     /// <summary>Makes the state folder safe to use. Runs before anything else touches it.</summary>
     public static SecureStateRoot.EnsureResult PrepareState()
     {
-        // The one of Windows itself, which only administrators can change, in case the state folder cannot be used.
-        ProcessEnvironment.UseTemporaryFolder(Path.Combine(Environment.SystemDirectory, @"config\systemprofile\AppData\Local\Temp"));
+        // Those of Windows itself, which only administrators can change, in case the state folder cannot be used.
+        var ofWindows = Path.Combine(Environment.SystemDirectory, @"config\systemprofile");
+        ProcessEnvironment.UseTemporaryFolder(Path.Combine(ofWindows, @"AppData\Local\Temp"));
+        WorkProfile.Use(ofWindows);
 
         var wasHere = Directory.Exists(StateDirectory);
         var state = SecureStateRoot.Ensure();
         ProcessEnvironment.UseTemporaryFolder(TemporaryFolder.Prepare(StateDirectory));
+        WorkProfile.Use(WorkProfileFolder.Prepare(StateDirectory));
 
         // Where version 0.1 kept them. Without a state folder it was never here, and the files are from somebody else.
         var old = wasHere && state.QuarantinedPath is null
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LabManager")
             : null;
-        var copied = UserFiles.TakeOver(old, "app-update-settings.json", SecureUserFiles.AssistantSettings, "assistant-key.dpapi", SecureUserFiles.AssistantPin, @"Assistant\*.json");
+        var copied = UserFiles.TakeOver(old,
+            ("app-update-settings.json", ""), (@"Assistant\*.json", ""),
+            (AssistantFiles.Settings, OfferedServer.Folder), (AssistantFiles.Key, OfferedServer.Folder));
         if (copied > 0) App.Log($"{copied} files with settings and conversations were copied from {old} to {UserFiles.PathOf("")}. The old ones are not used any more.");
 
+        TakeOverGuestAccounts();
         DeleteWhatIsBesideTheApp();
         return state;
+    }
+
+    private static void TakeOverGuestAccounts()
+    {
+        try
+        {
+            var moved = new UserFileVault(UserFiles).TakeOver(new OldCredentials());
+            if (moved > 0) App.Log($"{moved} accounts for guests were moved from the Windows Credential Manager to {UserFiles.PathOf(UserFileVault.FileName)}.");
+        }
+        catch (Exception ex)
+        {
+            App.Log($"Accounts for guests that version 0.1 saved are still in the Windows Credential Manager, and the next start tries again: {ex.Message}");
+        }
     }
 
     /// <summary>Version 0.1 wrote its log and the files of its browser there. An uninstallation would leave them.</summary>

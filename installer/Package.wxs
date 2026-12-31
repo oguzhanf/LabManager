@@ -19,6 +19,10 @@
 
     <!-- MIT licence, shown by the installer. License.rtf is the repo-root LICENSE as RTF. -->
     <WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
+
+    <!-- tools/render-icon.py draws both. -->
+    <WixVariable Id="WixUIDialogBmp" Value="dialog.jpg" />
+    <WixVariable Id="WixUIBannerBmp" Value="banner.jpg" />
     <ui:WixUI Id="WixUI_Minimal" />
 
     <StandardDirectory Id="ProgramFiles64Folder">

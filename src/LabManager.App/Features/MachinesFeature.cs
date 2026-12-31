@@ -56,7 +56,7 @@ public sealed class MachinesFeature : FeatureModule
     ];
 
     public override IReadOnlyList<PlanExecutorRegistration> PlanExecutors =>
-        [new(HostSetup.PlanKind, () => new HostSetupExecutor(Backend.HyperVRunner))];
+        [new(HostSetup.PlanKind, () => new HostSetupExecutor(Backend.HyperVRunner, Backend.Modules))];
 
     private static CapabilityReport CheckHyperV()
     {

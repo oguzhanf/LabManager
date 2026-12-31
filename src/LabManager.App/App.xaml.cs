@@ -36,7 +36,8 @@ public partial class App : Application
     /// <summary>The state of every job, kept up to date for the pages.</summary>
     public static JobMonitor Jobs { get; } = new(Automation);
 
-    public static AutoUpdateService AutoUpdate { get; } = new(Automation);
+    /// <summary>Says when there is a newer AutomatedLab.</summary>
+    public static AutomatedLabUpdateService AutomatedLabUpdate { get; } = new();
 
     /// <summary>Updates Lab Manager itself from GitHub Releases.</summary>
     public static AppUpdateService AppUpdate { get; } = new(Automation);
@@ -124,7 +125,7 @@ public partial class App : Application
         // Neither blocks the window: the worker import takes 7-8 seconds, and the
         // first update check waits 30 seconds so it never competes with start-up.
         if (AppServices.Access.CanView(CapabilityArea.Labs)) Automation.StartWarmWorkerInBackground();
-        AutoUpdate.Start();
+        AutomatedLabUpdate.Start();
         AppUpdate.Start();
     }
 

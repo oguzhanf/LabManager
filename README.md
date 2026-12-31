@@ -36,8 +36,8 @@ community and is released under the MIT license. Lab Manager is not affiliated w
 - **Hybrid links.** Connect the network of a Hyper-V lab with a virtual network in Azure over a site-to-site VPN, and
   find and repair what is wrong with a link. This has not run with a real subscription yet either. More in
   [docs/hybrid-links.md](docs/hybrid-links.md).
-- **AutomatedLab updates.** The app can install AutomatedLab and keep it up to date, from the PowerShell Gallery or from
-  a source of your company. A notice appears in the status bar when an update is installed.
+- **AutomatedLab.** The app installs AutomatedLab from the PowerShell Gallery or from a source of your company. It tells
+  you when there is a newer version, and installs that when you have reviewed it.
 - **Cleanup.** Find stale labs and broken configuration, review the plan, then remove them. Trust checks
   fail closed: if the app cannot prove that an item belongs to a lab it created, it does not touch it.
 - **Guest access.** Run commands in guests with PowerShell Direct. Turn on OpenSSH in a guest and pin its
@@ -62,7 +62,7 @@ community and is released under the MIT license. Lab Manager is not affiliated w
 - Administrator rights (the app requests elevation)
 - Windows PowerShell 5.1
 - [AutomatedLab](https://github.com/AutomatedLab/AutomatedLab), installed for all users (the app can install or update it)
-- Microsoft Edge WebView2 Runtime (included with current Windows 11)
+- Microsoft Edge WebView2 Runtime, installed for all users (included with current Windows 11). Without it, the map is simpler
 
 ## Install
 
@@ -72,7 +72,8 @@ community and is released under the MIT license. Lab Manager is not affiliated w
    `.sha256` published next to it.
 
 The installer puts the app in `%ProgramFiles%\Lab Manager` and adds a Start menu shortcut. A newer version replaces the
-one that is installed, and keeps settings, conversations and jobs.
+one that is installed, and keeps settings, conversations and jobs. After version 0.1, the Assistant page asks once whether
+to go on with its model server.
 
 Uninstalling removes only the app. Your labs, machines and networks, AutomatedLab and its folders stay as they are. What
 Lab Manager has saved stays in `%ProgramData%\LabManager` for the next installation: settings, conversations, job logs,
@@ -120,7 +121,8 @@ tools/sample-screenshots.ps1 -Pages Home, Map, LabDetail:lab1 -NoBuild
 - State lives in `%ProgramData%\LabManager`. The folder is owned by Administrators with an admin-only
   access list. The app checks this at start-up and refuses to use a folder that does not match.
 - Jobs receive secrets in a request file inside that protected folder. The file is deleted after it is read.
-  Secrets are never written to logs or put on a command line.
+  Secrets are never written to logs or put on a command line. The passwords that you save for guests, the key of the
+  assistant and the Azure sign-in are in that folder as well, encrypted for you.
 - The access level of an area is checked by the service that makes the change, and again in the process of a job that
   applies a plan. The levels are in the protected folder. When they cannot be read or trusted, nothing can be changed.
 - Changes to Windows features, Azure and VPN links are planned first and shown for review. A plan that deletes
@@ -137,9 +139,10 @@ tools/sample-screenshots.ps1 -Pages Home, Map, LabDetail:lab1 -NoBuild
   does not use a module in your Documents folder. A script that you run on the host can add a folder itself:
   `$env:PSModulePath += ";$env:ProgramFiles\Own modules"`. Choose one that only administrators can change, as
   this one. A new folder at the root of `C:` can be changed by every user. The script finds programs in the `PATH` of
-  the computer, not in the part of it that you have added for yourself.
-- The app installs modules from one source only, which you can choose in Settings. The review and the job log show its
-  address. PowerShell gets an empty user profile for the installation, so sources or settings of your own do not count.
+  the computer, not in the part of it that you have added for yourself, and sees no other variables of yours. `$HOME`
+  is a folder of Lab Manager, because programs of yours can change what is in your profile.
+- The app downloads and installs modules itself, from one source only, which you can choose in Settings. The review shows
+  its address and every version that comes from there.
 - What other programs of yours can change does not decide what the app runs: not environment variables, not your
   profile, not the settings of ssh or Windows Terminal.
   [SECURITY.md](SECURITY.md#other-programs-of-the-user) has the details.

@@ -33,7 +33,8 @@ The app is unpackaged, self-contained and requests administrator rights, because
 need them.
 
 Every program of the user can set environment variables for the app. The first line of `Program.Main` calls
-`ProcessEnvironment.Clean`, for the app and for the processes of plan jobs, and all other processes inherit the result.
+`ProcessEnvironment.Clean`, for the app and for the processes of plan jobs, and all other processes inherit the result:
+the variables of the computer, and a few of the user that the class names.
 `TemporaryFolder` then makes them keep temporary files below the state folder. A new place that starts a program of
 Windows names it with its folder; a test looks for others.
 
@@ -45,15 +46,23 @@ uninstallation only removes what the installer has put there.
 
 Windows PowerShell looks for modules in the user's Documents folder first, and every program of the user can change
 that folder. So each PowerShell process of the app gets its list of folders from `ModuleFolders`: the modules of
-Windows, then those installed for all users. The processes that AutomatedLab starts inherit the list. A new place that
-starts PowerShell calls `ModuleFolders.Restrict`. `worker.ps1` checks the list before anything else and ends when it
-has another folder in it.
+Windows, then those installed for all users. The processes that AutomatedLab starts inherit the list. `worker.ps1`
+checks the list before anything else and ends when it has another folder in it. The profile of these processes is
+`Home` in the state folder, for the same reason. A new place that starts PowerShell calls `WorkProfile.Apply`, which
+sets both.
 
-Modules are installed in one place, by the plans of `HostSetup`. That includes the updates of AutomatedLab that nobody
-asks for. `ModuleSources` knows where they come from. `ModuleFeed` asks that source for the newest version with a single
-web request. `CleanProfile` prepares the process that installs: an empty profile and none of the user's environment
-variables. A new item for a module sets `SetupItem.From`. Then its address is in the review and in the log, and it is
-installed in such a process. [SECURITY.md](../SECURITY.md#powershell-modules) says why.
+Modules are installed in one place, by the plans of `HostSetup`, also a newer version of AutomatedLab.
+`AutomatedLabUpdateService` only says that there is one. `ModuleSources` knows where they come from. `ModuleInstaller`
+finds the releases for a plan, with everything that they need, and installs exactly these when the plan runs. It uses none
+of PowerShell's commands for that. A new item for modules names them in `SetupItem.Needs`.
+
+AutomatedLab calls some of these commands for a few roles. `Set-ModuleCommands` in `worker.ps1` puts functions in front of
+them, which start the app without a window and get one line of JSON from it
+(`LabManager.exe --modules <names> <folder>`, see `ModuleCommand`).
+[SECURITY.md](../SECURITY.md#powershell-modules) says why.
+
+Every HTTPS request of the app gets its handler from `TrustedHttp`, which only trusts root certificates of the whole
+computer. `worker.ps1` sets the same rule for the worker and for jobs. New code that makes requests uses `TrustedHttp` too.
 
 Change plans run as jobs too, in a second process of the app's own executable without a window
 (`LabManager.exe --apply-plan <job id> --request <file> --state <folder>`). Any other folder than the state folder of
@@ -238,8 +247,9 @@ belongs to it only through another group counts as somebody else.
 Some settings decide what may run, and whom the app believes: the access levels, the source of modules, the lab folders,
 the server of the assistant and the pinned SSH host keys. `DecisiveSettings` lists their files. They are not believed any
 more once a program without administrator rights could change them: they are moved aside, and a notice names them. Access
-levels leave an empty file behind, because no file at all would mean the defaults. Everything else stays, because it
-decides nothing. A new setting of this kind belongs in that list.
+levels leave an empty file behind, because no file at all would mean the defaults. PowerShell loads programs from the
+profile of the jobs, so that folder is made again in the same case. Everything else stays, because it decides nothing. A
+new setting of this kind belongs in that list.
 
 Secrets for jobs go through a request file in the state folder and are deleted after use. Lab files must pass a trust
 check before the app acts on them.
@@ -319,14 +329,15 @@ machine that runs writes the files of a checkpoint itself. Each can change what 
 
 The assistant speaks to an OpenAI-compatible endpoint that the user configures, either through a setup URL
 that returns the base URL, key and model, or through explicit override values. The endpoint is pinned; a
-change needs confirmation. Tools are classified as read-only, mutating (approval) or destructive (typed
+change needs confirmation. The server that version 0.1 was set to waits as an `OfferedServer` until the user has said on
+the Assistant page whether it counts. Tools are classified as read-only, mutating (approval) or destructive (typed
 confirmation). Every tool that changes something names its area, and the access levels decide which tools the model
 gets to see. They are checked again when it calls one.
 
 ## Updates
 
-AutomatedLab is installed or updated by the app, with a status-bar notice. The app can also check GitHub
-Releases for new versions of itself; this is a setting.
+AutomatedLab is installed and updated by plans that the user reviews. The app looks for new versions of itself on GitHub
+Releases, and a setting says whether it installs them.
 
 ## Sample data
 

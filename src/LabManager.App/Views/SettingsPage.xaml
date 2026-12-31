@@ -61,7 +61,7 @@
                             </StackPanel>
                             <TextBlock x:Name="LabStatusText" Style="{StaticResource LmSecondaryStyle}" />
                             <TextBlock Style="{StaticResource LmCaptionStyle}" Margin="0,6,0,0"
-                                       Text="Lab Manager looks for a newer version 30 seconds after the start and every 12 hours, and installs it while no job runs." />
+                                       Text="Lab Manager looks for a newer version 30 seconds after the start and every 12 hours. It installs one only when you have reviewed that." />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                             <Button x:Name="LabCheckButton" Content="Check now" Click="OnLabCheckClick" />

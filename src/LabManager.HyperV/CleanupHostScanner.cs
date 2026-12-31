@@ -81,7 +81,7 @@ public static class CleanupHostScanner
             CreateNoWindow = true,
             StandardOutputEncoding = Encoding.UTF8,
         };
-        ModuleFolders.Restrict(info);
+        WorkProfile.Apply(info);
         info.ArgumentList.Add("-NoProfile");
         info.ArgumentList.Add("-NonInteractive");
         info.ArgumentList.Add("-EncodedCommand");

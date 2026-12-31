@@ -3,7 +3,6 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Folders;
-using LabManager.Core.PowerShell;
 
 namespace LabManager.Automation.Tests;
 
@@ -175,6 +174,28 @@ public class SecureStateRootTests : IDisposable
         Assert.Equal([Path.Combine(root.FullName, "lab-folders.json")], result.QuarantinedChildren);
         Assert.StartsWith("Programs without administrator rights could change the lab folders.", result.ChildQuarantineMessage());
         Assert.Equal(["job.ndjson"], FilesIn(root.FullName));
+    }
+
+    /// <summary>PowerShell loads programs from the profile of the jobs, as administrator. So its content does not outlive a right of somebody else.</summary>
+    [ElevatedFact]
+    public void TheProfileOfTheJobs_IsMadeAgain_WhenAnotherProgramCouldPutSomethingInIt()
+    {
+        var root = NewState();
+        var profile = WorkProfileFolder.Prepare(root);
+        var library = Path.Combine(profile, @"AppData\Local\library.dll");
+        using (SecureStateRoot.CreateNewFile(library)) { }
+
+        Assert.Empty(SecureStateRoot.Ensure(root).QuarantinedChildren);
+        Assert.True(File.Exists(library));
+
+        OpenTo(new FileInfo(library), Administrators[0]);
+        var result = SecureStateRoot.Ensure(root);
+
+        Assert.Equal([profile], result.QuarantinedChildren);
+        Assert.Empty(result.LostSettings);
+        Assert.StartsWith("1 entry in", result.ChildQuarantineMessage());
+        Assert.All(WorkProfile.FoldersIn(profile), folder => SecureStateRoot.AssertTrusted(folder));
+        Assert.Empty(Directory.EnumerateFiles(profile, "*", SearchOption.AllDirectories));
     }
 
     /// <summary>With the whole folder, the levels are gone as well.</summary>
@@ -566,13 +587,13 @@ public class SecureStateRootTests : IDisposable
     }
 
     [Fact]
-    public void SecureChildren_DoesNotLookIntoTheProfileOfAnInstallation_WhichCanBeRunning()
+    public void SecureChildren_DoesNotLookIntoTheTemporaryFiles_WhichJobsCanBeUsing()
     {
         var root = Directory.CreateDirectory(Path.Combine(_base, "LabManager")).FullName;
-        Directory.CreateDirectory(Path.Combine(root, CleanProfile.FolderName, "a", "Temp"));
+        Directory.CreateDirectory(Path.Combine(root, TemporaryFolder.FolderName, "a"));
 
         // What another process has open cannot be inspected, and would be moved to the quarantine.
-        var moved = SecureStateRoot.SecureChildren(root, p => Path.GetFileName(p) == CleanProfile.FolderName ? Fake(p, _ => SecureStateRoot.SystemSid) : null,
+        var moved = SecureStateRoot.SecureChildren(root, p => Path.GetFileName(p) == TemporaryFolder.FolderName ? Fake(p, _ => SecureStateRoot.SystemSid) : null,
             _ => { }, null, _ => throw new InvalidOperationException("no quarantine expected"), out _);
 
         Assert.Empty(moved);

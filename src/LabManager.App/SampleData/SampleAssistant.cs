@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 using LabManager.Agent.Chat;
 using LabManager.Agent.Storage;
 using LabManager.Agent.Strata;
-using LabManager.Automation;
+using LabManager.Core.Storage;
 
 namespace LabManager.App.Services;
 
@@ -35,7 +35,7 @@ internal sealed class SampleAssistant : HttpMessageHandler
 
     public static void WriteFiles()
     {
-        Backend.UserFiles.Write(SecureUserFiles.AssistantSettings, JsonSerializer.SerializeToUtf8Bytes(new AssistantSettings { SetupUrl = Endpoint + "/setup" }));
+        Backend.UserFiles.Write(AssistantFiles.Settings, JsonSerializer.SerializeToUtf8Bytes(new AssistantSettings { SetupUrl = Endpoint + "/setup" }));
 
         new ConversationStore(Backend.UserFiles).Save(new Conversation
         {

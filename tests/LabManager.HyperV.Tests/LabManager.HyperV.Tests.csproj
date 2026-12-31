@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <Compile Include="..\LabManager.Core.Tests\SampleNetwork.cs" Link="SampleNetwork.cs" />
+    <Compile Include="..\LabManager.Core.Tests\FakeModuleSource.cs" Link="FakeModuleSource.cs" />
     <Compile Include="..\LabManager.Automation.Tests\FakeModules.cs" Link="FakeModules.cs" />
     <None Include="..\LabManager.Core.Tests\Fixtures\lab2\*" CopyToOutputDirectory="PreserveNewest" LinkBase="Fixtures\lab2" />
   </ItemGroup>

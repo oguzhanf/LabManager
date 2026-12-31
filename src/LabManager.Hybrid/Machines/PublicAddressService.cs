@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using LabManager.Core.Networking;
+using LabManager.Core.Security;
 using LabManager.Hybrid.Model;
 
 namespace LabManager.Hybrid.Machines;
@@ -46,8 +47,7 @@ public class PublicAddressService
         for (var i = 0; i < Connections; i++)
         {
             // A new handler each time, because one handler keeps its connection.
-            using var handler = new SocketsHttpHandler { UseProxy = false, ConnectTimeout = TimeSpan.FromSeconds(8) };
-            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+            using var client = new HttpClient(TrustedHttp.CreateHandler(usesProxy: false)) { Timeout = TimeSpan.FromSeconds(15) };
 
             try
             {

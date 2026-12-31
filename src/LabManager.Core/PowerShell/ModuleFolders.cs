@@ -47,22 +47,26 @@ public static partial class ModuleFolders
     /// <summary>The newest version that the app can use, or null. Asking PowerShell instead takes seconds.</summary>
     public static InstalledModule? Find(string name) => FindIn(name, Trusted);
 
-    public static InstalledModule? FindIn(string name, IEnumerable<string> folders)
+    public static InstalledModule? FindIn(string name, IEnumerable<string> folders) => FindAllIn(name, folders).FirstOrDefault();
+
+    /// <summary>Every version of a module, the newest first.</summary>
+    public static IEnumerable<InstalledModule> FindAllIn(string name, IEnumerable<string> folders)
     {
         var modules = folders.Select(folder => Path.Combine(folder, name)).Where(Directory.Exists).ToList();
 
-        return modules.SelectMany(Directory.EnumerateDirectories)
-            .Select(folder => (Folder: folder, Version: Version.TryParse(Path.GetFileName(folder), out var version) ? version : null))
-            .Concat(modules.Select(folder => (Folder: folder, Version: ReadVersion(Path.Combine(folder, name + ".psd1")))))
+        // A module that somebody copied to its place has no folder for the version. Its manifest has the number.
+        return modules.SelectMany(Directory.EnumerateDirectories).Select(folder => (Folder: folder, Text: (string?)Path.GetFileName(folder)))
+            .Concat(modules.Select(folder => (Folder: folder, Text: ReadVersion(Path.Combine(folder, name + ".psd1")))))
+            .Select(found => (found.Folder, Version: Version.TryParse(found.Text, out var version) ? version : null))
             .Where(found => found.Version is not null).OrderByDescending(found => found.Version)
-            .Select(found => new InstalledModule(found.Version!, found.Folder)).FirstOrDefault();
+            .Select(found => new InstalledModule(found.Version!, found.Folder));
     }
 
-    /// <summary>A module that somebody copied to its place has no folder for the version. Its manifest has the number.</summary>
-    private static Version? ReadVersion(string manifest) =>
-        File.Exists(manifest) && Version.TryParse(ModuleVersion().Match(File.ReadAllText(manifest)).Groups[1].Value, out var version) ? version : null;
+    /// <summary>The version that the manifest of a module names, or null.</summary>
+    internal static string? ReadVersion(string manifest) =>
+        File.Exists(manifest) && ModuleVersion().Match(File.ReadAllText(manifest)) is { Success: true } match ? match.Groups[1].Value : null;
 
-    [GeneratedRegex("""^\s*ModuleVersion\s*=\s*['"]([\d.]+)['"]""", RegexOptions.Multiline | RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""(?:^|@\{|;)\s*ModuleVersion\s*=\s*['"]([\d.]+)['"]""", RegexOptions.Multiline | RegexOptions.IgnoreCase)]
     private static partial Regex ModuleVersion();
 
     private static string Below(Environment.SpecialFolder folder) =>

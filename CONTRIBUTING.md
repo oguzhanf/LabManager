@@ -35,16 +35,18 @@ tools/wait-for-build.ps1   # waits for the last commit, then shows what 'gh run 
   that they do not count. Then it opens the app itself, the one without sample data.
 - More jobs take longer, so they only run when the message of the last commit asks for them:
   - `[install]` installs and updates AutomatedLab from the PowerShell Gallery, and sets up what else it needs, the way
-    the app does. Then it opens the app and waits for the worker.
+    the app does. It also adds a root certificate that only the user trusts, to see that the app does not trust it. Then
+    it opens the app and waits for the worker.
   - `[live]` runs the tests that need a real Hyper-V host. `.github/scripts/live.ps1` puts on the machine what they need.
     `[networks]`, `[folders]` and `[labs]` run only those for the networks, the folders or the labs of a host.
   - `[connection]` changes the connection of the machine itself. `[live]` leaves this out, because GitHub loses the
     machine for a while.
   - `[installer]` builds an installer to try out, which GitHub keeps for 14 days, and does with it what a user does.
     `.github/scripts/try-installer.ps1` installs it on a computer without Lab Manager, over version 0.1.0 and below a
-    later version, uses the app, uninstalls it and lists what is left. The pictures of that are kept for three days. The
-    third number of its version is the number of the run. It is no release: it has no signature, so no installed copy
-    takes it as an update.
+    later version, uses the app, uninstalls it and lists what is left. The pictures of that are kept for three days. An
+    annotation has the address of the installer, which works in a browser that is signed in to GitHub. The third number
+    of its version is the number of the run. It is no release: it has no signature, so no installed copy takes it as an
+    update.
 
 To see the app, ask for pictures in the message of the last commit. GitHub keeps them for three days, and the
 annotations have the command that downloads them.

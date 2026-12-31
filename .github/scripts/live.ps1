@@ -133,7 +133,15 @@ switch ($PSCmdlet.ParameterSetName) {
             "Free space: $($space -join ', ')")
     }
 
-    'AddAutomatedLab' { Install-AutomatedLab }
+    'AddAutomatedLab' {
+        Install-AutomatedLab
+
+        # A test looks for passwords in the log of PSFramework. Version 1.15.479 cannot write one in Windows PowerShell, this can.
+        $version = '1.13.426'
+        powershell.exe -NoProfile -Command "`$ProgressPreference = 'SilentlyContinue'; Install-Module PSFramework -RequiredVersion $version -Scope AllUsers -AllowClobber -SkipPublisherCheck -Force"
+        if ($LASTEXITCODE -ne 0) { throw "PSFramework $version could not be installed (code $LASTEXITCODE)." }
+        Get-ChildItem "$env:ProgramFiles\WindowsPowerShell\Modules\PSFramework" -Directory | Where-Object Name -NE $version | Remove-Item -Recurse -Force
+    }
 
     'AddLab' {
         Install-AutomatedLab

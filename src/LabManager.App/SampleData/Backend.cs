@@ -69,7 +69,9 @@ internal static class Backend
     public static RegisteredSources ReadRegisteredSources() =>
         new(Argument("--param") == "no-gallery", [new ModuleSource("Contoso", "https://modules.contoso.com/nuget/powershell")]);
 
-    public static HttpMessageHandler CreateModuleHandler() => new SampleModuleFeed();
+    public static ModuleInstaller Modules { get; } = CreateModuleInstaller();
+
+    public static ModuleInstaller CreateModuleInstaller(string? folder = null) => new(new SampleModules(), folder ?? Path.Combine(Root, "Modules"));
 
     public static IComputerProbe Computer { get; } = new SampleComputer();
 
@@ -158,6 +160,7 @@ internal static class Backend
         SampleWorker.WriteIsoCache();
         SampleCleanup.WriteFiles();
         SampleAssistant.WriteFiles();
+        SampleModules.WriteFolders(Path.Combine(Root, "Modules"));
 
         return new SecureStateRoot.EnsureResult(StateDirectory, quarantinedPath: null);
     }

@@ -194,7 +194,9 @@ public static class SecureStateRoot
 
         // Before anything is moved, and before the root is locked: its children lose the rights then that they have from it.
         var settings = vetChildren ? DecisiveSettings.FindIn(root) : [];
-        var open = DecisiveSettings.FindOpen(settings, CouldOthersChange);
+        List<string> open = [.. DecisiveSettings.FindOpen(settings, CouldOthersChange)];
+        var profile = vetChildren && verdict == Verdict.Trusted ? DecisiveSettings.FindOpenProfile(root, CouldOthersChange) : null;
+        if (profile is not null) open.Add(profile);
 
         if (verdict is Verdict.UntrustedOwner or Verdict.OpenToOthers or Verdict.ReparsePoint)
         {
@@ -225,6 +227,9 @@ public static class SecureStateRoot
         if (Inspect(root) != Verdict.Trusted)
             throw new InvalidOperationException(
                 $"'{root}' could not be secured: it is not owned by Administrators or SYSTEM.");
+
+        // The next process of PowerShell needs its folders, also when the app is already running.
+        if (profile is not null) foreach (var folder in WorkProfile.FoldersIn(profile)) CreateDirectory(folder);
 
         // Without this file the defaults would count. An empty one says that the user has to choose the levels again.
         var lost = settings.Where(s => !System.IO.Path.Exists(s.Path)).ToList();
@@ -393,8 +398,8 @@ public static class SecureStateRoot
                     {
                         secure(info);
 
-                        // An installation can be working in its profile, and what is in there is never read again.
-                        if (info.IsDirectory && System.IO.Path.GetRelativePath(root, path) != CleanProfile.FolderName) Visit(path);
+                        // Jobs can be working with these files, and the app never reads one again.
+                        if (info.IsDirectory && System.IO.Path.GetRelativePath(root, path) != TemporaryFolder.FolderName) Visit(path);
                     }
                     finally
                     {
@@ -414,8 +419,16 @@ public static class SecureStateRoot
                 var target = System.IO.Path.Combine(quarantine, relative);
 
                 // Moves the entry itself. For a link this moves the link, not its target.
-                if (isDirectory) Directory.Move(path, target);
-                else File.Move(path, target);
+                try
+                {
+                    if (isDirectory) Directory.Move(path, target);
+                    else File.Move(path, target);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    throw new InvalidOperationException(
+                        $"Another program could change '{path}', and it cannot be set aside while something in it is open. Wait until all jobs have ended, then start Lab Manager again. ({ex.Message})", ex);
+                }
 
                 moved.Add(path);
             }
