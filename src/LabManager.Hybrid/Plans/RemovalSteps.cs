@@ -1,6 +1,7 @@
 using LabManager.Core.Models;
 using LabManager.Core.Networking;
 using LabManager.Core.Plans;
+using LabManager.Hybrid.Diagnosis;
 using LabManager.Hybrid.Model;
 using LabManager.Hybrid.Storage;
 
@@ -47,10 +48,39 @@ internal sealed class RemovalSteps(PlanDraft draft, LinkDefinition link, LinkFac
                 case OwnedKind.Host: _fates[item] = RemoveFromHost(item); break;
             }
 
-        foreach (var inMachine in items.Where(i => i.Machine is not null).GroupBy(i => i.Machine!.Id))
+        foreach (var inMachine in items.Where(i => i.Machine is not null && i.Kind != OwnedKind.WayOut).GroupBy(i => i.Machine!.Id))
             RemoveFromMachine(inMachine.First().Machine!, [.. inMachine]);
 
+        LeaveWayOut([.. items.Where(i => i.Kind == OwnedKind.WayOut)]);
         return _fates;
+    }
+
+    /// <summary>
+    /// The way to the internet stays, because others can use it by now. Somebody who had kept the lab away from the internet
+    /// on purpose has to know that, and what to delete.
+    /// </summary>
+    private void LeaveWayOut(IReadOnlyList<OwnedItem> items)
+    {
+        foreach (var item in items) _fates[item] = Fate.Gone;
+        if (link.HyperV.Gateway is not { } machine) return;
+
+        var inside = facts.Machine.Value?.Machine.Id == machine.Id ? facts.Machine.Value : null;
+        var isDeleted = IsDeleted(machine);
+        var onHost = items.Select(i => WayOutParts.FindOnHost(i, facts.Host.Value?.Network)).OfType<string>().ToList();
+        var hasRouter = !isDeleted && items.Any(i => i.Machine is not null && (inside is null || inside.DefaultGateway?.ToString() == i.Value));
+        if (onHost.Count == 0 && !hasRouter) return;
+
+        // What cannot be seen counts as there.
+        var works = !isDeleted && onHost.Count == items.Count(i => i.Machine is null)
+            && (inside is null || facts.Host.Value is not { } host || WayOut.Of(inside, host) is { Kind: WayOutKind.HostNat, Problem: null });
+        string?[] places =
+        [
+            onHost.Count > 0 ? $"{string.Join(" and ", onHost)} on the Networks page" : null,
+            hasRouter ? $"the default gateway in '{machine.Name}'" : null,
+        ];
+        draft.Warn((works ? $"'{machine.Name}' still reaches the internet through this host, because this link has set that up."
+                : $"This link has set up a way to the internet for '{machine.Name}', and a part of it stays.")
+            + $" If nothing else needs that, delete {string.Join(", and ", places.OfType<string>())}.");
     }
 
     // --- Azure -----------------------------------------------------------------------------
@@ -185,12 +215,17 @@ internal sealed class RemovalSteps(PlanDraft draft, LinkDefinition link, LinkFac
 
     // --- Machines on this host --------------------------------------------------------------------
 
+    private HostVirtualMachine? FindOnHost(MachineRef machine) =>
+        facts.Host.Value?.Network.Machines.FirstOrDefault(m => Guid.TryParse(m.Id, out var id) && id == machine.Id);
+
+    private bool IsDeleted(MachineRef machine) => facts.Host.Value?.Network.Knows(HostNetworkParts.Machines) == true && FindOnHost(machine) is null;
+
     private void RemoveFromMachine(MachineRef machine, IReadOnlyList<OwnedItem> items)
     {
-        var onHost = facts.Host.Value?.Network.Machines.FirstOrDefault(m => Guid.TryParse(m.Id, out var id) && id == machine.Id);
+        var onHost = FindOnHost(machine);
 
         // Everything in a machine is gone when the machine is.
-        if (facts.Host.Value?.Network.Knows(HostNetworkParts.Machines) == true && onHost is null)
+        if (IsDeleted(machine))
         {
             foreach (var item in items) _fates[item] = Fate.Gone;
             return;

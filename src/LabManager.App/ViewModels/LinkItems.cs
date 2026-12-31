@@ -217,7 +217,7 @@ internal static class LinkFactLists
     /// <summary>What was made for the link or taken over by it, by where it is.</summary>
     public static IReadOnlyList<Fact> OfOwned(LinkRecord record)
     {
-        static string Where(OwnedItem item) => item.Machine?.Name ?? (item.Kind == OwnedKind.Host ? "This host" : "Azure");
+        static string Where(OwnedItem item) => item.Machine?.Name ?? (item.Kind is OwnedKind.Host or OwnedKind.WayOut ? "This host" : "Azure");
 
         return [.. record.Owned.GroupBy(Where).OrderBy(g => g.Key != "Azure").Select(g => new Fact(g.Key, string.Join(Environment.NewLine, g.Select(i => i.Title))))];
     }

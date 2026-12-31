@@ -459,6 +459,7 @@ public sealed partial class LinkPlanner
             OwnedKind.LabForwarder => _link.Names.Lab.Any(f => f.Server.Id == item.Machine?.Id && f.Zone.Equals(item.Id, StringComparison.OrdinalIgnoreCase)),
             OwnedKind.AzureForwarder => _link.Names.Azure.Any(f => ResourceIds.Same(f.MachineId, item.Id) && f.Zone == item.Value),
             OwnedKind.AzureAdapterDns => _link.Names.AzureAdapters.Any(a => ResourceIds.Same(a.AdapterId, item.Id)),
+            OwnedKind.WayOut => WayOutParts.IsNeededBy(item, _link, Machine),
             OwnedKind.Host => _link.HostUsesLink && HostParts.IsNeeded(item, _azureRanges, _link.Names.Lab.Select(f => f.Zone)),
             _ => true,
         };

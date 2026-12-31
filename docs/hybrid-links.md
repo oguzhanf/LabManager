@@ -201,7 +201,10 @@ link to confirm.
   Lab Manager uses it, it belongs to that link from then on. If it stays, the plan says what it keeps costing.
 - Routes, forwarders and DNS settings that someone changed after the link was made stay as they are. A route of this host
   into the tunnel that the link did not make stays too, and the plan names it.
-- Routing and Remote Access stays installed, and so does the NAT of this host, because other machines can use them.
+- Routing and Remote Access stays installed, because other machines can use it.
+- If the link has set up the way to the internet for the gateway machine, that stays too. The plan says so, and names what to
+  delete when nothing else needs it: the address and the NAT of this host, and the default gateway in the machine. If another
+  link in Lab Manager needs it, it belongs to that link from then on.
 - A machine that is off or cannot be reached keeps its part. The plan names it.
 - A removal that stopped halfway is in the list as partly removed. "Finish removal" goes on with what is left.
 

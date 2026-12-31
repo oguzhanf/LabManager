@@ -183,13 +183,18 @@ public sealed partial class LinkPlanner
                 return;
             }
 
-            _draft.Add(HostNetworkPlanner.SetHostAddress(host.Network, shared.Switch.Name, new Ipv4HostAddress(free, shared.Range.Length)));
+            var address = new Ipv4HostAddress(free, shared.Range.Length);
+            _draft.Add(HostNetworkPlanner.SetHostAddress(host.Network, shared.Switch.Name, address));
+            Own(WayOutParts.HostAddress(address));
             if (host.Network.AdaptersOn(shared.Switch).ToList() is [var onSwitch]) _newHostAddress = (shared.Range, InterfaceRef.To(onSwitch));
         }
 
-        _draft.Add(HostNetworkPlanner.ShareNat(host.Network, shared.Range));
+        var nat = HostNetworkPlanner.ShareNat(host.Network, shared.Range);
+        _draft.Add(nat);
+        if (nat.Changes.Count > 0) Own(WayOutParts.Nat(shared.Range));
 
         var isSet = machine.DefaultGateway == shared.Router;
+        if (!isSet && shared.Router is { } hostAddress) Own(WayOutParts.DefaultGateway(gateway, hostAddress));
         var endpoint = _link.HyperV.PublicEndpoint;
         var seenAs = endpoint.Source == PublicAddressSource.Entered ? null : endpoint.Address;
 

@@ -42,6 +42,13 @@ public enum OwnedKind
 
     /// <summary>A route or name rule on this host.</summary>
     Host,
+
+    /// <summary>
+    /// A part of the way to the internet that the link has set up: the NAT or the address of this host, which are in no
+    /// <see cref="OwnedItem.Machine"/>, or the default gateway of the gateway machine. Others can use it by now, so it stays
+    /// when the link is removed, and the review says so.
+    /// </summary>
+    WayOut,
 }
 
 /// <summary>Something the app made for a link, so removing the link can take it away again and nothing else.</summary>
@@ -64,6 +71,7 @@ public sealed record OwnedItem(OwnedKind Kind, string Id, MachineRef? Machine = 
         OwnedKind.LabForwarder => $"Forwarder for {Id}",
         OwnedKind.MachineAdapter => $"Network adapter with {Value}",
         OwnedKind.Host => HostParts.TitleOf(this),
+        OwnedKind.WayOut => WayOutParts.TitleOf(this),
         _ => ResourceIds.NameOf(Id),
     };
 }

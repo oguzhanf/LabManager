@@ -104,7 +104,14 @@ public class LinkPlannerTests
         Assert.Equal(new OpenWayOut(ScriptSandbox.Machine, A("192.168.100.1"), null, A("198.51.100.7")), plan.Payload().Operations["machine:way-out"]);
         Assert.IsType<NatChange>(plan.Payload().Network["nat"]);
         Assert.Null(plan.Payload().SeenAddress);
+
+        // The removal of the link has to tell what was set up here. The address of the host was there before.
+        Assert.Equal([WayOutParts.Nat(LabRange), WayOutParts.DefaultGateway(ScriptSandbox.Machine, A("192.168.100.1"))], WayOutOf(plan));
+        Assert.Empty(WayOutOf(Plan(Unlinked)));
     }
+
+    private static IEnumerable<OwnedItem> WayOutOf(ChangePlan plan) =>
+        Assert.IsType<SaveLink>(plan.Payload().Operations["link"]).Record.Owned.Where(o => o.Kind == OwnedKind.WayOut);
 
     [Fact]
     public void AHostWithoutAnAddressInTheLab_GetsOne_ThenNat_AndItsOwnRouteComesLast()
@@ -121,6 +128,7 @@ public class LinkPlannerTests
         Assert.Equal(["link", "address:vEthernet (lab1)", "nat", "machine:way-out"], plan.Changing().Take(4));
         Assert.Equal(["machine:connect", "route:10.0.0.0/16"], plan.Changing().TakeLast(2));
         Assert.Equal(A("192.168.100.1"), RouterOf(plan));
+        Assert.Equal(["Address 192.168.100.1/24", "NAT for 192.168.100.0/24", "Default gateway 192.168.100.1"], WayOutOf(plan).Select(o => o.Title));
 
         // The definition of the lab names the address of the host, or the machine already waits for one.
         var defined = facts with { LabNetworks = [facts.LabNetworks[0] with { HostAddress = A("192.168.100.254") }] };

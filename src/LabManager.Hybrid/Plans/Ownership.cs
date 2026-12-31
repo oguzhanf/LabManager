@@ -54,7 +54,7 @@ internal static class Ownership
     /// </summary>
     public static void Add(List<OwnedItem> items, OwnedItem item)
     {
-        var isPartOfName = item.Kind is OwnedKind.AzureForwarder or OwnedKind.AzureAddressRange;
+        var isPartOfName = item.Kind is OwnedKind.AzureForwarder or OwnedKind.AzureAddressRange or OwnedKind.WayOut;
         var at = items.FindIndex(o => o.Kind == item.Kind && o.Machine?.Id == item.Machine?.Id && ResourceIds.Same(o.Id, item.Id)
             && (!isPartOfName || o.Value == item.Value));
 

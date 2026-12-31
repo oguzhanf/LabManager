@@ -51,6 +51,7 @@ public sealed class RemovalPlanner
             RemoveOtherPublicIps();
         }
 
+        HandOverWayOut();
         new RemovalSteps(_draft, _link, _facts, isLast: true).Remove(_owned);
 
         _draft.Add("link", ChangeAction.Delete, InList, $"Take '{_link.Name}' off the list of links", new ForgetLink(_link.Id), takes: TimeSpan.FromSeconds(1), undo: RemovalSteps.Undo);
@@ -68,7 +69,7 @@ public sealed class RemovalPlanner
     private string Summarize() => string.Join(" ", new[]
     {
         _saved > 0 ? $"Saves about {Money(_saved)} a month." : null,
-        _link.HyperV.Gateway is { } machine ? $"Routing and Remote Access stays in '{machine.Name}', and so does the NAT of this host, because other machines can use them." : null,
+        _link.HyperV.Gateway is { } machine ? $"Routing and Remote Access stays in '{machine.Name}', because other machines can use it." : null,
     }.OfType<string>());
 
     private PlanResource InList => new("Link", _link.Name, Location: "Lab Manager");
@@ -233,18 +234,41 @@ public sealed class RemovalPlanner
             return;
         }
 
-        var owned = heir.Owned.ToList();
-        foreach (var item in _owned.Where(o => o.Kind is OwnedKind.AzureSubnet or OwnedKind.AzureAddressRange
-            || (o.Kind == OwnedKind.AzureResource && (ResourceIds.Same(o.Id, gateway.Id) || ResourceIds.Same(o.Id, gateway.PublicIpId)))))
-            Ownership.Add(owned, item);
-
         // The tag first: what the other link has on its list has to carry its name.
         Mark(gateway, heir.Link.Name);
-        _draft.Add($"link:{heir.Link.Id:N}", ChangeAction.Update, new PlanResource("Link", heir.Link.Name, Location: "Lab Manager"),
-            $"Leave the VPN gateway '{gateway.Name}' to the link '{heir.Link.Name}', which still uses it",
-            new SaveLink(heir with { Owned = owned, ChangedAt = _request.Now }, heir.ChangedAt), takes: TimeSpan.FromSeconds(1));
+        Leave($"the VPN gateway '{gateway.Name}'", heir, _owned.Where(o => o.Kind is OwnedKind.AzureSubnet or OwnedKind.AzureAddressRange
+            || (o.Kind == OwnedKind.AzureResource && (ResourceIds.Same(o.Id, gateway.Id) || ResourceIds.Same(o.Id, gateway.PublicIpId)))));
         _draft.Warn($"The VPN gateway '{gateway.Name}' stays for the link '{heir.Link.Name}'. {PriceOf(gateway)}");
     }
+
+    /// <summary>
+    /// Another link can need the way to the internet that this one has set up. It is on the list of that link from now on, so
+    /// the removal of that one says what is left.
+    /// </summary>
+    private void HandOverWayOut()
+    {
+        foreach (var heir in _request.OtherLinks)
+        {
+            var seen = heir.Link.HyperV.Gateway?.Id == _link.HyperV.Gateway?.Id ? _facts.Machine.Value : null;
+            var shared = _owned.Where(o => o.Kind == OwnedKind.WayOut && WayOutParts.IsNeededBy(o, heir.Link, seen)).ToList();
+            if (shared.Count == 0 || _draft.Has(StepOf(heir))) continue;
+
+            Leave($"the way to the internet that '{_link.HyperV.Gateway?.Name}' has", heir, shared);
+            foreach (var item in shared) _owned.Remove(item);
+        }
+    }
+
+    private void Leave(string what, LinkRecord heir, IEnumerable<OwnedItem> items)
+    {
+        var owned = heir.Owned.ToList();
+        foreach (var item in items) Ownership.Add(owned, item);
+
+        _draft.Add(StepOf(heir), ChangeAction.Update, new PlanResource("Link", heir.Link.Name, Location: "Lab Manager"),
+            $"Leave {what} to the link '{heir.Link.Name}', which still uses it",
+            new SaveLink(heir with { Owned = owned, ChangedAt = _request.Now }, heir.ChangedAt), takes: TimeSpan.FromSeconds(1));
+    }
+
+    private static string StepOf(LinkRecord heir) => $"link:{heir.Link.Id:N}";
 
     private void Stays(GatewayFacts gateway, string why) => _draft.Warn($"The VPN gateway '{gateway.Name}' {why}, so it stays. {PriceOf(gateway)}");
 

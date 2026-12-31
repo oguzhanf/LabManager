@@ -145,6 +145,61 @@ public class RemovalTests : IDisposable
         Assert.Contains("route:10.0.0.0/16", made.Changing());
     }
 
+    private static readonly OwnedItem[] WayOutOfTheLink =
+        [WayOutParts.HostAddress(Ipv4HostAddress.Parse("192.168.100.1/24")), WayOutParts.Nat(LabRange), WayOutParts.DefaultGateway(ScriptSandbox.Machine, A("192.168.100.1"))];
+
+    private static readonly LinkRecord WithWayOut = KnownLink with { Owned = [.. KnownLink.Owned, .. WayOutOfTheLink] };
+
+    private static string? WayOutIn(ChangePlan plan) => plan.Warnings.SingleOrDefault(w => w.Contains("the internet"));
+
+    [Fact]
+    public void AWayOutThatTheLinkHasSetUp_Stays_AndThePlanSaysWhatToDelete()
+    {
+        var own = Healthy.WithHost((HostWithNat with { NatNetworks = [] }).WithNat("LabManager-NAT", "192.168.100.0/24"));
+
+        Assert.Equal("'lab1-GW1' still reaches the internet through this host, because this link has set that up. If nothing else needs that, delete the address 192.168.100.1/24 of " +
+                     "this host and the NAT network 'LabManager-NAT' on the Networks page, and the default gateway in 'lab1-GW1'.", WayOutIn(Plan(own, WithWayOut)));
+        Assert.Equal(Plan(own).Changing(), Plan(own, WithWayOut).Changing());
+
+        // Other labs share the NAT by now.
+        Assert.Contains("and 192.168.100.0/24 from the range of the NAT network 'LabManager-NAT' on the Networks page", WayOutIn(Plan(Healthy, WithWayOut)));
+
+        // It was there before the link.
+        Assert.Null(WayOutIn(Plan(own)));
+    }
+
+    [Fact]
+    public void AWayOutThatSomebodyHasTakenAway_IsNotNamed_AndNeitherIsAPartOfIt()
+    {
+        var withoutNat = Healthy.WithHost(HostWithNat with { NatNetworks = [] });
+        Assert.Equal("This link has set up a way to the internet for 'lab1-GW1', and a part of it stays. If nothing else needs that, delete the address 192.168.100.1/24 of this host " +
+                     "on the Networks page, and the default gateway in 'lab1-GW1'.", WayOutIn(Plan(withoutNat, WithWayOut)));
+
+        var gone = Healthy.WithHost(Host.WithSwitch("lab1", null) with { Machines = HostWithNat.Machines }).With((GatewayMachineFacts m) => m with { DefaultGateway = null });
+        Assert.Null(WayOutIn(Plan(gone, WithWayOut)));
+
+        var withoutMachine = Healthy.WithHost(HostWithNat with { Machines = [OnHost(Dc)] }) with { Machine = Reading.Unknown<GatewayMachineFacts>("'lab1-GW1' does not exist on this host.") };
+        Assert.StartsWith("This link has set up a way to the internet for 'lab1-GW1', and a part of it stays.", WayOutIn(Plan(withoutMachine, WithWayOut)));
+        Assert.DoesNotContain("default gateway", WayOutIn(Plan(withoutMachine, WithWayOut)));
+    }
+
+    [Fact]
+    public void AWayOutThatAnotherLinkNeeds_GoesToThatLink()
+    {
+        LinkRecord Other(MachineRef gateway) => KnownLink with { Link = Link with { Id = Guid.NewGuid(), Name = "lab1 to spoke", HyperV = Link.HyperV with { Gateway = gateway } }, Owned = [] };
+
+        var sameMachine = Other(ScriptSandbox.Machine);
+        var plan = Plan(Healthy, WithWayOut, sameMachine);
+        Assert.Null(WayOutIn(plan));
+        Assert.Equal(WayOutOfTheLink, Assert.IsType<SaveLink>(plan.Payload().Operations[$"link:{sameMachine.Link.Id:N}"]).Record.Owned);
+
+        // Another machine of the lab needs the NAT and the address of the host, but not the default gateway of this one.
+        var sameLab = Other(Dc);
+        plan = Plan(Healthy, WithWayOut, sameLab);
+        Assert.Equal(WayOutOfTheLink.Take(2), Assert.IsType<SaveLink>(plan.Payload().Operations[$"link:{sameLab.Link.Id:N}"]).Record.Owned);
+        Assert.EndsWith("If nothing else needs that, delete the default gateway in 'lab1-GW1'.", WayOutIn(plan));
+    }
+
     [Fact]
     public void WhatSomethingElseMadeUnderTheSameName_IsNotDeleted_AndThePlanSaysWhatItCosts()
     {
@@ -374,5 +429,16 @@ public class RemovalTests : IDisposable
         Assert.Equal(Arm.Keys[Hub.Connection], second.Interfaces["Azure-hub"].Key);
         Assert.Equal("192.168.100.5", _world.Dc.Routes["10.0.0.0/16"]);
         Assert.Equal(["machine:connect"], plan.Changing().TakeLast(1));
+    }
+
+    [Fact]
+    public void AnotherGatewayMachine_KeepsTheNatOfTheLab_AndOnlyTheOldDefaultGatewayIsNamed()
+    {
+        var facts = Healthy.With((GatewayMachineFacts m) => m with { Machine = Dc, Interfaces = [], Adapters = [m.Adapters[0] with { Addresses = [Ipv4HostAddress.Parse("192.168.100.10/24")] }] });
+
+        var plan = LinkPlanner.Plan(Request(facts, WithWayOut, Link with { HyperV = Link.HyperV with { Gateway = Dc } }));
+
+        Assert.EndsWith("If nothing else needs that, delete the default gateway in 'lab1-GW1'.", WayOutIn(plan));
+        Assert.Equal(WayOutOfTheLink.Take(2), Assert.IsType<SaveLink>(plan.Payload().Operations["link:done"]).Record.Owned.Where(o => o.Kind == OwnedKind.WayOut));
     }
 }
