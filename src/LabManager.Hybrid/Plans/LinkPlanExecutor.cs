@@ -56,6 +56,9 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
     /// <summary>True when the tunnel has to be dialled again for changed settings to count.</summary>
     private bool _mustReconnect;
 
+    /// <summary>True when this run has set up Routing and Remote Access.</summary>
+    private bool _isVpnSetUp;
+
     /// <summary>Forwarders in Azure that were already there as wanted. They were not made for the link, so they stay when it goes.</summary>
     private readonly HashSet<SetAzureForwarder> _wasThere = [];
 
@@ -235,7 +238,7 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
             case AzureOperation azure:
                 return ApplyAzureAsync(azure, context, ct);
             case RemoveGatewayAdapter remove:
-                return RemoveAdapterAsync(remove, ct);
+                return RemoveAdapterAsync(remove, context, ct);
             case GuestOperation guest:
                 return ApplyMachineAsync(guest, context, ct);
             default:

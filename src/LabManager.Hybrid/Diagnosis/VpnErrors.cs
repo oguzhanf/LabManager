@@ -16,6 +16,9 @@ internal enum VpnErrorKind
 
     /// <summary>The connection in Azure only starts the tunnel itself.</summary>
     Refused,
+
+    /// <summary>Routing and Remote Access was never set up for tunnels.</summary>
+    NoPort,
 }
 
 /// <summary>
@@ -32,6 +35,7 @@ internal static class VpnErrors
         13822 or 13825 or 13868 => VpnErrorKind.DifferentEncryption,
         13880 => VpnErrorKind.DifferentVersion,
         1225 => VpnErrorKind.Refused,
+        633 => VpnErrorKind.NoPort,
         _ => VpnErrorKind.Other,
     };
 
@@ -44,6 +48,7 @@ internal static class VpnErrors
         VpnErrorKind.DifferentEncryption => $"The encryption settings of the two ends do not match (error {code}).",
         VpnErrorKind.DifferentVersion => $"The two ends use different versions of the key exchange (error {code}).",
         VpnErrorKind.Refused => $"Azure refused the connection (error {code}). Its setting may be that only Azure starts it.",
+        VpnErrorKind.NoPort => $"Routing and Remote Access has no port for a tunnel (error {code}).",
         VpnErrorKind.None => message ?? "Windows reports no error yet.",
         _ => message is { Length: > 0 } ? $"{message.Trim()} (error {code})" : $"Windows reports the error {code}.",
     };

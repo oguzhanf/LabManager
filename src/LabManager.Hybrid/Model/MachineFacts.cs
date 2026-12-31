@@ -37,6 +37,12 @@ public sealed record VpnServiceFacts
     /// <summary>True when site-to-site VPN is turned on.</summary>
     public bool IsSiteToSiteOn { get; init; }
 
+    /// <summary>
+    /// True when the service was only started and never set up, as AutomatedLab's role Routing leaves it. Windows says that
+    /// site-to-site VPN is on, but all ports are for clients that dial in.
+    /// </summary>
+    public bool LacksTunnelPorts { get; init; }
+
     /// <summary>"Running", "Stopped", or null when there is no such service.</summary>
     public string? ServiceState { get; init; }
 

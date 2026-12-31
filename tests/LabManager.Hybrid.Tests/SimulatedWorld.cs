@@ -47,6 +47,10 @@ internal sealed class SimulatedMachine(MachineRef machine, string? switchId, str
     public int LooksUntilInstalled { get; set; }
 
     public bool HasSiteToSite { get; set; }
+
+    /// <summary>True for a router of AutomatedLab: its service was started and never set up.</summary>
+    public bool LacksTunnelPorts { get; set; }
+
     public bool IsServiceStopped { get; set; }
     public bool IsDnsServer { get; init; }
 
@@ -61,6 +65,9 @@ internal sealed class SimulatedMachine(MachineRef machine, string? switchId, str
 
     /// <summary>The addresses that scheduled tasks ping, by the name of the task.</summary>
     public Dictionary<string, string> Pings { get; } = [];
+
+    /// <summary>The addresses of adapters that are gone. Windows does not forget them by itself.</summary>
+    public List<string> RememberedAddresses { get; } = [];
 
     public Dictionary<string, string> Routes { get; } = [];
     public Dictionary<string, List<string>> Forwarders { get; } = [];
@@ -217,7 +224,9 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
                 return new { restarting = true };
 
             case MachineScripts.TurnOnSiteToSite:
+                if (m.LacksTunnelPorts) m.Interfaces.Clear();
                 m.HasSiteToSite = true;
+                m.LacksTunnelPorts = false;
                 m.IsServiceStopped = false;
                 return new { restoredNat = false };
 
@@ -248,6 +257,10 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
             case MachineScripts.RemoveInterface:
                 m.Pings.Remove(Text("task"));
                 return new { removed = m.Interfaces.Remove(Text("name")) };
+
+            case MachineScripts.ClearAddresses:
+                m.Adapters.Single(a => a.Mac == Text("mac")).Addresses.Clear();
+                return new { cleared = 1 };
 
             case MachineScripts.SetAddress:
                 m.Adapters.Single(a => a.Mac == Text("mac")).Addresses.Add($"{Text("address")}/{p.GetProperty("length").GetInt32()}");
@@ -306,7 +319,7 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
             adapters = m.Adapters.Select((a, i) => new { name = i == 0 ? "Ethernet" : $"Ethernet {i + 1}", index = 5 + i, mac = a.Mac, addresses = a.Addresses, dns = Array.Empty<string>() }),
             gateway = m.DefaultGateway, missing = m.HasVpnRole ? [] : new[] { "DirectAccess-VPN", "Routing" },
             needsRestart = m.WaitsForRestart || (m.HasVpnRole && m.LooksUntilInstalled-- > 0),
-            siteToSite = m.HasSiteToSite, service = m.HasVpnRole ? runs ? "Running" : "Stopped" : null, startType = m.HasVpnRole ? runs ? "Automatic" : "Disabled" : null,
+            siteToSite = m.HasSiteToSite, tunnelPorts = !m.LacksTunnelPorts, service = m.HasVpnRole ? runs ? "Running" : "Stopped" : null, startType = m.HasVpnRole ? runs ? "Automatic" : "Disabled" : null,
             interfaces = !runs ? [] : m.Interfaces.Select(i => (i.Key, i.Value, IsTrying: i.Value.LooksUntilResult-- > 0)).Select(i => new
             {
                 name = i.Key, destinations = new[] { i.Value.Destination }, enabled = true, state = i.IsTrying ? "Connecting" : i.Value.IsConnected ? "Connected" : "Disconnected",
@@ -349,7 +362,8 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
 
         var policy = connection?["properties"]!["ipsecPolicies"] is JsonArray { Count: > 0 } policies ? policies[0] : null;
 
-        tunnel.LastError = !ReachesInternet(m) || (string?)localGateway?["properties"]!["gatewayIpAddress"] != PublicAddress || IsDown(connection) ? 809
+        tunnel.LastError = m.LacksTunnelPorts ? 633
+            : !ReachesInternet(m) || (string?)localGateway?["properties"]!["gatewayIpAddress"] != PublicAddress || IsDown(connection) ? 809
             : (string?)connection!["properties"]!["connectionMode"] == "InitiatorOnly" ? 1225
             : (string?)connection["properties"]!["connectionProtocol"] == "IKEv1" ? 13880
             : ((string?)policy?["dhGroup"] ?? "DHGroup2") != (tunnel.Encryption?.GetProperty("DHGroup").GetString() is "Group14" ? "DHGroup14" : "DHGroup2") ? 13868
@@ -446,7 +460,9 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
                 Target().Adapters.Add(new SimulatedAdapter($"00155D0000{Target().Adapters.Count + 1:00}", Text(p, "SwitchId"), []));
                 break;
             case "RemoveNic":
-                Target().Adapters.RemoveAt(int.Parse(Text(p, "NicId")["nic".Length..]));
+                var adapter = Target().Adapters[int.Parse(Text(p, "NicId")["nic".Length..])];
+                Target().Adapters.Remove(adapter);
+                Target().RememberedAddresses.AddRange(adapter.Addresses);
                 break;
             default:
                 throw new InvalidOperationException($"The simulation does not know {invocation.Operation}.");

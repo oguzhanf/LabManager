@@ -39,6 +39,7 @@ internal sealed class LinkMachines(IGuestRunner guests)
     public async Task<GatewayMachineFacts> ReadGatewayAsync(MachineRef machine, string? azureGateway, CancellationToken ct)
     {
         var reply = await RunAsync<GatewayReply>(machine, MachineScripts.ReadGateway, Quick, ct, ("remote", azureGateway));
+        var interfaces = reply.Interfaces.Select(ToFacts).ToList();
 
         return new GatewayMachineFacts
         {
@@ -56,10 +57,11 @@ internal sealed class LinkMachines(IGuestRunner guests)
                 MissingFeatures = reply.Missing,
                 NeedsRestart = reply.NeedsRestart,
                 IsSiteToSiteOn = reply.SiteToSite,
+                LacksTunnelPorts = reply is { SiteToSite: true, TunnelPorts: false } && !interfaces.Any(i => i.IsConnected), // a tunnel that is up has one
                 ServiceState = reply.Service,
                 StartType = reply.StartType,
             },
-            Interfaces = reply.Interfaces.Select(ToFacts).ToList(),
+            Interfaces = interfaces,
             SavedInterfaces = reply.Saved.Select(s => new SavedInterfaceFacts(s.Name, s.Destination)).ToList(),
             Pings = reply.Pings.Select(p => (p.Task, Address: Address(p.Arguments.Split(' ')[^1])))
                 .Where(p => p.Address is not null).Select(p => new TunnelPing(p.Task, p.Address!.Value)).ToList(),
@@ -155,6 +157,9 @@ internal sealed class LinkMachines(IGuestRunner guests)
         RunAsync<JsonElement>(machine, MachineScripts.RemoveInterface, Quick, ct, ("name", interfaceName), ("task", TunnelPing.TaskOf(interfaceName)));
 
     // --- Addresses, routes and names --------------------------------------------------------------
+
+    public Task ClearAddressesAsync(MachineRef machine, string macAddress, CancellationToken ct) =>
+        RunAsync<JsonElement>(machine, MachineScripts.ClearAddresses, Quick, ct, ("mac", macAddress));
 
     public Task SetAddressAsync(MachineRef machine, string macAddress, Ipv4Address address, int length, CancellationToken ct) =>
         RunAsync<JsonElement>(machine, MachineScripts.SetAddress, Quick, ct,
@@ -302,6 +307,7 @@ internal sealed class LinkMachines(IGuestRunner guests)
         public List<string> Missing { get; init; } = [];
         public bool NeedsRestart { get; init; }
         public bool SiteToSite { get; init; }
+        public bool TunnelPorts { get; init; } = true;
         public string? Service { get; init; }
         public string? StartType { get; init; }
         public List<InterfaceReply> Interfaces { get; init; } = [];

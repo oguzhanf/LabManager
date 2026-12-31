@@ -231,17 +231,21 @@ public sealed partial class LinkPlanner
             _draft.Warn($"'{gateway.Name}' may restart while Routing and Remote Access is installed.");
         }
 
-        if (service is { MissingFeatures.Count: 0, NeedsRestart: false, IsSiteToSiteOn: true, IsRunning: true, StartsByItself: true }) return;
+        if (service is { MissingFeatures.Count: 0, NeedsRestart: false, IsSiteToSiteOn: true, LacksTunnelPorts: false, IsRunning: true, StartsByItself: true }) return;
 
         _draft.Add("machine:vpn-service", ChangeAction.Update, resource, $"Turn on site-to-site VPN in '{gateway.Name}'",
             new TurnOnVpn(gateway),
             new PropertyChange?[]
             {
-                service.IsSiteToSiteOn ? null : new("Site-to-site VPN", "off", "on"),
+                service is { IsSiteToSiteOn: true, LacksTunnelPorts: false } ? null : new("Site-to-site VPN", service.IsSiteToSiteOn ? "not set up" : "off", "on"),
                 service.IsRunning ? null : new("Service", service.ServiceState ?? "not installed", "Running"),
                 service.StartsByItself ? null : new("Start type", service.StartType, "Automatic"),
             }.OfType<PropertyChange>(),
-            TimeSpan.FromMinutes(2), "Turn it off in Routing and Remote Access.");
+            TimeSpan.FromMinutes(service.LacksTunnelPorts ? 5 : 2), "Turn it off in Routing and Remote Access.");
+
+        if (service.LacksTunnelPorts)
+            _draft.Warn($"Routing and Remote Access in '{gateway.Name}' runs, but it was never set up for tunnels. AutomatedLab's role Routing leaves it like that. Setting it up takes up to five minutes, " +
+                        "and nothing gets through this machine during that time. Its NAT stays. If clients dial in to it, that has to be set up again.");
     }
 
     // --- The tunnel --------------------------------------------------------------------------------------
@@ -262,9 +266,10 @@ public sealed partial class LinkPlanner
             return;
         }
 
-        // Without the service its interfaces cannot be read. The step then compares and corrects when it runs.
-        var isKnown = machine.Service is { IsSiteToSiteOn: true, IsRunning: true };
-        var current = machine.FindInterface(_link.HyperV.InterfaceName);
+        // Without the service its interfaces cannot be read. The step then compares and corrects when it runs. A new setup of
+        // the service deletes them.
+        var isKnown = machine.Service is { IsSiteToSiteOn: true, LacksTunnelPorts: false, IsRunning: true };
+        var current = machine.Service.LacksTunnelPorts ? null : machine.FindInterface(_link.HyperV.InterfaceName);
 
         var newKey = Allows(LinkAspects.Key) || _createsConnection;
         var changes = new List<PropertyChange>();

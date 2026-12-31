@@ -301,6 +301,7 @@ public class LinkRepairTests : IDisposable
         { "the keys differ", "shared-key" },
         { "the VPN role is gone", "vpn-service" },
         { "the service is stopped", "vpn-service" },
+        { "the service was never set up", "vpn-service" },
         { "the interface is gone", "interface" },
         { "the interface connects to another address", "interface" },
         { "a lab network is missing in Azure", "ranges" },
@@ -334,6 +335,7 @@ public class LinkRepairTests : IDisposable
             case "the keys differ": Tunnel.Key = "another-key-of-this-test"; break;
             case "the VPN role is gone": _world.Gateway.HasVpnRole = _world.Gateway.HasSiteToSite = false; _world.Gateway.Interfaces.Clear(); break;
             case "the service is stopped": _world.Gateway.IsServiceStopped = true; break;
+            case "the service was never set up": _world.Gateway.LacksTunnelPorts = true; break;
             case "the interface is gone": _world.Gateway.Interfaces.Clear(); break;
             case "the interface connects to another address": Tunnel.Destination = "203.0.113.250"; break;
             case "a lab network is missing in Azure": Properties(Hub.LocalGateway)["localNetworkAddressSpace"]!["addressPrefixes"] = new JsonArray("192.168.77.0/24"); break;

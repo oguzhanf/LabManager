@@ -81,6 +81,16 @@ Step 7 can be left for later, because the link works without it: when this host 
 that the route would cut off, when nobody is connected any more to see whether the route does harm, or when it did and
 was undone. The diagnosis of the link offers it again.
 
+### The router of a lab as the gateway machine
+
+A machine with AutomatedLab's role `Routing` can end the tunnel and stay the router of its lab. AutomatedLab only starts
+Routing and Remote Access and does not set it up. Windows then says that site-to-site VPN is installed, but keeps all ports
+for clients that dial in, and a tunnel ends with the error 633.
+
+So the plan sets the service up again. This takes up to five minutes, and nothing gets through the machine during that time.
+Its NAT stays, so the lab has its internet back afterwards. If clients dial in to the machine, that has to be set up again.
+The review says all of this, and the diagnosis finds such a router behind a link that does not connect.
+
 ### What gets through the tunnel
 
 Nothing on the way changes an address: a machine in the lab sees the address that a machine in Azure really has, and the
@@ -164,7 +174,7 @@ that moment, it waits up to two minutes for the result, because only that tells 
 | Gateway machine | It is off, gone, or has no address in a linked lab network | The last one |
 | Way to the internet | No default gateway, no NAT for the lab, no address of this host in the lab, an external switch in Azure | The first three |
 | Public address | It changed since Azure was told, changes all the time, or a DNS name leads elsewhere | The first one |
-| VPN service | Routing and Remote Access is missing, off, stopped, or does not start by itself | Yes |
+| VPN service | Routing and Remote Access is missing, off, stopped, was never set up for tunnels, or does not start by itself | Yes |
 | VPN interface | It is missing, disabled, connects to another address, disconnects without traffic, or nothing keeps it open | Yes |
 | Connection settings | IKEv1, only Azure may start the tunnel, policy-based traffic selectors | Yes |
 | UDP 500 and 4500 | No answer from Azure, and where the packets stop: in the machine or on this host, in this host's network in Azure, or behind it | No |

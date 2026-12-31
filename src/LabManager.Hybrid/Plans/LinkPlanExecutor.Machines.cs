@@ -40,7 +40,8 @@ public sealed partial class LinkPlanExecutor
                 return installed.NeedsRestart ? StepCheck.NotApplied($"Windows has not finished the installation in '{operation.Machine.Name}'.") : Judge(installed.MissingFeatures.Count == 0);
 
             case TurnOnVpn:
-                return Judge((await ReadServiceAsync(operation, ct)) is { IsSiteToSiteOn: true, IsRunning: true, StartsByItself: true });
+                // Another version of Windows may write its ports down in another way. Whether they are there shows when the tunnel connects.
+                return Judge((await ReadServiceAsync(operation, ct)) is { IsSiteToSiteOn: true, IsRunning: true, StartsByItself: true } now && (_isVpnSetUp || !now.LacksTunnelPorts));
 
             case SetVpnInterface set:
                 return await CheckInterfaceAsync(set, ct);
@@ -144,6 +145,7 @@ public sealed partial class LinkPlanExecutor
                 _report($"Turning on site-to-site VPN in '{turnOn.Machine.Name}'");
                 if (await _machines.TurnOnSiteToSiteAsync(turnOn.Machine, ct))
                     context.Log($"Turning on site-to-site VPN had removed NAT settings of '{turnOn.Machine.Name}'. They were put back.");
+                _isVpnSetUp = true;
                 _mustReconnect = true;
                 break;
 
@@ -198,12 +200,14 @@ public sealed partial class LinkPlanExecutor
         {
             var adapter = (await FindAdaptersAsync(add.Machine, add.SwitchId, ct))?.FirstOrDefault(a => a.MacAddress.Any(c => c is not ('0' or '-' or ':')))
                 ?? throw new GuestException(HyperV.Guest.GuestErrorCode.ScriptFailed, $"The new network adapter of '{add.Machine.Name}' has no MAC address yet.");
-            await _machines.SetAddressAsync(add.Machine, adapter.MacAddress.Replace("-", "").Replace(":", "").ToUpperInvariant(), add.Address.Address, add.Address.Network.Length, ct);
+            await _machines.SetAddressAsync(add.Machine, PlainMac(adapter), add.Address.Address, add.Address.Network.Length, ct);
             return true;
         }, ct);
     }
 
-    private async Task RemoveAdapterAsync(RemoveGatewayAdapter remove, CancellationToken ct)
+    private static string PlainMac(HostNetworkAdapter adapter) => adapter.MacAddress.Replace("-", "").Replace(":", "").ToUpperInvariant();
+
+    private async Task RemoveAdapterAsync(RemoveGatewayAdapter remove, PlanContext context, CancellationToken ct)
     {
         var adapters = await FindAdaptersAsync(remove.Machine, remove.SwitchId, ct) ?? [];
         if (adapters.Count > 1)
@@ -211,6 +215,15 @@ public sealed partial class LinkPlanExecutor
 
         foreach (var adapter in adapters)
         {
+            try
+            {
+                await _machines.ClearAddressesAsync(remove.Machine, PlainMac(adapter), ct);
+            }
+            catch (GuestException ex)
+            {
+                context.Log($"Windows in '{remove.Machine.Name}' remembers the address of the adapter. {ex.Message}");
+            }
+
             var result = await _services.HostNetwork.HyperV.RemoveNicAsync(remove.Machine.Id.ToString("D"), adapter.Id, ct);
             if (!result.Success) throw new InvalidOperationException($"The network adapter of '{remove.Machine.Name}' was not removed. {result.Error}");
         }

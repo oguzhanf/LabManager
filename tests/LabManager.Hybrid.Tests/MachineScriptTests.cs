@@ -10,6 +10,13 @@ public abstract class ScriptTests : IDisposable
     private protected readonly ScriptSandbox _sandbox = new();
     private protected LinkMachines Machines => new(_sandbox);
 
+    /// <summary>The ports of a Routing and Remote Access that nobody has set up.</summary>
+    private protected const string OnlyForClients = """
+        function Get-ChildItem { 'a port' }
+        function Get-ItemProperty { [pscustomobject]@{ VirtualMachineId = $sandboxInput.ownId; ComponentId = 'ms_agilevpnminiport'; EnableForRas = 1; EnableForRouting = 0 } }
+
+        """;
+
     public void Dispose() => _sandbox.Dispose();
 }
 
@@ -37,6 +44,7 @@ public class ReadingScriptTests : ScriptTests
         function Get-WindowsFeature($Name) { foreach ($n in $Name) { [pscustomobject]@{ Name = $n; InstallState = 'Installed' } } }
         function Get-Service { [pscustomobject]@{ Status = 'Running'; StartType = 'Automatic' } }
         function Get-RemoteAccess { [pscustomobject]@{ VpnS2SStatus = 'Installed' } }
+        function Get-ChildItem { }
         function Get-VpnS2SInterfaceStatistics { [pscustomobject]@{ BytesReceived = 700; BytesTransmitted = 300 } }
         function Get-VpnS2SInterface($Name) {
             [pscustomobject]@{ Name = 'Azure-hub'; Destination = @('203.0.113.10'); AdminStatus = $true; ConnectionState = 'Disconnected'; LastError = 13805
@@ -114,6 +122,18 @@ public class ReadingScriptTests : ScriptTests
         Assert.Empty(machine.Interfaces);
         Assert.Equal(new SavedInterfaceFacts("Azure-hub", "203.0.113.10"), Assert.Single(machine.SavedInterfaces));
         Assert.Equal("Azure-hub", machine.FindInterfaceTo("203.0.113.10"));
+    }
+
+    [Theory]
+    [InlineData("Disconnected", true)]
+    [InlineData("Connected", false)]
+    public async Task AServiceThatWasOnlyStarted_LacksPortsForTunnels_UnlessOneIsUp(string state, bool lacksThem)
+    {
+        _sandbox.StandIns = Server + Vpn.Replace("'Disconnected'", $"'{state}'") + OnlyForClients;
+
+        var service = (await Machines.ReadGatewayAsync(ScriptSandbox.Machine, null, default)).Service;
+
+        Assert.Equal((true, true, lacksThem), (service.IsRunning, service.IsSiteToSiteOn, service.LacksTunnelPorts));
     }
 
     [Fact]
@@ -320,6 +340,44 @@ public class ChangingScriptTests : ScriptTests
             "install VpnS2S", "set RemoteAccess Automatic", "start RemoteAccess", "not ready",
             "netsh pushd routing ip nat; install; add interface name=\"External\" mode=FULL; popd",
         ], _sandbox.Calls);
+    }
+
+    [Fact]
+    public async Task AServiceThatWasOnlyStarted_IsSetUpAgainWhenItHasStopped_WithMoreThanOneAttempt()
+    {
+        _sandbox.StandIns = OnlyForClients + """
+            $script:status = 'Installed'; $script:looks = 2; $script:isBusy = $true
+            function Get-RemoteAccess { [pscustomobject]@{ VpnS2SStatus = $script:status } }
+            function Uninstall-RemoteAccess([switch]$Force) { Record 'uninstall'; $script:status = 'Uninstalled' }
+            function Get-Service { [pscustomobject]@{ Status = if ($script:looks-- -gt 0) { Record 'still stopping'; 'StopPending' } else { 'Stopped' } } }
+            function Install-RemoteAccess($VpnType) {
+                Record "install $VpnType"
+                if ($script:isBusy) { $script:isBusy = $false; throw 'This operation returned because the timeout period expired.' }
+                $script:status = 'Installed'
+            }
+            function Set-Service($Name, $StartupType) { Record "set $Name $StartupType" }
+            function Start-Service($Name) { Record "start $Name" }
+            function Get-VpnS2SInterface { }
+            function netsh.exe { }
+            """;
+
+        Assert.False(await Machines.TurnOnSiteToSiteAsync(ScriptSandbox.Machine, default));
+
+        Assert.Equal(["uninstall", "still stopping", "still stopping", "install VpnS2S", "install VpnS2S", "set RemoteAccess Automatic", "start RemoteAccess"], _sandbox.Calls);
+    }
+
+    [Fact]
+    public async Task AnAdapterThatGoes_LosesItsAddressesFirst()
+    {
+        _sandbox.StandIns = """
+            function Get-NetAdapter { [pscustomobject]@{ ifIndex = 5; MacAddress = '00-15-5D-0A-0B-01' }; [pscustomobject]@{ ifIndex = 7; MacAddress = '00-15-5D-0A-0B-02' } }
+            function Get-NetIPAddress($InterfaceIndex, $AddressFamily, $PolicyStore) { [pscustomobject]@{ IPAddress = "192.168.110.$InterfaceIndex" } }
+            function Remove-NetIPAddress($InterfaceIndex, $IPAddress, [switch]$Confirm) { Record "remove $IPAddress from $InterfaceIndex" }
+            """;
+
+        await Machines.ClearAddressesAsync(ScriptSandbox.Machine, "00155D0A0B02", default);
+
+        Assert.Equal(["remove 192.168.110.7 from 7"], _sandbox.Calls);
     }
 
     private const string Routes = """

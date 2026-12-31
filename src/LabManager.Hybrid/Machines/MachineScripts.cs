@@ -80,18 +80,31 @@ internal static class MachineScripts
 
         """;
 
+    /// <summary>
+    /// AutomatedLab's role Routing starts Routing and Remote Access without setting it up. Windows then says that site-to-site
+    /// VPN is installed, but keeps the ports for clients that dial in, and a tunnel gets the error 633.
+    /// </summary>
+    private const string TunnelPorts = """
+        function Test-TunnelPorts {
+            $ports = @(Get-ChildItem -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue |
+                Get-ItemProperty -ErrorAction SilentlyContinue | Where-Object { $_.ComponentId -eq 'ms_agilevpnminiport' })
+            return ($ports.Count -eq 0 -or @($ports | Where-Object { $_.EnableForRouting }).Count -gt 0)
+        }
+
+        """;
+
     // --- Reading ---------------------------------------------------------------------
 
     /// <summary>
     /// The gateway machine: Windows, adapters, Routing and Remote Access and its VPN interfaces. With
     /// <c>remote</c>, the address of the Azure gateway, also what Windows recorded about failed attempts.
     /// </summary>
-    public const string ReadGateway = Head + PhoneBook + WaitForRemoteAccess + $$"""
+    public const string ReadGateway = Head + PhoneBook + WaitForRemoteAccess + TunnelPorts + $$"""
         $os = Get-CimInstance -ClassName Win32_OperatingSystem
         $result = [ordered]@{
             os = [string]$os.Caption; build = [int]$os.BuildNumber; isServer = ($os.ProductType -ne 1)
             adapters = @(); gateway = $null
-            missing = @(); needsRestart = $false; siteToSite = $false; service = $null; startType = $null
+            missing = @(); needsRestart = $false; siteToSite = $false; tunnelPorts = $true; service = $null; startType = $null
             interfaces = @(); saved = @(); pings = @(); attempts = $null; events = @()
         }
 
@@ -117,6 +130,7 @@ internal static class MachineScripts
 
         if (Get-Command -Name Get-VpnS2SInterface -ErrorAction SilentlyContinue) {
             try { $result.siteToSite = [string](Get-RemoteAccess).VpnS2SStatus -eq 'Installed' } catch { }
+            $result.tunnelPorts = [bool](Test-TunnelPorts)
 
             if ($result.siteToSite -and $result.service -eq 'Running') {
                 Wait-RemoteAccess
@@ -267,12 +281,25 @@ internal static class MachineScripts
     /// also gives the lab its internet access, so its NAT settings are put back if they were lost. netsh does not say
     /// whether that worked, so the script looks again.
     /// </summary>
-    public const string TurnOnSiteToSite = Head + WaitForRemoteAccess + """
+    public const string TurnOnSiteToSite = Head + WaitForRemoteAccess + TunnelPorts + """
         Import-Module -Name RemoteAccess
         function Read-Nat { & netsh.exe routing ip nat dump 2>$null | Where-Object { $_ -match '^\s*(add|set) ' } | ForEach-Object { ([string]$_).Trim() } }
+        function Test-SiteToSite { try { [string](Get-RemoteAccess).VpnS2SStatus -eq 'Installed' } catch { $false } }
         $before = @(Read-Nat)
 
-        if ([string](Get-RemoteAccess).VpnS2SStatus -ne 'Installed') { Install-RemoteAccess -VpnType VpnS2S | Out-Null }
+        # Only a new setup of all of it gives it ports for tunnels. The service takes up to some minutes to stop before that.
+        if ((Test-SiteToSite) -and -not (Test-TunnelPorts)) {
+            Uninstall-RemoteAccess -Force | Out-Null
+            $until = (Get-Date).AddMinutes(5)
+            while ([string](Get-Service -Name RemoteAccess).Status -ne 'Stopped' -and (Get-Date) -lt $until) { Start-Sleep -Seconds 2 }
+        }
+
+        # Windows can still be busy with what was there before, and then says that the time is over.
+        foreach ($attempt in 1..3) {
+            if (Test-SiteToSite) { break }
+            try { Install-RemoteAccess -VpnType VpnS2S | Out-Null }
+            catch { if ($attempt -eq 3) { throw }; Start-Sleep -Seconds 30 }
+        }
 
         Set-Service -Name RemoteAccess -StartupType Automatic
         if ([string](Get-Service -Name RemoteAccess).Status -ne 'Running') { Start-Service -Name RemoteAccess }
@@ -439,6 +466,14 @@ internal static class MachineScripts
             Set-DnsClient -InterfaceIndex $adapter.ifIndex -RegisterThisConnectionsAddress $false
         }
         Write-Result ([ordered]@{ name = [string]$adapter.Name })
+        """;
+
+    /// <summary>Takes the fixed addresses from the adapter with this MAC address. Windows remembers them when the adapter is gone.</summary>
+    public const string ClearAddresses = Head + """
+        $adapter = @(Get-NetAdapter | Where-Object { ([string]$_.MacAddress -replace '[-:]', '') -eq $Params.mac }) | Select-Object -First 1
+        $had = @(if ($adapter) { Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -PolicyStore PersistentStore -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.IPAddress } })
+        foreach ($address in $had) { Remove-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress $address -Confirm:$false }
+        Write-Result ([ordered]@{ cleared = $had.Count })
         """;
 
     /// <summary>

@@ -267,6 +267,8 @@ public sealed class LinkDiagnoser
         else if (machine.Service.MissingFeatures.Count > 0) Problem(id, title, $"Routing and Remote Access is not installed in '{MachineName}'.", repair, evidence: [$"Missing Windows features: {string.Join(", ", machine.Service.MissingFeatures)}."]);
         else if (machine.Service.NeedsRestart) Problem(id, title, $"'{MachineName}' has to restart to finish installing Routing and Remote Access.", repair);
         else if (!machine.Service.IsSiteToSiteOn) Problem(id, title, $"Site-to-site VPN is turned off in '{MachineName}'.", repair);
+        else if (machine.Service.LacksTunnelPorts) Problem(id, title, $"Routing and Remote Access in '{MachineName}' runs, but it was never set up for tunnels.", repair,
+            evidence: ["All its ports are for clients that dial in. AutomatedLab's role Routing leaves it like that.", .. LastError()]);
         else if (!machine.Service.IsRunning) Problem(id, title, $"The Routing and Remote Access service in '{MachineName}' does not run.", repair, evidence: [$"State: {machine.Service.ServiceState}. Start type: {machine.Service.StartType}."]);
         else if (!machine.Service.StartsByItself) Warning(id, title, $"The Routing and Remote Access service does not start by itself, so the tunnel stays down after a restart of '{MachineName}'.", LinkAspects.VpnService, evidence: [$"Start type: {machine.Service.StartType}."]);
         else Fine(id, title, "Routing and Remote Access is installed and runs.");

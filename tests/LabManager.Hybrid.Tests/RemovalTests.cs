@@ -368,6 +368,7 @@ public class RemovalTests : IDisposable
         Assert.True(result.Succeeded, result.Error);
         Assert.Equal(["link", "azure:local-gateway", "remove:adapter:lab2", $"remove:routes:{client.Ref.Id:N}:192.168.110.253", "link:done", "machine:connect"], plan.Changing());
         Assert.Single(_world.Gateway.Adapters);
+        Assert.Empty(_world.Gateway.RememberedAddresses);
         Assert.Empty(client.Routes);
         Assert.Equal("192.168.100.4", _world.Dc.Routes["10.0.0.0/16"]);
         Assert.False((await _world.PlanAsync(Link)).HasChanges);

@@ -221,6 +221,19 @@ public class LinkPlanExecutorTests : IDisposable
     }
 
     [Fact]
+    public async Task ARouterOfAutomatedLab_IsSetUpForTunnelsFirst()
+    {
+        (_world.Gateway.HasVpnRole, _world.Gateway.HasSiteToSite, _world.Gateway.LacksTunnelPorts) = (true, true, true);
+        var plan = await _world.PlanAsync(Link);
+        Assert.Contains(plan.Warnings, w => w.Contains("nothing gets through this machine during that time"));
+
+        var result = await _world.RunAsync(plan);
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.False((await _world.PlanAsync(Link)).HasChanges);
+    }
+
+    [Fact]
     public async Task ASecondLab_JoinsThroughANewAdapterOfTheGatewayMachine()
     {
         await _world.LinkedAsync();
