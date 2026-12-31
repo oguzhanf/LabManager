@@ -595,7 +595,11 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
         var output = await RunAsync($$"""
             function global:Get-VM { [CmdletBinding()] param($Name) [pscustomobject]@{ Name = 'lab1-DC1' } }
             function global:Get-VMHardDiskDrive { param($VM) [pscustomobject]@{ Path = '{{disk}}' } }
-            function global:Remove-Lab { [CmdletBinding(SupportsShouldProcess)] param($Name) Note "remove $Name" }
+            function global:Remove-Lab {
+                [CmdletBinding(SupportsShouldProcess)] param($Name)
+                if (-not $global:Definition) { [System.Collections.Generic.List[object]]::new().AddRange($null) } # the real one does this as well
+                Note "remove $Name"
+            }
             Invoke-Job 'RemoveLab' @{ labName = 'lab1' }
             """);
 

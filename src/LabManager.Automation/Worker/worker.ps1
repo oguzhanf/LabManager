@@ -1051,7 +1051,12 @@ function Invoke-LabLifecycleCommand {
             $machine = Get-LabMachineOrThrow -MachineName $Parameters['machineName']
             $null = Stop-LabVM -ComputerName $machine.Name -Wait
         }
-        'RemoveLab' { $null = Remove-Lab -Name $labName -Confirm:$false }
+        'RemoveLab' {
+            # Remove-Lab asks for the machines of the definition after it has removed them, and that fails when none is
+            # loaded. In a console PowerShell goes on then. Here the switches and the definition would stay.
+            $null = Import-LabDefinition -Name $labName
+            $null = Remove-Lab -Name $labName -Confirm:$false
+        }
         'CheckpointLab' {
             Assert-CheckpointName -Name $Parameters['checkpointName']
             $null = Checkpoint-LabVM -All -SnapshotName $Parameters['checkpointName']
