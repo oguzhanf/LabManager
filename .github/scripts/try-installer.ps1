@@ -232,9 +232,9 @@ switch ($PSCmdlet.ParameterSetName) {
         $before = Get-Places
 
         Step 'install it by hand' {
-            # Browsers leave this mark on what they download. The question that follows holds up whoever opens the file.
+            # Browsers leave this mark on what they download. Explorer opens the file, as after a double click.
             Set-Content $installer -Stream Zone.Identifier -Value '[ZoneTransfer]', 'ZoneId=3'
-            Start-Process pwsh -ArgumentList '-NoProfile', '-Command', "Start-Process '$installer'" -WindowStyle Hidden
+            Start-Process explorer.exe -ArgumentList "`"$installer`""
 
             $seen = [Collections.Generic.HashSet[string]]::new()
             Wait-For 'license in the installer' 120 {
@@ -249,6 +249,7 @@ switch ($PSCmdlet.ParameterSetName) {
                 }
                 Find-Ui (Get-Window 'Lab Manager Setup') CheckBox 'I accept the terms*'
             } | Use-Ui
+            Show-Windows
             Save-Picture 'installer-license'
 
             Find-Ui (Get-Window 'Lab Manager Setup') Button 'Install' | Use-Ui
@@ -308,7 +309,7 @@ switch ($PSCmdlet.ParameterSetName) {
         $folder = (New-Item $others -ItemType Directory -Force).FullName
         Copy-Item $old/artifacts/LabManager-0.1.0.msi $folder
 
-        dotnet build installer/LabManager.Installer.wixproj -c Release "-p:Version=$later" "-p:AppPublishDir=$PWD\artifacts\publish\" "-p:OutputPath=$folder\"
+        dotnet build installer/LabManager.Installer.wixproj -c Release --no-incremental "-p:Version=$later" "-p:AppPublishDir=$PWD\artifacts\publish\" "-p:OutputPath=$folder\"
         if ($LASTEXITCODE -ne 0) { throw "Version $later could not be packed ($LASTEXITCODE)." }
         Get-ChildItem $folder -Recurse -Filter *.msi | Format-Table FullName, Length
     }
@@ -342,11 +343,22 @@ switch ($PSCmdlet.ParameterSetName) {
             } | ConvertTo-Json -Depth 4 | Set-Content "$ofOldVersion\Assistant\$id.json"
 
             $window = Open-App
-            $script:oldWorker = Wait-For 'worker of version 0.1.0' 180 { (Read-Worker).pid }
             Save-Picture 'old-overview'
             Open-Page $window 'Settings'
             Wait-For 'setting for updates' 10 { Find-Ui $window Button 'Automatically install Lab Manager updates*' } | Use-Ui
             Save-Picture 'old-settings'
+            try { $script:oldWorker = Wait-For 'worker' 90 { (Read-Worker).pid } }
+            catch {
+                Get-Content "$program\labmanager-diagnostics.log" | Out-Host
+                $output = Join-Path $env:RUNNER_TEMP 'worker.txt'
+                $env:PSModulePath = $null
+                $byHand = Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -PassThru -WindowStyle Hidden -RedirectStandardOutput $output -RedirectStandardError "$output.errors" -ArgumentList '-NoProfile',
+                    '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$program\Worker\worker.ps1`"", '-PipeName', 'LabManager.Worker.ByHand', '-StateDirectory', $state
+                if (-not $byHand.WaitForExit(60000)) { $byHand.Kill() }
+                Write-Host "By hand: $($byHand.ExitCode)"
+                Get-Content $output, "$output.errors" | Out-Host
+                $report.Add("The worker of version 0.1.0 does not start here: $((Get-Content "$output.errors") -join ' ')")
+            }
             Close-App
             Get-ChildItem $ofOldVersion -Recurse -File | ForEach-Object { "$($_.FullName): $(Get-Content $_ -Raw)" }
             if ((Get-Content "$ofOldVersion\app-update-settings.json" -Raw | ConvertFrom-Json).AutoInstall) { throw 'It did not save the setting.' }
