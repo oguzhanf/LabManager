@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using LabManager.Automation;
+using LabManager.Core.Security;
 
 namespace LabManager.App.Services;
 
