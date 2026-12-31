@@ -123,6 +123,40 @@ jobs:
         if: ${{ !cancelled() }}
         run: .github/scripts/live.ps1 -ShowOutput
 
+  # Temporary: one of these tests can take the machine off the network for good.
+  network-parts:
+    name: Networks, ${{ matrix.part }}
+    if: contains(github.event.head_commit.message, '[network-parts]')
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      LABMANAGER_LIVE_CHANGES: 1
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: nat
+            tests: AMachineBehindTheNatNetwork
+          - part: wsl
+            tests: WslKeepsItsNetwork
+          - part: remote
+            tests: ARemoteUserWhoIsCutOff TheAppInARemoteSession
+          - part: routes
+            tests: ARouteThatTakesAServerAway ARoute_IsUsedAndSaved
+          - part: addresses
+            tests: Addresses_AreUsedAndSaved AnAddressThatAnotherComputerHas TheDnsSettingsOfAnAdapter
+          - part: rest
+            tests: ASwitch_IsMade Networks_ShareOneNat AnAdapterOfThisHost AnAdapterAndAService TheVlanOfAMachine ALab_GetsItsAddress ANameRule_SendsNames PortMappingsThatSomethingElse
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/live.ps1 -AddComputer
+      - run: .github/scripts/live.ps1 -GuardConnection
+      - run: foreach ($name in '${{ matrix.tests }}' -split ' ') { .github/scripts/build.ps1 -Tests HyperV -Named "HostNetworkLiveTests.$name" }
+      - if: ${{ !cancelled() }}
+        run: .github/scripts/live.ps1 -ShowOutput
+
   # Takes the machine off the network for a while. So each test has its own step, and shows what it saw before the next one.
   connection:
     name: Connection of a real host
