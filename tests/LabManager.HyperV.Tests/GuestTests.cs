@@ -358,7 +358,16 @@ public class SshTests : IDisposable
         Assert.Equal(["--", "admin@10.0.0.9"], start.ArgumentList.TakeLast(2));
     }
 
-    /// <summary>Only on GitHub, because a window opens. A script takes the place of ssh and writes down what it gets.</summary>
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern nint GetStdHandle(int which);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern bool SetStdHandle(int which, nint handle);
+
+    /// <summary>
+    /// Only on GitHub, because a window opens. A script takes the place of ssh and writes down what it gets. A test has
+    /// pipes as standard handles, like an app that was started by a script.
+    /// </summary>
     [Fact]
     public async Task The_console_window_passes_all_arguments_on()
     {
@@ -369,8 +378,18 @@ public class SshTests : IDisposable
         var start = SshLauncher.BuildInteractive(Keys(), "10.0.0.9", "admin");
         start.ArgumentList[start.ArgumentList.IndexOf(SshLauncher.SshPath)] = script;
 
-        using var window = System.Diagnostics.Process.Start(start)!;
-        await window.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(1));
+        int[] standard = [-10, -11, -12];
+        var handles = standard.Select(GetStdHandle).ToList();
+        LabManager.Core.Security.ProcessEnvironment.DropStandardHandles();
+        try
+        {
+            using var window = System.Diagnostics.Process.Start(start)!;
+            await window.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(1));
+        }
+        finally
+        {
+            foreach (var (which, handle) in standard.Zip(handles)) SetStdHandle(which, handle);
+        }
 
         Assert.Equal(string.Join(' ', start.ArgumentList.Skip(2)), File.ReadAllText(Path.Combine(_dir, "arguments.txt")).Trim());
     }

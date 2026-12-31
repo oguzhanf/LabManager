@@ -50,6 +50,15 @@ public static class ProcessEnvironment
         Environment.SetEnvironmentVariable("TMP", folder);
     }
 
+    /// <summary>
+    /// For a process with a window. When a console or a script has started it, it has their standard handles, and passes
+    /// them on. conhost.exe takes them for a terminal, and opens no window for the program that it starts.
+    /// </summary>
+    public static void DropStandardHandles()
+    {
+        foreach (var which in (int[])[-10, -11, -12]) SetStdHandle(which, 0);
+    }
+
     private static List<(string Name, string Value)> ReadOfTheComputer()
     {
         if (!CreateEnvironmentBlock(out var block, user: 0, inherit: false)) throw new Win32Exception();
@@ -72,6 +81,10 @@ public static class ProcessEnvironment
             DestroyEnvironmentBlock(block);
         }
     }
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetStdHandle(int which, nint handle);
 
     [DllImport("userenv.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

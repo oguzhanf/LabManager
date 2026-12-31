@@ -37,6 +37,8 @@ public static class Program
             return 2;
         }
 
+        ProcessEnvironment.DropStandardHandles();
+
         // What the generated entry point does.
         WinRT.ComWrappersSupport.InitializeComWrappers();
         Application.Start(_ =>
