@@ -1,5 +1,7 @@
 using LabManager.Core.Networking;
 using LabManager.Hybrid.Model;
+using LabManager.Hybrid.Plans;
+using LabManager.Hybrid.Storage;
 
 namespace LabManager.Hybrid.Diagnosis;
 
@@ -64,6 +66,15 @@ public static class RangeCheck
         from range in azure
         where range.Overlaps(own.Address.Network)
         select (adapter.Name, own.Address.Network, range);
+
+    /// <summary>
+    /// The public ranges that the link does not use yet. Only a plan for what the user has chosen puts one to use, and its
+    /// review says so. A repair does not, because somebody else can have added the range.
+    /// </summary>
+    /// <param name="routes">Those of the VPN interface, as far as they are known.</param>
+    /// <param name="owned">What the link has made. It tells while the interface is gone or the VPN service does not run.</param>
+    public static IReadOnlyList<PublicRange> FindUnusedPublic(NetworkFacts network, IReadOnlyList<Ipv4Prefix> routes, IReadOnlyList<OwnedItem> owned) =>
+        [.. network.PublicRanges.Where(p => !routes.Any(r => r.Contains(p.Range)) && !owned.Any(o => HostParts.IsRouteTo(o, p.Range)))];
 
     /// <summary>Every range that is in use at either end, so a new one does not meet any of them.</summary>
     public static IReadOnlyList<Ipv4Prefix> FindUsedRanges(LinkDefinition link, LinkFacts facts, NetworkFacts network)

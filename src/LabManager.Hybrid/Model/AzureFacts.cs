@@ -31,6 +31,24 @@ public sealed record NetworkFacts
 
     /// <summary>Every range that is reached through the gateway of this network. Its own come first.</summary>
     public IReadOnlyList<Ipv4Prefix> LinkedRanges => [.. AddressSpace.Concat(SharesGatewayWith.SelectMany(p => p.RemoteAddressSpace)).Distinct()];
+
+    /// <summary>
+    /// The ones among them with addresses of somebody on the internet. With a route to such a range, the lab sends what is
+    /// meant for that owner into the tunnel, and everybody who may change one of these networks can add a range.
+    /// </summary>
+    public IReadOnlyList<PublicRange> PublicRanges =>
+    [
+        .. AddressSpace.Select(r => new PublicRange(r, Name))
+            .Concat(SharesGatewayWith.SelectMany(p => p.RemoteAddressSpace, (p, r) => new PublicRange(r, ResourceIds.NameOf(p.RemoteNetworkId))))
+            .Where(r => LabManager.Azure.Networking.NetworkRules.IsPublic(r.Range)).DistinctBy(r => r.Range),
+    ];
+}
+
+/// <param name="Network">The name of the virtual network that has it.</param>
+public sealed record PublicRange(Ipv4Prefix Range, string Network)
+{
+    /// <summary>For the start of a warning.</summary>
+    public override string ToString() => $"The virtual network '{Network}' has the range {Range}, which is not private.";
 }
 
 public sealed record SubnetFacts

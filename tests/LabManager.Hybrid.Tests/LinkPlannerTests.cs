@@ -217,6 +217,48 @@ public class LinkPlannerTests
     }
 
     [Fact]
+    public void APublicRangeInAzure_IsNamedInTheReview_WithTheNetworkThatHasIt()
+    {
+        var spoke = new PeeringFacts { Name = "p", RemoteNetworkId = "/x/vnet-spoke", RemoteAddressSpace = [P("10.9.0.0/16"), P("51.4.0.0/16")], GatewayUse = GatewayUse.Yes };
+        var plan = Plan(Unlinked.With((NetworkFacts n) => n with { AddressSpace = [AzureRange, P("20.0.0.0/8")], Peerings = [spoke] }), wanted: Link with { HostUsesLink = true });
+
+        Assert.Empty(plan.Blockers);
+        Assert.Equal([AzureRange, P("20.0.0.0/8"), P("10.9.0.0/16"), P("51.4.0.0/16")], Assert.IsType<SetVpnInterface>(plan.Payload().Operations["machine:interface"]).Routes);
+        Assert.Equal(2, plan.Warnings.Count(w => w.Contains("not private")));
+        Assert.Contains(plan.Warnings, w => w.StartsWith("The virtual network 'vnet-hub' has the range 20.0.0.0/8, which is not private. What the lab and this host send"));
+        Assert.Contains(plan.Warnings, w => w.StartsWith("The virtual network 'vnet-spoke' has the range 51.4.0.0/16"));
+    }
+
+    [Fact]
+    public void ARepair_DoesNotStartToUseAPublicRange_AndKeepsOneThatTheLinkUses()
+    {
+        var added = P("20.0.0.0/8");
+        var link = Link with { HostUsesLink = true };
+        // The machine has lost its route, so there is something to repair.
+        var facts = Healthy.With((NetworkFacts n) => n with { AddressSpace = [AzureRange, added] }) with { LabMachines = [DcFacts with { Routes = [] }] };
+        ChangePlan Repair(LinkFacts now, LinkRecord known) => LinkPlanner.Plan(Request(now, known, link) with { IsRepair = true });
+        static IEnumerable<Ipv4Prefix> RoutesOf(ChangePlan plan) => Assert.IsType<SetMachineRoutes>(plan.Payload().Operations[Dc1Routes]).Ranges;
+
+        var repair = Repair(facts, KnownLink with { Link = link });
+        Assert.Equal([AzureRange], RoutesOf(repair));
+        Assert.DoesNotContain("machine:interface", repair.Changing());
+        Assert.DoesNotContain(repair.Steps, s => s.Title.Contains($"{added}") || s.Changes.Any(c => c.After?.Contains($"{added}") == true));
+        Assert.Contains(repair.Warnings, w => w.Contains("'vnet-hub' has the range 20.0.0.0/8") && w.Contains("a repair does not change that"));
+
+        // The user wants it: the review says what that means, and from then on it belongs to the link.
+        var change = Plan(facts, KnownLink with { Link = link }, link);
+        Assert.Equal([AzureRange, added], RoutesOf(change));
+        Assert.Contains(change.Warnings, w => w.Contains("'vnet-hub' has the range 20.0.0.0/8") && w.Contains("goes into the tunnel"));
+
+        Assert.Equal([AzureRange, added], RoutesOf(Repair(facts.WithInterface(i => i with { Routes = [AzureRange, added] }), KnownLink with { Link = link })));
+        // Without the VPN service, nobody sees the interface. What the link has made tells then.
+        var stopped = facts.With((GatewayMachineFacts m) => m with { Interfaces = [], Service = m.Service with { ServiceState = "Stopped" } });
+        var known = KnownLink with { Link = link, Owned = [.. KnownLink.Owned, new(OwnedKind.MachineRoute, $"{added}", Dc, "192.168.100.4")] };
+        Assert.Equal([AzureRange, added], Assert.IsType<SetVpnInterface>(Repair(stopped, known).Payload().Operations["machine:interface"]).Routes);
+        Assert.Equal([AzureRange], Assert.IsType<SetVpnInterface>(Repair(stopped, KnownLink with { Link = link }).Payload().Operations["machine:interface"]).Routes);
+    }
+
+    [Fact]
     public void AnAzureRangeThatCoversTheHostsOwnNetwork_IsAWarning()
     {
         var plan = Plan(Unlinked.With((NetworkFacts n) => n with { AddressSpace = [P("192.168.0.0/22")] }));

@@ -92,10 +92,20 @@ change. If the other side cannot be read, the link does not count as reaching th
 
 Route tables and security groups in the peered networks are not looked at, and names in them are not set up.
 
+### Public addresses in Azure
+
+A virtual network can have a range that is not private, such as 20.0.0.0/8. With a route to it, the lab no longer reaches
+the owners of these addresses on the internet, because that traffic goes into the tunnel. Everybody who may change the
+virtual network, or one that shares its gateway, can add such a range.
+
+So the review of a new or a changed link names the range and the network that has it. A repair never starts to use one:
+the diagnosis says that it is there, and that is all. The route of this host follows the same rule, and the exported
+settings for a router of your own leave the range out.
+
 ### What blocks a plan
 
 - Address ranges overlap: the lab, the virtual network, networks that are peered with it, and the other links of the
-  gateway.
+  gateway. This also stops a repair that would change routes.
 - The public address is private, unknown, or changes from request to request.
 - The machine is not Windows Server 2016 or later, or has no way out and none can be set up.
 - The virtual network has a policy-based or ExpressRoute gateway.
@@ -144,6 +154,7 @@ The diagnosis looks at both ends, runs one check for each cause, and shows what 
 | Definition of the lab | It is damaged, or somebody besides administrators can change it | No. For the second, "Lab definitions" on the Capabilities page shows what can be done |
 | Overlapping ranges | Two ranges that share addresses | Only when no lab uses one of them any more |
 | Address ranges | A range missing from the local network gateway or the VPN interface, a network that shares the gateway since, or a lab that was built again with another network | Yes |
+| Public addresses in Azure | A range that is not private and that the link does not use | No. Change the link if the lab should use it |
 | Networks that share the gateway | A peered network that is allowed to use the gateway and does not | No. The other side of the peering has to change |
 | Routes of the lab machines | Machines that send traffic for Azure elsewhere | Yes |
 | Routes and rules in Azure | A route table or security group that keeps the two sides apart | Yes. It can be there on purpose, so look at the plan |

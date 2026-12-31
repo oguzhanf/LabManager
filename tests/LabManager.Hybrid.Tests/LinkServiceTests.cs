@@ -397,6 +397,7 @@ public class LinkServiceTests : IDisposable
         Hub.AddNetwork(Arm, withGatewaySubnet: true);
         Hub.AddGateway(Arm, "Basic");
         Hub.AddConnection(Arm);
+        Arm[Hub.Network]!["properties"]!["addressSpace"]!["addressPrefixes"]!.AsArray().Add("20.0.0.0/8");
         _world.Save(KnownLink with { Link = link });
         var entry = Assert.Single((await _world.Service.ListAsync(default)).Links);
 
@@ -405,5 +406,9 @@ public class LinkServiceTests : IDisposable
         Assert.All(new[] { "203.0.113.10", "lab.contoso.com", "10.0.0.0/16", "192.168.100.0/24", "AES256, SHA256, DHGroup2, lifetime 28800 seconds", "1360 bytes" }, part => Assert.Contains(part, text));
         Assert.DoesNotContain("a-key-of-this-test", text);
         Assert.Equal("a-key-of-this-test", await _world.Service.GetSharedKeyAsync(link, default));
+
+        // The user decides about addresses that belong to somebody on the internet.
+        Assert.Contains("| Networks in Azure | 10.0.0.0/16 |", text);
+        Assert.Contains("'vnet-hub' has the range 20.0.0.0/8, which is not private. Send it into the tunnel only when", text);
     }
 }

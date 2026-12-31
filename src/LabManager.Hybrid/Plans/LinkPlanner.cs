@@ -60,6 +60,12 @@ public sealed record LinkPlanRequest
     /// <summary>What the plan may put right. The rest is left alone, whatever its state.</summary>
     public LinkAspects Aspects { get; init; } = LinkAspects.Link;
 
+    /// <summary>
+    /// True for a plan that puts back what the link had. It does not put a public range to use that Azure has now, because
+    /// somebody else can have added it.
+    /// </summary>
+    public bool IsRepair { get; init; }
+
     /// <summary>Where a key comes from, when the plan needs a new one.</summary>
     public KeySource Key { get; init; }
 
@@ -105,6 +111,9 @@ public sealed partial class LinkPlanner
     /// <summary>What the lab reaches over the link: these, and the ranges of the networks that share the gateway.</summary>
     private List<Ipv4Prefix> _azureRanges = [];
 
+    /// <summary>Public ranges that this plan does not put to use.</summary>
+    private IReadOnlyList<PublicRange> _leftOut = [];
+
     /// <summary>Addresses of the gateway machine that this plan adds, by network.</summary>
     private readonly Dictionary<Ipv4Prefix, Ipv4Address> _newAddresses = [];
 
@@ -149,9 +158,10 @@ public sealed partial class LinkPlanner
         _networkRanges = [.. network.AddressSpace];
         // Nobody can say now whether these networks use the gateway, so what the link does for them already stays as it is.
         var routed = _facts.Machine.Value?.FindInterface(_link.HyperV.InterfaceName)?.Routes ?? [];
+        if (_request.IsRepair) _leftOut = RangeCheck.FindUnusedPublic(network, routed, _owned);
         _azureRanges =
         [
-            .. network.LinkedRanges,
+            .. network.LinkedRanges.Except(_leftOut.Select(p => p.Range)),
             .. network.Peerings.Where(p => p.GatewayUse == GatewayUse.Unknown).SelectMany(p => p.RemoteAddressSpace)
                 .Where(r => routed.Contains(r) || _owned.Any(o => o.Kind == OwnedKind.MachineRoute && o.Id == $"{r}")),
         ];
@@ -254,6 +264,8 @@ public sealed partial class LinkPlanner
     private void CheckRanges(NetworkFacts network)
     {
         if (IsNew) foreach (var obstacle in network.Peerings.Select(p => p.Obstacle).OfType<string>()) _draft.Warn(obstacle);
+        if (Allows(LinkAspects.Interface | LinkAspects.MachineRoutes | LinkAspects.Host))
+            foreach (var range in _leftOut) _draft.Warn($"{range} The link does not use it, and a repair does not change that. Change the link if the lab should reach these addresses through the tunnel.");
         if (!IsNew && !_changesRoutes && !_draft.Has<SetLocalGateway>()) return;
 
         // An empty list would look as if there were no others.
@@ -261,6 +273,11 @@ public sealed partial class LinkPlanner
             _draft.Block($"The other links of the gateway could not be read, so it is not known whether they use the same ranges or the same address. {unread}");
 
         foreach (var problem in RangeCheck.FindOverlaps(_link, _facts, network, _networkRanges)) _draft.Block(problem.ToString());
+
+        if (_link.HyperV.Gateway is not null)
+            foreach (var range in network.PublicRanges.Where(p => _azureRanges.Contains(p.Range)))
+                _draft.Warn($"{range} What the lab {(_link.HostUsesLink ? "and this host send" : "sends")} to these addresses then goes into the tunnel, and not to their owners on the internet. " +
+                            $"If nobody needs that, take the range out of '{range.Network}' first, and plan again.");
 
         if (_facts.Host.Value?.Network is { } host)
             foreach (var (adapter, own, azure) in RangeCheck.FindHostOverlaps(host, _azureRanges))

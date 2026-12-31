@@ -2,6 +2,7 @@ using System.Globalization;
 using LabManager.Core.Networking;
 using LabManager.Hybrid.Model;
 using LabManager.Hybrid.Plans;
+using LabManager.Hybrid.Storage;
 
 namespace LabManager.Hybrid.Diagnosis;
 
@@ -20,9 +21,10 @@ public sealed class LinkDiagnoser
     private readonly VpnInterfaceFacts? _interface;
     private readonly ConnectionFacts? _connection;
     private readonly bool _isConnected;
+    private readonly IReadOnlyList<PublicRange> _unusedPublic;
     private LinkDefinition _wanted;
 
-    private LinkDiagnoser(LinkDefinition link, LinkFacts facts)
+    private LinkDiagnoser(LinkDefinition link, LinkFacts facts, LinkRecord? known)
     {
         (_link, _facts) = (link, facts);
         _wanted = CurrentLink.Of(link, facts);
@@ -30,14 +32,18 @@ public sealed class LinkDiagnoser
         _interface = _machine?.FindInterface(link.HyperV.InterfaceName);
         _connection = facts.Connection.Value;
         _isConnected = _interface?.IsConnected ?? (_machine is null && _connection?.IsConnected == true);
+        _unusedPublic = facts.Network.Value is { } network ? RangeCheck.FindUnusedPublic(network, _interface?.Routes ?? [], known?.Owned ?? []) : [];
     }
 
-    public static LinkDiagnosis Diagnose(LinkDefinition link, LinkFacts facts) => new LinkDiagnoser(link, facts).Diagnose();
+    /// <param name="known">What Lab Manager wrote down about the link, or null.</param>
+    public static LinkDiagnosis Diagnose(LinkDefinition link, LinkFacts facts, LinkRecord? known = null) => new LinkDiagnoser(link, facts, known).Diagnose();
 
     private bool HasMachine => _link.HyperV.Gateway is not null;
     private string MachineName => _link.HyperV.Gateway?.Name ?? "";
     private VpnErrorKind Error => _isConnected || _interface is null ? VpnErrorKind.None : VpnErrors.KindOf(_interface.LastError);
-    private IReadOnlyList<Ipv4Prefix> AzureRanges => _facts.Network.Value?.LinkedRanges ?? [];
+
+    /// <summary>What the lab should reach. A public range that the link does not use is not missing: see <see cref="CheckPublicRanges"/>.</summary>
+    private IReadOnlyList<Ipv4Prefix> AzureRanges => [.. (_facts.Network.Value?.LinkedRanges ?? []).Except(_unusedPublic.Select(p => p.Range))];
 
     private LinkDiagnosis Diagnose()
     {
@@ -65,6 +71,7 @@ public sealed class LinkDiagnoser
         CheckLabDefinitions();
         CheckOverlaps();
         CheckRanges();
+        CheckPublicRanges();
         CheckSharedGateway();
         if (HasMachine) CheckLabMachines();
         CheckAzureAccess();
@@ -491,13 +498,31 @@ public sealed class LinkDiagnoser
             Fine(id, title, "Both ends know the ranges of the other.", [$"To the lab: {string.Join(", ", localGateway.Networks)}.", $"To Azure: {string.Join(", ", AzureRanges)}."]);
     }
 
+    /// <summary>Everybody who may change the network can add such a range, so no repair sends traffic there.</summary>
+    private void CheckPublicRanges()
+    {
+        const string id = "public-ranges", title = "Public addresses in Azure";
+        if (_facts.Network.Value is not { PublicRanges: { Count: > 0 } ranges }) return;
+        var more = _unusedPublic.Skip(1).Select(p => p.ToString()).ToArray();
+
+        if (_unusedPublic.Count == 0)
+            Fine(id, title, $"{ranges[0]} The link sends traffic for these addresses into the tunnel, as it was set up.", [.. ranges.Skip(1).Select(p => p.ToString())]);
+        else if (!HasMachine)
+            Warning(id, title, $"{_unusedPublic[0]} The exported settings for your router leave it out.", advice: "Send it into the tunnel only when you know what it is for.", evidence: more);
+        else if (_machine is null)
+            NotChecked(id, title, $"{_unusedPublic[0]} Whether the link uses it is not known, because the gateway machine was not looked at.", more);
+        else
+            Warning(id, title, $"{_unusedPublic[0]} The link does not use it, so traffic for these addresses goes to the internet as before.",
+                advice: "Change the link if the lab should reach these addresses through the tunnel. If you do not know this range, find out who added it.", evidence: more);
+    }
+
     private void CheckSharedGateway()
     {
         const string id = "shared-gateway", title = "Networks that share the gateway";
         if (_facts.Network.Value is not { } network) return;
 
         string Name(PeeringFacts peering) => ResourceIds.NameOf(peering.RemoteNetworkId);
-        var reached = network.SharesGatewayWith.Select(p => $"The link also reaches '{Name(p)}'.").ToList();
+        var reached = network.SharesGatewayWith.Where(p => p.RemoteAddressSpace.Count == 0 || p.RemoteAddressSpace.Any(AzureRanges.Contains)).Select(p => $"The link also reaches '{Name(p)}'.").ToList();
 
         if (network.Peerings.Where(p => p.GatewayUse == GatewayUse.OnlyAllowed).ToList() is { Count: > 0 } idle)
             Warning(id, title, idle[0].Obstacle!,

@@ -13,6 +13,10 @@ internal static class HostParts
 
     public static OwnedItem NameRule(string zone) => new(OwnedKind.Host, $"{NamePrefix}{zone.ToLowerInvariant()}");
 
+    /// <summary>True for a route to exactly this range, of a machine or of this host.</summary>
+    public static bool IsRouteTo(OwnedItem item, Ipv4Prefix range) =>
+        item.Kind switch { OwnedKind.MachineRoute => item.Id == $"{range}", OwnedKind.Host => item.Id == $"{RoutePrefix}{range}", _ => false };
+
     public static string TitleOf(OwnedItem item) =>
         item.Id.StartsWith(RoutePrefix, StringComparison.Ordinal) ? $"Route to {item.Id[RoutePrefix.Length..]}"
         : item.Id.StartsWith(NamePrefix, StringComparison.Ordinal) ? $"Name rule for {item.Id[NamePrefix.Length..]}" : item.Id;

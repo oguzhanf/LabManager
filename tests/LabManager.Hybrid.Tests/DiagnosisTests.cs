@@ -406,6 +406,33 @@ public class LinkRepairTests : IDisposable
         Assert.Empty((await _world.PlanAsync(link)).Changing());
     }
 
+    [Fact]
+    public async Task APublicRangeThatSomebodyAdded_IsNoProblemOfTheLink_AndNoRepairSendsTrafficThere()
+    {
+        await _world.LinkedAsync();
+        Arm[Hub.Network]!["properties"]!["addressSpace"]!["addressPrefixes"]!.AsArray().Add("20.0.0.0/8");
+        async Task<LinkEntry> FindAsync() => Assert.Single((await _world.Service.ListAsync(default)).Links);
+        async Task<LinkDiagnosis> LookAsync() => (await _world.Service.DiagnoseAsync(await FindAsync(), null, default)).Diagnosis;
+        static LinkCheck Public(LinkDiagnosis diagnosis) => diagnosis.Checks.Single(c => c.Id == "public-ranges");
+
+        var now = await LookAsync();
+        Assert.Empty(now.Problems);
+        Assert.Equal((CheckResult.Warning, LinkAspects.None), (Public(now).Result, Public(now).Repair));
+        Assert.StartsWith("The virtual network 'vnet-hub' has the range 20.0.0.0/8, which is not private. The link does not use it", Public(now).Text);
+
+        _world.Dc.Routes.Clear();
+        Assert.True((await _world.RunAsync(await _world.Service.PlanRepairAsync(await FindAsync(), LinkAspects.Link, KeySource.Generated, null, default))).Succeeded);
+        Assert.Equal(["10.0.0.0/16"], _world.Dc.Routes.Keys);
+        Assert.Equal(["10.0.0.0/16:100"], _world.Gateway.Interfaces.Values.Single().Routes);
+
+        // Only the user decides that the lab goes there. After that, a lost route is a problem like any other.
+        Assert.True((await _world.RunAsync(await _world.Service.PlanChangeAsync(await FindAsync(), link => link, null, default))).Succeeded);
+        Assert.Equal(["10.0.0.0/16", "20.0.0.0/8"], _world.Dc.Routes.Keys.Order());
+        Assert.Equal(CheckResult.Fine, Public(await LookAsync()).Result);
+        _world.Dc.Routes.Remove("20.0.0.0/8");
+        Assert.Equal("lab-routes", (await LookAsync()).Cause?.Id);
+    }
+
     private static JsonArray Policy(string ike, string group) => new(new JsonObject
     {
         ["saLifeTimeSeconds"] = 27000, ["saDataSizeKilobytes"] = 102400000, ["ipsecEncryption"] = "GCMAES256", ["ipsecIntegrity"] = "GCMAES256",

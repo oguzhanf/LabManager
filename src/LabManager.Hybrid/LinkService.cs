@@ -253,7 +253,7 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, ILinkPric
             Publish(list => list with { Links = [.. list.Links.Select(l => l.Link.Id == link.Id ? l.WithTunnel(tunnel, facts.ReadAt) : l)] });
         }
 
-        return new LinkReport(entry, link, facts, LinkDiagnoser.Diagnose(link, facts));
+        return new LinkReport(entry, link, facts, LinkDiagnoser.Diagnose(link, facts, entry.Record));
     }
 
     /// <summary>
@@ -419,7 +419,7 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, ILinkPric
 
         return LinkPlanner.Plan(await RequestAsync(now.Diagnosis.Wanted, now.Facts, entry.Record, store.Load().Records, ct) with
         {
-            Aspects = repair, Key = key, Title = $"Repair the link '{entry.Link.Name}'",
+            Aspects = repair, IsRepair = true, Key = key, Title = $"Repair the link '{entry.Link.Name}'",
             Summary = repair == LinkAspects.None && left.Count == 0 ? now.Diagnosis.Summary : string.Join(" ", solved.Distinct().Take(3)),
             Blockers = aspects is null && repair == LinkAspects.None ? left : [], Notes = aspects is null && repair != LinkAspects.None ? left : [],
         });
@@ -434,7 +434,7 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, ILinkPric
         EnsureStays(entry);
         var now = await DiagnoseAsync(entry, report, ct);
         Confirm(entry, now.Facts);
-        return LinkPlanner.Plan(await RequestAsync(now.Diagnosis.Wanted, now.Facts, entry.Record, store.Load().Records, ct) with { Title = $"Finish the link '{entry.Link.Name}'" });
+        return LinkPlanner.Plan(await RequestAsync(now.Diagnosis.Wanted, now.Facts, entry.Record, store.Load().Records, ct) with { IsRepair = true, Title = $"Finish the link '{entry.Link.Name}'" });
     }
 
     public async Task<ChangePlan> PlanRemovalAsync(LinkEntry entry, Action<string>? report, CancellationToken ct)
