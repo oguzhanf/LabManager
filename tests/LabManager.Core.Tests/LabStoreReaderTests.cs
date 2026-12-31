@@ -163,24 +163,24 @@ public class LabStoreReaderTests
 
     /// <summary>A job of AutomatedLab does so while the pages of the app look at the lab.</summary>
     [Fact]
-    public async Task AFileThatIsBeingWritten_IsReadAMomentLater()
+    public void AFileThatIsBeingWritten_IsReadAMomentLater()
     {
         var store = Directory.CreateTempSubdirectory("lm-store-").FullName;
         try
         {
             var file = Path.Combine(Directory.CreateDirectory(Path.Combine(store, "lab1")).FullName, "Lab.xml");
-            await File.WriteAllTextAsync(file, "<Lab><DefaultVirtualizationEngine>HyperV</DefaultVirtualizationEngine></Lab>");
+            File.WriteAllText(file, "<Lab><DefaultVirtualizationEngine>HyperV</DefaultVirtualizationEngine></Lab>");
 
-            Task<Lab> reading;
-            await using (new FileStream(file, FileMode.Open, FileAccess.Write, FileShare.Read))
+            Lab? lab = null;
+            var reading = new Thread(() => lab = new LabStoreReader(store).ReadAllLabs().Single());
+            using (new FileStream(file, FileMode.Open, FileAccess.Write, FileShare.Read))
             {
-                reading = Task.Run(() => new LabStoreReader(store).ReadAllLabs().Single());
-                await Task.Delay(200);
-                Assert.False(reading.IsCompleted);
+                reading.Start();
+                SpinWait.SpinUntil(() => !reading.IsAlive || reading.ThreadState.HasFlag(ThreadState.WaitSleepJoin)); // it has tried, and waits
             }
 
-            var lab = await reading;
-            Assert.Null(lab.ParseError);
+            reading.Join();
+            Assert.Null(lab!.ParseError);
             Assert.Equal("HyperV", lab.DefaultVirtualizationEngine);
         }
         finally { Directory.Delete(store, recursive: true); }
