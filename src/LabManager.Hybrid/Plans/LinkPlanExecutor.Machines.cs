@@ -43,6 +43,9 @@ public sealed partial class LinkPlanExecutor
             case SetVpnInterface set:
                 return await CheckInterfaceAsync(set, ct);
 
+            case KeepTunnelOpen keep:
+                return Judge((await _machines.ReadGatewayAsync(keep.Machine, null, ct)).PingOf(keep.InterfaceName) == keep.Address);
+
             case ConnectTunnel connect:
                 var tunnel = (await _machines.ReadGatewayAsync(connect.Machine, null, ct)).FindInterface(connect.InterfaceName);
                 return tunnel is not { IsConnected: true } ? StepCheck.NotApplied(tunnel is null ? "" : VpnErrors.Explain(tunnel.LastError))
@@ -61,7 +64,8 @@ public sealed partial class LinkPlanExecutor
                 return StepCheck.Applied($"'{operation.Machine.Name}' no longer exists");
 
             case RemoveVpnInterface remove:
-                return Judge((await _machines.ReadGatewayAsync(remove.Machine, null, ct)).FindInterface(remove.InterfaceName) is null);
+                var left = await _machines.ReadGatewayAsync(remove.Machine, null, ct);
+                return Judge(left.FindInterface(remove.InterfaceName) is null && left.PingOf(remove.InterfaceName) is null);
 
             case RemoveMachineRoutes remove:
                 return Judge(!(await _machines.ReadMachineAsync(remove.Machine, ct)).Routes.Any(r => remove.Ranges.Contains(r.Destination) && r.NextHop == remove.NextHop));
@@ -139,6 +143,10 @@ public sealed partial class LinkPlanExecutor
 
             case SetVpnInterface set:
                 await SetInterfaceAsync(set, ct);
+                break;
+
+            case KeepTunnelOpen keep:
+                await _machines.KeepOpenAsync(keep.Machine, keep.InterfaceName, keep.Address, ct);
                 break;
 
             case ConnectTunnel connect:

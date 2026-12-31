@@ -92,7 +92,7 @@ internal static class MachineScripts
             os = [string]$os.Caption; build = [int]$os.BuildNumber; isServer = ($os.ProductType -ne 1)
             adapters = @(); gateway = $null
             missing = @(); needsRestart = $false; siteToSite = $false; service = $null; startType = $null
-            interfaces = @(); saved = @(); attempts = $null; events = @()
+            interfaces = @(); saved = @(); pings = @(); attempts = $null; events = @()
         }
 
         $result.adapters = @(foreach ($a in @(Get-NetAdapter -ErrorAction SilentlyContinue)) {
@@ -142,6 +142,9 @@ internal static class MachineScripts
         # Windows only shows its interfaces while the service runs. The phone book has them at any time.
         $result.saved = @(Read-PhoneBookEntries | Where-Object { $_.values['PhoneNumber'] } |
             ForEach-Object { [ordered]@{ name = [string]$_.name; destination = [string]$_.values['PhoneNumber'] } })
+
+        $result.pings = @(Get-ScheduledTask -TaskPath '\' -TaskName 'Lab Manager keeps * open' -ErrorAction SilentlyContinue | Where-Object { [string]$_.State -ne 'Disabled' } |
+            ForEach-Object { [ordered]@{ task = [string]$_.TaskName; arguments = [string]@($_.Actions)[0].Arguments } })
 
         # Extra evidence for a diagnosis. Nothing else depends on it, so a failure here is not reported as one.
         if ($Params.remote) {
@@ -401,7 +404,18 @@ internal static class MachineScripts
         Write-Result ([ordered]@{ state = [string]$now.ConnectionState; lastError = [long]$now.LastError; problem = $problem })
         """;
 
+    /// <summary>Lets Windows send a ping into the tunnel every few minutes, with an account that has few rights.</summary>
+    public const string KeepOpen = Head + """
+        $action = New-ScheduledTaskAction -Execute (Join-Path $env:windir 'System32\ping.exe') -Argument "-n 1 -w 1000 $($Params.address)"
+        $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes $Params.minutes)
+        $account = New-ScheduledTaskPrincipal -UserId 'S-1-5-19' -LogonType ServiceAccount
+        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 1)
+        Register-ScheduledTask -TaskPath '\' -TaskName $Params.task -Description $Params.description -Action $action -Trigger $trigger -Principal $account -Settings $settings -Force | Out-Null
+        Write-Result ([ordered]@{ set = $true })
+        """;
+
     public const string RemoveInterface = Head + """
+        Get-ScheduledTask -TaskPath '\' -TaskName $Params.task -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
         $existing = @(Get-VpnS2SInterface -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $Params.name }) | Select-Object -First 1
         if ($existing) {
             if ([string]$existing.ConnectionState -eq 'Connected') { Disconnect-VpnS2SInterface -Name $Params.name -Force }

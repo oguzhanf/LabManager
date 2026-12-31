@@ -411,7 +411,7 @@ public class LinkPlanExecutorTests : IDisposable
         var result = await _world.RunAsync(plan);
 
         Assert.True(result.Succeeded, result.Error);
-        Assert.Equal(["azure:gateway", "azure:local-gateway", "azure:connection", "machine:interface", _routes, "link:done", "machine:connect"], plan.Changing());
+        Assert.Equal(["azure:gateway", "azure:local-gateway", "azure:connection", "machine:interface", "machine:keep-open", _routes, "link:done", "machine:connect"], plan.Changing());
         Assert.Single(Arm.Changes, c => c == "PUT virtualNetworkGateways/vpngw-hub");
         Assert.True(Assert.Single((await _world.Service.ListAsync(default)).Links).IsUp);
     }

@@ -326,6 +326,21 @@ public sealed partial class LinkPlanner
             _tunnelChanges = true;
         }
         Own(new OwnedItem(OwnedKind.VpnInterface, _link.HyperV.InterfaceName, gateway));
+        if (Allows(LinkAspects.Interface)) PlanPing(gateway, machine);
+    }
+
+    /// <summary>It goes to the gateway in Azure itself, which is always behind the tunnel. Whether it answers does not matter.</summary>
+    private void PlanPing(MachineRef gateway, GatewayMachineFacts machine)
+    {
+        var name = _link.HyperV.InterfaceName;
+        var now = machine.PingOf(name);
+        if (_gatewayRange is not { } range || (now is { } known && _azureRanges.Any(r => r.Contains(known)))) return;
+
+        // Azure keeps the first four addresses of each subnet for itself.
+        var target = range.AddressAt(4);
+        _draft.Add("machine:keep-open", now is null ? ChangeAction.Create : ChangeAction.Update, OnHost("Scheduled task", $"{TunnelPing.TaskOf(name)}, in {gateway.Name}"),
+            $"Let '{gateway.Name}' send a ping to Azure every {TunnelPing.Minutes} minutes, so that the tunnel stays open",
+            new KeepTunnelOpen(gateway, name, target), [new("Ping to", now?.ToString(), target.ToString())], TimeSpan.FromSeconds(20), "Remove the link.");
     }
 
     /// <summary>Comes last. If the tunnel does not come up, everything else is in place and only that is left to repair.</summary>

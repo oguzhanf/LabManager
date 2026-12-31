@@ -113,6 +113,7 @@ internal static class SampleLink
             Adapters = [new MachineAdapterFacts { Name = "Ethernet", Index = 5, Addresses = [Ipv4HostAddress.Parse("192.168.100.4/24")], SwitchId = IdOf("switch lab1") }],
             Service = new VpnServiceFacts { IsSiteToSiteOn = true, ServiceState = "Running", StartType = "Automatic" },
             Interfaces = [Interface],
+            Pings = [new TunnelPing("Lab Manager keeps Azure-hub open", A("10.0.0.4"))],
         }),
         PublicAddress = Reading.Of(new PublicAddressFacts { Addresses = [A("198.51.100.7")], Source = PublicAddressSource.Machine }),
         LabMachines = [DcFacts],
@@ -141,6 +142,7 @@ internal static class SampleLink
         Machine = Reading.Of(Healthy.Machine.Value! with
         {
             Interfaces = [],
+            Pings = [],
             Service = new VpnServiceFacts { MissingFeatures = ["DirectAccess-VPN", "Routing"] },
         }),
         LabMachines = [DcFacts with { Routes = [] }],

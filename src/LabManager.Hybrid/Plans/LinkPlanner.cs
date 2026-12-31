@@ -111,6 +111,9 @@ public sealed partial class LinkPlanner
     /// <summary>What the lab reaches over the link: these, and the ranges of the networks that share the gateway.</summary>
     private List<Ipv4Prefix> _azureRanges = [];
 
+    /// <summary>The GatewaySubnet, also when this plan makes it. Null when there is none.</summary>
+    private Ipv4Prefix? _gatewayRange;
+
     /// <summary>Public ranges that this plan does not put to use.</summary>
     private IReadOnlyList<PublicRange> _leftOut = [];
 
@@ -156,6 +159,7 @@ public sealed partial class LinkPlanner
         }
 
         _networkRanges = [.. network.AddressSpace];
+        _gatewayRange = network.GatewaySubnet is { Prefixes: [var first, ..] } ? first : null;
         // Nobody can say now whether these networks use the gateway, so what the link does for them already stays as it is.
         var routed = _facts.Machine.Value?.FindInterface(_link.HyperV.InterfaceName)?.Routes ?? [];
         if (_request.IsRepair) _leftOut = RangeCheck.FindUnusedPublic(network, routed, _owned);

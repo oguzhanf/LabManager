@@ -61,6 +61,7 @@ public class RemovalTests : IDisposable
         Assert.Equal(["10.0.1.9"], Arm[WebAdapter]!["properties"]!["dnsSettings"]!["dnsServers"]!.AsArray().Select(s => (string)s!));
         Assert.Empty(_world.AzureForwarders);
         Assert.Empty(_world.Gateway.Interfaces);
+        Assert.Empty(_world.Gateway.Pings);
         Assert.Empty(_world.Dc.Routes);
         Assert.Empty(_world.Dc.Forwarders);
         Assert.Empty(_world.Links);
@@ -279,6 +280,16 @@ public class RemovalTests : IDisposable
         Assert.Equal(["link:leaving", "link"], plan.Changing());
         Assert.Contains(plan.Warnings, w => w.Contains("keeps its forwarder for azure.contoso.com, because it was changed"));
         Assert.Contains(plan.Warnings, w => w.Contains("keeps its DNS servers 10.0.1.77"));
+    }
+
+    [Fact]
+    public void AnInterfaceThatSomebodyHasDeleted_StillLeavesItsPing()
+    {
+        var deleted = Healthy.With((GatewayMachineFacts m) => m with { Interfaces = [] });
+        var step = $"remove:interface:{ScriptSandbox.Machine.Id:N}";
+
+        Assert.Equal("Delete the task in 'lab1-GW1' that sends a ping into the tunnel", Plan(deleted).Steps.Single(s => s.Id == step).Title);
+        Assert.DoesNotContain(step, Plan(deleted.With((GatewayMachineFacts m) => m with { Pings = [] })).Changing());
     }
 
     // ---- what cannot be reached ----

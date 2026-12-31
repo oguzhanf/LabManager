@@ -61,6 +61,8 @@ internal sealed class LinkMachines(IGuestRunner guests)
             },
             Interfaces = reply.Interfaces.Select(ToFacts).ToList(),
             SavedInterfaces = reply.Saved.Select(s => new SavedInterfaceFacts(s.Name, s.Destination)).ToList(),
+            Pings = reply.Pings.Select(p => (p.Task, Address: Address(p.Arguments.Split(' ')[^1])))
+                .Where(p => p.Address is not null).Select(p => new TunnelPing(p.Task, p.Address!.Value)).ToList(),
             LastAttempt = ReadProgress(reply.Attempts),
             Events = reply.Events
                 .Select(e => new VpnEventFacts(e.Id, DateTimeOffset.TryParse(e.Time, out var time) ? time : default, e.Message.Trim()))
@@ -142,8 +144,15 @@ internal sealed class LinkMachines(IGuestRunner guests)
         RunAsync<ConnectResult>(machine, MachineScripts.Connect, TimeSpan.FromMinutes(5), ct,
             ("name", interfaceName), ("reconnect", reconnect), ("wait", 45));
 
+    /// <summary>Sends a ping to an address in Azure every few minutes, from now on and after each restart.</summary>
+    public Task KeepOpenAsync(MachineRef machine, string interfaceName, Ipv4Address address, CancellationToken ct) =>
+        RunAsync<JsonElement>(machine, MachineScripts.KeepOpen, Quick, ct,
+            ("task", TunnelPing.TaskOf(interfaceName)), ("address", address.ToString()), ("minutes", TunnelPing.Minutes),
+            ("description", "Without traffic, Windows closes the tunnel to Azure after five minutes, and machines in Azure no longer reach the lab. This sends a ping into it. Removing the link in Lab Manager removes the task."));
+
+    /// <summary>With the task that keeps it open.</summary>
     public Task RemoveInterfaceAsync(MachineRef machine, string interfaceName, CancellationToken ct) =>
-        RunAsync<JsonElement>(machine, MachineScripts.RemoveInterface, Quick, ct, ("name", interfaceName));
+        RunAsync<JsonElement>(machine, MachineScripts.RemoveInterface, Quick, ct, ("name", interfaceName), ("task", TunnelPing.TaskOf(interfaceName)));
 
     // --- Addresses, routes and names --------------------------------------------------------------
 
@@ -297,6 +306,7 @@ internal sealed class LinkMachines(IGuestRunner guests)
         public string? StartType { get; init; }
         public List<InterfaceReply> Interfaces { get; init; } = [];
         public List<SavedReply> Saved { get; init; } = [];
+        public List<PingReply> Pings { get; init; } = [];
         public List<AttemptReply>? Attempts { get; init; }
         public List<EventReply> Events { get; init; } = [];
     }
@@ -342,6 +352,7 @@ internal sealed class LinkMachines(IGuestRunner guests)
         public string State { get; init; } = "";
     }
 
+    private sealed record PingReply(string Task, string Arguments);
     private sealed record EventReply(int Id, string Time, string Message);
     private sealed record AddressReply(List<AnswerReply> Answers, string? Problem);
     private sealed record AnswerReply(string Address, List<string> Certificates);

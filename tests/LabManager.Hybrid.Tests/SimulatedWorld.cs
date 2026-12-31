@@ -54,6 +54,10 @@ internal sealed class SimulatedMachine(MachineRef machine, string? switchId, str
 
     public DateTimeOffset StartedAt { get; set; } = new(2026, 12, 29, 6, 0, 0, TimeSpan.Zero);
     public Dictionary<string, SimulatedInterface> Interfaces { get; } = [];
+
+    /// <summary>The addresses that scheduled tasks ping, by the name of the task.</summary>
+    public Dictionary<string, string> Pings { get; } = [];
+
     public Dictionary<string, string> Routes { get; } = [];
     public Dictionary<string, List<string>> Forwarders { get; } = [];
     public RSA? KeyPair { get; set; }
@@ -233,7 +237,12 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
                 if (!tunnel.IsConnected || p.GetProperty("reconnect").GetBoolean()) Dial(m, tunnel);
                 return new { state = tunnel.IsConnected ? "Connected" : "Disconnected", lastError = tunnel.LastError, problem = (string?)null };
 
+            case MachineScripts.KeepOpen:
+                m.Pings[Text("task")] = Text("address");
+                return new { set = true };
+
             case MachineScripts.RemoveInterface:
+                m.Pings.Remove(Text("task"));
                 return new { removed = m.Interfaces.Remove(Text("name")) };
 
             case MachineScripts.SetAddress:
@@ -303,6 +312,7 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
                 pfsGroup = Setting(i.Value, "PfsGroup"), lifetimeSeconds = 27000, lifetimeKilobytes = 102400000, bytesIn = 10, bytesOut = 20,
             }).ToArray<object>(),
             saved = m.Interfaces.Select(i => new { name = i.Key, destination = i.Value.Destination }),
+            pings = m.Pings.Select(p => new { task = p.Key, arguments = $"-n 1 -w 1000 {p.Value}" }),
         };
 
         static string Setting(SimulatedInterface i, string name) => i.Encryption?.GetProperty(name).GetString() ?? "";

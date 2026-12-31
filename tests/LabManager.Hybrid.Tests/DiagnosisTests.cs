@@ -264,6 +264,15 @@ public class LinkDiagnoserTests
     }
 
     [Fact]
+    public void ATunnelThatNothingKeepsOpen_IsAWarning_BecauseAzureLosesTheLabInSilence()
+    {
+        var check = Check(Healthy.With((GatewayMachineFacts m) => m with { Pings = [] }), "interface");
+
+        Assert.Equal((CheckResult.Warning, LinkAspects.Interface), (check.Result, check.Repair));
+        Assert.StartsWith("Nothing keeps 'Azure-hub' open.", check.Text);
+    }
+
+    [Fact]
     public void ARepair_KeepsWhatSomeoneChangedInAzure()
     {
         // Someone resized the gateway and added a range since the link was made.

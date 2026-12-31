@@ -131,6 +131,21 @@ public sealed record PublicAddressFacts
     public Ipv4Address? Single => Addresses is [var only] ? only : null;
 }
 
+/// <summary>
+/// A scheduled task in the gateway machine that sends a ping into a tunnel. After five minutes without traffic, Windows closes
+/// the encrypted channel, and says all the same that the tunnel is connected. Machines in Azure then do not reach the lab until
+/// something there sends first.
+/// </summary>
+public sealed record TunnelPing(string Task, Ipv4Address Address)
+{
+    /// <summary>One can get lost, and the next still comes in time.</summary>
+    public const int Minutes = 2;
+
+    /// <summary>The name of the task for a VPN interface. It cannot have every character that an interface can have.</summary>
+    public static string TaskOf(string interfaceName) =>
+        $"Lab Manager keeps {string.Concat(interfaceName.Select(c => "\\/:*?\"<>|".Contains(c) ? '_' : c))} open";
+}
+
 /// <summary>The machine that ends the tunnel, as it is now.</summary>
 public sealed record GatewayMachineFacts
 {
@@ -157,6 +172,9 @@ public sealed record GatewayMachineFacts
     /// <summary>The same interfaces from the phone book, which can be read at any time.</summary>
     public IReadOnlyList<SavedInterfaceFacts> SavedInterfaces { get; init; } = [];
 
+    /// <summary>What keeps its tunnels open.</summary>
+    public IReadOnlyList<TunnelPing> Pings { get; init; } = [];
+
     public AttemptProgress LastAttempt { get; init; }
 
     /// <summary>The newest first.</summary>
@@ -172,6 +190,10 @@ public sealed record GatewayMachineFacts
     /// <summary>The name of the interface that connects to this address, or null when there is none.</summary>
     public string? FindInterfaceTo(string? address) => address is null ? null
         : Interfaces.FirstOrDefault(i => i.Destinations.Contains(address))?.Name ?? SavedInterfaces.FirstOrDefault(i => i.Destination == address)?.Name;
+
+    /// <summary>The address in Azure that it pings to keep this interface open, or null when it does not.</summary>
+    public Ipv4Address? PingOf(string interfaceName) =>
+        Pings.FirstOrDefault(p => p.Task.Equals(TunnelPing.TaskOf(interfaceName), StringComparison.OrdinalIgnoreCase))?.Address;
 
     public IEnumerable<Ipv4HostAddress> Addresses => Adapters.SelectMany(a => a.Addresses);
 

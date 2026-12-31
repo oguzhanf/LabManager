@@ -68,7 +68,7 @@ Every change is a plan that you review first. What can fail early comes before w
 3. Routing and Remote Access in the gateway machine. This can restart it.
 4. In Azure: the `GatewaySubnet` (and a range for it, if the virtual network is full), the public IP address, the
    gateway, the local network gateway and the connection. A gateway often takes 45 minutes or more.
-5. The VPN interface, the routes of the lab machines and the DNS forwarders.
+5. The VPN interface and what keeps it open, the routes of the lab machines and the DNS forwarders.
 6. The tunnel connects.
 7. If you want this host itself to reach Azure: its route and name rules.
 
@@ -87,6 +87,16 @@ Nothing on the way changes an address: a machine in the lab sees the address tha
 other way round. In one piece, packets of up to 1400 bytes fit. TCP finds that size by itself. Larger ones are sent in
 pieces, and according to Microsoft, Azure's gateway does not support those. So a program that sends large UDP packets, or
 `ping -l 6000`, can fail although the link is fine.
+
+### What keeps the tunnel open
+
+The tunnel stays up without traffic, and comes back by itself after a restart of the gateway machine or an outage. But after
+five minutes without traffic, Windows closes the encrypted channel inside it, and still shows the tunnel as connected. The next
+packet from the lab opens it again at once. One from Azure may not, so a machine in Azure could no longer reach the lab.
+
+That is why the gateway machine sends a ping to the gateway in Azure every two minutes, with a scheduled task such as
+"Lab Manager keeps Azure-vnet-hub open". It does not matter whether Azure answers. The task goes when the link is removed. For
+a link that something else made, the diagnosis says when nothing keeps it open, and a repair adds the task.
 
 ### Networks that share the gateway
 
@@ -155,7 +165,7 @@ that moment, it waits up to two minutes for the result, because only that tells 
 | Way to the internet | No default gateway, no NAT for the lab, no address of this host in the lab, an external switch in Azure | The first three |
 | Public address | It changed since Azure was told, changes all the time, or a DNS name leads elsewhere | The first one |
 | VPN service | Routing and Remote Access is missing, off, stopped, or does not start by itself | Yes |
-| VPN interface | It is missing, disabled, connects to another address, or disconnects without traffic | Yes |
+| VPN interface | It is missing, disabled, connects to another address, disconnects without traffic, or nothing keeps it open | Yes |
 | Connection settings | IKEv1, only Azure may start the tunnel, policy-based traffic selectors | Yes |
 | UDP 500 and 4500 | No answer from Azure, and where the packets stop: in the machine or on this host, in this host's network in Azure, or behind it | No |
 | Encryption settings | The two ends have no settings in common | Yes |

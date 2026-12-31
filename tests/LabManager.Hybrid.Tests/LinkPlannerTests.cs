@@ -30,7 +30,7 @@ public class LinkPlannerTests
         [
             "link", "machine:vpn-role", "machine:vpn-service",
             "azure:gateway-subnet", "azure:public-ip", "azure:gateway", "azure:local-gateway", "azure:connection",
-            "machine:interface", Dc1Routes, "link:done", "machine:connect",
+            "machine:interface", "machine:keep-open", Dc1Routes, "link:done", "machine:connect",
         ], plan.Changing());
         Assert.Empty(plan.Blockers);
         Assert.Null(PlanGuard.FindDefect(plan));
@@ -68,6 +68,21 @@ public class LinkPlannerTests
 
         var entered = LinkPlanner.Plan(Request(Unlinked) with { Key = KeySource.Entered });
         Assert.Equal(SharedKeys.SecretName, Assert.Single(entered.Secrets).Name);
+    }
+
+    [Fact]
+    public void ATunnelThatNothingKeepsOpen_GetsAPing_AndIsNotInterruptedForThat()
+    {
+        LinkFacts With(params string[] addresses) =>
+            Healthy.With((GatewayMachineFacts m) => m with { Pings = [.. addresses.Select(a => new TunnelPing(TunnelPing.TaskOf("azure-HUB"), A(a)))] });
+
+        var plan = Plan(With(), KnownLink);
+        Assert.Equal(["machine:keep-open"], plan.Changing());
+        Assert.Equal(new KeepTunnelOpen(ScriptSandbox.Machine, "Azure-hub", A("10.0.0.4")), plan.Payload().Operations["machine:keep-open"]);
+
+        // One that no longer leads to Azure does not help. Any other address there does.
+        Assert.Equal(["machine:keep-open"], Plan(With("10.99.0.4"), KnownLink).Changing());
+        Assert.Empty(Plan(With("10.0.1.9"), KnownLink).Changing());
     }
 
     [Fact]

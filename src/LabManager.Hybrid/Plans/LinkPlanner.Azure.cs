@@ -246,6 +246,7 @@ public sealed partial class LinkPlanner
         _draft.Add("azure:gateway-subnet", ChangeAction.Create, InAzure("Subnet", subnetId), $"Create the subnet '{NetworkFacts.GatewaySubnetName}'",
             new CreateGatewaySubnet(network.Id, range.Value), [new("Address range", null, range.Value.ToString())], TimeSpan.FromMinutes(1), "Remove the link.");
         Own(new OwnedItem(OwnedKind.AzureSubnet, subnetId, Value: range.Value.ToString()));
+        _gatewayRange = range;
         return true;
     }
 

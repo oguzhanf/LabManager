@@ -22,6 +22,10 @@ public class ReadingScriptTests : ScriptTests
         function Get-NetIPAddress { [pscustomobject]@{ IPAddress = '192.168.100.4'; PrefixLength = 24 }; [pscustomobject]@{ IPAddress = '169.254.7.7'; PrefixLength = 16 } }
         function Get-DnsClientServerAddress { [pscustomobject]@{ ServerAddresses = @('192.168.100.10') } }
         function Get-NetRoute { [pscustomobject]@{ NextHop = '192.168.100.1'; RouteMetric = 256; InterfaceMetric = 15 } }
+        function Get-ScheduledTask($TaskPath, $TaskName) {
+            [pscustomobject]@{ TaskName = 'Lab Manager keeps Azure-hub open'; State = 'Ready'; Actions = @([pscustomobject]@{ Arguments = '-n 1 -w 1000 10.0.0.4' }) }
+            [pscustomobject]@{ TaskName = 'Lab Manager keeps Azure-old open'; State = 'Disabled'; Actions = @([pscustomobject]@{ Arguments = '-n 1 -w 1000 10.0.0.4' }) }
+        }
         """;
 
     private const string NoVpn = """
@@ -81,6 +85,8 @@ public class ReadingScriptTests : ScriptTests
         Assert.Equal(EncryptionSettings.Strong, vpn.Encryption);
         Assert.Equal((13805, 700, 300, true), (vpn.LastError, vpn.BytesIn, vpn.BytesOut, vpn.StaysConnected));
         Assert.Equal([Ipv4Prefix.Parse("10.0.0.0/16")], vpn.Routes);
+        Assert.Equal(Ipv4Address.Parse("10.0.0.4"), machine.PingOf("azure-HUB"));
+        Assert.Null(machine.PingOf("Azure-old"));
         Assert.Equal(AttemptProgress.NoAnswerOn500, machine.LastAttempt);
         Assert.Equal(20138, Assert.Single(machine.Events).Id);
         Assert.Contains("remoteaddr=203.0.113.10", Assert.Single(_sandbox.Calls));
@@ -205,6 +211,31 @@ public class ChangingScriptTests : ScriptTests
         var phoneBook = File.ReadAllText(_sandbox.PhoneBook);
         Assert.Contains("IdleDisconnectSeconds=0", phoneBook);
         Assert.Contains("RedialOnLinkFailure=1", phoneBook);
+    }
+
+    [Fact]
+    public async Task ThePingThatKeepsATunnelOpen_IsATaskOfWindows_AndGoesWithTheInterface()
+    {
+        _sandbox.StandIns = """
+            function New-ScheduledTaskAction($Execute, $Argument) { "ping.exe $Argument" }
+            function New-ScheduledTaskTrigger([switch]$Once, $At, $RepetitionInterval) { "every $($RepetitionInterval.TotalMinutes) minutes" }
+            function New-ScheduledTaskPrincipal($UserId, $LogonType) { $UserId }
+            function New-ScheduledTaskSettingsSet { }
+            function Register-ScheduledTask($TaskPath, $TaskName, $Description, $Action, $Trigger, $Principal, $Settings, [switch]$Force) { Record "$TaskName`: $Action, $Trigger, $Principal" }
+            function Get-ScheduledTask($TaskPath, $TaskName) { $TaskName }
+            function Unregister-ScheduledTask([Parameter(ValueFromPipeline)]$InputObject, $Confirm) { process { Record "unregister $InputObject" } }
+            function Get-VpnS2SInterface { [pscustomobject]@{ Name = 'Azure: hub'; ConnectionState = 'Disconnected' } }
+            function Remove-VpnS2SInterface($Name, [switch]$Force) { Record "remove $Name" }
+            """;
+
+        await Machines.KeepOpenAsync(ScriptSandbox.Machine, "Azure: hub", Ipv4Address.Parse("10.0.0.4"), default);
+        await Machines.RemoveInterfaceAsync(ScriptSandbox.Machine, "Azure: hub", default);
+
+        Assert.Equal(
+        [
+            "Lab Manager keeps Azure_ hub open: ping.exe -n 1 -w 1000 10.0.0.4, every 2 minutes, S-1-5-19",
+            "unregister Lab Manager keeps Azure_ hub open", "remove Azure: hub",
+        ], _sandbox.Calls);
     }
 
     [Fact]

@@ -54,6 +54,7 @@ public sealed record LinkPlanPayload
 [JsonDerivedType(typeof(InstallVpnRole), "installVpnRole")]
 [JsonDerivedType(typeof(TurnOnVpn), "turnOnVpn")]
 [JsonDerivedType(typeof(SetVpnInterface), "setVpnInterface")]
+[JsonDerivedType(typeof(KeepTunnelOpen), "keepTunnelOpen")]
 [JsonDerivedType(typeof(ConnectTunnel), "connectTunnel")]
 [JsonDerivedType(typeof(RemoveVpnInterface), "removeVpnInterface")]
 [JsonDerivedType(typeof(SetMachineRoutes), "setMachineRoutes")]
@@ -229,6 +230,9 @@ public sealed record SetVpnInterface(MachineRef Machine) : GuestOperation(Machin
     /// <summary>Makes it again, for what cannot be changed on an existing interface.</summary>
     public bool Replace { get; init; }
 }
+
+/// <summary>Lets the machine send a ping to this address every few minutes. See <see cref="TunnelPing"/>.</summary>
+public sealed record KeepTunnelOpen(MachineRef Machine, string InterfaceName, Ipv4Address Address) : GuestOperation(Machine);
 
 public sealed record ConnectTunnel(MachineRef Machine, string InterfaceName) : GuestOperation(Machine);
 

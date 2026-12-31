@@ -299,6 +299,8 @@ public sealed class LinkDiagnoser
             Problem(id, title, $"'{name}' does not use IKEv2 with a shared key.", LinkAspects.Interface, evidence: [$"Protocol: {current.Protocol}. Shared key: {(current.UsesSharedKey ? "yes" : "no")}."]);
         else if (!current.StaysConnected)
             Warning(id, title, $"'{name}' disconnects when there is no traffic. Azure cannot open the tunnel from its side, so it stays down until a lab machine needs it.", LinkAspects.Interface);
+        else if (machine.PingOf(name) is not { } ping || !AzureRanges.Any(r => r.Contains(ping)))
+            Warning(id, title, $"Nothing keeps '{name}' open. After five minutes without traffic, Windows closes the tunnel and does not show it. Machines in Azure then do not reach the lab until something there sends first.", LinkAspects.Interface);
         else
             Fine(id, title, $"'{name}' connects to {string.Join(", ", current.Destinations)} and stays connected.");
     }

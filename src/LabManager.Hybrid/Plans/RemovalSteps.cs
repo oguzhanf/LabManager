@@ -270,15 +270,20 @@ internal sealed class RemovalSteps(PlanDraft draft, LinkDefinition link, LinkFac
 
     private Fate RemoveInterface(MachineRef machine, GatewayMachineFacts? gateway, OwnedItem item)
     {
-        if (gateway is not null && gateway.FindInterface(item.Id) is null)
+        var isGone = gateway is not null && gateway.FindInterface(item.Id) is null;
+
+        // Windows only shows and removes interfaces while the service runs.
+        if (isGone && !gateway!.Service.IsRunning && (gateway.Service.IsSiteToSiteOn || gateway.HasInterface(item.Id)))
         {
-            // Windows only shows and removes interfaces while the service runs.
-            if (gateway.Service.IsRunning || !(gateway.Service.IsSiteToSiteOn || gateway.HasInterface(item.Id))) return Fate.Gone;
             draft.Warn($"'{machine.Name}' may keep the VPN interface '{item.Id}'. Its Routing and Remote Access service does not run, so Windows does not show it. Start the service and make a new plan to remove it.");
             return Fate.Kept;
         }
 
-        draft.Add($"remove:interface:{machine.Id:N}", ChangeAction.Delete, OnHost("VPN interface", $"{item.Id} in {machine.Name}"), $"Delete the VPN interface '{item.Id}' from '{machine.Name}'",
+        if (isGone && gateway!.PingOf(item.Id) is null) return Fate.Gone;
+
+        draft.Add($"remove:interface:{machine.Id:N}", ChangeAction.Delete,
+            isGone ? OnHost("Scheduled task", $"{TunnelPing.TaskOf(item.Id)}, in {machine.Name}") : OnHost("VPN interface", $"{item.Id} in {machine.Name}"),
+            isGone ? $"Delete the task in '{machine.Name}' that sends a ping into the tunnel" : $"Delete the VPN interface '{item.Id}' from '{machine.Name}'",
             new RemoveVpnInterface(machine, item.Id), takes: TimeSpan.FromMinutes(1), undo: Undo);
         return Fate.Removed;
     }
