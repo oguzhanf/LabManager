@@ -42,7 +42,7 @@ tools/wait-for-build.ps1   # waits for the last commit, then shows what 'gh run 
   - `[connection]` changes the connection of the machine itself. `[live]` leaves this out, because GitHub loses the
     machine for a while.
   - `[deploy]` installs the app, and builds, uses and removes real labs in its window. It downloads Windows Server for that
-    and takes up to three hours. `[deploy Domain]` and `[deploy OldIso]` run only one of its two labs.
+    and takes up to three hours. `[deploy Domain]`, `[deploy OldIso]` and `[deploy Roles]` run only one of its labs.
     `.github/scripts/deploy.ps1` has what it does.
   - `[installer]` builds an installer to try out, which GitHub keeps for 14 days, and does with it what a user does.
     `.github/scripts/try-installer.ps1` installs it on a computer without Lab Manager, over version 0.1.0 and below a

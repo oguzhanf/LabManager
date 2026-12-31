@@ -16,7 +16,8 @@
 param(
     # Domain: a domain controller and a member server, and all that can be done with a lab that runs.
     # OldIso: one server from an ISO that is older than the boot files that an updated Windows looks for.
-    [Parameter(Mandatory)] [ValidateSet('Domain', 'OldIso')] [string] $Scenario
+    # Roles: one server with roles that AutomatedLab installs in the background, without a word when that fails.
+    [Parameter(Mandatory)] [ValidateSet('Domain', 'OldIso', 'Roles')] [string] $Scenario
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -27,10 +28,9 @@ Set-Location (Split-Path (Split-Path $PSScriptRoot))
 Add-Type -AssemblyName System.Drawing.Common
 
 # Windows Server, evaluation, English.
-$isos = @{
-    Domain = 'https://go.microsoft.com/fwlink/?linkid=2293312&clcid=0x409&culture=en-us&country=us' # 2025
-    OldIso = 'https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x409&culture=en-us&country=US' # 2022, of March 2022
-}
+$server2025 = 'https://go.microsoft.com/fwlink/?linkid=2293312&clcid=0x409&culture=en-us&country=us'
+$server2022 = 'https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x409&culture=en-us&country=US' # of March 2022
+$windows = @{ Domain = $server2025; OldIso = $server2022; Roles = $server2025 }[$Scenario]
 
 $results = (New-Item results -ItemType Directory -Force).FullName
 $download = 'D:\download' # the drive with the most room
@@ -38,7 +38,7 @@ $jobFolder = "$env:ProgramData\LabManager\Jobs"
 $password = "Aa1-$(New-Guid)"
 Write-Host "::add-mask::$password"
 # A machine in a domain does not know a name without the domain.
-$account = [pscredential]::new((@{ Domain = 'lab1.local\Administrator'; OldIso = 'Administrator' }[$Scenario]), (ConvertTo-SecureString $password -AsPlainText -Force))
+$account = [pscredential]::new(($Scenario -eq 'Domain' ? 'lab1.local\Administrator' : 'Administrator'), (ConvertTo-SecureString $password -AsPlainText -Force))
 
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $report = [Collections.Generic.List[string]]::new()
@@ -253,13 +253,23 @@ function New-LabNetwork([string] $Name) {
 <# The machines in the builder. #>
 function Get-Cards { Get-Elements Button | Where-Object { $_.Current.Name -match ' CPU .* GB' } }
 
+<# Adds machines to the lab in the builder. A role goes to the one that was added last, because that is selected. #>
+function Add-Parts([string[]] $Titles) {
+    foreach ($title in $Titles) {
+        Set-Field 'Find a system or role' $title | Out-Null
+        Press-Element (Find-Element Button $title)
+        Start-Sleep -Seconds 1
+    }
+    Set-Field 'Find a system or role' '' | Out-Null
+}
+
 <# Builds a lab in the builder and deploys it. #>
-function Deploy-Lab([string] $Name, [string] $Network, [string[]] $Machines, [int] $Minutes, [scriptblock] $Meanwhile) {
+function Deploy-Lab([string] $Name, [string] $Network, [string[]] $Parts, [int] $Minutes, [scriptblock] $Meanwhile) {
     Open-Page 'New lab'
     # The page looks into every new ISO first.
     Find-Element Text 'Windows Server 20*' -Seconds 300 | Out-Null
     Press-Element (Find-Element Button $Network)
-    foreach ($machine in $Machines) { Press-Element (Find-Element Button $machine) }
+    Add-Parts $Parts
     Set-Field 'Name of the lab' $Name | Out-Null
     Set-Field 'Password of the administrator' $password | Out-Null
 
@@ -272,7 +282,9 @@ function Deploy-Lab([string] $Name, [string] $Network, [string[]] $Machines, [in
     Find-Element Text, StatusBar 'What happens', 'The plan could not be built*' -Seconds 180 | Out-Null
     Save-Desktop "Deploy $Name"
     Press-Element (Find-Element Button 'Apply')
-    if ($Meanwhile) { Start-Sleep -Seconds 20; & $Meanwhile }
+    Start-Sleep -Seconds 20
+    Save-Desktop 'deploying'
+    if ($Meanwhile) { & $Meanwhile }
     Wait-AppJob "Deploy $Name" $Minutes | Format-List
 }
 
@@ -284,6 +296,13 @@ function Remove-AppLab([string] $Name) {
     Save-Desktop 'remove-lab'
     Confirm-Question
     Wait-AppJob "Remove $Name" 20
+}
+
+<# Says whether the features of its roles are installed in a machine. #>
+function Test-Features([string] $Machine, [string[]] $Names) {
+    $missing = Invoke-Guest $Machine { $args | Where-Object { -not (Get-WindowsFeature $_).Installed } } $Names
+    if ($missing) { throw "Not installed in $($Machine): $($missing -join ', ')" }
+    "Installed in $($Machine): $($Names -join ', ')"
 }
 
 <# Says whether a machine reaches the internet by name. #>
@@ -358,7 +377,7 @@ try {
     Set-DisplayResolution -Width $width -Height $height -Force
     New-Item $download -ItemType Directory -Force | Out-Null
     $iso = Join-Path $download 'windows-server.iso'
-    $loading = Start-Process curl.exe -ArgumentList '--fail', '--location', '--retry', '3', '--silent', '--show-error', '--output', $iso, "`"$($isos[$Scenario])`"" -PassThru -NoNewWindow
+    $loading = Start-Process curl.exe -ArgumentList '--fail', '--location', '--retry', '3', '--silent', '--show-error', '--output', $iso, "`"$windows`"" -PassThru -NoNewWindow
     $null = $loading.Handle # keeps the exit code
 
     Step 'Build and install the app' { Install-App } -IsNeeded
@@ -481,12 +500,7 @@ try {
                 Open-Page 'Labs'
                 Use-Menu 'Modify'
                 Find-Element Text 'Windows Server 20*' -Seconds 120 | Out-Null
-                Press-Element (Find-Element Button 'Member server')
-                Start-Sleep -Seconds 1
-                # The new machine is selected now, and gets the role.
-                Set-Field 'Find a system or role' 'Routing' | Out-Null
-                Press-Element (Find-Element Button 'Routing and Remote Access')
-                Start-Sleep -Seconds 1
+                Add-Parts 'Member server', 'Routing and Remote Access'
                 Save-Desktop 'modify-add'
                 Press-Element (Find-Element Button 'Review changes')
                 Approve 'Add a machine to lab1' 60 | Format-List
@@ -495,11 +509,8 @@ try {
                 Wait-Guest $added
                 Show-Machine $added 'lab1.local'
                 Test-Internet $added
-                Invoke-Guest $added {
-                    "routing: $((Get-WindowsFeature Routing).InstallState), $((Get-Service RemoteAccess).Status)"
-                    if (-not (Get-WindowsFeature Routing).Installed) { throw 'Its role was not installed.' }
-                    if ((Get-LocalUser Administrator).PasswordExpires) { throw 'The password of its administrator expires.' }
-                }
+                Test-Features $added 'Routing'
+                if (Invoke-Guest $added { (Get-LocalUser Administrator).PasswordExpires }) { throw 'The password of its administrator expires.' }
             }
             Step 'Change a machine' {
                 Stop-VM $added
@@ -531,6 +542,28 @@ try {
             $server = (Get-VM | Select-Object -First 1).Name
             Step 'Look at the machine' { Wait-Guest $server; Show-Machine $server }
             Step 'Remove the lab' { Remove-AppLab 'lab2' }
+        }
+        'Roles' {
+            Step 'Network with NAT' { New-LabNetwork 'lab-net' } -IsNeeded
+            Step 'Deploy the lab' { Deploy-Lab 'lab3' 'lab-net' 'Member server', 'Routing and Remote Access', 'Web Server (IIS)', 'File Server' 90 } -IsNeeded
+            $server = (Get-VM | Select-Object -First 1).Name
+            Step 'Look at the machine' { Wait-Guest $server; Show-Machine $server; Test-Internet $server }
+            Step 'The roles' { Test-Features $server 'Routing', 'Web-Server', 'FS-FileServer' }
+            Step 'What Windows says to the commands of AutomatedLab' {
+                Invoke-Guest $server {
+                    $iso = "$(@(Get-CimInstance Win32_CDRomDrive)[-1].Drive)\sources\sxs"
+                    "ISO: $iso, there: $(Test-Path $iso)"
+                    "Not complete: $((Get-WindowsFeature | Where-Object { $_.InstallState -notin 'Installed', 'Available' } | ForEach-Object { "$($_.Name) $($_.InstallState)" }) -join ', ')"
+                    foreach ($try in @{ Name = 'RSAT', 'Routing', 'RSAT-RemoteAccess'; Source = $iso }, @{ Name = 'RSAT', 'Routing', 'RSAT-RemoteAccess' }, @{ Name = 'Routing', 'RSAT-RemoteAccess'; Source = $iso },
+                                      @{ Name = 'Web-Server'; Source = $iso }, @{ Name = 'Web-Server' }) {
+                        $what = "$($try.Name -join ', ')$(if ($try.Source) { ', with the ISO' })"
+                        if ((Get-WindowsFeature $try.Name | Where-Object { -not $_.Installed }).Count -eq 0) { "${what}: all there"; continue }
+                        try { $result = Install-WindowsFeature @try -IncludeAllSubFeature -WarningAction SilentlyContinue -ErrorAction Stop; "${what}: $($result.Success), $($result.ExitCode), restart $($result.RestartNeeded)" }
+                        catch { "${what}: $_" }
+                    }
+                }
+            }
+            Step 'Remove the lab' { Remove-AppLab 'lab3' }
         }
     }
 
