@@ -61,7 +61,7 @@ public class SwitchFactsTests
         Assert.Contains("-Ipv4Address '192.168.64.5/24' -Ipv4Gateway '192.168.64.1'", script);
         Assert.Contains("-Ipv4Address '192.168.64.6/24' -Ipv4Gateway '192.168.64.1'", script);
         Assert.Contains("-Ipv4DNSServers (Get-LabConfigurationItem -Name DefaultDnsForwarder1)", script);
-        Assert.Contains("192.168.64.5/24, to other networks through 192.168.64.1",
+        Assert.Contains("192.168.64.5/24, gateway 192.168.64.1",
             HostLabReview.Deploy(draft, LabDraftValidator.Validate(draft, new HostCapacity(), "Example-Passw0rd"), DateTimeOffset.UnixEpoch).Steps.SelectMany(s => s.Changes).Select(c => c.After).Single(t => t?.Contains(".64.5") == true));
 
         // The domain controller of a lab answers for names, and AutomatedLab knows it.

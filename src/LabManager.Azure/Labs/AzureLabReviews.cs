@@ -67,6 +67,8 @@ public sealed class AzureLabReviews(
             review.Blockers.Add($"The subscription already has a resource group named '{draft.Name}' that is not this lab's. Give the lab another name, because its group is deleted with it.");
 
         AddGroup(review, content);
+        review.Add(ChangeAction.Create, new PlanResource("Lab definition", draft.Name, null, "This computer"), "Write the definition of the lab",
+            [new("Subscription", null, session.Current.Subscription!.DisplayName), .. DraftFacts.OfLab(draft)], "It is deleted with the lab.");
         await AddWorkAsync(review, draft, content, LabScriptGenerator.ResolveAddresses(draft), draft.Media, cancellationToken);
 
         return await FinishReviewAsync("DeployAzureLab", review, draft, $"Deploy '{draft.Name}' to {azure.RegionTitle}",
@@ -226,8 +228,7 @@ public sealed class AzureLabReviews(
         await AddMachinesAsync(review, lab, content, machines, disks, addresses, cancellationToken);
         await AddSourcesAsync(review, lab, installs ?? machines, media, cancellationToken);
 
-        var roles = (installs ?? machines).Where(m => m.Roles.Count > 0).Select(m => new PropertyChange(m.Name, null, string.Join(", ", m.Roles.Select(r => RoleDefaults.TitleOf(r.Name))))).ToList();
-        if (roles.Count > 0) review.Add(ChangeAction.Create, new PlanResource("Lab", review.Lab), "Install the roles of the machines", roles, "Remove the machines to undo it.");
+        if (DraftFacts.OfRoles(installs ?? machines) is { Count: > 0 } roles) review.Add(ChangeAction.Create, new PlanResource("Lab", review.Lab), "Install the roles of the machines", roles, "Remove the machines to undo it.");
 
         review.Warnings.Add("On each machine AutomatedLab turns off Windows Firewall and User Account Control, and stores the key of the LabSources storage account. " +
             "Whoever administers one of the machines can read and change what is in LabSources.");
@@ -352,7 +353,7 @@ public sealed class AzureLabReviews(
                 }
             }
 
-            AddMachine(review, azure, content, machine, size, version);
+            AddMachine(review, lab, content, machine, size, version);
 
             var data = disks?.Machines.FirstOrDefault(m => m.Name.Equals(machine.Name, StringComparison.OrdinalIgnoreCase))?.Disks
                 ?? (machine.DiskGb > 0 ? [new LabDisk(LabScriptGenerator.DiskName(machine), machine.DiskGb)] : []);
@@ -364,18 +365,19 @@ public sealed class AzureLabReviews(
         }
     }
 
-    private void AddMachine(LabReview review, AzureDraft azure, LabContent content, MachineDraft machine, AzureMachineSize? size, AzureImageVersion? version)
+    private void AddMachine(LabReview review, LabDraft lab, LabContent content, MachineDraft machine, AzureMachineSize? size, AzureImageVersion? version)
     {
-        var nic = machine.Nics.FirstOrDefault();
+        var azure = lab.Azure!;
+        var nic = machine.Nics.FirstOrDefault() ?? new NicDraft();
         var adapter = machine.Name + "nic0";
 
         List<PropertyChange> shown =
         [
             new("Size", null, size is null ? machine.AzureSize : string.Create(CultureInfo.CurrentCulture, $"{size.Name}: {size.Cpus} vCPUs, {size.MemoryGb:0.##} GB of memory")),
-            new("System", null, machine.Os),
+            new("System", null, DraftFacts.SystemOf(machine)),
             new("Image", null, version is null ? "None" : $"{version.Offer} {version.Sku} {version.Version}"),
             new("System disk", null, $"{AzureLabCosts.SystemDiskGb} GB, {DiskTitle(azure.DiskType)}"),
-            new("Network adapter", null, $"{adapter}, {nic?.Ipv4.Split('/')[0]} in the subnet '{nic?.Network}'"),
+            new("Network adapter", null, $"{adapter}, {nic.Ipv4.Split('/')[0]} in the subnet '{nic.Network}'{DraftFacts.WayOutOf(machine, nic, lab, lab.Machines)}"),
         ];
         if (machine.DomainName.Length > 0) shown.Add(new("Domain", null, machine.DomainName));
         if (azure.ShutdownTime is { } time) shown.Add(new("Automatic shutdown", null, $"Every day at {time.ToString("HH:mm", CultureInfo.InvariantCulture)}, {azure.ShutdownTimeZone}"));
@@ -433,7 +435,7 @@ public sealed class AzureLabReviews(
 
             review.Media.Add(new { role = name, path = file.Path, sizeBytes = file.SizeBytes });
             review.Add(ChangeAction.Create, new PlanResource("File", file.Name, null, "LabSources in Azure"), $"Copy '{file.Name}' to LabSources in Azure, unless it is there",
-                [new("Size", null, string.Create(CultureInfo.CurrentCulture, $"{file.SizeBytes / (1024.0 * 1024 * 1024):0.0} GB")), new("For", null, name)], "It stays there for other labs.");
+                [new("Size", null, string.Create(CultureInfo.CurrentCulture, $"{file.SizeBytes / (1024.0 * 1024 * 1024):0.0} GB")), new("From", null, file.Path), new("For", null, name)], "It stays there for other labs.");
         }
     }
 

@@ -198,6 +198,10 @@ The builder produces a `LabDraft`. The validator checks it, and the script gener
 AutomatedLab deployment script that runs as a job. Roles come from a generated catalog
 (`tools/Generate-RoleCatalog.ps1`).
 
+The assistant can fill in a draft, so the user sees every value of the script once more before the job starts.
+`HostLabReview` and `AzureLabReviews` show it, with `DraftFacts` for what they have in common. For each of them, a test
+looks up all values of a script in the review.
+
 A lab can bring networks along, which AutomatedLab makes and removes with it, or use a switch that is there. For such a
 switch, `SwitchFacts` has what this host knows, and the draft uses it:
 

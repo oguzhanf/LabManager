@@ -221,6 +221,19 @@ public class LabDraftValidatorTests
         Assert.DoesNotContain(ErrorsOf(draft, Roomy with { ExistingSwitchNames = ["Host"] }), e => e.Contains("has no address space"));
     }
 
+    /// <summary>One of these characters turns the order of the others around, so the review would show another value.</summary>
+    [Theory]
+    [InlineData("InstanceName", "LAB\u202E")]
+    [InlineData("Instance\u200BName", "LAB")]
+    [InlineData("InstanceName", "LAB\u2028")]
+    public void Settings_of_roles_have_no_characters_that_cannot_be_seen(string name, string value)
+    {
+        var draft = GoodDraft();
+        draft.Machines[1].Roles.Add(new RoleDraft { Name = "WebServer", Properties = { [name] = value } });
+
+        Assert.Contains("cannot be seen", Assert.Single(ErrorsOf(draft)));
+    }
+
     [Fact]
     public void A_domain_in_use_needs_a_domain_controller()
     {

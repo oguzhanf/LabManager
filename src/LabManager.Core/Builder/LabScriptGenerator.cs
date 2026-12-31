@@ -213,11 +213,13 @@ public static class LabScriptGenerator
         // AutomatedLab throws if an External switch has no AdapterName, even when the switch
         // already exists and the adapter is never used. Internal and Private take only the type.
         var props = $"SwitchType = {PowerShellText.Quote(network.SwitchType.ToString())}";
-        if (network.SwitchType == DraftSwitchType.External)
-            props += $"; AdapterName = {PowerShellText.Quote(network.AdapterName.Length > 0 ? network.AdapterName : "Ethernet")}";
+        if (network.SwitchType == DraftSwitchType.External) props += $"; AdapterName = {PowerShellText.Quote(AdapterOf(network))}";
 
         return line + $" -HyperVProperties @{{ {props} }}";
     }
+
+    /// <summary>The physical adapter of an external network. Windows calls the first one "Ethernet".</summary>
+    internal static string AdapterOf(NetworkDraft network) => network.AdapterName.Length > 0 ? network.AdapterName : "Ethernet";
 
     /// <summary>
     /// What AutomatedLab calls the network of an adapter: the switch, or in Azure the virtual network that the subnet
@@ -244,19 +246,14 @@ public static class LabScriptGenerator
     private static string NicExpression(MachineDraft machine, NicDraft nic, LabDraft draft, IReadOnlyCollection<MachineDraft> all)
     {
         var e = new StringBuilder($"New-LabNetworkAdapterDefinition -VirtualSwitch {PowerShellText.Quote(SwitchOf(nic, draft))}");
-        var gateway = draft.GatewayOf(machine, nic);
+        var way = WayOut.Of(machine, nic, draft, all);
 
         if (nic.Addressing == NicAddressing.Dhcp) e.Append(" -UseDhcp");
-        else
-        {
-            if (nic.Addressing == NicAddressing.Static) e.Append($" -Ipv4Address {PowerShellText.Quote(nic.Ipv4)}");
-            if (gateway.Length > 0) e.Append($" -Ipv4Gateway {PowerShellText.Quote(gateway)}");
-        }
+        if (nic.Addressing == NicAddressing.Static) e.Append($" -Ipv4Address {PowerShellText.Quote(nic.Ipv4)}");
+        if (way.Gateway.Length > 0) e.Append($" -Ipv4Gateway {PowerShellText.Quote(way.Gateway)}");
 
-        // Where the lab has neither, AutomatedLab leaves a machine without a DNS server, and the internet would be of no use.
-        var dns = SplitList(nic.Dns);
-        if (dns.Count > 0) e.Append($" -Ipv4DNSServers {PowerShellText.QuoteList(dns)}");
-        else if (gateway.Length > nic.Gateway.Length && !all.Any(m => m.HasRole("RootDC") || m.HasRole("Routing")))
+        if (way.Dns.Count > 0) e.Append($" -Ipv4DNSServers {PowerShellText.QuoteList(way.Dns)}");
+        else if (way.HasDefaultDns)
             e.Append(" -Ipv4DNSServers (Get-LabConfigurationItem -Name DefaultDnsForwarder1), (Get-LabConfigurationItem -Name DefaultDnsForwarder2)");
 
         return e.ToString();
@@ -266,11 +263,7 @@ public static class LabScriptGenerator
     {
         var e = new StringBuilder($"Get-LabMachineRoleDefinition -Role {PowerShellText.Quote(role.Name)}");
 
-        var props = role.Properties
-            .Where(p => p.Key.Length > 0 && p.Value.Length > 0 && !RoleDefaults.IsSecretProperty(p.Key))
-            .OrderBy(p => p.Key, StringComparer.Ordinal)
-            .ToList();
-
+        var props = SettingsOf(role);
         if (props.Count > 0)
             e.Append(" -Properties @{ ")
              .Append(string.Join("; ", props.Select(p => $"{PowerShellText.Quote(p.Key)} = {PowerShellText.Quote(p.Value)}")))
@@ -278,6 +271,10 @@ public static class LabScriptGenerator
 
         return e.ToString();
     }
+
+    /// <summary>The settings of a role that get into the script. A secret does not.</summary>
+    internal static IReadOnlyList<KeyValuePair<string, string>> SettingsOf(RoleDraft role) =>
+        [.. role.Properties.Where(p => p.Key.Length > 0 && p.Value.Length > 0 && !RoleDefaults.IsSecretProperty(p.Key)).OrderBy(p => p.Key, StringComparer.Ordinal)];
 
     internal static List<string> SplitList(string text) =>
         text.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();

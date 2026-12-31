@@ -104,9 +104,9 @@ AutomatedLab creates a lab in a resource group of its own:
 
 ### Deploying
 
-**Deploy…** first shows every resource, what the lab costs, and what is in the way: a name that is taken, a size or an
-image that the region does not have, too little quota, a lock, a missing permission or a missing ISO. When you agree,
-AutomatedLab does the work in a job. Installing roles can take hours.
+**Deploy…** first shows every resource and every setting from the builder, what the lab costs, and what is in the way: a
+name that is taken, a size or an image that the region does not have, too little quota, a lock, a missing permission or a
+missing ISO. When you agree, AutomatedLab does the work in a job. Installing roles can take hours.
 
 - **Who can connect.** You enter the public addresses that may reach the machines. The one of this computer has to be
   among them, because AutomatedLab sets the machines up from here. Lab Manager proposes the address that Azure saw when

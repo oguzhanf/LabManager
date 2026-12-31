@@ -166,6 +166,10 @@ public static partial class LabDraftValidator
 
     private static string SubjectOf(MachineDraft machine) => machine.Name.Length > 0 ? machine.Name : "(unnamed machine)";
 
+    /// <summary>Whether a text can look like another one, also in the review: some of these characters change the order of the others.</summary>
+    private static bool HasHidden(string text) => text.Any(c => char.IsControl(c)
+        || char.GetUnicodeCategory(c) is UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator);
+
     /// <summary>
     /// What an existing machine can be wrong about in modify mode: only its sizing (the rest is
     /// locked, and the planner reports a change to a locked field).
@@ -209,7 +213,7 @@ public static partial class LabDraftValidator
 
         if (draft.VmPath.Length > 0)
         {
-            if (!AbsolutePathPattern().IsMatch(draft.VmPath) || draft.VmPath.Any(char.IsControl)
+            if (!AbsolutePathPattern().IsMatch(draft.VmPath) || HasHidden(draft.VmPath)
                 || draft.VmPath.IndexOfAny(['<', '>', '"', '|', '?', '*']) >= 0)
                 error("The VM path must be a full path on a local drive, such as D:\\LabVMs.", "lab");
             else if (LabFolderFinder.FindProblem(draft.VmPath) is { } problem)
@@ -228,9 +232,9 @@ public static partial class LabDraftValidator
 
         foreach (var net in draft.Networks)
         {
-            if (net.Name.Length == 0 || net.Name.Any(char.IsControl))
+            if (net.Name.Length == 0 || HasHidden(net.Name))
             {
-                error("A network needs a name without control characters.", "(unnamed network)");
+                error("A network needs a name without characters that cannot be seen.", "(unnamed network)");
                 continue;
             }
 
@@ -239,6 +243,8 @@ public static partial class LabDraftValidator
 
             // The lab's own networks are never created, changed or checked against the host here.
             if (modify && net.IsExisting) continue;
+
+            if (HasHidden(net.AdapterName)) error($"The physical adapter of '{net.Name}' has a name with characters that cannot be seen.", net.Name);
 
             if (net.IsExisting)
             {
@@ -338,8 +344,8 @@ public static partial class LabDraftValidator
 
         if (m.Os.Length == 0)
             error($"{subject} has no operating system.", subject);
-        else if (m.Os.Any(char.IsControl))
-            error($"{subject}: the operating system name contains control characters.", subject);
+        else if (HasHidden(m.Os))
+            error($"{subject}: the name of the operating system has characters that cannot be seen.", subject);
         else if (draft.Azure is null && host.OperatingSystems.Count > 0 && !host.OperatingSystems.Contains(m.Os, StringComparer.OrdinalIgnoreCase))
             error($"{subject}: '{m.Os}' is not in the ISO catalogue on this host.", subject);
 
@@ -376,8 +382,8 @@ public static partial class LabDraftValidator
 
             foreach (var (key, value) in role.Properties)
             {
-                if (key.Any(char.IsControl) || value.Any(char.IsControl))
-                    error($"{subject}: role {role.Name} has a property with control characters.", subject);
+                if (HasHidden(key) || HasHidden(value))
+                    error($"{subject}: role {role.Name} has a setting with characters that cannot be seen.", subject);
                 if (RoleDefaults.IsSecretProperty(key))
                     error($"{subject}: role property '{key}' holds a secret and cannot be put in a script.", subject);
             }

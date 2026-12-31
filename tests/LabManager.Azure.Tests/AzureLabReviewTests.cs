@@ -111,7 +111,7 @@ public sealed partial class AzureLabReviewTests : IDisposable
         Assert.Empty(job.Review.Blockers);
         Assert.Equal(
         [
-            "Create the resource group 'azlab2'", "Create the network security group 'nsg'", "Create the virtual network 'azlab2'",
+            "Create the resource group 'azlab2'", "Write the definition of the lab", "Create the network security group 'nsg'", "Create the virtual network 'azlab2'",
             "Create the public IP address 'lbip0'", "Create the load balancer 'lb0'",
             "Create the virtual machine 'azlab2-DC1'", "Create the virtual machine 'azlab2-SQL1'", "Create the disk 'azlab2-SQL1-D1'", "Create the virtual machine 'azlab2-CL1'",
             "Use the storage account 'automatedlabsourcesabcde' for LabSources", "Install the roles of the machines",
@@ -125,7 +125,7 @@ public sealed partial class AzureLabReviewTests : IDisposable
         // Machines, system disks and the data disk, the address and the load balancer. All of them have a price.
         Assert.Equal(3 * 2 + 1 + 2, job.Review.Cost!.Lines.Count);
         Assert.True(job.Review.Cost.IsComplete);
-        Assert.Contains(job.Review.Steps[1].Changes, c => c is { Name: "Let in", After: "203.0.113.10" });
+        Assert.Contains(job.Review.Steps[2].Changes, c => c is { Name: "Let in", After: "203.0.113.10" });
         PlanGuard.EnsureCanApply(job.Review, new PlanApproval(job.Review.Id), new FixedAccess());
         Assert.Equal([CapabilityArea.Azure, CapabilityArea.Labs], job.Review.Areas);
     }
@@ -257,6 +257,31 @@ public sealed partial class AzureLabReviewTests : IDisposable
         Assert.Contains("1.4 GB", copy.Changes[0].After!.Replace(',', '.'));
         Assert.Single((IReadOnlyList<object>)job.Parameters["media"]!);
     }
+
+    /// <summary>The assistant can fill in a draft. What the user agrees to has to be all that comes from it.</summary>
+    [Fact]
+    public async Task TheReview_ShowsEveryValueOfTheScript()
+    {
+        var draft = NewLab(d =>
+        {
+            d.Machines[1].Roles[0].Properties["InstanceName"] = "LAB";
+            (d.Machines[2].Nics[0].Gateway, d.Machines[2].Nics[0].Dns) = ("10.30.9.9", "203.0.113.5");
+        });
+        draft.ChooseMedia([new(@"D:\LabSources\ISOs\sql_server_2022.iso", 1_500_000_000)]);
+
+        var job = await _reviews.DeployAsync(draft);
+
+        var shown = string.Join('\n', job.Review.Steps.SelectMany(s => s.Changes.SelectMany(c => new[] { c.Name, c.After }).Append(s.Title)).Append(job.Review.Title));
+        bool Shows(string value) => shown.Contains(value.Split('/')[0], StringComparison.Ordinal);
+
+        // The review has the names of the subscription and of the disk type, and the user has no use for the ID of the lab.
+        Assert.Equal([draft.Azure!.LabId.ToString(), InMemoryArm.Subscription, "StandardSSD_LRS"],
+            QuotedValue().Matches((string)job.Parameters["script"]!).Select(m => m.Groups[1].Value).Distinct().Where(v => !Shows(v) && !Shows(RoleDefaults.TitleOf(v))));
+        Assert.All(["Contoso labs", "standard SSD", @"D:\LabSources\ISOs\sql_server_2022.iso", "(InstanceName = 'LAB')", ", gateway 10.30.9.9, DNS server 203.0.113.5"], text => Assert.True(Shows(text), text));
+    }
+
+    [GeneratedRegex("'((?:[^']|'')*)'")]
+    private static partial Regex QuotedValue();
 
     // ---- Adding machines ----
 

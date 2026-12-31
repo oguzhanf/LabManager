@@ -15,21 +15,26 @@ public static class HostLabReview
     /// <param name="machineFolder">Where the machines go. Empty when that is not known.</param>
     public static ChangePlan Deploy(LabDraft lab, ValidationResult validation, DateTimeOffset now, string machineFolder = "")
     {
-        var steps = new List<ChangeStep>();
+        var steps = new List<ChangeStep>
+        {
+            Step(ChangeAction.Create, new PlanResource("Lab definition", lab.Name, null, Here), "Write the definition of the lab",
+                [.. DraftFacts.OfLab(lab), new("System disks", null, $"{lab.OsDiskGb} GB each")], "It is deleted with the lab."),
+        };
         foreach (var network in lab.Networks)
         {
             var place = new PlanResource("Virtual switch", network.Name, null, Here);
-            if (network.IsExisting) steps.Add(ChangeStep.Unchanged($"switch:{network.Name}", place, $"Use the virtual switch '{network.Name}' as it is"));
+            if (network.IsExisting) steps.Add(ChangeStep.Unchanged($"switch:{network.Name}", place,
+                $"Use the virtual switch '{network.Name}' as it is{(network.AddressSpace.Length > 0 ? $", with the addresses {network.AddressSpace}" : "")}"));
             else steps.Add(Step(ChangeAction.Create, place, $"Create the virtual switch '{network.Name}'",
             [
                 new("Type", null, network.SwitchType.ToString()),
-                .. network.SwitchType == DraftSwitchType.External ? [new PropertyChange("Physical adapter", null, network.AdapterName)] : Array.Empty<PropertyChange>(),
+                .. network.SwitchType == DraftSwitchType.External ? [new PropertyChange("Physical adapter", null, LabScriptGenerator.AdapterOf(network))] : Array.Empty<PropertyChange>(),
                 .. network.AddressSpace.Length > 0 ? [new PropertyChange("Addresses", null, network.AddressSpace)] : Array.Empty<PropertyChange>(),
             ], "It is deleted with the lab."));
         }
 
-        steps.AddRange(LabScriptGenerator.ResolveAddresses(lab).Select(m => Create(m, lab)));
-        AddRoles(steps, lab.Name, lab.Machines);
+        steps.AddRange(LabScriptGenerator.ResolveAddresses(lab).Select(m => Create(m, lab, lab.Machines)));
+        AddRoles(steps, lab, lab.Machines, lab.Media);
 
         return ToPlan(lab.Name, $"Deploy '{lab.Name}' to this host",
             $"AutomatedLab creates the machines from the ISO files{(machineFolder.Length > 0 ? $" in '{machineFolder}'" : "")}, joins them to their domain and installs the roles. That takes from ten minutes to some hours, and goes on when you close Lab Manager.",
@@ -56,36 +61,40 @@ public static class HostLabReview
                 $"Change the size of '{resize.Name}'", shown, "The old size can be set again."));
         }
 
-        steps.AddRange(change.Add.Select(m => Create(m, change.Lab)));
+        steps.AddRange(change.Add.Select(m => Create(m, change.Lab, [.. change.Lab.Machines, .. change.Add])));
         if (change.Add.Count > 0)
             steps.AddRange(undeployed.Where(n => change.Remove.All(r => !r.Name.Equals(n, StringComparison.OrdinalIgnoreCase))).Select(n => Step(
                 ChangeAction.Create, new PlanResource("Virtual machine", n, null, Here), $"Create '{n}', which the lab defines and this host does not have", [], "Remove it from the lab to undo it.")));
-        AddRoles(steps, change.LabName, change.Add);
+        AddRoles(steps, change.Lab, change.Add, change.Media);
 
         var waiting = change.Resize.Where(r => r.IsPending)
             .Select(r => new ValidationIssue(IssueSeverity.Warning, $"'{r.Name}' keeps its size, because it is not off. Stop it and change the size again."));
         return ToPlan(change.LabName, $"Change '{change.LabName}'", "A copy of the lab definition is saved first.", steps, change.Warnings.Concat(waiting), change.Errors, now);
     }
 
-    private static ChangeStep Create(MachineDraft machine, LabDraft lab)
+    /// <param name="all">Every machine that the lab has then.</param>
+    private static ChangeStep Create(MachineDraft machine, LabDraft lab, IReadOnlyCollection<MachineDraft> all)
     {
         List<PropertyChange> shown =
         [
-            new("System", null, machine.Os),
-            new("Size", null, $"{machine.Processors} processors, {(machine.DynamicMemory ? $"{Gb(machine.MinMemoryMb)} to {Gb(machine.MaxMemoryMb)}" : Gb(machine.MemoryMb))} of memory"),
+            new("System", null, DraftFacts.SystemOf(machine)),
+            new("Size", null, $"{machine.Processors} processors, {(machine.DynamicMemory ? $"{Gb(machine.MinMemoryMb)} to {Gb(machine.MaxMemoryMb)} of memory, {Gb(machine.MemoryMb)} at the start" : $"{Gb(machine.MemoryMb)} of memory")}"),
         ];
         if (machine.DiskGb > 0) shown.Add(new("Data disk", null, $"{machine.DiskGb} GB"));
         if (machine.DomainName.Length > 0) shown.Add(new("Domain", null, machine.DomainName));
         shown.AddRange(machine.Nics.Where(n => n.Network.Length > 0).Select(n => new PropertyChange("Network", null,
-            $"{n.Network}{(n.Addressing switch { NicAddressing.Dhcp => ", address from DHCP", NicAddressing.Static => $", {n.Ipv4}", _ => "" })}{(lab.GatewayOf(machine, n) is { Length: > 0 } way ? $", to other networks through {way}" : "")}")));
+            $"{n.Network}{(n.Addressing switch { NicAddressing.Dhcp => ", address from DHCP", NicAddressing.Static => $", {n.Ipv4}", _ => "" })}{DraftFacts.WayOutOf(machine, n, lab, all)}")));
 
         return Step(ChangeAction.Create, new PlanResource("Virtual machine", machine.Name, null, Here), $"Create '{machine.Name}'", shown, "It is deleted with the lab.");
     }
 
-    private static void AddRoles(List<ChangeStep> steps, string lab, IEnumerable<MachineDraft> machines)
+    private static void AddRoles(List<ChangeStep> steps, LabDraft lab, IReadOnlyCollection<MachineDraft> machines, IReadOnlyDictionary<string, MediaFile> media)
     {
-        var roles = machines.Where(m => m.Roles.Count > 0).Select(m => new PropertyChange(m.Name, null, string.Join(", ", m.Roles.Select(r => RoleDefaults.TitleOf(r.Name))))).ToList();
-        if (roles.Count > 0) steps.Add(Step(ChangeAction.Create, new PlanResource("Lab", lab, null, Here), "Install the roles of the machines", roles, "Remove the machines to undo it."));
+        var roles = DraftFacts.OfRoles(machines);
+        if (roles.Count == 0) return;
+
+        var files = lab.NeededMedia(machines).Where(media.ContainsKey).Select(name => new PropertyChange($"ISO for {RoleDefaults.TitleOf(name)}", null, media[name].Path));
+        steps.Add(Step(ChangeAction.Create, new PlanResource("Lab", lab.Name, null, Here), "Install the roles of the machines", [.. roles, .. files], "Remove the machines to undo it."));
     }
 
     private static ChangeStep Step(ChangeAction action, PlanResource resource, string title, IReadOnlyList<PropertyChange> shown, string note, bool isLoss = false) => new()
