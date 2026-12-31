@@ -154,9 +154,30 @@ public sealed class ModuleSourceTests : IDisposable
 
         foreach (var handler in handlers)
         {
-            using var feed = new ModuleFeed(handler);
+            using var feed = new ModuleFeed(handler) { Pause = TimeSpan.Zero };
             var error = await Assert.ThrowsAsync<HttpRequestException>(() => feed.FindNewestAsync(Contoso, "AutomatedLab"));
             Assert.StartsWith(Contoso.Address, error.Message);
         }
+    }
+
+    /// <summary>Answers the third time.</summary>
+    private sealed class Busy(HttpStatusCode before) : HttpMessageHandler
+    {
+        public int Asked { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(++Asked < 3 ? new HttpResponseMessage(before) : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Feed(("AutomatedLab", "5.61.0"))) });
+    }
+
+    [Fact]
+    public async Task ABusySource_IsAskedAgain_ButNotOneThatRefuses()
+    {
+        var (busy, closed) = (new Busy(HttpStatusCode.ServiceUnavailable), new Busy(HttpStatusCode.Unauthorized));
+        using var first = new ModuleFeed(busy) { Pause = TimeSpan.Zero };
+        using var second = new ModuleFeed(closed) { Pause = TimeSpan.Zero };
+
+        Assert.Equal("5.61.0", await first.FindNewestAsync(Contoso, "AutomatedLab"));
+        await Assert.ThrowsAsync<HttpRequestException>(() => second.FindNewestAsync(Contoso, "AutomatedLab"));
+        Assert.Equal((3, 1), (busy.Asked, closed.Asked));
     }
 }

@@ -36,7 +36,7 @@ public static class TrustedHttp
         using var roots = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
         roots.Open(OpenFlags.ReadOnly);
 
-        // Then again with nothing but these.
+        // Then again with nothing but these. The machine context of Windows would not do: it also takes the roots of the user.
         using var ofTheComputer = new X509Chain();
         ofTheComputer.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
         ofTheComputer.ChainPolicy.CustomTrustStore.AddRange(roots.Certificates);

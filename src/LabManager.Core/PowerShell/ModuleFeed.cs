@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Xml;
 using System.Xml.Linq;
@@ -20,7 +21,12 @@ public sealed class ModuleFeed(HttpMessageHandler handler) : IDisposable
     /// <summary>A source can answer in parts. A module has hundreds of versions at most.</summary>
     private const int MostParts = 40;
 
+    private const int Attempts = 3;
+
     private readonly HttpClient _http = new(handler) { Timeout = Timeout.InfiniteTimeSpan };
+
+    /// <summary>How long it waits before it asks again.</summary>
+    public TimeSpan Pause { get; init; } = TimeSpan.FromSeconds(2);
 
     public void Dispose() => _http.Dispose();
 
@@ -116,19 +122,39 @@ public sealed class ModuleFeed(HttpMessageHandler handler) : IDisposable
     /// <param name="from">Who is asked, for messages.</param>
     private async Task<byte[]> GetAsync(Uri address, string from, TimeSpan patience, int most, CancellationToken cancellationToken)
     {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await GetOnceAsync(address, from, patience, most, cancellationToken);
+            }
+            catch (HttpRequestException ex) when (attempt < Attempts && CanPass(ex))
+            {
+                await Task.Delay(Pause, cancellationToken);
+            }
+        }
+    }
+
+    /// <summary>True for a server that is busy and a connection that broke off, but not for a refusal or a server that was not found.</summary>
+    private static bool CanPass(HttpRequestException ex) =>
+        ex.StatusCode is null or HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError
+        && ex.HttpRequestError is not (HttpRequestError.SecureConnectionError or HttpRequestError.NameResolutionError);
+
+    private async Task<byte[]> GetOnceAsync(Uri address, string from, TimeSpan patience, int most, CancellationToken cancellationToken)
+    {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(patience);
         try
         {
             using var response = await _http.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, limit.Token);
-            if (!response.IsSuccessStatusCode) throw new HttpRequestException($"{from} answered with the error {(int)response.StatusCode}.");
+            if (!response.IsSuccessStatusCode) throw new HttpRequestException($"{from} answered with the error {(int)response.StatusCode}.", null, response.StatusCode);
 
             await using var stream = await response.Content.ReadAsStreamAsync(limit.Token);
             using var all = new MemoryStream();
             var part = new byte[81920];
             while (await stream.ReadAsync(part, limit.Token) is > 0 and var read)
             {
-                if (all.Length + read > most) throw new HttpRequestException($"{from} sent more than {most >> 20} MB.");
+                if (all.Length + read > most) throw new InvalidDataException($"{from} sent more than {most >> 20} MB.");
                 all.Write(part, 0, read);
             }
 
