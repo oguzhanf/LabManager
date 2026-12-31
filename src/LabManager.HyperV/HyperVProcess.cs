@@ -15,7 +15,11 @@ public sealed record HyperVInvocation(string Operation, string Script, string Pa
 }
 
 /// <summary>What a short-lived powershell.exe produced.</summary>
-public sealed record HyperVProcessOutput(int ExitCode, string StdOut, string StdErr, bool TimedOut);
+public sealed record HyperVProcessOutput(int ExitCode, string StdOut, string StdErr, bool TimedOut)
+{
+    /// <summary>False when the process ended before the script did.</summary>
+    public bool HasResult => StdOut.Contains(HyperVScripts.ResultMarker, StringComparison.Ordinal);
+}
 
 /// <summary>Runs one invocation. Replaceable so tests can assert on the invocation without running it.</summary>
 public interface IHyperVProcessRunner
@@ -147,7 +151,8 @@ public sealed class PowerShellProcessRunner(string? stateDirectory = null) : IHy
         if (profile is null) ModuleFolders.Restrict(psi);
         else CleanProfile.Apply(psi, profile.Path);
 
-        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-NoLogo", "-ExecutionPolicy", "Bypass", "-EncodedCommand" })
+        // Without the format, messages come as XML, and the user would see that when the script does not get to its end.
+        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-NoLogo", "-OutputFormat", "Text", "-ExecutionPolicy", "Bypass", "-EncodedCommand" })
             psi.ArgumentList.Add(arg);
 
         psi.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(invocation.Script)));
