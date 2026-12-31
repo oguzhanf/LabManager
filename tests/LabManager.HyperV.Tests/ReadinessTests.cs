@@ -278,6 +278,49 @@ public class ReadinessTests
     public async Task TheFolderForLabSources_HasItsRights_BeforeAnythingIsInIt(string download, bool works)
     {
         using var folder = new RightsFolder();
+
+        var result = await CreateLabSourcesAsync(folder, download);
+
+        Assert.Equal(works, result.Success);
+        Assert.Equal(works, File.Exists(folder[@"Labs\LabSources\x.txt"]));
+        Assert.Equal(works, Directory.Exists(folder[@"Labs\LabSources"]));
+        if (!works) return;
+
+        var data = result.GetData<Dictionary<string, string>>()!;
+        var rights = new RawSecurityDescriptor(data["rights"]);
+        Assert.Equal(folder[@"Labs\LabSources"], data["place"]);
+        Assert.True(rights.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclProtected));
+        Assert.Empty(new FolderRules(LabFolderKind.Sources, RightsFolder.Me).OthersWhoCanChange(rights, isDirectory: true));
+        Assert.True(folder.Inspect(@"Labs\LabSources", LabFolderKind.Sources).IsProtected);
+    }
+
+    /// <summary>Between the review and the download, everybody can make a folder with this name on most drives.</summary>
+    [Theory]
+    [InlineData("link")]
+    [InlineData("rights")]
+    [InlineData("content")]
+    public async Task AFolderForLabSourcesThatSomebodyElseMade_GetsNoDownload(string what)
+    {
+        using var folder = new RightsFolder();
+        folder.Write(@"elsewhere\y.txt");
+        Directory.CreateDirectory(folder["Labs"]);
+        if (what == "link") folder.Link(@"Labs\LabSources", "elsewhere");
+        else new FolderTree(LabFolderKind.Sources, RightsFolder.Me).Create(folder[@"Labs\LabSources"]);
+        if (what == "rights") folder.Allow(@"Labs\LabSources", FileSystemRights.Modify);
+        if (what == "content") folder.Write(@"Labs\LabSources\y.txt");
+
+        var result = await CreateLabSourcesAsync(folder, "Set-Content \"$($P.folder)\\x.txt\" 'x'");
+
+        Assert.False(result.Success);
+        Assert.Contains("Somebody else has made '", result.Error);
+        Assert.False(File.Exists(folder[@"Labs\LabSources\x.txt"]));
+        Assert.True(Directory.Exists(folder[@"Labs\LabSources"]));
+    }
+
+    /// <summary>Runs the setup step in Windows PowerShell with small stand-ins for the modules.</summary>
+    /// <param name="download">What stands in for the download of AutomatedLab.</param>
+    private static async Task<HyperVOperationResult> CreateLabSourcesAsync(RightsFolder folder, string download)
+    {
         var setup = Assert.Single(HostSetup.CreateLabSources.Items).ApplyScript;
         var script = HyperVScripts.ComposeWithoutHyperV($$"""
             $folder = $P.modules
@@ -296,18 +339,7 @@ public class ReadinessTests
         var output = await new PowerShellProcessRunner().RunAsync(
             new HyperVInvocation("labsources", script, JsonSerializer.Serialize(new { folder = folder[@"Labs\LabSources"], modules = folder["modules"] }), TimeSpan.FromMinutes(1)), CancellationToken.None);
 
-        var result = HyperVOperationResult.FromOutput("labsources", output);
-        Assert.Equal(works, result.Success);
-        Assert.Equal(works, File.Exists(folder[@"Labs\LabSources\x.txt"]));
-        Assert.Equal(works, Directory.Exists(folder[@"Labs\LabSources"]));
-        if (!works) return;
-
-        var data = result.GetData<Dictionary<string, string>>()!;
-        var rights = new RawSecurityDescriptor(data["rights"]);
-        Assert.Equal(folder[@"Labs\LabSources"], data["place"]);
-        Assert.True(rights.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclProtected));
-        Assert.Empty(new FolderRules(LabFolderKind.Sources, RightsFolder.Me).OthersWhoCanChange(rights, isDirectory: true));
-        Assert.True(folder.Inspect(@"Labs\LabSources", LabFolderKind.Sources).IsProtected);
+        return HyperVOperationResult.FromOutput("labsources", output);
     }
 
     [Fact]

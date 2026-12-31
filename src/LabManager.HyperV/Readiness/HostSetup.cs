@@ -170,6 +170,16 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
         $rights = New-Object System.Security.AccessControl.DirectorySecurity
         $rights.SetSecurityDescriptorSddlForm('{{new FolderRules(LabFolderKind.Sources).NewFolder}}')
         $null = [System.IO.Directory]::CreateDirectory($P.folder, $rights)
+
+        # That takes a folder as it is when somebody has made it since the review. The list of rights begins with flags,
+        # and Windows sets some of them itself.
+        $parts = [System.Security.AccessControl.AccessControlSections]'Owner, Access'
+        $made = Get-Item -LiteralPath $P.folder -Force
+        $wanted, $has = foreach ($item in $rights, $made.GetAccessControl($parts)) { $item.GetSecurityDescriptorSddlForm($parts) -replace 'D:[A-Z]*', 'D:' }
+        if (($made.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or $has -ne $wanted -or @($made.GetFileSystemInfos()).Count) {
+            throw "Somebody else has made '$($P.folder)' in the meantime, so nothing was downloaded to it. Look at it, and delete it or choose another folder in Settings. Then try again."
+        }
+
         try {
             Set-PSFConfig -Module AutomatedLab -Name LabSourcesLocation -Value $P.folder
             New-LabSourcesFolder -Force
