@@ -37,8 +37,8 @@ community and is released under the MIT license. Lab Manager is not affiliated w
 - **Hybrid links.** Connect the network of a Hyper-V lab with a virtual network in Azure over a site-to-site VPN, and
   find and repair what is wrong with a link. This has not run with a real subscription yet either. More in
   [docs/hybrid-links.md](docs/hybrid-links.md).
-- **AutomatedLab updates.** The app can install AutomatedLab and keep it up to date, from the PowerShell Gallery or from
-  a source of your company. A notice appears in the status bar when an update is installed.
+- **AutomatedLab.** The app installs AutomatedLab from the PowerShell Gallery or from a source of your company. It tells
+  you when there is a newer version, and installs that when you have reviewed it.
 - **Cleanup.** Find stale labs and broken configuration, review the plan, then remove them. Trust checks
   fail closed: if the app cannot prove that an item belongs to a lab it created, it does not touch it.
 - **Guest access.** Run commands in guests with PowerShell Direct. Turn on OpenSSH in a guest and pin its
@@ -145,8 +145,8 @@ tools/sample-screenshots.ps1 -Pages Home, Map, LabDetail:lab1 -NoBuild
   this one. A new folder at the root of `C:` can be changed by every user. The script finds programs in the `PATH` of
   the computer, not in the part of it that you have added for yourself, and sees no other variables of yours. `$HOME`
   is a folder of Lab Manager, because programs of yours can change what is in your profile.
-- The app installs modules from one source only, which you can choose in Settings. The review and the job log show its
-  address. PowerShell gets an empty user profile for the installation, so sources or settings of your own do not count.
+- The app downloads and installs modules itself, from one source only, which you can choose in Settings. The review shows
+  its address and every version that comes from there.
 - What other programs of yours can change does not decide what the app runs: not environment variables, not your
   profile, not the settings of ssh or Windows Terminal.
   [SECURITY.md](SECURITY.md#other-programs-of-the-user) has the details.

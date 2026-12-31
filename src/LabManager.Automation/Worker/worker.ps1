@@ -387,6 +387,9 @@ function Invoke-Streamed {
 
 # --- helpers -----------------------------------------------------------------
 
+# LabManager.exe, once a job needs it.
+$script:AppPath = $null
+
 function Assert-LabName {
     param([string]$Name)
 
@@ -394,6 +397,148 @@ function Assert-LabName {
     # The name becomes part of file and directory paths.
     if ($Name -notmatch '^[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}$') {
         throw "'$Name' is not a valid lab name. Use letters, digits, '-', '_' and '.' only."
+    }
+}
+
+function Use-CertificatesOfTheComputer {
+    <#
+    .SYNOPSIS
+        Lets the HTTPS connections of this process trust a server only because of a root certificate of the whole computer.
+    .DESCRIPTION
+        Windows also accepts those that only the user has, and every program of the user can add one. AutomatedLab downloads
+        tools in this process, and the Az modules send a token. The same rule as in TrustedHttp.cs.
+    #>
+    Add-Type -TypeDefinition @'
+using System;
+using System.Net;
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+
+public static class LabManagerTrust
+{
+    public static void Use() { ServicePointManager.ServerCertificateValidationCallback = Check; }
+
+    public static bool Check(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors)
+    {
+        if (errors != SslPolicyErrors.None || certificate == null || chain == null || chain.ChainElements.Count == 0) return false;
+
+        X509Certificate2 root = chain.ChainElements[chain.ChainElements.Count - 1].Certificate;
+        var ofTheComputer = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
+        ofTheComputer.Open(OpenFlags.ReadOnly);
+        try
+        {
+            foreach (X509Certificate2 one in ofTheComputer.Certificates.Find(X509FindType.FindByThumbprint, root.Thumbprint, false))
+                if (Convert.ToBase64String(one.RawData) == Convert.ToBase64String(root.RawData)) return true;
+            return false;
+        }
+        finally { ofTheComputer.Close(); }
+    }
+}
+'@
+    [LabManagerTrust]::Use()
+}
+
+function Invoke-App {
+    <#
+    .SYNOPSIS
+        Starts the app in one of its modes without a window. It answers with one line of JSON.
+    #>
+    param([string]$Path, [string[]]$Arguments, [string]$Purpose)
+
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = $Path
+    $start.Arguments = ($Arguments | ForEach-Object { '"{0}"' -f ($_ -replace '(\\+)$', '$1$1') }) -join ' ' # a \ before " would hide it
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+
+    $process = [System.Diagnostics.Process]::Start($start)
+    try {
+        $text = $process.StandardOutput.ReadToEnd()
+        $process.WaitForExit()
+    }
+    finally { $process.Dispose() }
+
+    $answer = $null
+    try { $answer = ConvertFrom-Json -InputObject $text -ErrorAction Stop } catch { }
+    if (-not $answer) { throw "Lab Manager did not give the job $Purpose." }
+    if ($answer.PSObject.Properties['error']) { throw "$($answer.error)" }
+    $answer
+}
+
+function Get-ModuleFromApp {
+    <#
+    .SYNOPSIS
+        Asks the app for modules from the source that the user has chosen. With a folder, it saves them there.
+    .PARAMETER Versions
+        Those that will do, as packages write them: "[5.3.0, ]" or "[9.1.0]".
+    #>
+    param([string[]]$Name, [string]$Folder, [string]$Versions)
+
+    $arguments = @('--modules', ($Name -join ','))
+    if ($Folder) { $arguments += $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Folder), $Versions }
+
+    $answer = Invoke-App -Path $script:AppPath -Arguments $arguments -Purpose "the module $($Name -join ', ')"
+    foreach ($module in $answer.modules) {
+        if ($Folder) { Send-Log -Message "The module $($module.name) $($module.version) comes from $($answer.source)." }
+        [pscustomobject]@{ Name = $module.name; Version = $module.version }
+    }
+}
+
+function Set-ModuleCommands {
+    <#
+    .SYNOPSIS
+        Puts functions in front of all commands of PowerShell for modules and packages.
+    .DESCRIPTION
+        Those commands load programs that the registry of the user names, and every program of the user can change that.
+        AutomatedLab uses some of them for a few roles. For these, the app gets the modules instead.
+    #>
+    param([string]$AppPath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'LabManager.exe'))
+
+    $script:AppPath = $AppPath
+
+    # One of the others would load the modules again, and with them the commands that are replaced below.
+    foreach ($command in Get-Module -ListAvailable -Name PackageManagement, PowerShellGet | ForEach-Object { $_.ExportedCommands.Keys } | Sort-Object -Unique) {
+        Set-Item -Path "function:global:$command" -Value {
+            [CmdletBinding()] param([Parameter(ValueFromRemainingArguments)]$Arguments)
+            Write-Error "$($MyInvocation.MyCommand.Name) does not work in the jobs of Lab Manager. Find-Module, Save-Module and Install-Module do."
+        }
+    }
+
+    function global:Install-PackageProvider { }
+
+    function global:Get-PSRepository {
+        [CmdletBinding()] param([string[]]$Name = 'PSGallery')
+        $source = (Invoke-App -Path $script:AppPath -Arguments '--modules' -Purpose 'the source of modules').source
+        foreach ($item in $Name) { [pscustomobject]@{ Name = $item; SourceLocation = $source; PublishLocation = "$source/package/"; InstallationPolicy = 'Trusted' } }
+    }
+
+    function global:Find-Module {
+        [CmdletBinding()] param([Parameter(Mandatory)][string[]]$Name, [string]$Repository)
+        Get-ModuleFromApp -Name $Name
+    }
+
+    function global:Save-Module {
+        [CmdletBinding()]
+        param(
+            [Parameter(Mandatory, ValueFromPipelineByPropertyName)][string[]]$Name, [Parameter(ValueFromPipeline)]$InputObject, [Parameter(Mandatory)][string]$Path,
+            [string]$MinimumVersion, [string]$MaximumVersion, [string]$RequiredVersion, [string]$Repository, [switch]$AllowPrerelease, [switch]$AcceptLicense, [switch]$Force)
+        process {
+            $versions = if ($RequiredVersion) { "[$RequiredVersion]" } else { "[$MinimumVersion, $MaximumVersion]" }
+            $null = Get-ModuleFromApp -Name $Name -Folder $Path -Versions $versions
+        }
+    }
+
+    function global:Install-Module {
+        [CmdletBinding()]
+        param(
+            [Parameter(Mandatory, ValueFromPipelineByPropertyName)][string[]]$Name, [Parameter(ValueFromPipeline)]$InputObject, [string]$Scope,
+            [string]$MinimumVersion, [string]$MaximumVersion, [string]$RequiredVersion, [string]$Repository, [switch]$AllowPrerelease, [switch]$AllowClobber,
+            [switch]$SkipPublisherCheck, [switch]$AcceptLicense, [switch]$Force)
+        process {
+            $versions = if ($RequiredVersion) { "[$RequiredVersion]" } else { "[$MinimumVersion, $MaximumVersion]" }
+            $null = Get-ModuleFromApp -Name $Name -Folder "$([Environment]::GetFolderPath('ProgramFiles'))\WindowsPowerShell\Modules" -Versions $versions
+        }
     }
 }
 
@@ -1710,20 +1855,27 @@ function Wait-ForApp {
 }
 
 function Start-WorkerServer {
+    Use-CertificatesOfTheComputer
     Import-AutomatedLab
 
     $lockFile = Join-Path $StateDirectory 'worker.lock'
-    # Created owned by Administrators; Set-Content below then overwrites it in place.
     if (Test-Path -LiteralPath $lockFile) { Assert-TrustedPath -Path $lockFile; Remove-Item -LiteralPath $lockFile -Force }
-    (New-StateFileStream -Path $lockFile).Dispose()
     # processStart identifies this exact process: pids are reused, so the app
     # checks pid + start time before trusting a lock file.
-    @{
+    $identity = @{
         pid          = $PID
         pipeName     = $PipeName
         startedAt    = (Get-Date).ToUniversalTime().ToString('o')
         processStart = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o')
-    } | ConvertTo-Json | Set-Content -Path $lockFile -Encoding UTF8
+    } | ConvertTo-Json
+
+    # In one go: the app looks for this file all the time, and opening it a second time would fail when it does so just then.
+    $stream = New-StateFileStream -Path $lockFile
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($identity)
+        $stream.Write($bytes, 0, $bytes.Length)
+    }
+    finally { $stream.Dispose() }
 
     try {
         while ($true) {
@@ -1878,6 +2030,8 @@ function Invoke-JobMain {
             throw "'$command' is not a job command."
         }
 
+        Use-CertificatesOfTheComputer
+        if ($command -ne 'RunScript') { Set-ModuleCommands } # a script runs as the user has read it
         $null = Invoke-Streamed -Body { Import-JobModules -Command $command -Parameters $parameters }
         $data = Invoke-Streamed -Body { Invoke-LongCommand -Command $command -Parameters $parameters }
         Send-Result -Data $data

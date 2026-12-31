@@ -51,11 +51,18 @@ checks the list before anything else and ends when it has another folder in it. 
 `Home` in the state folder, for the same reason. A new place that starts PowerShell calls `WorkProfile.Apply`, which
 sets both.
 
-Modules are installed in one place, by the plans of `HostSetup`. That includes the updates of AutomatedLab that nobody
-asks for. `ModuleSources` knows where they come from. `ModuleFeed` asks that source for the newest version with a single
-web request. `CleanProfile` prepares the process that installs: an empty profile and none of the user's environment
-variables. A new item for a module sets `SetupItem.From`. Then its address is in the review and in the log, and it is
-installed in such a process. [SECURITY.md](../SECURITY.md#powershell-modules) says why.
+Modules are installed in one place, by the plans of `HostSetup`, also a newer version of AutomatedLab.
+`AutomatedLabUpdateService` only says that there is one. `ModuleSources` knows where they come from. `ModuleInstaller`
+finds the releases for a plan, with everything that they need, and installs exactly these when the plan runs. It uses none
+of PowerShell's commands for that. A new item for modules names them in `SetupItem.Needs`.
+
+AutomatedLab calls some of these commands for a few roles. `Set-ModuleCommands` in `worker.ps1` puts functions in front of
+them, which start the app without a window and get one line of JSON from it
+(`LabManager.exe --modules <names> <folder>`, see `ModuleCommand`).
+[SECURITY.md](../SECURITY.md#powershell-modules) says why.
+
+Every HTTPS request of the app gets its handler from `TrustedHttp`, which only trusts root certificates of the whole
+computer. `worker.ps1` sets the same rule for the worker and for jobs. New code that makes requests uses `TrustedHttp` too.
 
 Change plans run as jobs too, in a second process of the app's own executable without a window
 (`LabManager.exe --apply-plan <job id> --request <file> --state <folder>`). Any other folder than the state folder of
@@ -328,8 +335,8 @@ other resource, if necessary with the resource group.
 
 ## Updates
 
-AutomatedLab is installed or updated by the app, with a status-bar notice. The app can also check GitHub
-Releases for new versions of itself; this is a setting.
+AutomatedLab is installed and updated by plans that the user reviews. The app looks for new versions of itself on GitHub
+Releases, and a setting says whether it installs them.
 
 ## Sample data
 

@@ -41,7 +41,6 @@ public sealed partial class MainWindow
         Activated += (_, e) => _isActive = e.WindowActivationState != WindowActivationState.Deactivated;
         App.Jobs.Updated += ShowRunningJobs;
         App.Jobs.Finished += OnJobFinished;
-        App.AutoUpdate.Updated += OnAutomatedLabUpdated;
         App.AppUpdate.UpdateAvailable += OnAppUpdateAvailable;
     }
 
@@ -49,9 +48,8 @@ public sealed partial class MainWindow
     {
         App.Jobs.Updated -= ShowRunningJobs;
         App.Jobs.Finished -= OnJobFinished;
-        App.AutoUpdate.Updated -= OnAutomatedLabUpdated;
         App.AppUpdate.UpdateAvailable -= OnAppUpdateAvailable;
-        App.AutoUpdate.Stop();
+        App.AutomatedLabUpdate.Stop();
         App.AppUpdate.Stop();
 
         if (!_toastsRegistered) return;
@@ -149,15 +147,6 @@ public sealed partial class MainWindow
         // Still running: it did not start (a job is running, or it failed). Say why.
         AppUpdateBar.Message = App.AppUpdate.Status;
         AppUpdateBar.IsOpen = true;
-    }
-
-    private void OnAutomatedLabUpdated(string from, string to)
-    {
-        var message = $"AutomatedLab updated {from} → {to}";
-
-        DispatcherQueue.TryEnqueue(() =>
-            UpdateBar.Message(InfoBarSeverity.Success, "AutomatedLab updated", $"{message}. The worker now runs the new version."));
-        ShowToast("Lab Manager", message);
     }
 
     /// <summary>

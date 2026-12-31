@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net.Http.Json;
 using System.Text.RegularExpressions;
 using LabManager.Core.Plans;
+using LabManager.Core.Security;
 
 namespace LabManager.Azure.Prices;
 
@@ -32,7 +33,7 @@ public sealed partial class AzurePrices : IDisposable
     private readonly TimeProvider _clock;
     private readonly ReadCache<IReadOnlyList<Item>> _read;
 
-    public AzurePrices() : this(new HttpClientHandler()) { }
+    public AzurePrices() : this(TrustedHttp.CreateHandler(followsRedirects: true)) { }
 
     /// <param name="handler">Answers instead of the price list, for tests and sample data.</param>
     public AzurePrices(HttpMessageHandler handler, TimeProvider? clock = null)

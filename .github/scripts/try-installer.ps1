@@ -317,6 +317,13 @@ switch ($PSCmdlet.ParameterSetName) {
             Start-Sleep -Seconds 15
             Save-Picture 'capabilities-afterwards'
         }
+        Step 'it gets a module for a lab job, as for the web client of Remote Desktop' {
+            $folder = Join-Path $env:RUNNER_TEMP 'saved modules'
+            $answer = & "$program\LabManager.exe" --modules RDWebClientManagement $folder | Out-String
+            $answer
+            $module = ($answer | ConvertFrom-Json).modules
+            if (-not (Test-Path "$folder\$($module.name)\$($module.version)\$($module.name).psd1")) { throw 'It is not in the folder.' }
+        }
         Step 'close it, and look at what it wrote' {
             Close-App
             Test-Traces $files
@@ -422,9 +429,10 @@ switch ($PSCmdlet.ParameterSetName) {
             $settings = "$ofUser\assistant-settings.json"
             $null = Wait-For "question that names $server" 10 { Find-Ui $window Text "*$server*" }
             if (Test-Path $settings) { throw 'It uses the server before there is an answer.' }
+            Save-Picture 'question'
 
             Find-Ui $window Button 'Use it' | Use-Ui
-            $null = Wait-For 'setting with the server' 10 { (Test-Path $settings) -and (Select-String $settings -SimpleMatch "$server/setup" -Quiet) }
+            $null = Wait-For 'setting with the server' 10 { (Test-Path $settings) -and (Get-Content $settings -Raw).Contains("$server/setup") }
             if (Get-ChildItem "$ofUser\Offered" -File) { throw 'It would ask again.' }
             Save-Picture 'question-answered'
         }

@@ -1,9 +1,7 @@
-using System.Security.AccessControl;
 using System.Text;
 using System.Text.Json;
 using LabManager.Automation.Tests;
 using LabManager.Core.Capabilities;
-using LabManager.Core.Folders;
 using LabManager.Core.Models;
 using LabManager.Core.Plans;
 using LabManager.Core.PowerShell;
@@ -152,38 +150,35 @@ public class ReadinessTests
 
     // ---- Setup plans ----
 
-    /// <summary>A computer that has the items in the list. Applying one adds it.</summary>
-    private sealed class SetupRunner(params string[] present) : IHyperVProcessRunner
+    /// <summary>A computer where nothing is set up. Applying an item changes that.</summary>
+    private sealed class SetupRunner : IHyperVProcessRunner
     {
-        private readonly HashSet<string> _present = [.. present];
-
         public List<string> Applied { get; } = [];
 
-        /// <summary>How many times PowerShell ends in the middle of the work.</summary>
-        public int Deaths { get; set; }
+        /// <summary>What PowerShell does instead of applying an item, one after the other.</summary>
+        public Queue<HyperVProcessOutput> Failures { get; } = new();
 
         public Task<HyperVProcessOutput> RunAsync(HyperVInvocation invocation, CancellationToken cancellationToken)
         {
             // Only the check assigns a result with "applied".
             if (!invocation.Script.Contains("applied =", StringComparison.Ordinal))
             {
-                if (Deaths-- > 0) return Task.FromResult(new HyperVProcessOutput(5, "", "Access is denied.", false));
+                if (Failures.TryDequeue(out var failure)) return Task.FromResult(failure);
                 Applied.Add(invocation.Operation);
-                _present.Add(invocation.Operation);
             }
 
-            var data = $$"""{"applied":{{(_present.Contains(invocation.Operation) ? "true" : "false")}},"detail":"x"}""";
+            var data = $$"""{"applied":{{(Applied.Contains(invocation.Operation) ? "true" : "false")}},"detail":"x"}""";
             return Task.FromResult(new HyperVProcessOutput(0, "@@LM@@{\"ok\":true,\"data\":" + data + "}", "", false));
         }
     }
 
     [Fact]
-    public async Task ASetupPlan_ContainsOnlyWhatIsMissing_AndRunningItAgainInstallsNothingTwice()
+    public async Task ASetupPlan_RunAgain_ChangesNothingTwice_AndWhatIsThereIsNotPlannedAgain()
     {
-        var runner = new SetupRunner("provider:nuget");
-        var plan = await new HostSetup(runner).BuildPlanAsync(HostSetup.InstallAutomatedLab);
+        var runner = new SetupRunner();
+        var plan = await new HostSetup(runner).BuildPlanAsync(HostSetup.AllowLabRemoting);
 
-        Assert.Equal([ChangeAction.NoChange, ChangeAction.Create], plan.Steps.Select(s => s.Action));
+        Assert.Equal([ChangeAction.Create], plan.Steps.Select(s => s.Action));
         Assert.Equal([CapabilityArea.Labs], plan.Areas);
         Assert.Null(PlanGuard.FindDefect(plan));
 
@@ -192,24 +187,41 @@ public class ReadinessTests
 
         Assert.Equal(PlanOutcome.Succeeded, (await Run()).Outcome);
         Assert.Equal(PlanOutcome.Succeeded, (await Run()).Outcome);
-        Assert.Equal(["module:automatedlab"], runner.Applied);
+        Assert.Equal(["remoting:labs"], runner.Applied);
+        Assert.False((await new HostSetup(runner).BuildPlanAsync(HostSetup.AllowLabRemoting)).HasChanges);
     }
 
     /// <summary>AutomatedLab ends the process when Windows reads the policies while they are changed.</summary>
     [Theory]
-    [InlineData(2, PlanOutcome.Succeeded)]
-    [InlineData(3, PlanOutcome.Failed)]
-    public async Task LabRemoting_IsTriedTwiceMore_WhenPowerShellDies(int deaths, PlanOutcome expected)
+    [InlineData(4, true)]
+    [InlineData(5, false)]
+    public async Task LabRemoting_IsTriedAgain_WhenPowerShellEndsInTheMiddle(int times, bool succeeds)
     {
-        var runner = new SetupRunner { Deaths = deaths };
+        var (runner, log) = (new SetupRunner(), new List<string>());
+        for (var i = 0; i < times; i++) runner.Failures.Enqueue(new HyperVProcessOutput(5, "Enabling CredSSP", "Access is denied.", false));
+
+        var result = await AllowLabRemotingAsync(runner, e => { if (e is PlanEvent.Log line) log.Add(line.Message); });
+
+        Assert.Equal(succeeds, result.Succeeded);
+        Assert.Equal(4, log.Count(l => l.StartsWith("This is tried again.", StringComparison.Ordinal) && l.EndsWith("PowerShell exited with code 5: Access is denied.", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task AnErrorThatTheScriptReports_CountsAtOnce()
+    {
+        var runner = new SetupRunner();
+        runner.Failures.Enqueue(new HyperVProcessOutput(1, HyperVScripts.ResultMarker + "{\"ok\":false,\"error\":\"AutomatedLab could not be loaded.\"}", "", false));
+
+        var result = await AllowLabRemotingAsync(runner);
+
+        Assert.EndsWith("AutomatedLab could not be loaded.", result.Error);
+        Assert.Empty(runner.Applied);
+    }
+
+    private static async Task<PlanResult> AllowLabRemotingAsync(SetupRunner runner, Action<PlanEvent>? onEvent = null)
+    {
         var plan = await new HostSetup(runner).BuildPlanAsync(HostSetup.AllowLabRemoting);
-        var log = new List<string>();
-
-        var result = await new PlanRunner(new FixedAccess(AccessLevel.Manage)).RunAsync(plan, new PlanApproval(plan.Id), new HostSetupExecutor(runner) { Pause = TimeSpan.Zero },
-            onEvent: e => { if (e is PlanEvent.Log line) log.Add(line.Message); });
-
-        Assert.Equal(expected, result.Outcome);
-        Assert.Equal(2, log.Count(l => l.Contains("PowerShell exited with code 5: Access is denied.", StringComparison.Ordinal)));
+        return await new PlanRunner(new FixedAccess(AccessLevel.Manage)).RunAsync(plan, new PlanApproval(plan.Id), new HostSetupExecutor(runner) { Pause = TimeSpan.Zero }, onEvent: onEvent);
     }
 
     [Fact]
@@ -238,45 +250,6 @@ public class ReadinessTests
         var plan = await new HostSetup(new SetupRunner()).BuildPlanAsync(HostSetup.CreateLabSources, @"D:\Labs\LabSources");
         Assert.Empty(plan.Blockers);
         Assert.Contains(new PropertyChange("Folder", null, @"D:\Labs\LabSources"), plan.Steps[0].Changes);
-    }
-
-    /// <summary>AutomatedLab runs programs from there as administrator, so nobody may change one while it is downloaded.</summary>
-    [Theory]
-    [InlineData("Set-Content \"$($P.folder)\\x.txt\" 'x'", true)]
-    [InlineData("throw 'no network'", false)] // the next attempt starts again
-    public async Task TheFolderForLabSources_HasItsRights_BeforeAnythingIsInIt(string download, bool works)
-    {
-        using var folder = new RightsFolder();
-        var setup = Assert.Single(HostSetup.CreateLabSources.Items).ApplyScript;
-        var script = HyperVScripts.ComposeWithoutHyperV($$"""
-            $folder = $P.modules
-            {{FakeModules.Create}}
-            {{FakeModules.NoLabSources}}
-            $env:PSModulePath = "$folder;$PSHOME\Modules"
-            function global:New-LabSourcesFolder {
-                param([switch]$Force)
-                $global:place = Get-PSFConfigValue -FullName AutomatedLab.LabSourcesLocation
-                $global:rights = (Get-Acl -LiteralPath $P.folder).Sddl
-                {{download}}
-            }
-            {{setup.Replace(new FolderRules(LabFolderKind.Sources).NewFolder, new FolderRules(LabFolderKind.Sources, RightsFolder.Me).NewFolder)}}
-            $global:LmResult = @{ place = $global:place; rights = $global:rights }
-            """);
-        var output = await new PowerShellProcessRunner().RunAsync(
-            new HyperVInvocation("labsources", script, JsonSerializer.Serialize(new { folder = folder[@"Labs\LabSources"], modules = folder["modules"] }), TimeSpan.FromMinutes(1)), CancellationToken.None);
-
-        var result = HyperVOperationResult.FromOutput("labsources", output);
-        Assert.Equal(works, result.Success);
-        Assert.Equal(works, File.Exists(folder[@"Labs\LabSources\x.txt"]));
-        Assert.Equal(works, Directory.Exists(folder[@"Labs\LabSources"]));
-        if (!works) return;
-
-        var data = result.GetData<Dictionary<string, string>>()!;
-        var rights = new RawSecurityDescriptor(data["rights"]);
-        Assert.Equal(folder[@"Labs\LabSources"], data["place"]);
-        Assert.True(rights.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclProtected));
-        Assert.Empty(new FolderRules(LabFolderKind.Sources, RightsFolder.Me).OthersWhoCanChange(rights, isDirectory: true));
-        Assert.True(folder.Inspect(@"Labs\LabSources", LabFolderKind.Sources).IsProtected);
     }
 
     [Fact]

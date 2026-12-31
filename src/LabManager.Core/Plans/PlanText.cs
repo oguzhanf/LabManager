@@ -24,9 +24,9 @@ public static class PlanText
         _ => null,
     };
 
-    /// <summary>A value before and after the step. What is new has none before, and what is deleted none after.</summary>
+    /// <summary>A value before and after the step. What is new only has one before when it replaces something, and what is deleted none after.</summary>
     public static (string? Before, string? After) ValuesOf(PropertyChange change, ChangeAction action) =>
-        (action == ChangeAction.Create ? null : change.Before ?? NotSet, action == ChangeAction.Delete ? null : change.After ?? NotSet);
+        (action == ChangeAction.Create ? change.Before : change.Before ?? NotSet, action == ChangeAction.Delete ? null : change.After ?? NotSet);
 
     /// <summary>How long the plan takes: "At least 1 h 15 min". Null when no step says it.</summary>
     public static string? TimeOf(ChangePlan plan)

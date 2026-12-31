@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using LabManager.Core.Folders;
-using LabManager.Core.PowerShell;
 using Microsoft.Win32.SafeHandles;
 
 namespace LabManager.Automation;
@@ -342,8 +341,8 @@ public static class SecureStateRoot
                     {
                         secure(info);
 
-                        // An installation can be working in its profile, and what is in there is never read again.
-                        if (info.IsDirectory && System.IO.Path.GetRelativePath(root, path) != CleanProfile.FolderName) Visit(path);
+                        // Jobs can be working with these files, and the app never reads one again.
+                        if (info.IsDirectory && System.IO.Path.GetRelativePath(root, path) != TemporaryFolder.FolderName) Visit(path);
                     }
                     finally
                     {

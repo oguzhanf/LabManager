@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using LabManager.Automation;
+using LabManager.Core.Security;
 
 namespace LabManager.App.Services;
 
@@ -434,7 +435,7 @@ public sealed class AppUpdateService(AutomationService automation)
     private static HttpClient CreateClient()
     {
         // Redirects are followed by hand (DownloadAsync) so each hop can be checked.
-        var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        var client = new HttpClient(TrustedHttp.CreateHandler())
         {
             Timeout = TimeSpan.FromMinutes(10),
         };

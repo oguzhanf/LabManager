@@ -32,25 +32,7 @@ function Get-AzureToken {
     param([int]$MinimumMinutes = 45)
 
     $signIn = $script:AzureJob.signIn
-    $start = New-Object System.Diagnostics.ProcessStartInfo
-    $start.FileName = "$($signIn.fileName)"
-    $start.Arguments = (@($signIn.arguments) + @($script:AzureJob.tenantId, "$MinimumMinutes") | ForEach-Object { '"{0}"' -f $_ }) -join ' '
-    $start.UseShellExecute = $false
-    $start.CreateNoWindow = $true
-    $start.RedirectStandardOutput = $true
-
-    $process = [System.Diagnostics.Process]::Start($start)
-    try {
-        $text = $process.StandardOutput.ReadToEnd()
-        $process.WaitForExit()
-    }
-    finally { $process.Dispose() }
-
-    $answer = $null
-    try { $answer = ConvertFrom-Json -InputObject $text -ErrorAction Stop } catch { }
-    if (-not $answer) { throw 'Lab Manager did not give the job a sign-in for Azure.' }
-    if ($answer.PSObject.Properties['error']) { throw "$($answer.error)" }
-
+    $answer = Invoke-App -Path "$($signIn.fileName)" -Arguments (@($signIn.arguments) + @($script:AzureJob.tenantId, "$MinimumMinutes")) -Purpose 'a sign-in for Azure'
     Add-Secret -Value "$($answer.token)"
     $answer
 }

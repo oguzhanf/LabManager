@@ -49,7 +49,10 @@
         <Border Grid.Row="2" Style="{StaticResource LmPanelStyle}">
             <Grid>
                 <ScrollViewer x:Name="Scroller">
-                    <StackPanel x:Name="Transcript" Spacing="14" MaxWidth="900" Padding="24,20,24,20" />
+                    <!-- Without it, the scroll area puts a short chat of limited width too far to the right. -->
+                    <Grid>
+                        <StackPanel x:Name="Transcript" Spacing="14" MaxWidth="900" Padding="24,20,24,20" />
+                    </Grid>
                 </ScrollViewer>
                 <design:EmptyState x:Name="Welcome" Glyph="&#xE8BD;" Title="What do you want to know or do?"
                                    Message="It sees your labs, machines, switches and jobs. What it wants to change is shown to you first.">

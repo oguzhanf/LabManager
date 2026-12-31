@@ -4,26 +4,26 @@ using LabManager.Core.Capabilities;
 using LabManager.Core.Folders;
 using LabManager.Core.Plans;
 using LabManager.Core.PowerShell;
+using LabManager.Core.Security;
+using LabManager.HyperV.Folders;
 
 namespace LabManager.HyperV.Readiness;
 
 /// <summary>
 /// One thing that can be installed or turned on. Its two scripts are constants. The check sets
-/// <c>$global:LmResult = @{ applied = ...; detail = ... }</c> and only reads.
+/// <c>$global:LmResult = @{ applied = ...; detail = ... }</c> and only reads. What is downloaded has no scripts: the app
+/// does that itself.
 /// </summary>
 public sealed record SetupItem(
-    string Id, string Kind, string Name, string Title, TimeSpan Expected, string ReversalNote, string CheckScript, string ApplyScript)
+    string Id, string Kind, string Name, string Title, TimeSpan Expected, string ReversalNote, string CheckScript = "", string ApplyScript = "")
 {
     /// <summary>What it changes in detail, for the review.</summary>
     public IReadOnlyList<PropertyChange> Changes { get; init; } = [];
 
-    /// <summary>
-    /// For what is installed with the commands of PowerShell for modules: the address it comes from. The review and the log
-    /// of the job show it, and the process that installs it gets a <see cref="CleanProfile"/>.
-    /// </summary>
-    public Func<ModuleSource, string>? From { get; init; }
+    /// <summary>For PowerShell modules, which <see cref="ModuleInstaller"/> installs with everything they need.</summary>
+    public IReadOnlyList<ModuleNeed> Needs { get; init; } = [];
 
-    /// <summary>How often it is tried before it counts as failed.</summary>
+    /// <summary>How often it is tried when PowerShell ends in the middle of it. An error that the script reports counts at once.</summary>
     public int Attempts { get; init; } = 1;
 }
 
@@ -46,12 +46,18 @@ public sealed record SetupPayload
 
     /// <summary>The version of AutomatedLab to install. Null for the newest.</summary>
     public string? Version { get; init; }
+
+    /// <summary>The releases to install, in this order. The review showed them, and nothing else is installed.</summary>
+    public IReadOnlyList<ModulePackage>? Packages { get; init; }
 }
 
 /// <summary>Everything the app can set up on this computer, and the plans that do it.</summary>
 /// <param name="modules">Where modules come from now. Null for the PowerShell Gallery.</param>
-public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceState>? modules = null)
+/// <param name="installer">Installs modules and downloads. Another one only for tests and sample data.</param>
+public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceState>? modules = null, ModuleInstaller? installer = null)
 {
+    private readonly ModuleInstaller _installer = installer ?? new ModuleInstaller(TrustedHttp.CreateHandler(followsRedirects: true));
+
     public const string PlanKind = "host.setup";
 
     /// <summary>One for all goals: Windows does not service two features at the same time.</summary>
@@ -85,59 +91,12 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
         Start-Service -Name vmms
         """);
 
-    private const string BeforeModules = CleanProfile.Check + """
-
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        """;
-
-    /// <summary>
-    /// Makes the source known in the new profile, as $from. PowerShell adds the gallery there by itself. A source can lead to
-    /// another address, so the one that PowerShell will use is compared with the one that the review showed.
-    /// </summary>
-    private const string UseSource = BeforeModules + """
-
-        $from = $P.source
-        if ($from.name -ne 'PSGallery') { Register-PSRepository -Name $from.name -SourceLocation $from.address -InstallationPolicy Trusted }
-        $known = Get-PSRepository -Name $from.name -ErrorAction SilentlyContinue
-        if (-not $known) { throw "$($from.address) does not answer like a source of PowerShell modules." }
-        if ("$($known.SourceLocation)".TrimEnd('/') -ne $from.address) { throw "Nothing was installed. $($from.address) leads to $($known.SourceLocation)." }
-        """;
-
-    // PackageManagement could say what it has, but it takes 15 seconds for that and loads what every program can put there.
-    private static readonly SetupItem NuGetProvider = new(
-        "provider:nuget", "Package provider", "NuGet", "Install the NuGet provider, which downloads PowerShell modules",
-        TimeSpan.FromMinutes(1), "Delete its folder in Program Files\\PackageManagement\\ProviderAssemblies.",
-        """
-        $programs = [Environment]::GetFolderPath('ProgramFiles')
-        $file = 'Microsoft.PackageManagement.NuGetProvider.dll'
-        $found = @(Get-Item -Path "$programs\PackageManagement\ProviderAssemblies\nuget\*\$file" -ErrorAction SilentlyContinue | Where-Object { ($_.Directory.Name -as [version]) -ge [version]'2.8.5.201' }) +
-            @(Get-Item -Path "$programs\WindowsPowerShell\Modules\PackageManagement\*\fullclr\$file" -ErrorAction SilentlyContinue)
-        $global:LmResult = @{ applied = ($found.Count -gt 0); detail = $(if ($found.Count) { $found[0].FullName } else { 'Not installed.' }) }
-        """,
-        $"""
-        {BeforeModules}
-        Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope AllUsers -Force
-        """)
-    {
-        From = _ => "https://go.microsoft.com/fwlink/?LinkID=627338, the address built into Windows PowerShell",
-    };
+    private const string DeleteModules = @"Delete the folders of these versions in Program Files\WindowsPowerShell\Modules.";
 
     private static readonly SetupItem AutomatedLab = new(
-        "module:automatedlab", "PowerShell module", "AutomatedLab", "Install AutomatedLab",
-        TimeSpan.FromMinutes(5), "Run 'Uninstall-Module AutomatedLab -AllVersions' in Windows PowerShell.",
-        """
-        $m = Get-Module -ListAvailable -Name AutomatedLab | Sort-Object Version -Descending | Select-Object -First 1
-        $isThere = $null -ne $m -and (-not $P.version -or $m.Version -ge [version]$P.version)
-        $global:LmResult = @{ applied = $isThere; detail = $(if ($m) { "Version $($m.Version)." } else { 'Not installed.' }) }
-        """,
-        $$"""
-        {{UseSource}}
-        $version = @{}
-        if ($P.version) { $version.RequiredVersion = $P.version }
-        Install-Module -Name AutomatedLab @version -Repository $from.name -Scope AllUsers -Force -AllowClobber -SkipPublisherCheck
-        """)
+        "module:automatedlab", "PowerShell module", "AutomatedLab", "Install AutomatedLab and what it needs", TimeSpan.FromMinutes(2), DeleteModules)
     {
-        From = source => source.Address,
+        Needs = [new ModuleNeed("AutomatedLab", VersionRange.Any)],
     };
 
     /// <summary>
@@ -159,30 +118,9 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
         """;
 
     private static readonly SetupItem LabSources = new(
-        "folder:labsources", "Folder", "LabSources", "Download the lab sources folder of AutomatedLab",
-        TimeSpan.FromMinutes(5), "Delete the folder.",
-        """
-        $global:LmResult = @{ applied = (Test-Path -LiteralPath $P.folder); detail = $P.folder }
-        """,
-        // AutomatedLab runs programs from this folder as administrator, so it has its rights before anything is in it.
-        // AutomatedLab copies into the folder that is set, when it exists. Otherwise it would only take a drive.
-        $$"""
-        {{ImportAutomatedLab}}
-        $rights = New-Object System.Security.AccessControl.DirectorySecurity
-        $rights.SetSecurityDescriptorSddlForm('{{new FolderRules(LabFolderKind.Sources).NewFolder}}')
-        $null = [System.IO.Directory]::CreateDirectory($P.folder, $rights)
-        try {
-            Set-PSFConfig -Module AutomatedLab -Name LabSourcesLocation -Value $P.folder
-            New-LabSourcesFolder -Force
-        }
-        catch {
-            # So that the next attempt starts again. A folder with something in it stays.
-            try { [System.IO.Directory]::Delete($P.folder) } catch { }
-            throw
-        }
-        """)
+        "folder:labsources", "Folder", "LabSources", "Download the lab sources folder of AutomatedLab", TimeSpan.FromMinutes(2), "Delete the folder.")
     {
-        Changes = [new("Can change it", null, "Administrators and Windows"), new("Can read it", null, "Every user of this computer")],
+        Changes = [new("From", null, LabSourcesFolder.Address), new("Can change it", null, "Administrators and Windows"), new("Can read it", null, "Every user of this computer")],
     };
 
     private static readonly SetupItem SshClient = new(
@@ -194,30 +132,10 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
         """,
         "Add-WindowsCapability -Online -Name 'OpenSSH.Client~~~~0.0.1.0'");
 
-    private static readonly string NeededAzureModules =
-        $"$needed = [ordered]@{{ {string.Join("; ", AzureLabModules.Needed.Select(m => $"'{m.Name}' = '{m.Version}'"))} }}";
-
-    private const string HasModule = "[bool](Get-Module -ListAvailable -Name $name | Where-Object { $_.Version -ge [version]$needed[$name] })";
-
     private static readonly SetupItem AzureModules = new(
-        "module:az", "PowerShell modules", "Azure modules", "Install the Azure modules that AutomatedLab needs",
-        TimeSpan.FromMinutes(10), "Run 'Uninstall-Module' for each of them in Windows PowerShell.",
-        $$"""
-        {{NeededAzureModules}}
-        $missing = @(foreach ($name in $needed.Keys) { if (-not {{HasModule}}) { $name } })
-        $global:LmResult = @{ applied = ($missing.Count -eq 0); detail = $(if ($missing.Count) { "Missing or too old: $($missing -join ', ')." } else { 'All are installed.' }) }
-        """,
-        $$"""
-        {{UseSource}}
-        {{NeededAzureModules}}
-        foreach ($name in $needed.Keys) {
-            if ({{HasModule}}) { continue }
-            Install-Module -Name $name -MinimumVersion $needed[$name] -Repository $from.name -Scope AllUsers -Force -AllowClobber
-        }
-        """)
+        "module:az", "PowerShell modules", "Azure modules", "Install the Azure modules that AutomatedLab needs", TimeSpan.FromMinutes(3), DeleteModules)
     {
-        Changes = [.. AzureLabModules.Needed.Select(m => new PropertyChange(m.Name, null, $"{m.Version} or newer"))],
-        From = source => source.Address,
+        Needs = [.. AzureLabModules.Needed.Select(m => new ModuleNeed(m.Name, VersionRange.AtLeast(m.Version)))],
     };
 
     private static readonly SetupItem LabRemoting = new(
@@ -252,8 +170,8 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
         ],
 
         // Each change makes Windows read the policies again. When it does so during the next change, access is denied, and
-        // AutomatedLab ends the whole process. What was set until then stays.
-        Attempts = 3,
+        // AutomatedLab ends the whole process. What was set until then stays, so the next attempt goes on from there.
+        Attempts = 5,
     };
 
     private const string RestartNote =
@@ -277,7 +195,7 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
 
     public static SetupGoal InstallAutomatedLab { get; } = new(
         "automatedlab", "Install AutomatedLab", "Installs the module that builds labs, for all users of this computer.",
-        CapabilityArea.Labs, [NuGetProvider, AutomatedLab], ["AutomatedLab is a community project under the MIT license."]);
+        CapabilityArea.Labs, [AutomatedLab], ["AutomatedLab is a community project under the MIT license."]);
 
     public static SetupGoal CreateLabSources { get; } = new(
         "labsources", "Create the lab sources folder", "Creates the folder where AutomatedLab looks for ISOs, tools and custom roles.",
@@ -290,7 +208,7 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
 
     public static SetupGoal InstallAzureModules { get; } = new(
         "azure-modules", "Install the Azure modules", "Installs what AutomatedLab needs for labs in Azure, for all users of this computer.",
-        CapabilityArea.Labs, [NuGetProvider, AzureModules], ["The modules are from Microsoft, under the Apache License 2.0."]);
+        CapabilityArea.Labs, [AzureModules], ["The modules are from Microsoft, under the Apache License 2.0."]);
 
     public static SetupGoal AllowLabRemoting { get; } = new(
         "lab-remoting", "Let AutomatedLab connect to machines", "AutomatedLab sets up machines over PowerShell remoting, and they pass the credentials on. Without it, AutomatedLab loads no lab.",
@@ -319,6 +237,16 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
         BuildPlanAsync = cancellationToken => BuildPlanAsync(goal, folder, cancellationToken),
     };
 
+    /// <summary>A newer version of AutomatedLab as a fix for its capability.</summary>
+    /// <param name="from">The version that is installed.</param>
+    public CapabilityFix FixForUpdate(string from, string to) => new()
+    {
+        Id = $"setup.{InstallAutomatedLab.Id}-update",
+        Title = "Update AutomatedLab",
+        Description = $"Installs version {to} beside {from}.",
+        BuildPlanAsync = cancellationToken => BuildUpdateAsync(from, to, cancellationToken),
+    };
+
     /// <summary>Looks at what is already there and plans the rest.</summary>
     public Task<ChangePlan> BuildPlanAsync(SetupGoal goal, string? folder = null, CancellationToken cancellationToken = default) =>
         PlanAsync(goal, new SetupPayload { Folder = folder }, cancellationToken);
@@ -336,7 +264,7 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
 
     private async Task<ChangePlan> PlanAsync(SetupGoal goal, SetupPayload wanted, CancellationToken cancellationToken)
     {
-        var source = goal.Items.Any(i => i.From is not null) ? Modules : null;
+        var source = goal.Items.Any(i => i.Needs.Count > 0) ? Modules : null;
         wanted = wanted with { Source = source?.Source };
 
         var blockers = new List<string>();
@@ -344,28 +272,33 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
         if (needsFolder) blockers.Add("No drive has enough room for ISOs. Free 40 GB, or choose a folder in Settings, under Lab folders.");
         if (source?.WhyChoose is { } why) blockers.Add($"{why} Choose in Settings where Lab Manager gets modules.");
 
-        var payload = PlanJson.ToElement(wanted);
         var steps = new List<ChangeStep>();
-
         foreach (var item in needsFolder ? [] : goal.Items)
         {
             var resource = new PlanResource(item.Kind, item.Name, Location: "This computer");
-            var check = await CheckAsync(item, payload, cancellationToken);
+            var check = await CheckAsync(item, PlanJson.ToElement(wanted), cancellationToken);
+            if (check.State == StepCheckState.Applied)
+            {
+                steps.Add(ChangeStep.Unchanged(item.Id, resource, $"{item.Name} is already there"));
+                continue;
+            }
 
-            steps.Add(check.State == StepCheckState.Applied
-                ? ChangeStep.Unchanged(item.Id, resource, $"{item.Name} is already there")
-                : new ChangeStep
-                {
-                    Id = item.Id,
-                    Action = ChangeAction.Create,
-                    Resource = resource,
-                    Title = item.Title,
-                    Changes = [.. ChangesOf(item, wanted)],
-                    IsDestructive = false,
-                    IsReversible = true,
-                    ReversalNote = item.ReversalNote,
-                    ExpectedDuration = item.Expected,
-                });
+            // No source is asked before the user has chosen one.
+            if (item.Needs.Count > 0 && source!.WhyChoose is null)
+                wanted = wanted with { Packages = await _installer.FindAsync(source.Source, NeedsOf(item, wanted.Version), cancellationToken) };
+
+            steps.Add(new ChangeStep
+            {
+                Id = item.Id,
+                Action = ChangeAction.Create,
+                Resource = resource,
+                Title = item.Title,
+                Changes = [.. ChangesOf(item, wanted)],
+                IsDestructive = false,
+                IsReversible = true,
+                ReversalNote = item.ReversalNote,
+                ExpectedDuration = item.Expected,
+            });
         }
 
         return new ChangePlan
@@ -382,52 +315,86 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
             Blockers = blockers,
             RunsAlone = goal.RunsAlone,
             CreatedAt = DateTimeOffset.UtcNow,
-            Payload = payload,
+            Payload = PlanJson.ToElement(wanted),
         };
     }
 
-    private static IEnumerable<PropertyChange> ChangesOf(SetupItem item, SetupPayload wanted)
+    /// <summary>An update names the version that the user has read about.</summary>
+    private static IReadOnlyList<ModuleNeed> NeedsOf(SetupItem item, string? version) =>
+        item == AutomatedLab && version is not null ? [new ModuleNeed("AutomatedLab", VersionRange.Exactly(version))] : item.Needs;
+
+    private IEnumerable<PropertyChange> ChangesOf(SetupItem item, SetupPayload wanted)
     {
         if (item == LabSources) yield return new PropertyChange("Folder", null, wanted.Folder);
         foreach (var change in item.Changes) yield return change;
+        if (item.Needs.Count == 0) yield break;
 
-        if (item == AutomatedLab && wanted.Version is { } version) yield return new PropertyChange("Version", null, version);
-        if (AddressOf(item, wanted) is { } address) yield return new PropertyChange("From", null, address);
+        // What was asked for comes before what it brings along.
+        yield return new PropertyChange("From", null, wanted.Source!.Address);
+        foreach (var package in (wanted.Packages ?? []).OrderBy(p => !item.Needs.Any(n => n.Name.Equals(p.Name, StringComparison.OrdinalIgnoreCase))).ThenBy(p => p.Name))
+            yield return new PropertyChange(package.Name, _installer.FindInstalled(package.Name), package.Version);
     }
 
-    /// <summary>The address that the item comes from, or null for one that is not a module.</summary>
-    internal static string? AddressOf(SetupItem item, SetupPayload wanted) =>
-        item.From?.Invoke(wanted.Source ?? throw new InvalidOperationException("The plan does not say where modules come from."));
+    /// <summary>Reads what the plan carries, and refuses what no plan of this class has in it.</summary>
+    private static SetupPayload Read(JsonElement payload)
+    {
+        var wanted = PlanJson.FromElement<SetupPayload>(payload);
+        if (wanted.Folder is { } folder && LabFolderFinder.FindProblem(folder) is { } problem) throw new InvalidOperationException(problem);
+        if (wanted.Version is { } version && ModuleVersions.Parse(version) is null) throw new InvalidOperationException($"'{version}' is not a version.");
+        if (wanted.Source is { } source && ModuleSource.From(source.Name, source.Address) != source)
+            throw new InvalidOperationException($"Modules cannot come from {source}.");
+        return wanted;
+    }
 
     internal async Task<StepCheck> CheckAsync(SetupItem item, JsonElement payload, CancellationToken cancellationToken)
     {
-        var result = await RunAsync(item, item.CheckScript, payload, TimeSpan.FromMinutes(3), needsCleanProfile: false, cancellationToken);
+        var wanted = Read(payload);
+        if (item == LabSources) return Directory.Exists(wanted.Folder) ? StepCheck.Applied(wanted.Folder) : StepCheck.NotApplied($"{wanted.Folder} is not there.");
+        if (item.Needs.Count > 0)
+        {
+            var missing = wanted.Packages is { } packages ? packages.Where(p => !_installer.IsInstalled(p)).Select(p => p.Name)
+                : NeedsOf(item, null).Where(n => !_installer.IsInstalled(n)
+                    || (wanted.Version is { } version && ModuleVersions.IsNewer(_installer.FindInstalled(n.Name), version))).Select(n => n.Name);
+            var names = string.Join(", ", missing);
+            return names.Length == 0 ? StepCheck.Applied("Installed.") : StepCheck.NotApplied($"Not installed: {names}.");
+        }
+
+        var result = await RunAsync(item, item.CheckScript, payload, TimeSpan.FromMinutes(3), cancellationToken);
         var found = result.GetData<CheckResult>() ?? throw new InvalidOperationException($"The check of {item.Name} returned nothing.");
         return found.Applied ? StepCheck.Applied(found.Detail) : StepCheck.NotApplied(found.Detail);
     }
 
-    internal Task ApplyAsync(SetupItem item, JsonElement payload, CancellationToken cancellationToken) =>
-        RunAsync(item, item.ApplyScript, payload, TimeSpan.FromMinutes(60), needsCleanProfile: item.From is not null, cancellationToken);
+    /// <summary>The address that something is downloaded from, or null.</summary>
+    internal static string? AddressOf(SetupItem item, SetupPayload wanted) =>
+        item == LabSources ? LabSourcesFolder.Address : item.Needs.Count > 0 ? wanted.Source?.Address : null;
+
+    /// <param name="onProgress">Gets a text and how much is done, from 0 to 1.</param>
+    internal Task ApplyAsync(SetupItem item, JsonElement payload, Action<string, double?> onProgress, CancellationToken cancellationToken)
+    {
+        var wanted = Read(payload);
+        if (item == LabSources)
+            return LabSourcesFolder.CreateAsync(_installer, new FolderTree(LabFolderKind.Sources), wanted.Folder!, onProgress, cancellationToken);
+        if (item.Needs.Count > 0)
+            return _installer.InstallAsync(wanted.Packages ?? throw new InvalidOperationException("The plan does not say which modules to install."), onProgress, cancellationToken);
+
+        return RunAsync(item, item.ApplyScript, payload, TimeSpan.FromMinutes(60), cancellationToken);
+    }
 
     internal static SetupItem Find(string id) =>
         Items.TryGetValue(id, out var item) ? item : throw new InvalidOperationException($"This version cannot set up '{id}'.");
 
-    private async Task<HyperVOperationResult> RunAsync(
-        SetupItem item, string script, JsonElement payload, TimeSpan timeout, bool needsCleanProfile, CancellationToken cancellationToken)
+    private async Task<HyperVOperationResult> RunAsync(SetupItem item, string script, JsonElement payload, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        var wanted = PlanJson.FromElement<SetupPayload>(payload);
-        if (wanted.Folder is { } folder && LabFolderFinder.FindProblem(folder) is { } problem) throw new InvalidOperationException(problem);
-        if (wanted.Version is { } version && !Version.TryParse(version, out _))
-            throw new InvalidOperationException($"'{version}' is not a version.");
-        if (wanted.Source is { } source && ModuleSource.From(source.Name, source.Address) != source)
-            throw new InvalidOperationException($"Modules cannot come from {source}.");
-
-        var output = await runner.RunAsync(
-            new HyperVInvocation(item.Id, HyperVScripts.ComposeWithoutHyperV(script), payload.GetRawText(), timeout) { NeedsCleanProfile = needsCleanProfile },
-            cancellationToken);
+        var output = await runner.RunAsync(new HyperVInvocation(item.Id, HyperVScripts.ComposeWithoutHyperV(script), payload.GetRawText(), timeout), cancellationToken);
         var result = HyperVOperationResult.FromOutput(item.Id, output);
-        return result.Success ? result : throw new InvalidOperationException($"{item.Name}: {result.Error}");
+        if (result.Success) return result;
+
+        var error = $"{item.Name}: {result.Error}";
+        throw output.TimedOut || output.StdOut.Contains(HyperVScripts.ResultMarker, StringComparison.Ordinal) ? new InvalidOperationException(error) : new EndedEarlyException(error);
     }
+
+    /// <summary>PowerShell ended before its script did, so the script reports nothing.</summary>
+    internal sealed class EndedEarlyException(string message) : InvalidOperationException(message);
 
     private sealed record CheckResult(bool Applied, string Detail = "");
 
@@ -441,9 +408,10 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
 }
 
 /// <summary>Applies setup plans, one item after the other, in the process of the plan job.</summary>
-public sealed class HostSetupExecutor(IHyperVProcessRunner runner) : IPlanExecutor
+/// <param name="installer">Another one only for tests.</param>
+public sealed class HostSetupExecutor(IHyperVProcessRunner runner, ModuleInstaller? installer = null) : IPlanExecutor
 {
-    private readonly HostSetup _setup = new(runner);
+    private readonly HostSetup _setup = new(runner, installer: installer);
 
     /// <summary>Between two attempts.</summary>
     internal TimeSpan Pause { get; init; } = TimeSpan.FromSeconds(5);
@@ -461,10 +429,10 @@ public sealed class HostSetupExecutor(IHyperVProcessRunner runner) : IPlanExecut
         {
             try
             {
-                await _setup.ApplyAsync(item, PayloadOf(context), cancellationToken);
+                await _setup.ApplyAsync(item, PayloadOf(context), context.ReportProgress, cancellationToken);
                 return;
             }
-            catch (InvalidOperationException ex) when (attempt < item.Attempts)
+            catch (HostSetup.EndedEarlyException ex) when (attempt < item.Attempts)
             {
                 context.Log($"This is tried again. {ex.Message}", PlanLogLevel.Warning);
                 await Task.Delay(Pause, cancellationToken);
