@@ -333,7 +333,10 @@ App.NavigateTo("ModifyLab", new ModifyLabRequest("lab1", "Routing", "lab1")); //
 - `SampleData/InMemoryArm.cs` is a subscription in memory. It is as strict as Azure where that matters: an update loses
   what it does not send, a resource in use cannot be deleted, and a change based on an old version is refused. The tests
   run against it, and the sample build shows it.
-- The sample app shows other states with `--azure out`, `--azure expired` and `--azure none` (no app registration).
+- The sample app shows other states with `--azure out`, `--azure expired`, `--azure confirm` (Azure wants a stronger sign-in)
+  and `--azure none` (no app registration).
+- `tools/sample-forms.ps1` opens the forms in the sample app, fills them in, and takes a picture of each and of its review.
+  A new form needs one line in its table.
 - The sign-in is tested with the real MSAL library against a stand-in for the sign-in service.
 - The bodies of network requests are compared with Microsoft's typed models, a package that only the tests use.
 - The jobs run in Windows PowerShell 5.1 with `StandIns/FakeAutomatedLab.ps1`. Where it matters, that calls the same

@@ -26,7 +26,10 @@ param(
 
     # A commit message with [pictures] in it, [pictures Home LabDetail:lab1] for these pages only, or
     # [pictures Labs Labs=View] for a page at another access level.
-    [Parameter(ParameterSetName = 'Pictures', Mandatory)] [string] $PicturesFor
+    [Parameter(ParameterSetName = 'Pictures', Mandatory)] [string] $PicturesFor,
+
+    # A commit message with [forms] in it, [forms rule nat] for these forms only, or [forms rule Dark] for dark pictures.
+    [Parameter(ParameterSetName = 'Forms', Mandatory)] [string] $FormsFor
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -45,6 +48,11 @@ function Write-Annotation([string] $Kind, [string[]] $Lines) {
 
 function Limit([string] $Text, [int] $Length) {
     if ($Text.Length -gt $Length) { $Text.Substring(0, $Length) + '…' } else { $Text }
+}
+
+<# Says how to get what is in the folder 'pictures'. #>
+function Show-Pictures([string] $Of) {
+    Write-Annotation notice "$(@(Get-ChildItem pictures -Filter *.png).Count) pictures of $Of. To get them: gh run download $env:GITHUB_RUN_ID -n pictures -D artifacts/pictures"
 }
 
 <# Says whether it worked. #>
@@ -159,6 +167,24 @@ switch ($PSCmdlet.ParameterSetName) {
         Set-DisplayResolution -Width 1920 -Height 1080 -Force
         # The first start of a page with a map takes longest here.
         tools/sample-screenshots.ps1 -Pages $pages -Levels $levels -OutDir pictures -NoBuild -SettleSeconds 8
-        Write-Annotation notice "$(@(Get-ChildItem pictures -Filter *.png).Count) pictures of $(($pages + $levels) -join ', '). To get them: gh run download $env:GITHUB_RUN_ID -n pictures -D artifacts/pictures"
+        Show-Pictures (($pages + $levels) -join ', ')
+    }
+
+    'Forms' {
+        $words = @(if ($FormsFor -match '\[forms([^\]]*)\]') { $Matches[1] -split '[\s,]+' | Where-Object { $_ -match '\w' } })
+        $themes = @($words | Where-Object { $_ -in 'Light', 'Dark' })
+        $forms = @($words | Where-Object { $_ -notin 'Light', 'Dark' })
+        $isGood = $true
+
+        Set-DisplayResolution -Width 1920 -Height 1080 -Force
+        try {
+            tools/sample-forms.ps1 -Forms $forms -Themes ($themes ? $themes : 'Light') -OutDir pictures -NoBuild
+        }
+        catch {
+            Write-Annotation error "$_"
+            $isGood = $false
+        }
+        Show-Pictures ($forms ? "the forms $($forms -join ', ')" : 'all forms')
+        if (-not $isGood) { exit 1 }
     }
 }
