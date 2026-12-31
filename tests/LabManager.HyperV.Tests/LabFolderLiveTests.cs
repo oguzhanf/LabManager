@@ -30,6 +30,8 @@ public sealed partial class LabFolderLiveTests(ITestOutputHelper output) : IAsyn
     /// are built on it. One runs, one is off and has a checkpoint, and one is saved.
     /// </summary>
     public Task InitializeAsync() => RealHost.AskAsync($$"""
+        $null = New-Item '{{_root}}' -ItemType Directory
+        {{WriteDownRefusals}}
         foreach ($folder in '{{Machines}}', '{{Sources}}\ISOs') { $null = New-Item $folder -ItemType Directory -Force }
         $null = icacls '{{_root}}' /grant '*S-1-5-32-545:(OI)(CI)M' /t
         $null = New-VHD -Path '{{BaseImage}}' -SizeBytes 1GB -Dynamic
@@ -47,6 +49,26 @@ public sealed partial class LabFolderLiveTests(ITestOutputHelper output) : IAsyn
         Remove-Item '{{_root}}' -Recurse -Force
         exit 0
         """);
+
+    /// <summary>
+    /// Lets Windows write down whom it refuses something in the folder. "Access is denied" says neither to whom, nor which
+    /// file and right it is about.
+    /// </summary>
+    private string WriteDownRefusals => $$"""
+        foreach ($what in '{0CCE921D-69AE-11D9-BED3-505054503030}', '{0CCE9223-69AE-11D9-BED3-505054503030}') { $null = auditpol /set "/subcategory:$what" /failure:enable }
+        $rights = Get-Acl '{{_root}}' -Audit
+        $everyone = New-Object Security.Principal.SecurityIdentifier 'S-1-1-0'
+        $rights.AddAuditRule((New-Object Security.AccessControl.FileSystemAuditRule($everyone, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Failure')))
+        Set-Acl '{{_root}}' $rights
+        """;
+
+    private async Task<string> ReadRefusalsAsync() => string.Join('\n', await RealHost.AskAsync($$"""
+        Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4656; StartTime = (Get-Date).AddMinutes(-1) } -ErrorAction SilentlyContinue | ForEach-Object {
+            $data = @{}
+            foreach ($part in ([xml]$_.ToXml()).Event.EventData.Data) { $data[$part.Name] = $part.'#text' }
+            if ($data.ObjectName -like '{{_root}}*') { "Refused: $($data.AccessMask) on '$($data.ObjectName)' to $($data.SubjectUserName) in $($data.ProcessName)" }
+        } | Select-Object -Unique
+        """));
 
     /// <summary>PowerShell that makes a machine like AutomatedLab does: with a disk of its own that is based on an image.</summary>
     private string NewMachine(string name) => $$"""
@@ -255,8 +277,9 @@ public sealed partial class LabFolderLiveTests(ITestOutputHelper output) : IAsyn
     private async Task DoAsync(string what, Task<HyperVOperationResult> operation)
     {
         var result = await operation;
-        output.WriteLine($"{(result.Success ? "Done" : "FAILED")}: {what}. {result.Error}");
-        Assert.True(result.Success, $"{what}: {result.Error}");
+        var problem = result.Success ? "" : $" {result.Error}\n{await ReadRefusalsAsync()}";
+        output.WriteLine($"{(result.Success ? "Done" : "FAILED")}: {what}.{problem}");
+        Assert.True(result.Success, what + problem);
     }
 
     private async Task StartAsync(params string[] machines)
