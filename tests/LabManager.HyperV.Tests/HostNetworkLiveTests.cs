@@ -422,7 +422,7 @@ public sealed partial class HostNetworkLiveTests(ITestOutputHelper output) : IAs
         const string windows = """
             "answers on: $(@(Get-DhcpServerv4Binding | Where-Object { $_.BindingState } | ForEach-Object { $_.InterfaceAlias }) -join ', ')"
             Get-DhcpServerv4Scope | ForEach-Object {
-                "$($_.ScopeId) $($_.Name): $($_.StartRange) to $($_.EndRange), $($_.State)"
+                "$($_.ScopeId) $($_.Name): $($_.StartRange) to $($_.EndRange), active: $("$($_.State)" -eq 'Active')"
                 Get-DhcpServerv4OptionValue -ScopeId $_.ScopeId | Where-Object { $_.OptionId -in 3, 6, 15 } | Sort-Object OptionId | ForEach-Object { "option $($_.OptionId): $($_.Value -join ', ')" }
             }
             """;
@@ -433,7 +433,7 @@ public sealed partial class HostNetworkLiveTests(ITestOutputHelper output) : IAs
             Router = A("192.168.150.1"), DnsServers = [A("192.168.150.10"), A("192.168.150.11")], DnsSuffix = "contoso.com",
         };
         string[] options = ["option 3: 192.168.150.1", "option 6: 192.168.150.10, 192.168.150.11", "option 15: contoso.com"];
-        string[] complete = ["answers on: vEthernet (net1)", "192.168.150.0 Lab 1: 192.168.150.100 to 192.168.150.200, Active", .. options];
+        string[] complete = ["answers on: vEthernet (net1)", "192.168.150.0 Lab 1: 192.168.150.100 to 192.168.150.200, active: True", .. options];
 
         await _host.ApplyAsync(v => HostNetworkPlanner.SetDhcpScope(v, SwitchOf(v, "net1"), scope));
         Assert.Equal(complete, await RealHost.AskAsync(windows));
@@ -453,7 +453,7 @@ public sealed partial class HostNetworkLiveTests(ITestOutputHelper output) : IAs
         Assert.StartsWith("192.168.150.1", lease.SingleOrDefault());
 
         var changed = await _host.ApplyAsync(v => HostNetworkPlanner.SetDhcpScope(v, SwitchOf(v, "net1"), scope with { Name = "Lab", Last = A("192.168.150.180"), Router = null, IsActive = false }));
-        Assert.Equal(["answers on: vEthernet (net1)", "192.168.150.0 Lab: 192.168.150.100 to 192.168.150.180, InActive", .. options[1..]], await RealHost.AskAsync(windows));
+        Assert.Equal(["answers on: vEthernet (net1)", "192.168.150.0 Lab: 192.168.150.100 to 192.168.150.180, active: False", .. options[1..]], await RealHost.AskAsync(windows));
 
         await _host.UndoAsync(changed);
         Assert.Equal(complete, await RealHost.AskAsync(windows));

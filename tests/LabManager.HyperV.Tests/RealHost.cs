@@ -109,7 +109,7 @@ internal sealed class RealHost(ITestOutputHelper output)
         foreach (var step in plan.Steps.Reverse().Where(s => changes.ContainsKey(s.Id)))
         {
             var undo = changes[step.Id].Reverse() ?? throw new InvalidOperationException($"Nothing takes this back: {step.Title}");
-            var result = await RunAsync(Plan(NetworkPlanPart.For(undo)));
+            var result = await RunAsync(Plan(NetworkPlanPart.For(undo with { Notice = CutOffNotice.WillNotBeUndone })));
             Assert.True(result.Succeeded, result.Error);
         }
     }
@@ -168,9 +168,32 @@ internal sealed class RealHost(ITestOutputHelper output)
         return await AskAsync("wsl.exe -d linux -u root sh /mnt/d/OtherComputer/script.sh; if ($LASTEXITCODE -ne 0) { throw \"The script ended with code $LASTEXITCODE.\" }");
     }
 
-    /// <summary>"yes" when it gets a page from a web server on the internet.</summary>
-    public static async Task<string> OtherReachesInternetAsync() =>
-        (await OnOtherComputerAsync("wget -T 5 -q -O /dev/null http://example.com 2>/dev/null && echo yes || echo no")).Single();
+    /// <summary>"yes" when it gets a page from a web server on the internet. Otherwise the output says what is in the way.</summary>
+    public async Task<string> OtherReachesInternetAsync()
+    {
+        var answer = (await OnOtherComputerAsync("wget -T 5 -q -O /dev/null http://example.com 2>/dev/null && echo yes || echo no")).Single();
+        output.WriteLine($"The other computer reaches the internet: {answer}");
+        if (answer == "yes") return answer;
+
+        foreach (var line in await OnOtherComputerAsync("""
+            ip -4 addr show eth0 | grep inet
+            ip route
+            grep nameserver /etc/resolv.conf
+            nslookup example.com 2>&1 | tail -n 3
+            wget -T 5 -O /dev/null http://1.1.1.1 2>&1 | head -n 2
+            ip neigh
+            """)) output.WriteLine($"  there: {line}");
+        foreach (var line in await AskAsync("""
+            Get-NetNat | ForEach-Object { "NAT $($_.Name) $($_.InternalIPInterfaceAddressPrefix), active $($_.Active)" }
+            Get-NetIPInterface -AddressFamily IPv4 | ForEach-Object { "$($_.InterfaceAlias): forwarding $($_.Forwarding), metric $($_.InterfaceMetric), $($_.ConnectionState)" }
+            Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 | ForEach-Object { "default route through $($_.NextHop) on $($_.InterfaceAlias), metric $($_.RouteMetric)" }
+            Get-NetUDPEndpoint -LocalPort 53, 67 -ErrorAction SilentlyContinue | ForEach-Object { "UDP $($_.LocalAddress):$($_.LocalPort) $((Get-Process -Id $_.OwningProcess).ProcessName)" }
+            Get-Service WinNat, SharedAccess, hns, DHCPServer, RemoteAccess -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Status)" }
+            Get-NetFirewallProfile | ForEach-Object { "firewall $($_.Name): $($_.Enabled), in $($_.DefaultInboundAction), out $($_.DefaultOutboundAction)" }
+            Get-HnsNetwork | ForEach-Object { "network $($_.Name) $($_.Type) $($_.Subnets.AddressPrefix)" }
+            """)) output.WriteLine($"  here: {line}");
+        return answer;
+    }
 
     /// <summary>
     /// Someone at the other computer signs in to this host. The client runs in a process of its own, because what a

@@ -470,10 +470,11 @@ public static partial class HostNetworkPlanner
             + (now.Platform.IsRemoteSession ? " That includes your own session, so stay connected during this time." : "")
             + (change is RouteChange { After: { NextHop: { } router, Destination.Length: > 0 } } ? $" {router} has to answer for that. If it does not, the change is not made." : ""));
 
-        var part = NetworkPlanPart.For(change with { Notice = CutOffNotice.WillBeUndone }, said, blockers);
+        var atRisk = change.FindDiverted(now);
+        var part = NetworkPlanPart.For(change with { Notice = CutOffNotice.WillBeUndone, AtRisk = atRisk }, said, blockers);
 
         // A session that has ended shows only after a while, so the step takes the whole time.
-        return !now.Platform.IsRemoteSession && !change.FindDiverted(now).Any(p => p.IsRemoteDesktop) ? part
+        return !now.Platform.IsRemoteSession && !atRisk.Any(p => p.IsRemoteDesktop) ? part
             : part with { Steps = part.Steps.Select(s => s with { ExpectedDuration = s.ExpectedDuration + NetworkChange.ConnectionReturnTime }).ToList() };
     }
 }

@@ -24,30 +24,30 @@ public sealed partial class HostNetworkLiveTests
     public async Task AMachineBehindTheNatNetwork_ReachesTheInternet_AndDoesNotWithoutIt()
     {
         await AddNet1WithOtherComputerAsync(useNat: true);
-        Assert.Equal("yes", await RealHost.OtherReachesInternetAsync());
+        Assert.Equal("yes", await _host.OtherReachesInternetAsync());
 
         var deleted = await _host.ApplyAsync(v => HostNetworkPlanner.DeleteNat(v.Network, NatChange.SharedName));
-        Assert.Equal("no", await RealHost.OtherReachesInternetAsync());
+        Assert.Equal("no", await _host.OtherReachesInternetAsync());
 
         await _host.UndoAsync(deleted);
-        Assert.Equal("yes", await RealHost.OtherReachesInternetAsync());
+        Assert.Equal("yes", await _host.OtherReachesInternetAsync());
     }
 
     /// <summary>WSL has the same kind of network as the Default Switch, which Windows Server does not have.</summary>
     [ThrowawayHostFact]
     public async Task WslKeepsItsNetwork_NextToOurs_AndIsLeftAlone()
     {
-        Assert.Equal("yes", await RealHost.OtherReachesInternetAsync());
+        Assert.Equal("yes", await _host.OtherReachesInternetAsync());
 
         await _host.ApplyAsync(v => HostNetworkPlanner.CreateNetwork(v, new NewNetwork { Name = "net1", Range = Range }));
-        Assert.Equal("yes", await RealHost.OtherReachesInternetAsync());
+        Assert.Equal("yes", await _host.OtherReachesInternetAsync());
 
         var view = await _host.ReadAsync();
         var wsl = Assert.Single(view.Network.Switches, s => view.Network.FindOwner(s)?.Feature == SystemFeature.Wsl);
         Assert.Contains("belongs to WSL", HostNetworkPlanner.DeleteSwitch(view, wsl.Id).Blockers.Single());
 
         await _host.ApplyAsync(v => HostNetworkPlanner.DeleteSwitch(v, SwitchOf(v, "net1")));
-        Assert.Equal("yes", await RealHost.OtherReachesInternetAsync());
+        Assert.Equal("yes", await _host.OtherReachesInternetAsync());
     }
 
     [ThrowawayHostFact]

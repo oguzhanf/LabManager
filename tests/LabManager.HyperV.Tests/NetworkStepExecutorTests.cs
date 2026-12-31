@@ -694,6 +694,24 @@ public class NetworkStepExecutorTests
         }
     }
 
+    [Theory]
+    [InlineData("10.8.0.5", 445, "The connection with 10.8.0.5 did not come back", 2)]
+    [InlineData("10.7.0.21", null, "The Remote Desktop user at 10.7.0.21 is not connected any more.", 0)]
+    public async Task AConnectionThatEndedAfterTheReview_IsStillUnderItsPromise(string address, int? port, string error, int operations)
+    {
+        var part = HostNetworkPlanner.SetRoute(Lab1.WithPeer(address, port, remoteDesktop: port is null), P("10.0.0.0/8"), A("192.168.100.4"));
+
+        // Closed by the other side, or dropped for a moment. Nothing on the host shows it now.
+        var host = new FakeHost(Lab1);
+        var connection = new FakeConnection(host) { Answers = p => host.Now.FindRouteTo(p.Address)!.IsDefault };
+
+        var (result, _) = await RunAsync(part, Services(host, connection: connection));
+
+        Assert.StartsWith(error, result.Error);
+        Assert.Equal(operations, host.Operations.Count);
+        Assert.Equal(Lab1.Routes, host.Now.Routes);
+    }
+
     [Fact]
     public async Task ARouterThatIsOff_StopsTheChange_BecauseTheLossWouldComeWhenItStarts()
     {

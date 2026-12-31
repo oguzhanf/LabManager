@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using LabManager.Core.Models;
 using LabManager.Core.Networking;
 using LabManager.Core.Plans;
@@ -32,13 +34,18 @@ public sealed class HostConnectionLiveTests(ITestOutputHelper output) : IAsyncLi
 
         async Task WatchAsync()
         {
-            var answered = true;
+            var (answered, had) = (true, "");
             while (!stop.IsCancellationRequested)
             {
+                var has = string.Join(", ", NetworkInterface.GetAllNetworkInterfaces().Where(i => i.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+                    .SelectMany(i => i.GetIPProperties().UnicastAddresses).Select(a => a.Address).Where(a => a.AddressFamily == AddressFamily.InterNetwork));
+                if (has != had) Say($"This host has {has}.");
+                had = has;
+
                 var answers = await HostConnection.AnswersDnsAsync(server, CancellationToken.None);
                 if (answers != answered) Say(answers ? "The DNS server answers again." : "The DNS server does not answer.");
                 answered = answers;
-                await Task.Delay(500);
+                await Task.Delay(300);
             }
         }
 

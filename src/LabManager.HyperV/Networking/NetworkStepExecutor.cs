@@ -85,7 +85,8 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (change.FindRisks(now).Count == 0)
+        // What the review promised holds, also when nobody is connected at this moment.
+        if (change.Notice != CutOffNotice.WillBeUndone && change.FindRisks(now).Count == 0)
         {
             await RunAsync(change, now);
             return;
@@ -139,7 +140,7 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
     /// </exception>
     private async Task<Contacts> FindContactsAsync(NetworkChange change, HostNetwork now, CancellationToken cancellationToken)
     {
-        var diverted = change.FindDiverted(now);
+        var diverted = change.FindDiverted(now).Union(change.AtRisk).ToList();
         var network = services.Connection.TestAsync(now, cancellationToken);
         var answers = await Task.WhenAll(diverted.Select(p => services.Connection.AnswersAsync(p, cancellationToken)));
 
@@ -151,6 +152,7 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
         // All of them are reached in the same new way, so one that answers is enough.
         var silent = diverted.Where(p => p.IsServer).Select(p => p.Address).Distinct().ToList();
         var problem = contacts.HasRemoteUser == false ? "Nobody is connected to the session in which Lab Manager runs."
+            : FindMissingUser(contacts, now) is { } user ? $"The Remote Desktop user at {user} is not connected any more."
             : !contacts.Network.Works && contacts.HasRemoteUser is null ? "Neither the router nor a DNS server of this host answers a test."
             : silent.Count > 0 && contacts.Servers.Count == 0 ? $"This change affects the connection with {string.Join(", ", silent.Take(3))}, which does not answer a test."
             : null;
@@ -159,6 +161,10 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
             ? contacts
             : throw new InvalidOperationException($"{problem} So a lost connection would not be noticed, and the change could not be undone. It was not made.");
     }
+
+    /// <summary>One whose session has ended, as far as this host still knows.</summary>
+    private static Ipv4Address? FindMissingUser(Contacts contacts, HostNetwork now) =>
+        contacts.RemoteUsers.FirstOrDefault(u => !now.Peers.Any(p => p.IsRemoteDesktop && p.Address == u.Address))?.Address;
 
     /// <summary>Makes a change that can cut off the host, and undoes it when a connection does not come back.</summary>
     private async Task RunGuardedAsync(NetworkChange change, HostNetwork now, Contacts before, PlanContext context)
@@ -224,21 +230,20 @@ public sealed class NetworkStepExecutor(IReadOnlyDictionary<string, NetworkChang
     private async Task<string?> FindLossAsync(Contacts before)
     {
         var now = await services.Reader.ReadAsync(HostNetworkParts.Adapters | HostNetworkParts.Routes | HostNetworkParts.Peers);
+
+        // While a new router is silent, Windows uses the earlier one. Then the other tests say nothing about the new one.
+        if (now.FindDefaultRoute() is { NextHop: { } router } route && router != before.Router && now.FindInterface(route.InterfaceId) is { } adapter
+            && !await services.Connection.IsThereAsync(router, adapter.Index))
+            return $"The connection with the router {router}";
+
         var network = services.Connection.TestAsync(now);
         var answers = await Task.WhenAll(before.Servers.Select(p => services.Connection.AnswersAsync(p)));
 
         if (!(await network).IsAsGoodAs(before.Network)) return "The network connection of this host";
         if (before.HasRemoteUser == true && services.Connection.HasRemoteUser() == false) return "Your remote session";
+        if (FindMissingUser(before, now) is { } user) return $"The Remote Desktop session from {user}";
 
-        if (before.RemoteUsers.FirstOrDefault(u => !now.Peers.Any(p => p.IsRemoteDesktop && p.Address == u.Address)) is { } user)
-            return $"The Remote Desktop session from {user.Address}";
-
-        if (before.Servers.Where((_, i) => !answers[i]).FirstOrDefault() is { } server) return $"The connection with {server.Address}";
-
-        // While a new router is silent, Windows uses the earlier one. Then all of this says nothing about the new one.
-        return now.FindDefaultRoute() is { NextHop: { } router } route && router != before.Router && now.FindInterface(route.InterfaceId) is { } adapter
-               && !await services.Connection.IsThereAsync(router, adapter.Index)
-            ? $"The connection with the router {router}" : null;
+        return before.Servers.Where((_, i) => !answers[i]).FirstOrDefault() is { } server ? $"The connection with {server.Address}" : null;
     }
 
     /// <summary>Makes the change and waits until Windows shows it. Returns whether it does.</summary>
