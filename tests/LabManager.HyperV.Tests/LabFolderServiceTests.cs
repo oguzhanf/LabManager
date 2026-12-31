@@ -31,7 +31,8 @@ public sealed class LabFolderServiceTests : IDisposable
         public LabFolderSettings GetOwn() => own ?? new();
     }
 
-    private LabFolderService Service(AccessLevel level = AccessLevel.Manage, LabFolderSettings? own = null) => new(_store, new FixedAccess(level), new Computer(own));
+    private LabFolderService Service(AccessLevel level = AccessLevel.Manage, LabFolderSettings? own = null) =>
+        new(_store, new FixedAccess(level), new Computer(own), RightsFolder.Me);
 
     [Fact]
     public void AChoice_IsUsed_AndCanBeTakenBack()
@@ -52,7 +53,7 @@ public sealed class LabFolderServiceTests : IDisposable
     public void AFolderThatWasFound_IsUsedFromThenOn()
     {
         var computer = new Computer();
-        var service = new LabFolderService(_store, new FixedAccess(AccessLevel.Manage), computer);
+        var service = new LabFolderService(_store, new FixedAccess(AccessLevel.Manage), computer, RightsFolder.Me);
         computer.Drives.Add(new("X:", 100L << 30, HasSources: true));
         Assert.Equal(@"X:\LabSources", service.Current.Sources);
 

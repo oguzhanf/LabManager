@@ -416,17 +416,18 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
         var output = await RunAsync("""
             $script:Administrators = @($script:Administrators | Where-Object { $_ -ne $testAccount })
             Set-LabFolders @{ folders = [pscustomobject]@{ labSources = "$env:ProgramData\LabSources"; machines = "$env:ProgramData\Machines" } }
-            foreach ($check in { Assert-LabSources }, { Assert-MachineFolder -Path $script:Folders.machines }, { Assert-TrustedLab -LabName 'lab1' }, { Find-ProblemAt -Path "$env:ProgramData\new.ps1" -Kind 'Sources' }) {
+            foreach ($check in { Find-ProblemInFolder -Path $script:Folders.labSources -Kind 'Sources' }, { Assert-LabSources }, { Assert-MachineFolder -Path $script:Folders.machines },
+                { Assert-TrustedLab -LabName 'lab1' }, { Find-ProblemAt -Path "$env:ProgramData\new.ps1" -Kind 'Sources' }) {
                 try { & $check } catch { "$_" }
             }
             """);
 
         string[] answers = [.. output.Where(l => !l.StartsWith("CALL ", StringComparison.Ordinal))];
-        Assert.Equal(4, answers.Length);
+        Assert.Equal(5, answers.Length);
         Assert.StartsWith($"'{Path.Combine(_programData, "LabSources")}' can be changed by programs that you run without administrator rights.", answers[0]);
-        Assert.StartsWith($"'{Path.Combine(_programData, "Machines")}' can be changed by programs that you run", answers[1]);
-        Assert.StartsWith("The folder with the labs, '", answers[2]);
-        Assert.Contains("can be created by programs that you run", answers[3]);
+        Assert.All(answers[1..3], answer => Assert.StartsWith($"'{_programData}' can be renamed by programs that you run", answer));
+        Assert.StartsWith("The folder with the labs, '", answers[3]);
+        Assert.Contains("can be created by programs that you run", answers[4]);
     }
 
     /// <summary>Windows itself has such links, and LinkType is empty for them, as for a file that is no link.</summary>

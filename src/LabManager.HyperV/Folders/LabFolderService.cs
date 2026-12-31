@@ -61,7 +61,8 @@ public sealed class LabFolderProbe : ILabFolderProbe
 }
 
 /// <summary>The folders that labs are built from and in: those that the user chose, or else what Lab Manager finds.</summary>
-public sealed class LabFolderService(ILabFolderStore store, IAccessPolicy access, ILabFolderProbe computer)
+/// <param name="administrators">Another account only in tests.</param>
+public sealed class LabFolderService(ILabFolderStore store, IAccessPolicy access, ILabFolderProbe computer, string administrators = AclTrust.Administrators)
 {
     private readonly Lock _saving = new();
     /// <summary>What the user chose. Nothing for a folder that Lab Manager finds.</summary>
@@ -112,7 +113,7 @@ public sealed class LabFolderService(ILabFolderStore store, IAccessPolicy access
             if (LabFolderFinder.FindProblem(folder) is { } problem) return problem;
             if (!drives.Any(d => folder.StartsWith(d.Name + "\\", StringComparison.OrdinalIgnoreCase)))
                 return $"The drive of '{folder}' cannot hold labs. Use a drive that is built into this computer and has NTFS or ReFS, because only these keep rights for files.";
-            if (new FolderTree(kind).FindProblemAbove(folder) is { } above) return $"'{folder}' cannot be protected: {above} Or choose a folder directly on a drive.";
+            if (new FolderTree(kind, administrators).FindProblemAbove(folder) is { } above) return $"'{folder}' cannot be protected: {above} Or choose a folder directly on a drive.";
         }
 
         return LabFolderFinder.FindOverlap(LabFolderFinder.Find(wanted, drives));
