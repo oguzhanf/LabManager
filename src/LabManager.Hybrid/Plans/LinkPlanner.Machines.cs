@@ -150,9 +150,17 @@ public sealed partial class LinkPlanner
 
         if (now is { Kind: not WayOutKind.None, Problem: null })
         {
-            _draft.Block(_facts.PublicAddress.Problem is { } unknown
-                ? $"It is not known whether '{gateway.Name}' reaches the internet. {unknown}"
-                : $"'{gateway.Name}' does not reach the internet, although its way out through {now.Title} looks right.{PublicAddressService.Explain(_facts.PublicAddress.Value?.MachineProblem)} Check its firewall and the network of this host.");
+            // A tunnel that is up needs no other proof.
+            if (machine.FindInterface(_link.HyperV.InterfaceName) is { IsConnected: true }) return;
+
+            var (unknown, said) = (_facts.PublicAddress.Problem, PublicAddressService.Explain(_facts.PublicAddress.Value?.MachineProblem));
+
+            // Some networks block the service that tells the address. Who knows the address does not need it.
+            if (_link.HyperV.PublicEndpoint.Source == PublicAddressSource.Entered)
+                _draft.Warn($"It is not known whether '{gateway.Name}' reaches the internet. {unknown ?? $"Its way out through {now.Title} looks right.{said}"} The plan goes on, because you entered the public address.");
+            else
+                _draft.Block(unknown is not null ? $"It is not known whether '{gateway.Name}' reaches the internet. {unknown}"
+                    : $"'{gateway.Name}' does not reach the internet, although its way out through {now.Title} looks right.{said} Check its firewall and the network of this host.");
             return;
         }
 

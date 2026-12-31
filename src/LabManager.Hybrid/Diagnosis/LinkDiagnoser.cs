@@ -43,6 +43,11 @@ public sealed class LinkDiagnoser
     private string MachineName => _link.HyperV.Gateway?.Name ?? "";
     private VpnErrorKind Error => _isConnected || _interface is null ? VpnErrorKind.None : VpnErrors.KindOf(_interface.LastError);
 
+    /// <summary>True when the last attempt got something back from Azure, on whichever port.</summary>
+    private bool HasAnswer => _machine?.LastAttempt is AttemptProgress.Answered or AttemptProgress.NoAnswerOn4500 || IsAnswer(Error);
+
+    private static bool IsAnswer(VpnErrorKind error) => error is VpnErrorKind.DifferentKeys or VpnErrorKind.DifferentEncryption or VpnErrorKind.DifferentVersion or VpnErrorKind.Refused;
+
     /// <summary>What the lab should reach. A public range that the link does not use is not missing: see <see cref="CheckPublicRanges"/>.</summary>
     private IReadOnlyList<Ipv4Prefix> AzureRanges => [.. (_facts.Network.Value?.LinkedRanges ?? []).Except(_unusedPublic.Select(p => p.Range))];
 
@@ -186,10 +191,13 @@ public sealed class LinkDiagnoser
             return;
         }
 
-        if (_facts.PublicAddress.Problem is { } problem && way?.Problem is null)
-            NotChecked(id, title, problem);
-        else if (_isConnected)
+        // The service that tells the address can be blocked where nothing else is.
+        if (_isConnected)
             Fine(id, title, "The tunnel is up, so the machine reaches Azure.");
+        else if (HasAnswer && way?.Problem is null)
+            Fine(id, title, "Azure answered the last attempt, so the machine reaches it.");
+        else if (_facts.PublicAddress.Problem is { } problem && way?.Problem is null)
+            NotChecked(id, title, problem);
         else
             Problem(id, title, $"'{MachineName}' does not reach the internet. {way?.Problem ?? "Its settings look right, so a firewall in the machine or on this host may block it."}",
                 way is { Kind: not (WayOutKind.ExternalSwitch or WayOutKind.DefaultSwitch), Problem: not null } ? LinkAspects.WayOut : LinkAspects.None,
@@ -211,7 +219,7 @@ public sealed class LinkDiagnoser
         if (_isConnected)
             Fine(id, title, "The tunnel is up, so Azure expects the right address.", [evidence[0]]);
         else if (_facts.PublicAddress.Value is not { } seen)
-            NotChecked(id, title, _facts.PublicAddress.Problem ?? "The machine does not reach the internet, so its public address is not known.", evidence);
+            NotChecked(id, title, _facts.PublicAddress.Problem ?? $"{PublicAddressService.Host} did not answer, so the public address is not known.", evidence);
         else if (seen.Single is not { } single)
             Problem(id, title, $"The public address changes from request to request: {string.Join(", ", seen.Addresses)}. Azure accepts the tunnel from one address only.",
                 advice: "Give this host's network one address that stays, for example with a NAT gateway that has a single public IP.", evidence: evidence);
@@ -315,7 +323,7 @@ public sealed class LinkDiagnoser
             return;
         }
 
-        if (attempt == AttemptProgress.Answered || Error is VpnErrorKind.DifferentKeys or VpnErrorKind.DifferentEncryption or VpnErrorKind.DifferentVersion or VpnErrorKind.Refused)
+        if (attempt == AttemptProgress.Answered || IsAnswer(Error))
         {
             Fine(id, title, "Azure answered the last attempt, so the packets get there and back.", LastError());
             return;

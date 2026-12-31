@@ -238,6 +238,18 @@ public class LinkDiagnoserTests
     }
 
     [Fact]
+    public void AMachineThatAzureAnswers_HasAWayOut_AlsoWhenTheAddressServiceIsBlocked()
+    {
+        var facts = Healthy with { PublicAddress = Reading.Of(new PublicAddressFacts { Addresses = [A("198.51.100.7")], Source = PublicAddressSource.Host, MachineProblem = "The operation has timed out." }) };
+        string? CauseOf(long error, AttemptProgress attempt) => LinkDiagnoser.Diagnose(Link, Down(facts, error, attempt)).Cause?.Id;
+
+        Assert.Equal("shared-key", CauseOf(13801, AttemptProgress.Unknown));
+        Assert.Equal("ports", CauseOf(809, AttemptProgress.NoAnswerOn4500));
+        Assert.Equal("way-out", CauseOf(809, AttemptProgress.NoAnswerOn500));
+        Assert.Equal(CheckResult.Fine, Check(facts with { PublicAddress = Reading.Unknown<PublicAddressFacts>("Something answered in its place.") }, "way-out").Result);
+    }
+
+    [Fact]
     public void ARepair_KeepsWhatSomeoneChangedInAzure()
     {
         // Someone resized the gateway and added a range since the link was made.

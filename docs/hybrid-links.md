@@ -53,7 +53,8 @@ The Hyper-V end always starts the tunnel, so it works through NAT and needs no p
 
 Azure has to know the public address that the tunnel comes from. Lab Manager asks for it from inside the gateway
 machine, at `api.ipify.org`, over three separate connections and without a proxy. It does that only when you look the
-address up, diagnose a link or apply a plan. You can enter another address or a DNS name instead.
+address up, diagnose a link or apply a plan. You can enter another address or a DNS name instead. If your network blocks the
+service, the plan then warns that nobody has checked the way out, and goes on.
 
 One Azure gateway needs a different address for each link, and all labs behind this host's NAT share one. So a second
 lab joins the link that is there: the gateway machine gets an adapter on that lab's switch.

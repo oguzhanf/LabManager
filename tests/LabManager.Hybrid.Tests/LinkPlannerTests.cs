@@ -157,6 +157,24 @@ public class LinkPlannerTests
                         "Windows said: An existing connection was forcibly closed by the remote host. Check its firewall and the network of this host.", Plan(facts).Blockers);
     }
 
+    [Fact]
+    public void ABlockedAddressService_StopsNeitherAUserWhoKnowsTheAddress_NorATunnelThatIsUp()
+    {
+        var silent = Reading.Of(new PublicAddressFacts { Addresses = [A("198.51.100.7")], Source = PublicAddressSource.Host, MachineProblem = "The operation has timed out." });
+        var entered = Link with { HyperV = Link.HyperV with { PublicEndpoint = new PublicEndpoint { Address = A("198.51.100.7"), Source = PublicAddressSource.Entered } } };
+
+        var plan = Plan(Unlinked with { PublicAddress = silent }, wanted: entered);
+        Assert.Empty(plan.Blockers);
+        Assert.Contains("azure:gateway", plan.Changing());
+        Assert.Contains("It is not known whether 'lab1-GW1' reaches the internet. Its way out through the NAT of this host looks right. It asked api.ipify.org for its public address, and " +
+                        "Windows said: The operation has timed out. The plan goes on, because you entered the public address.", plan.Warnings);
+
+        // A firewall that opens encrypted connections answers in its place.
+        Assert.Empty(Plan(Unlinked with { PublicAddress = Reading.Unknown<PublicAddressFacts>("Something answered in its place.") }, wanted: entered).Blockers);
+
+        Assert.Empty(Plan(Healthy with { PublicAddress = silent }, KnownLink).Blockers);
+    }
+
     [Theory]
     [InlineData("Microsoft Windows 11 Enterprise", false, 26100, "needs Windows Server")]
     [InlineData("Microsoft Windows Server 2012 R2 Datacenter", true, 9600, "Windows Server 2016 or later")]
