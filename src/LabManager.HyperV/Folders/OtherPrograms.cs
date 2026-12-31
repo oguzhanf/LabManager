@@ -49,7 +49,8 @@ internal static class OtherPrograms
 
     /// <summary>
     /// Whether a process has any file open with the right to change its rights. Which one that is stays open: Windows only
-    /// tells that through a handle of the same process. One that does not tell counts.
+    /// tells that through a handle of the same process. One that does not tell counts. Explorer and Command Prompt never
+    /// have one. PowerShell always has one for a pipe, so a console of it that is in the folder counts as well.
     /// </summary>
     private static bool CouldChangeRights(int id)
     {

@@ -164,12 +164,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: See what Windows says about open files
-        env:
-          LABMANAGER_LIVE_CHANGES: 1
-        run: .github/scripts/build.ps1 -Tests HyperV -Named OpenHandleLiveTests
-      - if: ${{ !cancelled() }}
-        run: .github/scripts/live.ps1 -ShowOutput
       - name: Protect folders that machines use, like the app does
         env:
           LABMANAGER_LIVE_CHANGES: 1
