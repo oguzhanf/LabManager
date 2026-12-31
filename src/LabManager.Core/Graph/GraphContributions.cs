@@ -105,9 +105,16 @@ public sealed class GraphComposer(
     {
         try
         {
-            var contribution = await Task.Run(() => contributor.ContributeAsync(overview, cancellationToken), cancellationToken)
-                .WaitAsync(_timeout, cancellationToken);
-            return (contribution, null);
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var work = Task.Run(() =>
+            {
+                started.SetResult();
+                return contributor.ContributeAsync(overview, cancellationToken);
+            }, cancellationToken);
+
+            // On a busy computer it can take seconds until a thread is free. That time is not the contributor's.
+            await started.Task.WaitAsync(cancellationToken);
+            return (await work.WaitAsync(_timeout, cancellationToken), null);
         }
         catch (TimeoutException)
         {
