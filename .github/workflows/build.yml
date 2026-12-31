@@ -123,7 +123,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: .github/scripts/live.ps1 -ShowOutput
 
-  # Temporary: one of these tests can take the machine off the network for good.
+  # Temporary: what takes WSL's way out away, and what brings it back.
   network-parts:
     name: Networks, ${{ matrix.part }}
     if: contains(github.event.head_commit.message, '[network-parts]')
@@ -134,32 +134,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - part: addresses
-            tests: Addresses_AreUsedAndSaved AnAddressThatAnotherComputerHas TheDnsSettingsOfAnAdapter
+        part: [dhcp, wsl-steps, wsl-service]
     steps:
-      - name: How long ipconfig waits for an answer
-        timeout-minutes: 12
-        run: |
-          foreach ($isDeleted in $false, $true) {
-              New-VMSwitch -Name probe -SwitchType Internal | Out-Null
-              Start-Sleep -Seconds 8
-              $clock = [Diagnostics.Stopwatch]::StartNew()
-              $asking = Start-Process "$env:SystemRoot\System32\ipconfig.exe" -ArgumentList '/renew', '"vEthernet (probe)"' -WindowStyle Hidden -PassThru
-              Start-Sleep -Seconds 5
-              "After 5 s it has ended: $($asking.HasExited). The adapter is deleted now: $isDeleted"
-              if ($isDeleted) { Remove-VMSwitch -Name probe -Force }
-              $ends = $asking.WaitForExit(240000)
-              "It ends by itself: $ends, after $([int] $clock.Elapsed.TotalSeconds) s"
-              if (-not $ends) { $asking.Kill(); "It can be ended: $($asking.WaitForExit(10000))" }
-              Get-VMSwitch | Where-Object Name -EQ probe | Remove-VMSwitch -Force
-          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: .github/scripts/live.ps1 -AddComputer
-      - run: .github/scripts/live.ps1 -GuardConnection
-      - run: foreach ($name in '${{ matrix.tests }}' -split ' ') { .github/scripts/build.ps1 -Tests HyperV -Named "HostNetworkLiveTests.$name" }
+      - run: .github/scripts/explore.ps1 ${{ matrix.part }}
       - if: ${{ !cancelled() }}
         run: .github/scripts/live.ps1 -ShowOutput
 
@@ -204,6 +185,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: See what Windows says about open files
+        env:
+          LABMANAGER_LIVE_CHANGES: 1
+        run: .github/scripts/build.ps1 -Tests HyperV -Named OpenHandleLiveTests
+      - if: ${{ !cancelled() }}
+        run: .github/scripts/live.ps1 -ShowOutput
       - name: Protect folders that machines use, like the app does
         env:
           LABMANAGER_LIVE_CHANGES: 1
