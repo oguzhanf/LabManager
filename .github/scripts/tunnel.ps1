@@ -21,9 +21,10 @@
 [CmdletBinding()]
 param(
     # Basic: a gateway of the size Basic, and a lab that has no way out yet. Creates, uses and removes the link.
-    # Lasting: the same link, over a restart, an outage and some minutes without traffic.
+    # Lasting: the same link, over a restart, an outage and some minutes without traffic. The machine is set up like
+    #   AutomatedLab's role Routing. It has no desktop, so AutomatedLab's NAT does not work there.
     # Repairs: the same link, broken in every way that the diagnosis knows.
-    # Router: VpnGw1AZ, and a machine that is also the router of the lab, set up like AutomatedLab's role Routing.
+    # Router: VpnGw1AZ, and a machine that is also the router of the lab, with AutomatedLab's NAT.
     [Parameter(Mandatory)] [ValidateSet('Basic', 'Lasting', 'Repairs', 'Router')] [string] $Scenario
 )
 $ErrorActionPreference = 'Stop'
@@ -292,7 +293,7 @@ try {
     Part 'Routing and Remote Access' {
         $features = @{ 'azgw' = @{ Name = 'DirectAccess-VPN', 'Routing', 'RSAT-RemoteAccess-PowerShell' } }
         # The same restarts as in Install-LabRouting, and the same features without the tools for other roles.
-        if ($Scenario -eq 'Router') { $features['lab1-RT1'] = @{ Name = 'Routing', 'RSAT-RemoteAccess'; IncludeAllSubFeature = $true } }
+        if ($Scenario -in 'Router', 'Lasting') { $features['lab1-RT1'] = @{ Name = 'Routing', 'RSAT-RemoteAccess'; IncludeAllSubFeature = $true } }
         $jobs = foreach ($name in $features.Keys) {
             Invoke-Command -VMName $name -Credential $account -AsJob -ArgumentList $features[$name] { param($Wanted) "Needs a restart: $((Install-WindowsFeature @Wanted).RestartNeeded)" }
         }
@@ -306,10 +307,12 @@ try {
         Wait-Until 'An answer of the address service' 2 {
             "$(curl.exe --silent --insecure --max-time 5 --resolve api.ipify.org:443:203.0.113.100 https://api.ipify.org/)" -eq '203.0.113.1'
         }
-        if ($Scenario -eq 'Router') {
-            $outside = (Get-VMNetworkAdapter -VMName lab1-RT1 | Where-Object SwitchName -EQ inet).MacAddress -replace '(..)(?!$)', '$1:'
+        if ($features['lab1-RT1']) {
+            $outside = (Get-VMNetworkAdapter -VMName lab1-RT1 | Sort-Object { $_.SwitchName -ne 'inet' } | Select-Object -First 1).MacAddress -replace '(..)(?!$)', '$1:'
             Invoke-Guest lab1-RT1 $becomeRouter $outside | Out-Host
             Restart-Guest lab1-RT1
+        }
+        if ($Scenario -eq 'Router') {
             $nat = @(Invoke-Guest lab1-RT1 { netsh.exe routing ip nat dump } | Where-Object { $_ -match 'interface .*mode=full' })
             if (-not $nat) { throw 'The router has no NAT.' }
             Write-Host "The NAT of the router: $($nat.Trim() -join '; ')"

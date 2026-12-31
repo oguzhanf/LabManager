@@ -208,11 +208,21 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
         .. host.Problems.Select(p => $"not read: {p}"),
     ];
 
-    private const string DescribeMachine = """
+    /// <summary>How Routing and Remote Access is set up, by AutomatedLab or by the app.</summary>
+    public const string DescribeService = """
+        $access = Get-RemoteAccess -ErrorAction SilentlyContinue
+        "Remote Access: routing $($access.RoutingStatus), tunnels $($access.VpnS2SStatus), clients $($access.VpnStatus)"
+        Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\RemoteAccess\Parameters -ErrorAction SilentlyContinue | ForEach-Object { "Router type $($_.RouterType), modern stack $($_.ModernStackEnabled)" }
+        Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue | Get-ItemProperty -ErrorAction SilentlyContinue |
+            Where-Object { $_.ComponentId -eq 'ms_agilevpnminiport' } | ForEach-Object { "Ports for IKEv2: $($_.WanEndpoints), for clients $($_.EnableForRas), for tunnels $($_.EnableForRouting)" }
+        "Services: $(('RemoteAccess', 'RasMan', 'IKEEXT' | ForEach-Object { $s = Get-Service $_ -ErrorAction SilentlyContinue; "$_ $($s.Status) $($s.StartType)" }) -join ', ')"
+
+        """;
+
+    private const string DescribeMachine = DescribeService + """
         if (Get-Command Get-VpnS2SInterface -ErrorAction SilentlyContinue) {
             Get-VpnS2SInterface -ErrorAction SilentlyContinue | Format-List Name, Destination, AdminStatus, ConnectionState, LastError, IPv4Subnet, Persistent, IdleDisconnect*, NumberOfTries, RetryInterval, CustomPolicy, *Method, *Constants, *Group, SA*, UnreachabilityReason | Out-String -Width 200
         }
-        "Service: $((Get-Service RemoteAccess -ErrorAction SilentlyContinue).Status) $((Get-Service RemoteAccess -ErrorAction SilentlyContinue).StartType), IKEEXT: $((Get-Service IKEEXT).Status)"
         Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -ne '127.0.0.1' } | ForEach-Object { "address $($_.IPAddress)/$($_.PrefixLength) on $($_.InterfaceAlias)" }
         Get-NetRoute -AddressFamily IPv4 | Where-Object { $_.DestinationPrefix -notmatch '^(127|224|255)|/32$' } | ForEach-Object { "route $($_.DestinationPrefix) through $($_.NextHop) on $($_.InterfaceAlias), metric $($_.RouteMetric)" }
         Get-NetIPsecMainModeSA -ErrorAction SilentlyContinue | Format-List LocalEndpoint, RemoteEndpoint, LocalFirstId, RemoteFirstId, CipherAlgorithm, HashAlgorithm, GroupId | Out-String -Width 200
