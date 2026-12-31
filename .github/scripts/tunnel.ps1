@@ -298,6 +298,9 @@ try {
         }
         $jobs | Receive-Job -Wait -AutoRemoveJob | Out-Host
         Restart-Guest $features.Keys
+        foreach ($name in $features.Keys) {
+            Wait-Until "The end of the installation in $name" 10 { try { -not (Invoke-Guest $name { Get-WindowsFeature | Where-Object InstallState -EQ InstallPending }) } catch { } }
+        }
 
         Invoke-Guest azgw $becomeAzure | Out-Host
         Wait-Until 'An answer of the address service' 2 {

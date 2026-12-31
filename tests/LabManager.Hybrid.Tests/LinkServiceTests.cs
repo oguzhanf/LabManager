@@ -215,7 +215,7 @@ public class LinkServiceTests : IDisposable
         var report = await _world.Service.DiagnoseAsync(before, null, default);
         Assert.Equal("ALS2S", report.Link.HyperV.InterfaceName);
         Assert.True(report.Diagnosis.IsConnected);
-        Assert.Equal(["gateway", "shared-key"], report.Diagnosis.Checks.Where(c => c.Result == CheckResult.Warning).Select(c => c.Id));
+        Assert.Equal(["gateway", "interface", "shared-key"], report.Diagnosis.Checks.Where(c => c.Result == CheckResult.Warning).Select(c => c.Id));
 
         // Azure refuses a new key while the gateway has a retired size, so the plan moves it first.
         var repair = await _world.Service.PlanRepairAsync(before, LinkAspects.Key, KeySource.Generated, null, default);
