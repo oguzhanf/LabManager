@@ -2,6 +2,7 @@ using LabManager.Core.Models;
 using LabManager.Core.Networking;
 using LabManager.Core.Plans;
 using LabManager.Hybrid.Diagnosis;
+using LabManager.Hybrid.Machines;
 using LabManager.Hybrid.Model;
 using LabManager.Hybrid.Storage;
 
@@ -151,7 +152,7 @@ public sealed partial class LinkPlanner
         {
             _draft.Block(_facts.PublicAddress.Problem is { } unknown
                 ? $"It is not known whether '{gateway.Name}' reaches the internet. {unknown}"
-                : $"'{gateway.Name}' does not reach the internet, although its way out through {now.Title} looks right. Check its firewall and the network of this host.");
+                : $"'{gateway.Name}' does not reach the internet, although its way out through {now.Title} looks right.{PublicAddressService.Explain(_facts.PublicAddress.Value?.MachineProblem)} Check its firewall and the network of this host.");
             return;
         }
 

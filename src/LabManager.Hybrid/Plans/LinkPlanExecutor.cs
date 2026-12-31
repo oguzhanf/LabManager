@@ -112,8 +112,8 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
         if (_payload is { SeenAddress: { } planned, Link.HyperV.Gateway: { } gateway })
         {
             context.ReportProgress("Checking the public address");
-            var seen = await _machines.FindPublicAddressAsync(gateway, _services.PublicAddress, cancellationToken)
-                ?? throw new PlanOutOfDateException($"'{gateway.Name}' no longer reaches the internet. Nothing was changed.");
+            var (seen, reason) = await _machines.FindPublicAddressAsync(gateway, _services.PublicAddress, cancellationToken);
+            if (seen is null) throw new PlanOutOfDateException($"'{gateway.Name}' no longer reaches the internet. Nothing was changed.{PublicAddressService.Explain(reason)}");
             EnsureAddress(gateway, seen, planned);
         }
 

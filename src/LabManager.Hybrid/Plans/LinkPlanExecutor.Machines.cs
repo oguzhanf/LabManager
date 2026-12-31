@@ -29,8 +29,8 @@ public sealed partial class LinkPlanExecutor
                 return Judge(added.Count > 0 && (await _machines.ReadGatewayAsync(add.Machine, null, ct)).Addresses.Contains(add.Address));
 
             case OpenWayOut open:
-                if (await _machines.FindPublicAddressAsync(open.Machine, _services.PublicAddress, ct) is not { } seen)
-                    return StepCheck.NotApplied($"'{open.Machine.Name}' does not reach the internet.");
+                var (address, problem) = await _machines.FindPublicAddressAsync(open.Machine, _services.PublicAddress, ct);
+                if (address is not { } seen) return StepCheck.NotApplied($"'{open.Machine.Name}' does not reach the internet.{PublicAddressService.Explain(problem)}");
                 EnsureAddress(open.Machine, seen, open.SeenAs);
                 return StepCheck.Applied($"Seen on the internet as {seen.Single}");
 

@@ -303,9 +303,10 @@ public sealed class LinkReader(LinkSources sources)
     /// </summary>
     private Task<Reading<PublicAddressFacts>> ReadPublicAddressAsync(Reading<GatewayMachineFacts> machine, CancellationToken ct) =>
         Reading.TryAsync(async () =>
-            machine.Value is { } known && await _machines.FindPublicAddressAsync(known.Machine, sources.PublicAddress, ct) is { } seen
-                ? seen
-                : await sources.PublicAddress.AskFromHostAsync(ct));
+        {
+            var (seen, problem) = machine.Value is { } known ? await _machines.FindPublicAddressAsync(known.Machine, sources.PublicAddress, ct) : default;
+            return seen ?? (await sources.PublicAddress.AskFromHostAsync(ct) is { } fromHost ? fromHost with { MachineProblem = problem } : null);
+        });
 
     private async Task<IReadOnlyList<LabMachineFacts>> ReadLabMachinesAsync(
         LinkDefinition link, IReadOnlyList<string> names, IReadOnlyList<Lab> labs, Reading<HostNetwork> network, CancellationToken ct)

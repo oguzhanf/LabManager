@@ -345,7 +345,7 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, ILinkPric
         {
             try
             {
-                if (await _machines.FindPublicAddressAsync(gateway, sources.PublicAddress, ct) is { } seen) return seen;
+                if ((await _machines.FindPublicAddressAsync(gateway, sources.PublicAddress, ct)).Seen is { } seen) return seen;
             }
             catch (Exception ex) when (ex is GuestException or AccessDeniedException)
             {

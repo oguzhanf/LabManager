@@ -68,15 +68,16 @@ internal sealed class LinkMachines(IGuestRunner guests)
         };
     }
 
-    /// <summary>Asks an address service from inside the machine. Null when the machine cannot reach the internet.</summary>
-    public async Task<PublicAddressFacts?> FindPublicAddressAsync(
+    /// <summary>Asks an address service from inside the machine.</summary>
+    /// <returns>No address when the machine got no answer, and then what Windows said there.</returns>
+    public async Task<(PublicAddressFacts? Seen, string? Problem)> FindPublicAddressAsync(
         MachineRef machine, PublicAddressService service, CancellationToken ct)
     {
         var addresses = await service.ResolveAsync(ct);
         var reply = await RunAsync<AddressReply>(machine, MachineScripts.FindPublicAddress, Quick, ct,
             ("service", PublicAddressService.Host), ("addresses", addresses), ("count", PublicAddressService.Connections));
 
-        return service.Judge(reply.Answers.Select(a => (a.Address, a.Certificates)).ToList(), PublicAddressSource.Machine);
+        return (service.Judge(reply.Answers.Select(a => (a.Address, a.Certificates)).ToList(), PublicAddressSource.Machine), reply.Problem);
     }
 
     public async Task<LabMachineFacts> ReadMachineAsync(MachineRef machine, CancellationToken ct)

@@ -121,6 +121,9 @@ public sealed record PublicAddressFacts
     /// <summary>Whether the gateway machine or this host asked.</summary>
     public required PublicAddressSource Source { get; init; }
 
+    /// <summary>What Windows said in the gateway machine when it got no answer, so this host asked. Null otherwise.</summary>
+    public string? MachineProblem { get; init; }
+
     public Ipv4Address? Single => Addresses is [var only] ? only : null;
 }
 

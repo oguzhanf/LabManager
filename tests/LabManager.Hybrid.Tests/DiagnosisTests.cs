@@ -471,6 +471,17 @@ public class LinkRepairTests : IDisposable
     }
 
     [Fact]
+    public async Task AMachineThatGetsNoAnswerFromTheInternet_SaysWhatWindowsSaidThere()
+    {
+        await _world.LinkedAsync();
+        _world.Gateway.DefaultGateway = null;
+        _world.Redial();
+
+        var check = (await DiagnoseAsync()).Diagnosis.Checks.Single(c => c.Id == "way-out");
+        Assert.Equal(["Default gateway: none.", "It asked api.ipify.org for its public address, and Windows said: No answer."], check.Evidence);
+    }
+
+    [Fact]
     public async Task WithoutTheListOfMachines_ALabDoesNotLookEmpty()
     {
         await _world.LinkedAsync();

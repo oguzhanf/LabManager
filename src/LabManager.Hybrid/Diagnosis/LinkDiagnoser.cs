@@ -1,5 +1,6 @@
 using System.Globalization;
 using LabManager.Core.Networking;
+using LabManager.Hybrid.Machines;
 using LabManager.Hybrid.Model;
 using LabManager.Hybrid.Plans;
 using LabManager.Hybrid.Storage;
@@ -193,7 +194,7 @@ public sealed class LinkDiagnoser
             Problem(id, title, $"'{MachineName}' does not reach the internet. {way?.Problem ?? "Its settings look right, so a firewall in the machine or on this host may block it."}",
                 way is { Kind: not (WayOutKind.ExternalSwitch or WayOutKind.DefaultSwitch), Problem: not null } ? LinkAspects.WayOut : LinkAspects.None,
                 advice: way?.Problem is null ? "Check the firewall of the machine and the network of this host." : null,
-                evidence: [$"Default gateway: {_machine.DefaultGateway?.ToString() ?? "none"}."]);
+                evidence: [$"Default gateway: {_machine.DefaultGateway?.ToString() ?? "none"}.", .. PublicAddressService.Explain(_facts.PublicAddress.Value?.MachineProblem).Trim() is { Length: > 0 } said ? [said] : Array.Empty<string>()]);
     }
 
     private void CheckPublicAddress()

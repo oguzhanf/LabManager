@@ -137,6 +137,18 @@ public class LinkPlannerTests
         Assert.Contains(Plan(facts).Blockers, b => b.Contains(WayOut.NoExternalSwitchInAzure) && b.Contains("one adapter, on the switch of its lab"));
     }
 
+    [Fact]
+    public void AMachineThatGetsNoAnswer_AlthoughItsWayOutLooksRight_IsRefusedWithWhatWindowsSaidThere()
+    {
+        var facts = Unlinked with
+        {
+            PublicAddress = Reading.Of(new PublicAddressFacts { Addresses = [A("198.51.100.7")], Source = PublicAddressSource.Host, MachineProblem = "An existing connection was forcibly closed by the remote host." }),
+        };
+
+        Assert.Contains("'lab1-GW1' does not reach the internet, although its way out through the NAT of this host looks right. It asked api.ipify.org for its public address, and " +
+                        "Windows said: An existing connection was forcibly closed by the remote host. Check its firewall and the network of this host.", Plan(facts).Blockers);
+    }
+
     [Theory]
     [InlineData("Microsoft Windows 11 Enterprise", false, 26100, "needs Windows Server")]
     [InlineData("Microsoft Windows Server 2012 R2 Datacenter", true, 9600, "Windows Server 2016 or later")]

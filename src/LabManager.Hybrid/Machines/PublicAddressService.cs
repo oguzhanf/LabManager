@@ -22,6 +22,14 @@ public class PublicAddressService
     /// </summary>
     public const int Connections = 3;
 
+    /// <summary>
+    /// A sentence for behind "does not reach the internet". A firewall can block this service and nothing else, and then
+    /// the user looks in the right place.
+    /// </summary>
+    /// <param name="problem">What Windows said in the machine.</param>
+    public static string Explain(string? problem) =>
+        string.IsNullOrWhiteSpace(problem) ? "" : $" It asked {Host} for its public address, and Windows said: {problem.Trim().TrimEnd('.')}.";
+
     /// <summary>The service's IPv4 addresses, for a machine that cannot resolve names.</summary>
     public virtual async Task<IReadOnlyList<string>> ResolveAsync(CancellationToken ct)
     {
