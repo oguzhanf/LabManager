@@ -183,6 +183,31 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
         Assert.False(Directory.Exists(Path.Combine(_programData, "AutomatedLab", "Labs", "lab1")));
     }
 
+    /// <summary>Whoever can rename a folder above can put another one in its place while the job runs.</summary>
+    [Theory]
+    [InlineData("labSources", "So '", "'Lab sources', to see what can be done")]
+    [InlineData("machines", "So no machine is created in '", "'Machine folder', to see what can be done")]
+    public async Task AFolderBelowOneThatEverybodyCanRename_StopsANewLab(string folder, string because, string help)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        Write(@"LabSources\Tools\WinSAT.exe");
+        Write(@"Shared\Labs\labSources\Tools\WinSAT.exe");
+        Allow("Shared", FileSystemRights.Delete, onlyHere: true);
+
+        var output = await RunAsync(Deploy + $$"""
+            $folders.{{folder}} = "$env:ProgramData\Shared\Labs\{{folder}}"
+            Invoke-Job 'DeployLab' $deploy
+            """);
+
+        var end = Assert.Single(output, l => l.StartsWith("FAILED ", StringComparison.Ordinal));
+        Assert.StartsWith($"FAILED '{Path.Combine(_programData, "Shared")}' can be renamed by every user of this computer", end);
+        Assert.Contains(because, end);
+        Assert.Contains(help, end);
+        Assert.DoesNotContain(output, l => l.StartsWith("CALL Install-Lab", StringComparison.Ordinal));
+        Assert.False(Directory.Exists(Path.Combine(_programData, "Shared", "Labs", "machines")));
+    }
+
     /// <summary>AutomatedLab puts the disks of a machine into this folder when it is there, and they get its rights.</summary>
     [Fact]
     public async Task AFolderThatIsThereForANewMachine_StopsTheLab_WhenEverybodyCanChangeIt()

@@ -112,8 +112,7 @@ public sealed class LabFolderService(ILabFolderStore store, IAccessPolicy access
             if (LabFolderFinder.FindProblem(folder) is { } problem) return problem;
             if (!drives.Any(d => folder.StartsWith(d.Name + "\\", StringComparison.OrdinalIgnoreCase)))
                 return $"The drive of '{folder}' cannot hold labs. Use a drive that is built into this computer and has NTFS or ReFS, because only these keep rights for files.";
-            if (new FolderTree(kind).FindReplaceableParent(folder) is (var above, var who))
-                return $"'{folder}' cannot be protected: {Accounts.Describe([who])} can rename '{above}' and put another folder in its place. Choose a folder directly on a drive.";
+            if (new FolderTree(kind).FindProblemAbove(folder) is { } above) return $"'{folder}' cannot be protected: {above} Or choose a folder directly on a drive.";
         }
 
         return LabFolderFinder.FindOverlap(LabFolderFinder.Find(wanted, drives));

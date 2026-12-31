@@ -31,9 +31,10 @@ public sealed partial class LabFolderLiveTests(ITestOutputHelper output) : IAsyn
     /// </summary>
     public Task InitializeAsync() => RealHost.AskAsync($$"""
         $null = New-Item '{{_root}}' -ItemType Directory
+        $null = icacls '{{_root}}' /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F'
         {{WriteDownRefusals}}
         foreach ($folder in '{{Machines}}', '{{Sources}}\ISOs') { $null = New-Item $folder -ItemType Directory -Force }
-        $null = icacls '{{_root}}' /grant '*S-1-5-32-545:(OI)(CI)M' /t
+        foreach ($folder in '{{Machines}}', '{{Sources}}') { $null = icacls $folder /grant '*S-1-5-32-545:(OI)(CI)M' /t }
         $null = New-VHD -Path '{{BaseImage}}' -SizeBytes 1GB -Dynamic
         {{NewMachine("live-runs")}}
         {{NewMachine("live-off")}}

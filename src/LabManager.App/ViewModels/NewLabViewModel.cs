@@ -233,6 +233,7 @@ internal sealed class NewLabViewModel
             LogicalProcessors = host is { LogicalProcessorCount: > 0 } ? host.LogicalProcessorCount : null,
             FreeBytesByVolume = host is { Volumes.Count: > 0 } ? host.Volumes.ToDictionary(v => v.Name, v => v.FreeBytes, StringComparer.OrdinalIgnoreCase) : HostFacts.FreeBytesByVolume(),
             DefaultVmPath = sources?.VmPath ?? Host.DefaultVmPath,
+            FindProblemAbove = FolderBackend.FindProblemAbove,
             ExistingVmNames = [.. overview.Labs.SelectMany(l => l.Machines).Concat(overview.UnmanagedMachines).Select(m => m.Name).Where(n => n.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase)],
             ExistingLabNames = [.. overview.Labs.Select(l => l.Name)],
             ExistingSwitchNames = [.. HostSwitches.Select(s => s.Name)],

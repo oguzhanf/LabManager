@@ -227,19 +227,34 @@ function Find-ProblemAt {
         if ($problem) { return $problem }
     }
 
-    for ($above = [System.IO.Path]::GetDirectoryName($Path); $above; $above = [System.IO.Path]::GetDirectoryName($above)) {
+    Find-ProblemAbove -Path $Path -Kind $Kind -Missing:(-not $isThere)
+}
+
+function Find-ProblemAbove {
+    <#
+    .SYNOPSIS
+        A folder above a file or folder that somebody else can rename, or that is a link, as a sentence, or $null. The path
+        would then lead to something else.
+    .PARAMETER Missing
+        The file or folder is not there, so whoever may add something can create it. Leave this out for a folder that a job
+        creates with rights of its own and checks afterwards.
+    #>
+    param([string]$Path, [string]$Kind, [switch]$Missing)
+
+    $isMissing = [bool]$Missing
+    for ($above = [System.IO.Path]::GetDirectoryName($Path.TrimEnd('\')); $above; $above = [System.IO.Path]::GetDirectoryName($above)) {
         if (-not (Test-Path -LiteralPath $above)) { continue }
 
         $item = Get-Item -LiteralPath $above -Force
         try {
             if (Test-IsLink -Item $item) { return "'$above' is a link to another place." }
-            $other = Get-OthersWhoCanReplace -Sddl (Get-Sddl -Item $item) -Kind $Kind -Drive:($null -eq $item.Parent) -Missing:(-not $isThere) | Select-Object -First 1
+            $other = Get-OthersWhoCanReplace -Sddl (Get-Sddl -Item $item) -Kind $Kind -Drive:($null -eq $item.Parent) -Missing:$isMissing | Select-Object -First 1
         }
         catch { return "'$above' $(Get-UnreadableText -Problem $_ -Item $item)." }
 
-        if ($other -and $isThere) { return "'$above' can be renamed by $(Get-AccountText -Sid $other), and another folder put in its place." }
-        if ($other) { return "'$Path' does not exist, and can be created by $(Get-AccountText -Sid $other)." }
-        $isThere = $true
+        if ($other -and $isMissing) { return "'$Path' does not exist, and can be created by $(Get-AccountText -Sid $other)." }
+        if ($other) { return "'$above' can be renamed by $(Get-AccountText -Sid $other), and another folder put in its place." }
+        $isMissing = $false
     }
     $null
 }
@@ -380,10 +395,12 @@ function Assert-LabSources {
         throw "There is no LabSources folder$(if ($path) { " at '$path'" }), and AutomatedLab needs one. Open Capabilities, 'Lab sources', to create it, then try again. Nothing was changed."
     }
 
+    $why = 'AutomatedLab runs programs and scripts from LabSources as administrator.'
+    $problem = Find-ProblemAbove -Path $path -Kind 'Sources'
+    if ($problem) { throw "$problem $why So '$path' is not used. Open Capabilities, 'Lab sources', to see what can be done. Nothing was changed." }
+
     $problem = Find-ProblemInFolder -Path $path -Kind 'Sources'
-    if ($problem) {
-        throw "$problem AutomatedLab runs programs and scripts from LabSources as administrator. Open Capabilities, 'Lab sources', to protect the folder, then try again. Nothing was changed."
-    }
+    if ($problem) { throw "$problem $why Open Capabilities, 'Lab sources', to protect the folder, then try again. Nothing was changed." }
     if ($LabName) { Assert-NamedSources -LabName $LabName }
 }
 
@@ -398,7 +415,16 @@ function Assert-MachineFolder {
     param([string]$Path, [string[]]$Machines)
 
     if (-not $Path) { throw 'The lab does not say which folder its machines go to. Nothing was changed.' }
-    if (-not (Test-Path -LiteralPath $Path)) { New-LabFolder -Path $Path -Kind 'Machines' }
+    $Path = [System.IO.Path]::GetFullPath($Path)
+    $checkAbove = {
+        $problem = Find-ProblemAbove -Path $Path -Kind 'Machines'
+        if ($problem) { throw "$problem So no machine is created in '$Path'. Open Capabilities, 'Machine folder', to see what can be done. Nothing was changed." }
+    }
+    . $checkAbove
+    if (-not (Test-Path -LiteralPath $Path)) {
+        New-LabFolder -Path $Path -Kind 'Machines'
+        . $checkAbove   # a folder above it was missing as well, and somebody else can have made it first
+    }
     $what = "Open Capabilities, 'Machine folder', to protect the folder, then try again. Nothing was changed."
 
     # The base images, and the folder for additional disks.

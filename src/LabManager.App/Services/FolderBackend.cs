@@ -20,6 +20,9 @@ internal static class FolderBackend
     /// <summary>Reads who can change a folder and what is in it.</summary>
     public static FolderInspector Inspect { get; } = FolderTree.Inspect;
 
+    /// <summary>Says why machines cannot go to a folder because of those above it. Null when they can.</summary>
+    public static string? FindProblemAbove(string machineFolder) => new FolderTree(LabFolderKind.Machines).FindProblemAbove(machineFolder);
+
     public static FolderPlans Plans { get; } = new(Backend.HyperVRunner, Backend.StateDirectory, Inspect);
 
     /// <summary>

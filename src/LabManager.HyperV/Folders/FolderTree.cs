@@ -72,11 +72,17 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
     /// <summary>Only reads.</summary>
     public FolderReport Inspect(string path, CancellationToken cancellationToken = default)
     {
-        if (!Directory.Exists(path)) return new FolderReport(path, _rules.Kind);
-
         path = Path.GetFullPath(path); // the definition of a lab can have "/" in it
+        var report = new FolderReport(path, _rules.Kind)
+        {
+            Exists = Directory.Exists(path),
+
+            // The lab store has a place of its own, below a folder of Windows.
+            Obstacle = _rules.Kind != LabFolderKind.Definitions && FindProblemAbove(path) is { } problem ? $"'{path}' cannot be protected: {problem}" : null,
+        };
+        if (!report.Exists || report.Obstacle is not null) return report;
+
         using var root = FolderItem.Open(path, toChange: false);
-        var report = new FolderReport(path, _rules.Kind) { Exists = true };
         if (root.IsLink)
             return report with { Obstacle = $"'{path}' is a link to '{new DirectoryInfo(path).LinkTarget}'. {(_rules.Kind == LabFolderKind.Definitions ? "Replace it with" : "Choose")} the folder itself." };
         if (!root.HasRights) return report with { Obstacle = $"The drive of '{path}' keeps no rights for files, so everybody can change what is on it. Use a drive with NTFS." };
@@ -218,17 +224,19 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
     }
 
     /// <summary>
-    /// A folder above this one that somebody else can rename, so that the path leads to a folder of his. Null when there is
-    /// none.
+    /// Says which folder above this one is a link or can be renamed by somebody else, and what helps. The path would then
+    /// lead to something else. Null when there is none.
     /// </summary>
-    public (string Folder, string Who)? FindReplaceableParent(string path)
+    public string? FindProblemAbove(string path)
     {
         for (var above = Path.GetDirectoryName(path.TrimEnd('\\')); above is not null; above = Path.GetDirectoryName(above))
         {
             if (!Directory.Exists(above)) continue; // it is created together with the folder
 
             using var item = FolderItem.Open(above, toChange: false);
-            if (_rules.OthersWhoCanReplace(item.Rights, isDrive: Path.GetPathRoot(above) == above).FirstOrDefault() is { } who) return (above, who);
+            if (item.IsLink) return $"'{above}' is a link to another place. Use the folder that it leads to.";
+            if (_rules.OthersWhoCanReplace(item.Rights, isDrive: Path.GetPathRoot(above) == above).FirstOrDefault() is { } who)
+                return $"'{above}' can be renamed by {Accounts.Describe([who])}, and another folder put in its place. Let only administrators change it.";
         }
 
         return null;

@@ -26,6 +26,8 @@ internal static class FolderBackend
         SeenBy = kind == LabFolderKind.Definitions ? [Users] : [], Foreign = kind == LabFolderKind.Definitions ? [new(@"Labs\lab4\Lab.xml", Users)] : [],
     };
 
+    public static string? FindProblemAbove(string machineFolder) => null;
+
     public static FolderPlans Plans { get; } = new(Backend.HyperVRunner, Backend.StateDirectory, Inspect);
 
     public static void CreateLabStore() { }

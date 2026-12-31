@@ -111,10 +111,10 @@ public static class FolderReadiness
         {
             var (report, labs) = folder;
             evidence.Add(new(labs.Count > 0 ? $"Machines of {string.Join(", ", labs)}" : "Machines of new labs", report.Path));
-            if (!report.Exists) continue;
+            if (report is { Exists: false, Obstacle: null }) continue;
 
             var others = FolderPlans.OthersIn(report, report.Foreign.Where(f => !f.IsLink)).ToList();
-            evidence.Add(Who("Can change them", others, own));
+            evidence.Add(report.Obstacle is null ? Who("Can change them", others, own) : new("Can be protected", "No", EvidenceOutcome.Fail));
             if (others.Count > 0 && LabFolderFinder.FindProblem(report.Path) is null) fixes.Add(plans.FixFor(report.Path, LabFolderKind.Machines, labs));
 
             var judged = Judge(folder, others, folder == folders[0], own);
@@ -124,7 +124,7 @@ public static class FolderReadiness
         return result with { Evidence = evidence, Fixes = fixes };
     }
 
-    /// <summary>One folder with machines that exists.</summary>
+    /// <summary>One folder with machines, or one that is not there yet and could not be protected.</summary>
     /// <param name="isForNew">New labs go there.</param>
     private static CapabilityReport Judge(MachineFolder folder, IReadOnlyList<string> others, bool isForNew, string own)
     {

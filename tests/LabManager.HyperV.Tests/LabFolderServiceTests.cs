@@ -93,7 +93,7 @@ public sealed class LabFolderServiceTests : IDisposable
             Assert.Equal(new LabFolderSettings(), _store.Settings);
         }
 
-        Refused(new(Sources: _folder[@"shared\labs\LabSources"]), $"every user of this computer can rename '{_folder[@"shared\labs"]}'");
+        Refused(new(Sources: _folder[@"shared\labs\LabSources"]), $"'{_folder[@"shared\labs"]}' can be renamed by every user of this computer");
         Refused(new(Sources: @"\\server\share\LabSources"), "is not the full path of a folder on a drive");
         Refused(new(Machines: @"Q:\VMs"), "Use a drive that is built into this computer");
         Refused(new(Machines: Environment.GetFolderPath(Environment.SpecialFolder.Windows)), "belongs to Windows");

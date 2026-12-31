@@ -4,6 +4,7 @@ using LabManager.Core.Capabilities;
 using LabManager.Core.Folders;
 using LabManager.Core.Plans;
 using LabManager.Core.PowerShell;
+using LabManager.HyperV.Folders;
 
 namespace LabManager.HyperV.Readiness;
 
@@ -399,8 +400,13 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
         return found.Applied ? StepCheck.Applied(found.Detail) : StepCheck.NotApplied(found.Detail);
     }
 
-    internal Task ApplyAsync(SetupItem item, JsonElement payload, CancellationToken cancellationToken) =>
-        RunAsync(item, item.ApplyScript, payload, TimeSpan.FromMinutes(60), needsCleanProfile: item.From is not null, cancellationToken);
+    internal Task ApplyAsync(SetupItem item, JsonElement payload, CancellationToken cancellationToken)
+    {
+        if (item == LabSources && PlanJson.FromElement<SetupPayload>(payload).Folder is { } folder && new FolderTree(LabFolderKind.Sources).FindProblemAbove(folder) is { } above)
+            throw new InvalidOperationException($"'{folder}' cannot be protected: {above}");
+
+        return RunAsync(item, item.ApplyScript, payload, TimeSpan.FromMinutes(60), needsCleanProfile: item.From is not null, cancellationToken);
+    }
 
     internal static SetupItem Find(string id) =>
         Items.TryGetValue(id, out var item) ? item : throw new InvalidOperationException($"This version cannot set up '{id}'.");

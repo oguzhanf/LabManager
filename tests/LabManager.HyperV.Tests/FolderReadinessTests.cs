@@ -127,6 +127,17 @@ public class FolderReadinessTests
         Assert.Equal((ReadinessState.Limited, protect), Of(Machines(new MachineFolder(folder with { Foreign = [new(@"lab1-DC1\lab1-DC1.vhdx", Person)] }, ["lab1"]))));
     }
 
+    /// <summary>The first lab would create the folder. It has to be said before that when nobody could protect it.</summary>
+    [Fact]
+    public void AMachineFolderThatIsNotThereYet_StopsNewLabs_WhenItCannotBeProtected()
+    {
+        var report = Machines(new MachineFolder(new FolderReport(Folder, LabFolderKind.Machines) { Obstacle = "Somebody can rename 'D:\\Shared'." }, []));
+
+        Assert.Equal((ReadinessState.NeedsSetup, ""), Of(report));
+        Assert.StartsWith("Somebody can rename 'D:\\Shared'. You can choose another folder", report.ManualAction);
+        Assert.DoesNotContain(report.Evidence, e => e.Value == "Only administrators");
+    }
+
     /// <summary>Labs from before can be in folders of their own. They do not stop a new lab.</summary>
     [Fact]
     public void TheFolderOfAnExistingLab_LimitsOnlyThatLab()

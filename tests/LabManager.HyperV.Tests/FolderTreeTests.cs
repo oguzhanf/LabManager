@@ -259,14 +259,27 @@ public sealed class FolderTreeTests : IDisposable
         Assert.True(_folder.Inspect("LabSources", LabFolderKind.Sources).IsProtected);
     }
 
-    [Fact]
-    public void AFolderAboveThatOthersCanRename_IsFound()
+    /// <summary>Whoever can rename a folder above can put another one in its place, with everything that a job then uses.</summary>
+    [Theory]
+    [InlineData(LabFolderKind.Sources, true)]
+    [InlineData(LabFolderKind.Machines, false)] // the first lab would create it
+    public void AFolderBelowOneThatOthersCanRename_CannotBeProtected(LabFolderKind kind, bool isThere)
     {
-        Directory.CreateDirectory(_folder[@"shared\labs"]);
-        Assert.DoesNotContain(_folder.Root, Tree(LabFolderKind.Sources).FindReplaceableParent(_folder[@"shared\labs\LabSources"])?.Folder ?? "");
+        Directory.CreateDirectory(_folder[isThere ? @"shared\labs\folder" : @"shared\labs"]);
+        Assert.Equal((isThere, null), (_folder.Inspect(@"shared\labs\folder", kind).Exists, _folder.Inspect(@"shared\labs\folder", kind).Obstacle));
 
         _folder.Allow("shared", FileSystemRights.Modify);
-        Assert.Equal((_folder[@"shared\labs"], RightsFolder.Users), Tree(LabFolderKind.Sources).FindReplaceableParent(_folder[@"shared\labs\LabSources"]));
+        Assert.StartsWith($"'{_folder[@"shared\labs\folder"]}' cannot be protected: '{_folder[@"shared\labs"]}' can be renamed by every user of this computer",
+            _folder.Inspect(@"shared\labs\folder", kind).Obstacle);
+    }
+
+    [Fact]
+    public void AFolderBehindALink_CannotBeProtected()
+    {
+        Directory.CreateDirectory(_folder[@"elsewhere\LabSources"]);
+        _folder.Link("link", "elsewhere");
+
+        Assert.Contains($"'{_folder["link"]}' is a link to another place.", _folder.Inspect(@"link\LabSources", LabFolderKind.Sources).Obstacle);
     }
 
     /// <summary>AutomatedLab keeps the folder for machines as it was written in the script of the lab.</summary>

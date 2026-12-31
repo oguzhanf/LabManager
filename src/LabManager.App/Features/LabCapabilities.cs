@@ -95,10 +95,21 @@ internal static class LabCapabilities
         var sources = await App.Automation.SendAsync<LabSourcesInfo>("GetLabSources", cancellationToken: cancellationToken);
         var report = sources is { Exists: true }
             ? FolderReadiness.Sources(FolderBackend.Inspect(sources.Path, LabFolderKind.Sources, cancellationToken), sources.Isos.Count, sources.CustomRoles.Count, FolderBackend.Plans)
-            : CapabilityReport.NeedsSetup("There is no lab sources folder yet.",
-                    new CapabilityEvidence("Folder", sources?.Path is { Length: > 0 } path ? $"{path} does not exist" : "Not found", EvidenceOutcome.Fail))
-                with { Fixes = [HostReadiness.Setup.FixFor(HostSetup.CreateLabSources, FolderBackend.Folders.Current.NewSources)] };
+            : CheckNewSources(sources?.Path, cancellationToken);
         return NameOwn(report, FolderBackend.Folders.Own.Sources, sources?.Path);
+    }
+
+    private static CapabilityReport CheckNewSources(string? missing, CancellationToken cancellationToken)
+    {
+        var wanted = FolderBackend.Folders.Current.NewSources;
+        var obstacle = wanted is null ? null : FolderBackend.Inspect(wanted, LabFolderKind.Sources, cancellationToken).Obstacle;
+        return CapabilityReport.NeedsSetup("There is no lab sources folder yet.",
+                new CapabilityEvidence("Folder", missing is { Length: > 0 } ? $"{missing} does not exist" : "Not found", EvidenceOutcome.Fail))
+            with
+            {
+                ManualAction = obstacle is null ? null : $"{obstacle} You can choose another one in Settings, under Lab folders.",
+                Fixes = obstacle is null ? [HostReadiness.Setup.FixFor(HostSetup.CreateLabSources, wanted)] : [],
+            };
     }
 
     /// <summary>Somebody who has set another folder in AutomatedLab itself would wonder why it is not used here.</summary>

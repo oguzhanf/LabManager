@@ -28,6 +28,12 @@ public sealed record HostCapacity
     /// <summary>Where VMs go when the draft names no path.</summary>
     public string DefaultVmPath { get; init; } = "";
 
+    /// <summary>
+    /// Says why machines cannot go to a folder because of those above it, which somebody else can rename. Null when that is
+    /// not known.
+    /// </summary>
+    public Func<string, string?>? FindProblemAbove { get; init; }
+
     /// <summary>VM names on the host, including machines defined by existing labs.</summary>
     public IReadOnlyCollection<string> ExistingVmNames { get; init; } = [];
     public IReadOnlyCollection<string> ExistingLabNames { get; init; } = [];
@@ -212,7 +218,7 @@ public static partial class LabDraftValidator
             if (!AbsolutePathPattern().IsMatch(draft.VmPath) || draft.VmPath.Any(char.IsControl)
                 || draft.VmPath.IndexOfAny(['<', '>', '"', '|', '?', '*']) >= 0)
                 error("The VM path must be a full path on a local drive, such as D:\\LabVMs.", "lab");
-            else if (LabFolderFinder.FindProblem(draft.VmPath) is { } problem)
+            else if ((LabFolderFinder.FindProblem(draft.VmPath) ?? host.FindProblemAbove?.Invoke(draft.VmPath)) is { } problem)
                 error($"The machines cannot go to '{draft.VmPath}'. {problem}", "lab");
         }
 

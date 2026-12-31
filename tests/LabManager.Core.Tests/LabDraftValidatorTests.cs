@@ -355,6 +355,11 @@ public class LabDraftValidatorTests
         // Nobody can protect a whole drive.
         draft.VmPath = "D:\\";
         Assert.Contains(ErrorsOf(draft), e => e.StartsWith("The machines cannot go to 'D:\\'. This is a whole drive."));
+
+        // Neither one that somebody else can put another folder in the place of.
+        draft.VmPath = "D:\\Shared\\VMs";
+        var host = Roomy with { FindProblemAbove = path => path == draft.VmPath ? "'D:\\Shared' can be renamed." : null };
+        Assert.Contains("The machines cannot go to 'D:\\Shared\\VMs'. 'D:\\Shared' can be renamed.", ErrorsOf(draft, host));
     }
 
     [Fact]
