@@ -214,7 +214,7 @@ colours and with the signs of the design system.
 
 The builder produces a `LabDraft`. The validator checks it, and the script generator turns it into an
 AutomatedLab deployment script that runs as a job. Roles come from a generated catalog
-(`tools/Generate-RoleCatalog.ps1`).
+(`tools/Generate-RoleCatalog.ps1`). `LabDraftValidator.WhyNot` names those that would do nothing, and they are not offered.
 
 The assistant can fill in a draft, so the user sees every value of the script once more before the job starts.
 `HostLabReview` and `AzureLabReviews` show it, with `DraftFacts` for what they have in common. For each of them, a test
@@ -233,6 +233,8 @@ boot files, so a job looks at the images before it goes on (`Worker/images.ps1`)
 that AutomatedLab leaves:
 
 - The answer file of the Windows setup has the password of the administrator in it. A job removes it from new machines.
+- The password of a machine's own administrator would expire after six weeks. AutomatedLab prevents that in a new lab, and
+  a job for machines that are added to one.
 - `Remove-Lab` reports errors on its way and counts on going on. So the job lets it, and then looks whether the machines
   and the definition are gone.
 - At the start of a new lab, AutomatedLab would download LabSources and the tools of Sysinternals again. This is off.

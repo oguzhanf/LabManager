@@ -70,26 +70,55 @@ public sealed class WorkerHostLabTests : IClassFixture<WorkerFunctions>, IDispos
         Assert.Contains("FAILED These machines of 'lab1' are still there: lab1-DC1. AutomatedLab says: The machine is locked.", output);
     }
 
+    /// <summary>A lab with one machine, and a function that adds others to it.</summary>
+    private const string Deployed = """
+        $folders = [pscustomobject]@{ labSources = "$env:ProgramData\LabSources"; machines = "$env:ProgramData\Machines" }
+        Invoke-Job 'DeployLab' @{
+            labName = 'lab1'; installationPassword = 'Example-Passw0rd'; folders = $folders
+            script = "New-LabDefinition -Name 'lab1' -DefaultVirtualizationEngine HyperV`nAdd-LabMachineDefinition -Name 'lab1-DC1' -HostType HyperV -Role RootDC"
+        }
+
+        function global:Import-LabDefinition { param($Name) $global:Definition = New-FakeLab -Name $Name -Engine 'HyperV' -VmPath "$env:ProgramData\Machines" }
+        function global:Get-VM { }
+        Set-Content "$env:ProgramData\AutomatedLab\Labs\lab1\Machines.xml" '<Machines><Machine><Name>lab1-DC1</Name></Machine></Machines>'
+        function Add-Machines([string[]]$Machines) {
+            Invoke-Job 'ModifyLab' @{ labName = 'lab1'; folders = $folders; addScript = ($Machines | ForEach-Object { "Add-LabMachineDefinition -HostType HyperV -Name $_" }) -join "`n" }
+        }
+
+        """;
+
     /// <summary>The password of the administrator is in it, and everybody who signs in to the machine can read it.</summary>
     [Fact]
     public async Task TheAnswerFileOfTheSetup_IsRemovedFromNewMachines()
     {
         if (!OperatingSystem.IsWindows()) return;
 
-        var output = await RunAsync("""
-            $folders = [pscustomobject]@{ labSources = "$env:ProgramData\LabSources"; machines = "$env:ProgramData\Machines" }
-            Invoke-Job 'DeployLab' @{
-                labName = 'lab1'; installationPassword = 'Example-Passw0rd'; folders = $folders
-                script = "New-LabDefinition -Name 'lab1' -DefaultVirtualizationEngine HyperV`nAdd-LabMachineDefinition -Name 'lab1-DC1' -HostType HyperV"
-            }
-
-            function global:Import-LabDefinition { param($Name) $global:Definition = New-FakeLab -Name $Name -Engine 'HyperV' -VmPath "$env:ProgramData\Machines" }
-            function global:Get-VM { }
-            Set-Content "$env:ProgramData\AutomatedLab\Labs\lab1\Machines.xml" '<Machines><Machine><Name>lab1-DC1</Name></Machine></Machines>'
-            Invoke-Job 'ModifyLab' @{ labName = 'lab1'; folders = $folders; addScript = "Add-LabMachineDefinition -Name 'lab1-SRV1' -HostType HyperV" }
-            """);
+        var output = await RunAsync(Deployed + "Add-Machines 'lab1-SRV1'");
 
         Assert.DoesNotContain(output, l => l.StartsWith("FAILED ", StringComparison.Ordinal));
         Assert.Equal(["CALL in lab1-DC1", "CALL in lab1-SRV1"], output.Where(l => l.Contains("Unattend.xml", StringComparison.Ordinal)).Select(l => l.Split(':')[0]));
+    }
+
+    /// <summary>For AutomatedLab, a machine has the role SQLServer2022, and the phase for it is SQLServers. A router belongs to the phase of the domains.</summary>
+    [Fact]
+    public async Task MachinesThatAreAdded_GetWhatTheirRolesNeed()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var output = await RunAsync(Deployed + """
+            $global:Calls.Clear(); Add-Machines 'lab1-SRV1'; Note 'the second change'
+            Add-Machines 'lab1-SQL1 -Role SQLServer2022', 'lab1-RTR1 -Role Routing', 'lab1-DC2 -Role DC'
+            """);
+
+        Assert.DoesNotContain(output, l => l.StartsWith("FAILED ", StringComparison.Ordinal));
+        string[] calls = [.. output.Where(l => l.StartsWith("CALL ", StringComparison.Ordinal)).Select(l => l["CALL ".Length..])];
+        var second = Array.IndexOf(calls, "the second change");
+        IEnumerable<string> Phases(string[] of) => of.Where(c => c.StartsWith("Install-Lab ", StringComparison.Ordinal)).Select(c => c["Install-Lab ".Length..]);
+
+        Assert.Equal(["NetworkSwitches", "BaseImages", "VMs"], Phases(calls[..second]));
+        Assert.Equal(["NetworkSwitches", "BaseImages", "VMs", "AdTrusts, DHCP, Domains, Routing", "SQLServers"], Phases(calls[second..]));
+
+        // Otherwise nobody can sign in with the password of the lab after six weeks. A domain controller has no account of its own.
+        Assert.Contains(calls, c => c.StartsWith("in lab1-SQL1, lab1-RTR1: ", StringComparison.Ordinal) && c.Contains("PasswordExpires = $false", StringComparison.Ordinal));
     }
 }

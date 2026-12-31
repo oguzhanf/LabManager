@@ -760,6 +760,30 @@ function Remove-AnswerFiles {
     }
 }
 
+function Disable-PasswordExpiry {
+    <#
+    .SYNOPSIS
+        Keeps the password of the local administrator of new machines from expiring. After six weeks, neither AutomatedLab
+        nor the user could sign in with the password of the lab any more.
+    .DESCRIPTION
+        AutomatedLab does the same when it starts the machines of a new lab, and not for machines that are added later.
+    #>
+    param([string[]]$Machines)
+
+    # A domain controller has no local accounts.
+    $members = [string[]]@(Get-LabVM -ComputerName $Machines |
+        Where-Object { -not ($_.Roles | Where-Object { $_ -and "$($_.Name)" -in 'RootDC', 'FirstChildDC', 'DC' }) } | ForEach-Object { "$($_.Name)" })
+    if (-not $members) { return }
+    try {
+        $null = Invoke-LabCommand -ComputerName $members -ActivityName 'Keeping the password from expiring' -NoDisplay -ArgumentList "$((Get-Lab).DefaultInstallationCredential.UserName)" -ScriptBlock {
+            Get-CimInstance -ClassName Win32_UserAccount -Filter "LocalAccount = TRUE AND Name = '$($args[0])'" | Set-CimInstance -Property @{ PasswordExpires = $false }
+        }
+    }
+    catch {
+        Send-Log -Level 'Warning' -Message "The password of the local administrator of $($members -join ', ') expires after some weeks. $($_.Exception.Message)"
+    }
+}
+
 function Invoke-DeployLabCommand {
     <#
     .SYNOPSIS
@@ -1295,27 +1319,21 @@ function Invoke-ModifyAddScript {
 function Get-ModifyPhaseNames {
     <#
     .SYNOPSIS
-        The Install-Lab phases new machines need: the infrastructure phases, domains when a new
-        machine is a domain controller, and the role phases for the new machines' roles.
+        The Install-Lab phases new machines need: the infrastructure phases, and those of their roles.
+    .DESCRIPTION
+        The lab has to be loaded, because AutomatedLab says who has a role. It knows that SQLServer2022 is one of the
+        roles of SQLServer.
     #>
     param([string[]]$AddedNames)
 
-    $roles = @()
-    foreach ($machine in @(Get-LabMachineDefinition -ComputerName $AddedNames)) {
-        # Without a role, a machine has no list at all.
-        $roles += @($machine.Roles | Where-Object { $_ } | ForEach-Object { "$($_.Name)" })
-    }
-
-    $names = New-Object System.Collections.ArrayList
-    $null = $names.AddRange(@('NetworkSwitches', 'BaseImages', 'VMs'))
-    if ($roles | Where-Object { $_ -in 'RootDC', 'FirstChildDC', 'DC' }) { $null = $names.Add('Domains') }
-
+    $names = @('NetworkSwitches', 'BaseImages', 'VMs')
     foreach ($phase in $script:InstallPhases) {
-        if (-not $phase.ContainsKey('Roles')) { continue }
-        if (@($phase.Roles | Where-Object { $roles -contains $_ }).Count -gt 0) { $null = $names.Add($phase.Name) }
+        # A new lab always runs it, so the table names no roles for it.
+        $roles = if ($phase.Name -eq 'Domains') { 'RootDC', 'FirstChildDC', 'DC', 'Routing' } else { $phase['Roles'] }
+        if ($roles -and (Get-LabVM -Role $roles | Where-Object { $AddedNames -contains $_.Name })) { $names += $phase.Name }
     }
 
-    , @($names)
+    , $names
 }
 
 function Invoke-ModifyLabCommand {
@@ -1485,6 +1503,7 @@ function Invoke-ModifyLabCommand {
 
         Send-Progress -Stage 'Start' -Message 'Starting the new machines' -StageIndex ($step + 2 + @($phases).Count) -StageCount ($step + 2 + @($phases).Count)
         $null = Start-LabVM -ComputerName $added -Wait
+        Disable-PasswordExpiry -Machines $added
         Remove-AnswerFiles -Machines $added
     }
 

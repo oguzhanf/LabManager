@@ -897,7 +897,6 @@ function Invoke-ModifyAzureLabCommand {
     Assert-Outcome -Condition ($added.Count -gt 0 -and @(Compare-Object -ReferenceObject $names -DifferenceObject $added).Count -eq 0) `
         -Message "The review says that $($names -join ', ') is added, and $(if ($added.Count) { $added -join ', ' } else { 'nothing' }) was defined. Nothing was changed."
     Assert-AzureMachines -Machines @(Get-LabMachineDefinition -ComputerName $added)
-    $phases = Get-ModifyPhaseNames -AddedNames $added
 
     Invoke-AzureStage -Name 'Export' -Message 'Saving the lab definition' -Body {
         $null = Export-LabDefinition -Force
@@ -905,12 +904,13 @@ function Invoke-ModifyAzureLabCommand {
         Import-AzureLab
     }
     Assert-LabLoaded
+    $phases = Get-ModifyPhaseNames -AddedNames $added
 
     New-AzureMachines -Names $added
     if ($phases -contains 'Domains') { Invoke-AzurePhases -Wanted @('Domains') }
 
     # Starting them is also what joins them to their domain.
-    Invoke-AzureStage -Name 'Start' -Message 'Starting the new machines' -Body { $null = Start-LabVM -ComputerName $added -Wait }
+    Invoke-AzureStage -Name 'Start' -Message 'Starting the new machines' -Body { $null = Start-LabVM -ComputerName $added -Wait; Disable-PasswordExpiry -Machines $added }
     $roles = @($phases | Where-Object { $_ -notin 'NetworkSwitches', 'BaseImages', 'VMs', 'Domains' })
     if ($roles.Count -gt 0) { Invoke-AzurePhases -Wanted $roles }
     Set-AzureShutdown -Names $added -Time "$($Parameters['shutdownTime'])" -TimeZone "$($Parameters['shutdownTimeZone'])"
