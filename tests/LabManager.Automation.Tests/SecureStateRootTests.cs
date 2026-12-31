@@ -3,6 +3,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Folders;
+using LabManager.Core.PowerShell;
 
 namespace LabManager.Automation.Tests;
 
