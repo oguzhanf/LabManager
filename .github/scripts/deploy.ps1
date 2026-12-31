@@ -286,6 +286,7 @@ function Deploy-Lab([string] $Name, [string] $Network, [string[]] $Parts, [int] 
     Save-Desktop 'deploying'
     if ($Meanwhile) { & $Meanwhile }
     Wait-AppJob "Deploy $Name" $Minutes | Format-List
+    if (-not (Get-VM -Name "$Name-*" -ErrorAction SilentlyContinue)) { throw 'The job says that it has deployed the lab, and there is no machine.' }
 }
 
 function Remove-AppLab([string] $Name) {
