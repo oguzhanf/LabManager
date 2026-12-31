@@ -36,7 +36,7 @@ function Get-Elements([string[]] $Kinds, $Inside = $window) {
     $Inside.FindAll('Descendants', $condition)
 }
 
-function Get-Name($Element) { $Element.Current.Name.TrimEnd([char] 0x2026) }
+function Get-Name($Element) { "$($Element.Current.Name)".TrimEnd([char] 0x2026) } # some have no name for a moment
 
 function Get-Kind($Element) { $Element.Current.ControlType.ProgrammaticName -replace '^ControlType\.' }
 
