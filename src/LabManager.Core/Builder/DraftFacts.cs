@@ -53,8 +53,9 @@ internal sealed record WayOut(string Gateway, IReadOnlyList<string> Dns, bool Ha
         var gateway = lab.GatewayOf(machine, nic);
         var dns = LabScriptGenerator.SplitList(nic.Dns);
 
-        // Where the lab has neither, AutomatedLab leaves a machine without a DNS server, and the internet would be of no use.
-        var needsDns = dns.Count == 0 && gateway.Length > nic.Gateway.Length && !all.Any(m => m.HasRole("RootDC") || m.HasRole("Routing"));
+        // Without a domain controller, AutomatedLab gives a machine no DNS server, or a router of the lab. When this host is
+        // the gateway, that router is not connected to the outside and knows no names either.
+        var needsDns = dns.Count == 0 && gateway.Length > nic.Gateway.Length && !all.Any(m => m.HasRole("RootDC"));
         return new(nic.Addressing == NicAddressing.Dhcp ? "" : gateway, dns, needsDns);
     }
 }

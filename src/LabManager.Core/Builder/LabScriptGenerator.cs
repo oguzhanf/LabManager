@@ -254,7 +254,8 @@ public static class LabScriptGenerator
 
         if (way.Dns.Count > 0) e.Append($" -Ipv4DNSServers {PowerShellText.QuoteList(way.Dns)}");
         else if (way.HasDefaultDns)
-            e.Append(" -Ipv4DNSServers (Get-LabConfigurationItem -Name DefaultDnsForwarder1), (Get-LabConfigurationItem -Name DefaultDnsForwarder2)");
+            // In a lab with a router, AutomatedLab replaces every list that has the first of them.
+            e.Append(" -Ipv4DNSServers ").Append(all.Any(m => m.HasRole("Routing")) ? "" : "(Get-LabConfigurationItem -Name DefaultDnsForwarder1), ").Append("(Get-LabConfigurationItem -Name DefaultDnsForwarder2)");
 
         return e.ToString();
     }
