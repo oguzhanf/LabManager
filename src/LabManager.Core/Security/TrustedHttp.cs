@@ -33,7 +33,13 @@ public static class TrustedHttp
         // First as Windows does it. That also fetches a root which Windows knows and this computer does not have yet.
         if (errors != SslPolicyErrors.None || certificate is null || chain is null) return false;
 
-        using var ofTheComputer = new X509Chain(useMachineContext: true);
+        using var roots = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
+        roots.Open(OpenFlags.ReadOnly);
+
+        // Then again with nothing but these.
+        using var ofTheComputer = new X509Chain();
+        ofTheComputer.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+        ofTheComputer.ChainPolicy.CustomTrustStore.AddRange(roots.Certificates);
         ofTheComputer.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck; // as in the first check
         ofTheComputer.ChainPolicy.ApplicationPolicy.Add(new Oid(ServerAuthentication));
         foreach (var element in chain.ChainElements) ofTheComputer.ChainPolicy.ExtraStore.Add(element.Certificate);

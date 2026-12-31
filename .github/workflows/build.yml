@@ -69,6 +69,9 @@ jobs:
         env:
           LABMANAGER_INSTALL_TESTS: 1
         run: .github/scripts/build.ps1 -Tests Automation -Named UserCertificateTests
+      - name: Show what these tests wrote
+        if: ${{ !cancelled() }}
+        run: .github/scripts/live.ps1 -ShowOutput
       - name: Build the app
         run: .github/scripts/build.ps1 -Build src/LabManager.App
       - name: Open it, with the worker that needs AutomatedLab

@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using LabManager.Core.Security;
+using Xunit.Abstractions;
 
 namespace LabManager.Automation.Tests;
 
@@ -24,8 +25,9 @@ public sealed class UserCertificateTests : IDisposable
 
     private readonly X509Certificate2 _root = CreateRoot();
     private readonly X509Certificate2 _server;
+    private readonly ITestOutputHelper _output;
 
-    public UserCertificateTests() => _server = CreateServer(_root);
+    public UserCertificateTests(ITestOutputHelper output) => (_server, _output) = (CreateServer(_root), output);
 
     public void Dispose()
     {
@@ -86,6 +88,7 @@ public sealed class UserCertificateTests : IDisposable
         try
         {
             await AddForTheUserAsync(root);
+            Describe();
 
             Assert.Equal("hello", await new HttpClient().GetStringAsync(address)); // any other program is taken in
             var refused = await Assert.ThrowsAsync<HttpRequestException>(() => new HttpClient(TrustedHttp.CreateHandler()).GetStringAsync(address));
@@ -101,6 +104,24 @@ public sealed class UserCertificateTests : IDisposable
             ofTheComputer.Remove(root); // the other one stays, because Windows would ask again
             await stop.CancelAsync();
             await serving;
+        }
+    }
+
+    private void Describe()
+    {
+        foreach (var where in new[] { StoreLocation.CurrentUser, StoreLocation.LocalMachine })
+        {
+            using var store = new X509Store(StoreName.Root, where);
+            store.Open(OpenFlags.ReadOnly);
+            _output.WriteLine($"{where} has it: {store.Certificates.Any(c => c.RawData.SequenceEqual(_root.RawData))}, of {store.Certificates.Count}");
+
+            foreach (var helps in new[] { false, true })
+            {
+                using var chain = new X509Chain(where == StoreLocation.LocalMachine);
+                chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+                if (helps) chain.ChainPolicy.ExtraStore.Add(_root);
+                _output.WriteLine($"context of {where}, with the root at hand: {helps}, trusted: {chain.Build(_server)}, {string.Join(", ", chain.ChainStatus.Select(s => s.Status))}");
+            }
         }
     }
 

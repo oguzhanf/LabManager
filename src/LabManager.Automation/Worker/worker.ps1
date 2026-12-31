@@ -407,9 +407,9 @@ function Use-CertificatesOfTheComputer {
         tools in this process, and the Az modules send a token. The same rule as in TrustedHttp.cs.
     #>
     Add-Type -TypeDefinition @'
+using System;
 using System.Net;
 using System.Net.Security;
-using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
 public static class LabManagerTrust
@@ -418,15 +418,18 @@ public static class LabManagerTrust
 
     public static bool Check(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors)
     {
-        if (errors != SslPolicyErrors.None || certificate == null || chain == null) return false;
+        if (errors != SslPolicyErrors.None || certificate == null || chain == null || chain.ChainElements.Count == 0) return false;
 
-        using (var ofTheComputer = new X509Chain(true))
+        X509Certificate2 root = chain.ChainElements[chain.ChainElements.Count - 1].Certificate;
+        var ofTheComputer = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
+        ofTheComputer.Open(OpenFlags.ReadOnly);
+        try
         {
-            ofTheComputer.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
-            ofTheComputer.ChainPolicy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.1"));
-            foreach (X509ChainElement element in chain.ChainElements) ofTheComputer.ChainPolicy.ExtraStore.Add(element.Certificate);
-            return ofTheComputer.Build(new X509Certificate2(certificate));
+            foreach (X509Certificate2 one in ofTheComputer.Certificates.Find(X509FindType.FindByThumbprint, root.Thumbprint, false))
+                if (Convert.ToBase64String(one.RawData) == Convert.ToBase64String(root.RawData)) return true;
+            return false;
         }
+        finally { ofTheComputer.Close(); }
     }
 }
 '@
