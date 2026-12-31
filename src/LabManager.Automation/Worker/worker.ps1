@@ -395,6 +395,41 @@ function Assert-LabName {
     }
 }
 
+function Use-CertificatesOfTheComputer {
+    <#
+    .SYNOPSIS
+        Lets the HTTPS connections of this process trust a server only because of a root certificate of the whole computer.
+    .DESCRIPTION
+        Windows also accepts those that only the user has, and every program of the user can add one. AutomatedLab downloads
+        tools in this process, and the Az modules send a token. The same rule as in TrustedHttp.cs.
+    #>
+    Add-Type -TypeDefinition @'
+using System.Net;
+using System.Net.Security;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+
+public static class LabManagerTrust
+{
+    public static void Use() { ServicePointManager.ServerCertificateValidationCallback = Check; }
+
+    public static bool Check(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors)
+    {
+        if (errors != SslPolicyErrors.None || certificate == null || chain == null) return false;
+
+        using (var ofTheComputer = new X509Chain(true))
+        {
+            ofTheComputer.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+            ofTheComputer.ChainPolicy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.1"));
+            foreach (X509ChainElement element in chain.ChainElements) ofTheComputer.ChainPolicy.ExtraStore.Add(element.Certificate);
+            return ofTheComputer.Build(new X509Certificate2(certificate));
+        }
+    }
+}
+'@
+    [LabManagerTrust]::Use()
+}
+
 function Get-InstalledAutomatedLab {
     Get-Module -ListAvailable -Name AutomatedLab |
         Sort-Object Version -Descending |
@@ -1587,6 +1622,7 @@ function Wait-ForApp {
 }
 
 function Start-WorkerServer {
+    Use-CertificatesOfTheComputer
     Import-AutomatedLab
 
     $lockFile = Join-Path $StateDirectory 'worker.lock'
@@ -1761,6 +1797,7 @@ function Invoke-JobMain {
             throw "'$command' is not a job command."
         }
 
+        Use-CertificatesOfTheComputer
         $null = Invoke-Streamed -Body { Import-JobModules -Command $command -Parameters $parameters }
         $data = Invoke-Streamed -Body { Invoke-LongCommand -Command $command -Parameters $parameters }
         Send-Result -Data $data

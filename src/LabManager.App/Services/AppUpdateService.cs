@@ -434,7 +434,7 @@ public sealed class AppUpdateService(AutomationService automation)
     private static HttpClient CreateClient()
     {
         // Redirects are followed by hand (DownloadAsync) so each hop can be checked.
-        var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        var client = new HttpClient(TrustedHttp.CreateHandler())
         {
             Timeout = TimeSpan.FromMinutes(10),
         };

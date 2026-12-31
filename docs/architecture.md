@@ -57,6 +57,9 @@ web request. `CleanProfile` prepares the process that installs: an empty profile
 variables. A new item for a module sets `SetupItem.From`. Then its address is in the review and in the log, and it is
 installed in such a process. [SECURITY.md](../SECURITY.md#powershell-modules) says why.
 
+Every HTTPS request of the app gets its handler from `TrustedHttp`, which only trusts root certificates of the whole
+computer. `worker.ps1` sets the same rule for the worker and for jobs. New code that makes requests uses `TrustedHttp` too.
+
 Change plans run as jobs too, in a second process of the app's own executable without a window
 (`LabManager.exe --apply-plan <job id> --request <file> --state <folder>`). Any other folder than the state folder of
 the app is refused. They use the same log format, so the Jobs page treats both kinds alike. See

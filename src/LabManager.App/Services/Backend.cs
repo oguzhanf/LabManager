@@ -62,7 +62,7 @@ internal static class Backend
     public static RegisteredSources ReadRegisteredSources() => RegisteredSources.Read(RegisteredSources.DefaultPath);
 
     /// <summary>Carries the question for the newest version of a module.</summary>
-    public static HttpMessageHandler CreateModuleHandler() => new HttpClientHandler();
+    public static HttpMessageHandler CreateModuleHandler() => TrustedHttp.CreateHandler(followsRedirects: true);
 
     /// <summary>What the capability checks find on this computer.</summary>
     public static IComputerProbe Computer { get; } = new ComputerProbe();
@@ -78,7 +78,7 @@ internal static class Backend
     }
 
     /// <summary>Carries the assistant's requests. No redirects: one must never take the API key to another host.</summary>
-    public static HttpMessageHandler CreateAssistantHandler() => new HttpClientHandler { AllowAutoRedirect = false };
+    public static HttpMessageHandler CreateAssistantHandler() => TrustedHttp.CreateHandler();
 
     /// <summary>Answers a quick worker command without a worker. Null: ask the worker.</summary>
     public static Func<string, object?>? WorkerAnswers => null;

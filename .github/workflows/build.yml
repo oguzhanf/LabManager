@@ -64,6 +64,11 @@ jobs:
         env:
           LABMANAGER_INSTALL_TESTS: 1
         run: .github/scripts/build.ps1 -Tests HyperV -Named ModuleInstallTests
+      - name: Add a root certificate that only the user trusts
+        if: ${{ !cancelled() }}
+        env:
+          LABMANAGER_INSTALL_TESTS: 1
+        run: .github/scripts/build.ps1 -Tests Automation -Named UserCertificateTests
       - name: Build the app
         run: .github/scripts/build.ps1 -Build src/LabManager.App
       - name: Open it, with the worker that needs AutomatedLab

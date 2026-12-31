@@ -56,6 +56,9 @@ believes:
   Delete the files in that folder if somebody else could read them.
 - **Temporary files, the log of the app and the files of the map's browser** are in the state folder, which only
   administrators can read and change.
+- **Connections.** The app and its jobs trust a server only because of a root certificate of the whole computer, not
+  because of one that only the user has. A company that looks into encrypted connections has to install its certificate
+  for the whole computer. The proxy is the one of the user. It only passes on what is encrypted.
 - **Programs of Windows** are started with their full path.
 - **ssh** reads no settings of the user or the computer, and knows only the host keys that the app has pinned.
   A session opens in the console window of Windows, not in Windows Terminal, which has its settings in the

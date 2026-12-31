@@ -4,6 +4,7 @@ using Azure.Core;
 using Azure.Core.Pipeline;
 using Azure.ResourceManager;
 using Azure.ResourceManager.Resources.Models;
+using LabManager.Core.Security;
 using Microsoft.Identity.Client;
 
 namespace LabManager.Azure;
@@ -33,6 +34,9 @@ public sealed partial class AzureSession : IAzureSignIn
     private const string Authority = "https://login.microsoftonline.com/organizations";
     private static readonly string[] ArmScope = ["https://management.azure.com/.default"];
 
+    // The library decides itself how long it waits and whether it follows a redirect.
+    private static readonly HttpClientTransport TrustedArm = new(new HttpClient(TrustedHttp.CreateHandler()) { Timeout = Timeout.InfiniteTimeSpan });
+
     private readonly AzureSessionOptions _options;
     private readonly IPublicClientApplication? _app;
     private readonly SignInStore? _store;
@@ -59,12 +63,19 @@ public sealed partial class AzureSession : IAzureSignIn
             .WithClientCapabilities(["cp1"])
             // Otherwise MSAL keeps a second copy of the refresh token in memory, for its predecessor ADAL. A
             // running job would then go on after the user signed out, and save its tokens again.
-            .WithLegacyCacheCompatibility(false);
-        if (options.SignInHttp is { } http) builder = builder.WithHttpClientFactory(http);
+            .WithLegacyCacheCompatibility(false)
+            .WithHttpClientFactory(options.SignInHttp ?? new TrustedSignIn());
 
         _app = builder.Build();
         _store = new SignInStore(options.File, options.ClientId);
         _store.Attach(_app.UserTokenCache);
+    }
+
+    private sealed class TrustedSignIn : IMsalHttpClientFactory
+    {
+        private static readonly HttpClient Client = new(TrustedHttp.CreateHandler(followsRedirects: true));
+
+        public HttpClient GetHttpClient() => Client;
     }
 
     /// <summary>One account in one directory, and the clients that belong to it.</summary>
@@ -265,9 +276,7 @@ public sealed partial class AzureSession : IAzureSignIn
     private Connection CreateConnection(IAccount account, string tenantId, string? subscriptionId)
     {
         var credential = new SessionCredential(this, account, tenantId);
-        var options = new ArmClientOptions { Diagnostics = { ApplicationId = "LabManager" } };
-        if (_options.ArmTransport is { } transport) options.Transport = transport;
-
+        var options = new ArmClientOptions { Diagnostics = { ApplicationId = "LabManager" }, Transport = _options.ArmTransport ?? TrustedArm };
         return new Connection(account, tenantId, credential, new ArmClient(credential, subscriptionId, options));
     }
 
