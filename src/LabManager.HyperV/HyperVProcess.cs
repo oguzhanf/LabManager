@@ -1,18 +1,12 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using LabManager.Core.PowerShell;
-using LabManager.HyperV.Guest;
 
 namespace LabManager.HyperV;
 
 /// <summary>One prepared operation: constant script text plus its parameters as JSON.</summary>
-public sealed record HyperVInvocation(string Operation, string Script, string ParametersJson, TimeSpan Timeout)
-{
-    /// <summary>True for a script that installs modules. It gets a profile of its own, see <see cref="CleanProfile"/>.</summary>
-    public bool NeedsCleanProfile { get; init; }
-}
+public sealed record HyperVInvocation(string Operation, string Script, string ParametersJson, TimeSpan Timeout);
 
 /// <summary>What a short-lived powershell.exe produced.</summary>
 public sealed record HyperVProcessOutput(int ExitCode, string StdOut, string StdErr, bool TimedOut);
@@ -119,12 +113,8 @@ public sealed record HyperVOperationResult
 /// script text. The JSON is ASCII-only (the default encoder escapes everything
 /// else), so the console code page cannot corrupt a name.
 /// </summary>
-/// <param name="stateDirectory">Where the profiles for installations go. Null for the state folder of the app.</param>
-public sealed class PowerShellProcessRunner(string? stateDirectory = null) : IHyperVProcessRunner
+public sealed class PowerShellProcessRunner : IHyperVProcessRunner
 {
-    private readonly string _stateDirectory = stateDirectory
-        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "LabManager");
-
     public async Task<HyperVProcessOutput> RunAsync(
         HyperVInvocation invocation, CancellationToken cancellationToken)
     {
@@ -143,9 +133,7 @@ public sealed class PowerShellProcessRunner(string? stateDirectory = null) : IHy
             StandardInputEncoding = new UTF8Encoding(false),
         };
 
-        using var profile = invocation.NeedsCleanProfile ? ProfileFolder.Create(_stateDirectory) : null;
-        if (profile is null) WorkProfile.Apply(psi);
-        else CleanProfile.Apply(psi, profile.Path);
+        WorkProfile.Apply(psi);
 
         // Without the format, messages come as XML, and the user would see that when the script does not get to its end.
         foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-NoLogo", "-OutputFormat", "Text", "-ExecutionPolicy", "Bypass", "-EncodedCommand" })
@@ -178,48 +166,6 @@ public sealed class PowerShellProcessRunner(string? stateDirectory = null) : IHy
             if (cancellationToken.IsCancellationRequested) throw;
 
             return new HyperVProcessOutput(-1, "", "", TimedOut: true);
-        }
-    }
-
-    /// <summary>The folder of a <see cref="CleanProfile"/>. Only administrators can open it, and it is deleted afterwards.</summary>
-    private sealed class ProfileFolder : IDisposable
-    {
-        private ProfileFolder(string path) => Path = path;
-
-        public string Path { get; }
-
-        public static ProfileFolder Create(string stateDirectory)
-        {
-            var all = System.IO.Path.Combine(stateDirectory, CleanProfile.FolderName);
-            SecureStateRootCheck.Ensure(stateDirectory);
-            SecureStateRootCheck.Ensure(all);
-
-            // From an installation that was stopped. Only one runs at a time.
-            foreach (var old in Directory.GetDirectories(all).Where(d => System.IO.Path.GetFileName(d) != CleanProfile.TemporaryFolderName)) TryDelete(old);
-
-            // Nobody can guess the name, and it is short because some modules have long paths.
-            var path = System.IO.Path.Combine(all, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8)));
-            new DirectoryInfo(path).Create(KeyAcl.NewDirectorySecurity());
-            return new ProfileFolder(path);
-        }
-
-        public void Dispose() => TryDelete(Path);
-
-        /// <summary>A virus scanner can still have a file open. What stays is deleted before the next installation.</summary>
-        private static void TryDelete(string path)
-        {
-            for (var tries = 0; tries < 5; tries++)
-            {
-                try
-                {
-                    Directory.Delete(path, recursive: true);
-                    return;
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    Thread.Sleep(200);
-                }
-            }
         }
     }
 }

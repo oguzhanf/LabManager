@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using LabManager.Core.Folders;
-using LabManager.Core.PowerShell;
 
 namespace LabManager.Automation.Tests;
 
@@ -433,13 +432,13 @@ public class SecureStateRootTests : IDisposable
     }
 
     [Fact]
-    public void SecureChildren_DoesNotLookIntoTheProfileOfAnInstallation_WhichCanBeRunning()
+    public void SecureChildren_DoesNotLookIntoTheTemporaryFiles_WhichJobsCanBeUsing()
     {
         var root = Directory.CreateDirectory(Path.Combine(_base, "LabManager")).FullName;
-        Directory.CreateDirectory(Path.Combine(root, CleanProfile.FolderName, "a", "Temp"));
+        Directory.CreateDirectory(Path.Combine(root, TemporaryFolder.FolderName, "a"));
 
         // What another process has open cannot be inspected, and would be moved to the quarantine.
-        var moved = SecureStateRoot.SecureChildren(root, p => Path.GetFileName(p) == CleanProfile.FolderName ? Fake(p, _ => SecureStateRoot.SystemSid) : null,
+        var moved = SecureStateRoot.SecureChildren(root, p => Path.GetFileName(p) == TemporaryFolder.FolderName ? Fake(p, _ => SecureStateRoot.SystemSid) : null,
             _ => { }, null, _ => throw new InvalidOperationException("no quarantine expected"), out _);
 
         Assert.Empty(moved);

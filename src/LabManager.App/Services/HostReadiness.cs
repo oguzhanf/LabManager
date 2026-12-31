@@ -14,7 +14,7 @@ internal static class HostReadiness
     private static readonly object Gate = new();
     private static (DateTime At, ComputerFacts Facts)? _latest;
 
-    public static HostSetup Setup { get; } = new(Backend.HyperVRunner, () => AppServices.ModuleSources.Current);
+    public static HostSetup Setup { get; } = new(Backend.HyperVRunner, () => AppServices.ModuleSources.Current, Backend.Modules);
 
     /// <summary>What was found on this computer. Checks that run at the same time share one reading.</summary>
     public static ComputerFacts Facts()

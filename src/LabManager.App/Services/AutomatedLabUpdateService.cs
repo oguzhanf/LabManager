@@ -16,7 +16,6 @@ public sealed class AutomatedLabUpdateService
     private static readonly TimeSpan BetweenChecks = TimeSpan.FromHours(12);
     private static readonly TimeSpan AfterAFailure = TimeSpan.FromMinutes(15);
 
-    private readonly ModuleFeed _feed = new(Backend.CreateModuleHandler());
     private readonly SemaphoreSlim _check = new(1, 1);
     private readonly CancellationTokenSource _stop = new();
 
@@ -67,11 +66,11 @@ public sealed class AutomatedLabUpdateService
             var source = AppServices.ModuleSources.Current.Source;
             try
             {
-                var newest = await _feed.FindNewestAsync(source, "AutomatedLab", cancellationToken)
+                var newest = await Backend.Modules.FindNewestAsync(source, "AutomatedLab", cancellationToken)
                     ?? throw new InvalidOperationException($"{source.Address} does not have AutomatedLab.");
 
                 InstalledVersion = await Task.Run(() => HostReadiness.Facts().AutomatedLabVersion, cancellationToken);
-                (NewestVersion, LastChecked) = (newest.ToString(), DateTimeOffset.Now);
+                (NewestVersion, LastChecked) = (newest, DateTimeOffset.Now);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

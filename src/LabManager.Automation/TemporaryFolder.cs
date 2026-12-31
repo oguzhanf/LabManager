@@ -1,5 +1,3 @@
-using LabManager.Core.PowerShell;
-
 namespace LabManager.Automation;
 
 /// <summary>
@@ -8,6 +6,9 @@ namespace LabManager.Automation;
 /// </summary>
 public static class TemporaryFolder
 {
+    /// <summary>In the state folder.</summary>
+    public const string FolderName = "Temp";
+
     /// <summary>No job takes that long.</summary>
     private static readonly TimeSpan Kept = TimeSpan.FromDays(7);
 
@@ -17,14 +18,9 @@ public static class TemporaryFolder
 
     internal static string Prepare(string stateDirectory, IStateFiles files)
     {
-        var folder = Path.Combine(stateDirectory, CleanProfile.FolderName, CleanProfile.TemporaryFolderName);
-
+        var folder = Path.Combine(stateDirectory, FolderName);
         if (Directory.Exists(folder)) files.AssertTrusted(folder);
-        else
-        {
-            files.PrepareDirectory(stateDirectory, Path.GetDirectoryName(folder)!);
-            files.PrepareDirectory(stateDirectory, folder);
-        }
+        else files.PrepareDirectory(stateDirectory, folder);
 
         foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos().Where(e => e.LastWriteTimeUtc < DateTime.UtcNow - Kept))
         {

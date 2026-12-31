@@ -12,8 +12,8 @@ namespace LabManager.App;
 public static class Program
 {
     /// <summary>
-    /// Runs a plan job or answers a lab job's question for an Azure token when the command line asks for it, and the
-    /// app otherwise. The first two have no window: they must finish before any XAML is started.
+    /// Runs a plan job, or answers a lab job's question for an Azure token or a PowerShell module, when the command line asks
+    /// for it, and the app otherwise. The first three have no window: they must finish before any XAML is started.
     /// </summary>
     [STAThread]
     private static int Main(string[] args)
@@ -32,6 +32,12 @@ public static class Program
             if (AzureTokenCommand.TryParse(args, out var token))
             {
                 Console.Out.WriteLine(token.RunAsync(AzureFeature.SignIn, AppServices.Access).GetAwaiter().GetResult());
+                return 0;
+            }
+
+            if (ModuleCommand.TryParse(args, out var modules))
+            {
+                Console.Out.WriteLine(modules.RunAsync(Backend.CreateModuleInstaller, AppServices.ModuleSources.Current, AppServices.Access).GetAwaiter().GetResult());
                 return 0;
             }
         }

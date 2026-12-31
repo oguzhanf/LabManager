@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Cleanup;
 using LabManager.Core.Models;
@@ -26,18 +27,44 @@ internal sealed class SampleComputer : IComputerProbe
     };
 }
 
-/// <summary>Has the version of AutomatedLab that is installed on the sample computer, and no other module.</summary>
-internal sealed class SampleModuleFeed : HttpMessageHandler
+/// <summary>A source of modules with AutomatedLab and what it needs. Nothing can be downloaded from it.</summary>
+internal sealed partial class SampleModules : HttpMessageHandler
 {
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-        Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+    /// <summary>With the version that is installed on the sample computer, if there is one, and what a module needs.</summary>
+    private static readonly (string Name, string Newest, string? Installed, string Needs)[] All =
+    [
+        ("AutomatedLab", "5.61.0", "5.60.0", "AutomatedLabCore:(, ):|AutomatedLab.Common:[2.3.37, ):|AutomatedLab.Recipe:(, ):|AutomatedLab.Ships:(, ):|AutomatedLabDefinition:(, ):" +
+            "|AutomatedLabNotifications:(, ):|AutomatedLabTest:(, ):|AutomatedLabUnattended:(, ):|AutomatedLabWorker:(, ):|PSLog:(, ):|PSFileTransfer:(, ):|Pester:(, ):|powershell-yaml:(, ):|PSFramework:(, ):|SHiPS:(, ):"),
+        ("AutomatedLabCore", "5.61.0", "5.60.0", ""), ("AutomatedLab.Common", "2.3.37", "2.3.37", ""), ("AutomatedLab.Recipe", "5.61.0", "5.60.0", ""),
+        ("AutomatedLab.Ships", "5.61.0", "5.60.0", ""), ("AutomatedLabDefinition", "5.61.0", "5.60.0", ""), ("AutomatedLabNotifications", "5.61.0", "5.60.0", ""),
+        ("AutomatedLabTest", "5.61.0", "5.60.0", ""), ("AutomatedLabUnattended", "5.61.0", "5.60.0", ""), ("AutomatedLabWorker", "5.61.0", "5.60.0", ""),
+        ("PSLog", "5.61.0", "5.60.0", ""), ("PSFileTransfer", "5.61.0", "5.60.0", ""), ("Pester", "5.7.1", "5.7.1", ""), ("powershell-yaml", "0.4.12", "0.4.12", ""),
+        ("PSFramework", "1.15.479", "1.13.426", ""), ("SHiPS", "0.8.1", "0.8.1", ""),
+        ("Az.Accounts", "5.5.5", null, ""), ("Az.Compute", "11.12.0", null, "Az.Accounts:[5.5.5, ):"), ("Az.Network", "8.0.0", null, "Az.Accounts:[5.5.5, ):"),
+        ("Az.Resources", "10.2.3", null, "Az.Accounts:[5.5.5, ):"), ("Az.Security", "2.0.0", null, "Az.Accounts:[5.5.5, ):"), ("Az.Storage", "9.8.0", null, "Az.Accounts:[5.5.5, ):"),
+        ("Az.Websites", "4.0.0", null, "Az.Accounts:[5.5.5, ):"),
+    ];
+
+    /// <summary>A module is installed when there is a folder with its version.</summary>
+    public static void WriteFolders(string root)
+    {
+        foreach (var (name, _, installed, _) in All)
+            if (installed is not null) Directory.CreateDirectory(Path.Combine(root, name, installed));
+    }
+
+    [GeneratedRegex("Id eq '(.+?)'")]
+    private static partial Regex AskedFor();
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var asked = AskedFor().Match(Uri.UnescapeDataString(request.RequestUri!.Query)).Groups[1].Value;
+        var entries = All.Where(m => m.Name.Equals(asked, StringComparison.OrdinalIgnoreCase)).Select(m =>
+            $"<entry><d:Id>{m.Name}</d:Id><d:Version>{m.Newest}</d:Version><d:Dependencies>{m.Needs}</d:Dependencies><d:PackageSize>1000</d:PackageSize></entry>");
+        return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
         {
-            Content = new StringContent("""
-                <feed xmlns="http://www.w3.org/2005/Atom" xmlns:d="http://schemas.microsoft.com/ado/2007/08/dataservices">
-                  <entry><title>AutomatedLab</title><d:Version>5.61.0</d:Version></entry>
-                </feed>
-                """),
+            Content = new StringContent($"""<feed xmlns="http://www.w3.org/2005/Atom" xmlns:d="http://schemas.microsoft.com/ado/2007/08/dataservices">{string.Concat(entries)}</feed>"""),
         });
+    }
 }
 
 /// <summary>Guest access without a guest: checks answer from the sample machines, and nothing is ever started.</summary>

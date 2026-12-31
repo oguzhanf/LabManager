@@ -129,7 +129,7 @@ if ($WithStart) {
 
         $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         if (-not (Test-Path "$state\Users\$user\app-update-settings.json")) { 'the settings were not copied' }
-        if (-not (Test-Path "$state\Profiles\Temp")) { 'there is no folder for temporary files' }
+        if (-not (Test-Path "$state\Temp")) { 'there is no folder for temporary files' }
         if ($withWorker -and -not (Test-Path "$state\worker.lock")) { 'the worker did not load AutomatedLab' }
         $wrong = if ($withWorker) { 'exception|cannot secure|worker did not start' } else { 'exception|cannot secure' }
         if (Test-Path $log) { Get-Content $log | Select-String $wrong | Select-Object -First 5 | ForEach-Object Line }

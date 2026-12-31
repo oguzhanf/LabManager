@@ -317,6 +317,13 @@ switch ($PSCmdlet.ParameterSetName) {
             Start-Sleep -Seconds 15
             Save-Picture 'capabilities-afterwards'
         }
+        Step 'it gets a module for a lab job, as for the web client of Remote Desktop' {
+            $folder = Join-Path $env:RUNNER_TEMP 'saved modules'
+            $answer = & "$program\LabManager.exe" --modules RDWebClientManagement $folder | Out-String
+            $answer
+            $module = ($answer | ConvertFrom-Json).modules
+            if (-not (Test-Path "$folder\$($module.name)\$($module.version)\$($module.name).psd1")) { throw 'It is not in the folder.' }
+        }
         Step 'close it, and look at what it wrote' {
             Close-App
             Test-Traces $files

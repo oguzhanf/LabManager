@@ -385,6 +385,9 @@ function Invoke-Streamed {
 
 # --- helpers -----------------------------------------------------------------
 
+# LabManager.exe, once a job needs it.
+$script:AppPath = $null
+
 function Assert-LabName {
     param([string]$Name)
 
@@ -428,6 +431,110 @@ public static class LabManagerTrust
 }
 '@
     [LabManagerTrust]::Use()
+}
+
+function Invoke-App {
+    <#
+    .SYNOPSIS
+        Starts the app in one of its modes without a window. It answers with one line of JSON.
+    #>
+    param([string]$Path, [string[]]$Arguments, [string]$Purpose)
+
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = $Path
+    $start.Arguments = ($Arguments | ForEach-Object { '"{0}"' -f ($_ -replace '(\\+)$', '$1$1') }) -join ' ' # a \ before " would hide it
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+
+    $process = [System.Diagnostics.Process]::Start($start)
+    try {
+        $text = $process.StandardOutput.ReadToEnd()
+        $process.WaitForExit()
+    }
+    finally { $process.Dispose() }
+
+    $answer = $null
+    try { $answer = ConvertFrom-Json -InputObject $text -ErrorAction Stop } catch { }
+    if (-not $answer) { throw "Lab Manager did not give the job $Purpose." }
+    if ($answer.PSObject.Properties['error']) { throw "$($answer.error)" }
+    $answer
+}
+
+function Get-ModuleFromApp {
+    <#
+    .SYNOPSIS
+        Asks the app for modules from the source that the user has chosen. With a folder, it saves them there.
+    .PARAMETER Versions
+        Those that will do, as packages write them: "[5.3.0, ]" or "[9.1.0]".
+    #>
+    param([string[]]$Name, [string]$Folder, [string]$Versions)
+
+    $arguments = @('--modules', ($Name -join ','))
+    if ($Folder) { $arguments += $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Folder), $Versions }
+
+    $answer = Invoke-App -Path $script:AppPath -Arguments $arguments -Purpose "the module $($Name -join ', ')"
+    foreach ($module in $answer.modules) {
+        if ($Folder) { Send-Log -Message "The module $($module.name) $($module.version) comes from $($answer.source)." }
+        [pscustomobject]@{ Name = $module.name; Version = $module.version }
+    }
+}
+
+function Set-ModuleCommands {
+    <#
+    .SYNOPSIS
+        Puts functions in front of all commands of PowerShell for modules and packages.
+    .DESCRIPTION
+        Those commands load programs that the registry of the user names, and every program of the user can change that.
+        AutomatedLab uses some of them for a few roles. For these, the app gets the modules instead.
+    #>
+    param([string]$AppPath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'LabManager.exe'))
+
+    $script:AppPath = $AppPath
+
+    # One of the others would load the modules again, and with them the commands that are replaced below.
+    foreach ($command in Get-Module -ListAvailable -Name PackageManagement, PowerShellGet | ForEach-Object { $_.ExportedCommands.Keys } | Sort-Object -Unique) {
+        Set-Item -Path "function:global:$command" -Value {
+            [CmdletBinding()] param([Parameter(ValueFromRemainingArguments)]$Arguments)
+            Write-Error "$($MyInvocation.MyCommand.Name) does not work in the jobs of Lab Manager. Find-Module, Save-Module and Install-Module do."
+        }
+    }
+
+    function global:Install-PackageProvider { }
+
+    function global:Get-PSRepository {
+        [CmdletBinding()] param([string[]]$Name = 'PSGallery')
+        $source = (Invoke-App -Path $script:AppPath -Arguments '--modules' -Purpose 'the source of modules').source
+        foreach ($item in $Name) { [pscustomobject]@{ Name = $item; SourceLocation = $source; PublishLocation = "$source/package/"; InstallationPolicy = 'Trusted' } }
+    }
+
+    function global:Find-Module {
+        [CmdletBinding()] param([Parameter(Mandatory)][string[]]$Name, [string]$Repository)
+        Get-ModuleFromApp -Name $Name
+    }
+
+    function global:Save-Module {
+        [CmdletBinding()]
+        param(
+            [Parameter(Mandatory, ValueFromPipelineByPropertyName)][string[]]$Name, [Parameter(ValueFromPipeline)]$InputObject, [Parameter(Mandatory)][string]$Path,
+            [string]$MinimumVersion, [string]$MaximumVersion, [string]$RequiredVersion, [string]$Repository, [switch]$AllowPrerelease, [switch]$AcceptLicense, [switch]$Force)
+        process {
+            $versions = if ($RequiredVersion) { "[$RequiredVersion]" } else { "[$MinimumVersion, $MaximumVersion]" }
+            $null = Get-ModuleFromApp -Name $Name -Folder $Path -Versions $versions
+        }
+    }
+
+    function global:Install-Module {
+        [CmdletBinding()]
+        param(
+            [Parameter(Mandatory, ValueFromPipelineByPropertyName)][string[]]$Name, [Parameter(ValueFromPipeline)]$InputObject, [string]$Scope,
+            [string]$MinimumVersion, [string]$MaximumVersion, [string]$RequiredVersion, [string]$Repository, [switch]$AllowPrerelease, [switch]$AllowClobber,
+            [switch]$SkipPublisherCheck, [switch]$AcceptLicense, [switch]$Force)
+        process {
+            $versions = if ($RequiredVersion) { "[$RequiredVersion]" } else { "[$MinimumVersion, $MaximumVersion]" }
+            $null = Get-ModuleFromApp -Name $Name -Folder "$([Environment]::GetFolderPath('ProgramFiles'))\WindowsPowerShell\Modules" -Versions $versions
+        }
+    }
 }
 
 function Get-InstalledAutomatedLab {
@@ -1798,6 +1905,7 @@ function Invoke-JobMain {
         }
 
         Use-CertificatesOfTheComputer
+        if ($command -ne 'RunScript') { Set-ModuleCommands } # a script runs as the user has read it
         $null = Invoke-Streamed -Body { Import-JobModules -Command $command -Parameters $parameters }
         $data = Invoke-Streamed -Body { Invoke-LongCommand -Command $command -Parameters $parameters }
         Send-Result -Data $data

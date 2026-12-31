@@ -61,8 +61,11 @@ internal static class Backend
     /// <summary>The sources of modules that the PowerShell of the user knows. Only for offering them.</summary>
     public static RegisteredSources ReadRegisteredSources() => RegisteredSources.Read(RegisteredSources.DefaultPath);
 
-    /// <summary>Carries the question for the newest version of a module.</summary>
-    public static HttpMessageHandler CreateModuleHandler() => TrustedHttp.CreateHandler(followsRedirects: true);
+    /// <summary>Installs PowerShell modules, and asks where they come from for new versions.</summary>
+    public static ModuleInstaller Modules { get; } = CreateModuleInstaller();
+
+    /// <param name="folder">Null for the modules of all users.</param>
+    public static ModuleInstaller CreateModuleInstaller(string? folder = null) => new(TrustedHttp.CreateHandler(followsRedirects: true), folder);
 
     /// <summary>What the capability checks find on this computer.</summary>
     public static IComputerProbe Computer { get; } = new ComputerProbe();

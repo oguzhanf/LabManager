@@ -141,7 +141,7 @@ public sealed class ModuleSourceTests : IDisposable
             ("AutomatedLab.Common", "9.9.9"), ("AutomatedLab", "5.9.0"), ("automatedlab", "5.61.0"), ("AutomatedLab", "5.62.0-preview1")));
         using var feed = new ModuleFeed(answer);
 
-        Assert.Equal(new Version(5, 61, 0), await feed.FindNewestAsync(Contoso, "AutomatedLab"));
+        Assert.Equal("5.61.0", await feed.FindNewestAsync(Contoso, "AutomatedLab"));
         Assert.Equal(Contoso.Address + "/Packages()?$filter=Id%20eq%20%27AutomatedLab%27%20and%20IsLatestVersion", answer.Asked!.AbsoluteUri);
         Assert.Null(await feed.FindNewestAsync(Contoso, "AnotherModule"));
     }

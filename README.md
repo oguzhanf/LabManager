@@ -141,8 +141,8 @@ tools/sample-screenshots.ps1 -Pages Home, Map, LabDetail:lab1 -NoBuild
   this one. A new folder at the root of `C:` can be changed by every user. The script finds programs in the `PATH` of
   the computer, not in the part of it that you have added for yourself, and sees no other variables of yours. `$HOME`
   is a folder of Lab Manager, because programs of yours can change what is in your profile.
-- The app installs modules from one source only, which you can choose in Settings. The review and the job log show its
-  address. PowerShell gets an empty user profile for the installation, so sources or settings of your own do not count.
+- The app downloads and installs modules itself, from one source only, which you can choose in Settings. The review shows
+  its address and every version that comes from there.
 - What other programs of yours can change does not decide what the app runs: not environment variables, not your
   profile, not the settings of ssh or Windows Terminal.
   [SECURITY.md](SECURITY.md#other-programs-of-the-user) has the details.
