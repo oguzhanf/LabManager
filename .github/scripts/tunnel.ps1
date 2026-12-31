@@ -120,16 +120,20 @@ function Wait-Guest([string] $Machine) {
 
 function Get-StartOf([string] $Machine) { Invoke-Guest $Machine { (Get-CimInstance Win32_OperatingSystem).LastBootUpTime } }
 
-<# Restarts machines, and waits until they take commands again. #>
+<#
+Restarts machines, and waits until they take commands again. Windows goes on with an installation after the restart, and can undo
+it when somebody uses the machine meanwhile. So nothing touches them for some minutes: Hyper-V knows when they have started.
+#>
 function Restart-Guest([string[]] $Machines) {
+    $startOf = { param($Name) (Get-Date) - (Get-VM $Name).Uptime }
     $before = @{}
     foreach ($name in $Machines) {
-        $before[$name] = Get-StartOf $name
+        $before[$name] = & $startOf $name
         Invoke-Guest $name { shutdown.exe /r /t 1 }
     }
     foreach ($name in $Machines) {
-        # Their clocks can be corrected, and with them the time at which they started.
-        Wait-Until "The restart of $name" 10 { try { (Get-StartOf $name) -gt $before[$name].AddSeconds(20) } catch { } }
+        Wait-Until "The restart of $name" 15 { (& $startOf $name) -gt $before[$name].AddSeconds(5) -and (Get-VM $name).Uptime.TotalSeconds -gt 150 }
+        Wait-Guest $name
     }
 }
 
