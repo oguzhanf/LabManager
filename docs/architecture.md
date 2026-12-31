@@ -11,8 +11,8 @@ Lab Manager is a WinUI 3 / .NET 10 app that sits on top of AutomatedLab and Hype
 | `LabManager.HyperV` | Hyper-V inventory and operations through WMI, guest access, lab trust checks, the rights of the lab folders, what this computer needs and how to set it up |
 | `LabManager.Automation` | Worker client, job host, plan jobs, protocol, `worker.ps1` |
 | `LabManager.Agent` | AI assistant: chat client, tool loop, tools, endpoint policy |
-| `LabManager.Azure` | The Azure session: account, tenant, subscription and client |
-| `LabManager.Hybrid` | Links between Hyper-V networks and Azure |
+| `LabManager.Azure` | Azure without any page: sign-in, inventory, labs and their reviews, networks, machines, quota, prices and leftovers, and the plans that change them. See [azure.md](azure.md) |
+| `LabManager.Hybrid` | Links between Hyper-V networks and Azure: reading, plans, diagnosis and repair. See [hybrid-links.md](hybrid-links.md) |
 
 ## Process model
 

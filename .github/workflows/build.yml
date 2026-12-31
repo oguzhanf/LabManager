@@ -67,7 +67,10 @@ jobs:
       - name: Build the app
         run: .github/scripts/build.ps1 -Build src/LabManager.App
       - name: Open it, with the worker that needs AutomatedLab
-        run: .github/scripts/build.ps1 -Check tools/verify-app.ps1
+        run: |
+          # The tests above created it. A new computer has none, and the worker has to start there too.
+          Remove-Item C:\LabSources -Recurse -Force
+          .github/scripts/build.ps1 -Check tools/verify-app.ps1
 
   # Needs a real Hyper-V host and changes it, so only when the last commit asks for it.
   live:

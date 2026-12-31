@@ -28,6 +28,14 @@ community and is released under the MIT license. Lab Manager is not affiliated w
 - **Operate labs and machines.** Start, stop, checkpoint, restore and export them. Change processors, memory, disks,
   network adapters, firmware and checkpoints of any machine in one pane, beside the list, the lab or the map. Labs in
   Azure are in the same lists. Before one is completed or removed, you see what is created or deleted and what it costs.
+- **Azure.** Build labs in Azure in the same builder, and manage the networks, machines and costs there. The app also
+  finds what labs have left behind. [docs/azure.md](docs/azure.md) says how to set it up. It has not run with a real
+  subscription yet.
+- **Networks of this computer.** See which lab uses which switch, NAT network and address range, plan changes, and find
+  out why something does not work. More in [docs/networking.md](docs/networking.md).
+- **Hybrid links.** Connect the network of a Hyper-V lab with a virtual network in Azure over a site-to-site VPN, and
+  find and repair what is wrong with a link. This has not run with a real subscription yet either. More in
+  [docs/hybrid-links.md](docs/hybrid-links.md).
 - **AutomatedLab updates.** The app can install AutomatedLab and keep it up to date, from the PowerShell Gallery or from
   a source of your company. A notice appears in the status bar when an update is installed.
 - **Cleanup.** Find stale labs and broken configuration, review the plan, then remove them. Trust checks
