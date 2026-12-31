@@ -60,16 +60,30 @@ public sealed partial class LabFolderLiveTests(ITestOutputHelper output) : IAsyn
     [ThrowawayHostFact]
     public async Task AfterTheirFolderWasProtected_MachinesStart_AndCheckpointsWork()
     {
+        // Hyper-V Manager puts disks directly in the folder, and lets a machine make a checkpoint at each start.
+        var top = Path.Combine(Machines, "live-top.vhdx");
+        await RealHost.AskAsync($"""
+            $null = New-VHD -Path '{top}' -SizeBytes 1GB -Dynamic
+            $null = New-VM -Name live-top -Path '{Machines}' -Generation 2 -MemoryStartupBytes 512MB -VHDPath '{top}'
+            Set-VM -Name live-top -AutomaticCheckpointsEnabled $true
+            """);
+
         await ProtectAsync(Machines, LabFolderKind.Machines);
-        await AssertStatesAsync("live-off Off", "live-runs Running", "live-saved Saved");
+        await AssertStatesAsync("live-off Off", "live-runs Running", "live-saved Saved", "live-top Off");
+
+        // This one has not started again since.
+        await CheckpointWhileItRunsAsync("live-runs");
 
         // A machine that runs has its disks open already, so it has to start again.
         await DoAsync("turn off", _hyperV.StopVmAsync(await IdOfAsync("live-runs")));
-        await StartAsync("live-runs", "live-off", "live-saved");
+        await StartAsync("live-runs", "live-off", "live-saved", "live-top");
+        foreach (var name in (string[])["live-runs", "live-saved", "live-top"]) await CheckpointWhileItRunsAsync(name);
 
-        foreach (var name in (string[])["live-runs", "live-off", "live-saved"]) await DoAsync($"checkpoint of {name}", _hyperV.CreateCheckpointAsync(await IdOfAsync(name), "after"));
+        await DoAsync("save", _hyperV.SaveVmAsync(await IdOfAsync("live-runs")));
+        await StartAsync("live-runs");
 
         var off = await IdOfAsync("live-off");
+        await DoAsync("checkpoint of live-off", _hyperV.CreateCheckpointAsync(off, "after"));
         var checkpoints = (await _hyperV.ListCheckpointsAsync(off)).GetData<List<CheckpointInfo>>()!;
         Assert.Equal(["after", "before"], checkpoints.Select(c => c.Name).Order());
         foreach (var checkpoint in checkpoints)
@@ -85,20 +99,22 @@ public sealed partial class LabFolderLiveTests(ITestOutputHelper output) : IAsyn
         AssertProtected(Machines, LabFolderKind.Machines);
     }
 
+    /// <summary>It reads its base image, and writes its checkpoints.</summary>
     [ThrowawayHostFact]
-    public async Task InAProtectedFolder_ANewMachineReadsItsBaseImage()
+    public async Task InAProtectedFolder_ANewMachineWorks()
     {
         await ProtectAsync(Machines, LabFolderKind.Machines);
 
         await RealHost.AskAsync(NewMachine("live-new"));
         await StartAsync("live-new");
+        await CheckpointWhileItRunsAsync("live-new");
 
         AssertProtected(Machines, LabFolderKind.Machines);
     }
 
     /// <summary>The same for a folder that the app has made. Nothing in it has rights from before.</summary>
     [ThrowawayHostFact]
-    public async Task InAFolderOfTheApp_AMachineReadsItsBaseImage()
+    public async Task InAFolderOfTheApp_AMachineWorks()
     {
         var folder = Path.Combine(_root, "New");
         new FolderTree(LabFolderKind.Machines).Create(folder);
@@ -106,6 +122,7 @@ public sealed partial class LabFolderLiveTests(ITestOutputHelper output) : IAsyn
         await RealHost.AskAsync($"$null = New-VHD -Path '{Path.Combine(folder, "BASE_new.vhdx")}' -SizeBytes 1GB -Dynamic");
         await RealHost.AskAsync(NewMachine("live-new").Replace(BaseImage, Path.Combine(folder, "BASE_new.vhdx")).Replace(Machines, folder));
         await StartAsync("live-new");
+        await CheckpointWhileItRunsAsync("live-new");
 
         AssertProtected(folder, LabFolderKind.Machines);
     }
@@ -154,54 +171,6 @@ public sealed partial class LabFolderLiveTests(ITestOutputHelper output) : IAsyn
         Assert.DoesNotContain(own, File.Exists);
         Assert.True(File.Exists(BaseImage));
         await StartAsync("live-saved");
-    }
-
-    /// <summary>Which right the process of a machine needs in the folder of its disk. Only prints.</summary>
-    [ThrowawayHostFact]
-    public async Task Explore_WhatACheckpointOfARunningMachineNeeds()
-    {
-        var folder = Path.Combine(_root, "New");
-        new FolderTree(LabFolderKind.Machines).Create(folder);
-        var image = Path.Combine(folder, "BASE_new.vhdx");
-
-        var lines = await RealHost.AskAsync($$"""
-            $ErrorActionPreference = 'Continue'
-            $hostOf = Get-VMHost
-            "==== folders of Hyper-V itself"
-            icacls $hostOf.VirtualHardDiskPath; icacls $hostOf.VirtualMachinePath; "$(Get-Acl $hostOf.VirtualHardDiskPath | ForEach-Object Sddl)"
-            "==== rights of the folder before it was protected, as Hyper-V left them"
-            icacls '{{Machines}}\live-runs' /t
-            $null = New-VHD -Path '{{image}}' -SizeBytes 1GB -Dynamic
-            {{NewMachine("live-new").Replace(BaseImage, image).Replace(Machines, folder)}}
-            Start-VM live-new
-            $vm = Get-VM live-new; $own = '{{folder}}\live-new'
-            $sid = (New-Object Security.Principal.NTAccount("NT VIRTUAL MACHINE\$($vm.Id)")).Translate([Security.Principal.SecurityIdentifier]).Value
-            "==== a new machine in a folder of the app, $sid"
-            icacls $own /t
-            function Try-Checkpoint($name) {
-                try { Checkpoint-VM -Name live-new -SnapshotName $name -ErrorAction Stop; "works: $name"; icacls "$own\*.avhdx"; "$(Get-Acl $own | ForEach-Object Sddl)" }
-                catch { "fails: $name. $("$_".Split("`n")[-1])" }
-                Get-VMSnapshot -VMName live-new -ErrorAction SilentlyContinue | Remove-VMSnapshot
-                while ((Get-VM live-new).Status -like '*erg*' -or (Test-Path "$own\*.avhdx")) { Start-Sleep -Milliseconds 500; if (($i = $i + 1) -gt 60) { "still merging"; break } }
-            }
-            Try-Checkpoint 'as it is'
-            $grants = [ordered]@{
-                'machine: create files'             = "*${sid}:(WD)"
-                'machine: create and list'          = "*${sid}:(S,RD,WD,X,RA,REA,RC)"
-                'group: create files'               = '*S-1-5-83-0:(WD)'
-                'group: create and list'            = '*S-1-5-83-0:(S,RD,WD,X,RA,REA,RC)'
-                'group: read'                       = '*S-1-5-83-0:(RX)'
-            }
-            foreach ($what in $grants.Keys) {
-                $null = icacls $own /grant $grants[$what]
-                Try-Checkpoint $what
-                $null = icacls $own /remove ($grants[$what] -replace ':.*')
-            }
-            "==== the process of a machine"
-            Get-CimInstance Win32_Process -Filter "Name = 'vmwp.exe'" | ForEach-Object { $o = Invoke-CimMethod -InputObject $_ -MethodName GetOwner; "$($_.CommandLine): $($o.Domain)\$($o.User)" }
-            exit 0
-            """);
-        foreach (var line in lines) output.WriteLine(line);
     }
 
     // ---- lab sources ----
@@ -297,6 +266,29 @@ public sealed partial class LabFolderLiveTests(ITestOutputHelper output) : IAsyn
             await DoAsync($"start {machine}", _hyperV.StartVmAsync(await IdOfAsync(machine)));
             Assert.Contains($"{machine} Running", await StatesAsync());
         }
+    }
+
+    /// <summary>
+    /// The machine itself writes the files of the checkpoint then, and joins them with its disk again once all of its
+    /// checkpoints are deleted.
+    /// </summary>
+    private async Task CheckpointWhileItRunsAsync(string machine)
+    {
+        var id = await IdOfAsync(machine);
+        await DoAsync($"checkpoint of {machine}, which runs", _hyperV.CreateCheckpointAsync(id, "running"));
+        foreach (var checkpoint in (await _hyperV.ListCheckpointsAsync(id)).GetData<List<CheckpointInfo>>()!)
+            await DoAsync($"delete '{checkpoint.Name}'", _hyperV.RemoveCheckpointAsync(id, checkpoint.Id));
+
+        var left = await RealHost.AskAsync($$"""
+            for ($i = 0; $i -lt 60; $i++) {
+                $files = @(Get-ChildItem '{{_root}}' -Filter '{{machine}}*.avhdx' -Recurse)
+                if (-not $files) { break }
+                Start-Sleep -Seconds 1
+            }
+            $files | ForEach-Object { $_.FullName }
+            (Get-VM -Name '{{machine}}').State.ToString()
+            """);
+        Assert.Equal(["Running"], left);
     }
 
     private static async Task<string> IdOfAsync(string machine) => Assert.Single(await RealHost.AskAsync($"(Get-VM -Name '{machine}').Id.ToString()"));

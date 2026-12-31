@@ -121,6 +121,23 @@ public class FolderRulesTests
         Assert.Equal("O:BAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)", Text(new FolderRules(LabFolderKind.Definitions)
             .Clean(Rights($"O:{Person}G:BUD:AI(D;;FA;;;WD)(A;;FA;;;{Person})"), Rights($"O:BAG:BAD:P{Full}"), isDirectory: false)));
 
+    /// <summary>
+    /// A machine that runs writes the files of a checkpoint itself, next to its disk. Hyper-V only gives it that right when it
+    /// creates the machine in a folder where nobody else may add something.
+    /// </summary>
+    [Fact]
+    public void AMachine_CanAddFilesNextToItsDisk_InAFolderThatEverybodyCouldChange()
+    {
+        var rules = new FolderRules(LabFolderKind.Machines);
+        var before = Rights("O:BAG:BAD:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;0x1301bf;;;AU)");
+
+        var folder = rules.Protect(before);
+        var below = rules.Clean(before, folder, isDirectory: true);
+
+        Assert.Contains("(A;CI;0x12008f;;;S-1-5-83-0)", Text(folder)); // a disk can also be directly in the folder
+        Assert.Equal("O:BAD:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;CIID;0x12008f;;;S-1-5-83-0)", Text(below));
+    }
+
     /// <summary>Hyper-V sets these when it creates a machine, and checkpoints fail without them.</summary>
     [Fact]
     public void WhatHyperVHasSetOnAFolder_StaysWhenItIsProtected()

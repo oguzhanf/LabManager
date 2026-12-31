@@ -55,13 +55,15 @@ public sealed class FolderRules(LabFolderKind kind, string administrators = AclT
 
     /// <summary>
     /// The rights of a new folder, as SDDL. Every machine may read the files directly in the folder for machines: these are
-    /// the base images. Its own disks are in folders below, and Hyper-V gives each machine access to its own.
+    /// the base images. Its own disks are in folders below, and Hyper-V gives each machine access to its own. A machine that
+    /// runs writes the files of a checkpoint itself, so every machine may add something. Hyper-V's own folder for disks has
+    /// the same right.
     /// </summary>
     public string NewFolder =>
         $"O:{administrators}G:{administrators}D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;{administrators})" + kind switch
         {
             LabFolderKind.Sources => "(A;OICI;0x1200a9;;;BU)",
-            LabFolderKind.Machines => $"(A;OINPIO;0x1200a9;;;{AllMachines})",
+            LabFolderKind.Machines => $"(A;OINPIO;0x1200a9;;;{AllMachines})(A;CI;0x12008f;;;{AllMachines})",
             _ => "",
         };
 

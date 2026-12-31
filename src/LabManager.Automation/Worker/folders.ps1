@@ -18,11 +18,12 @@
 $script:Administrators = @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
 
 # The rights of a new folder. Users may read LabSources, and every machine may read the files directly in the folder for
-# machines, which are the base images. Hyper-V itself gives each machine access to its disks.
+# machines, which are the base images. Hyper-V itself gives each machine access to its disks. A machine that runs writes the
+# files of a checkpoint itself, so every machine may add something.
 $script:FolderRights = @{
     Definitions = 'O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
     Sources     = 'O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)'
-    Machines    = 'O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OINPIO;0x1200a9;;;S-1-5-83-0)'
+    Machines    = 'O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OINPIO;0x1200a9;;;S-1-5-83-0)(A;CI;0x12008f;;;S-1-5-83-0)'
 }
 
 # The folders of this request. The app finds them, or the user has chosen them.
