@@ -76,4 +76,5 @@ public sealed class DhcpServerLiveTests(ITestOutputHelper output) : IAsyncLifeti
         var (after, reaches) = (await RealHost.AskAsync(others), await _host.OtherReachesInternetAsync());
         output.WriteLine($"Networks of Windows and Docker afterwards: {string.Join(", ", after)}");
         Assert.Equal((string.Join(", ", networks), "yes"), (string.Join(", ", after), reaches));
+    }
 }
