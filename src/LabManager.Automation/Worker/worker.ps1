@@ -1590,17 +1590,23 @@ function Start-WorkerServer {
     Import-AutomatedLab
 
     $lockFile = Join-Path $StateDirectory 'worker.lock'
-    # Created owned by Administrators; Set-Content below then overwrites it in place.
     if (Test-Path -LiteralPath $lockFile) { Assert-TrustedPath -Path $lockFile; Remove-Item -LiteralPath $lockFile -Force }
-    (New-StateFileStream -Path $lockFile).Dispose()
     # processStart identifies this exact process: pids are reused, so the app
     # checks pid + start time before trusting a lock file.
-    @{
+    $identity = @{
         pid          = $PID
         pipeName     = $PipeName
         startedAt    = (Get-Date).ToUniversalTime().ToString('o')
         processStart = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o')
-    } | ConvertTo-Json | Set-Content -Path $lockFile -Encoding UTF8
+    } | ConvertTo-Json
+
+    # In one go: the app looks for this file all the time, and opening it a second time would fail when it does so just then.
+    $stream = New-StateFileStream -Path $lockFile
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($identity)
+        $stream.Write($bytes, 0, $bytes.Length)
+    }
+    finally { $stream.Dispose() }
 
     try {
         while ($true) {
