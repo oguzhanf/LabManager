@@ -438,7 +438,7 @@ public sealed class AzureNetworkTests
 
         await DoAsync(await _plans.SaveRecordAsync(new RecordDraft { ZoneId = zone, Name = "files", Values = ["10.20.1.30"] }));
         await DoAsync(await _plans.SaveRecordAsync(new RecordDraft { Id = $"{zone}/A/files", ZoneId = zone, Name = "files", Values = ["10.20.1.30", "10.20.1.31"], TimeToLiveSeconds = 60 }));
-        Assert.Contains("There is already a A record", Assert.Single((await _plans.SaveRecordAsync(new RecordDraft { ZoneId = zone, Name = "files", Values = ["10.20.1.32"] })).Blockers));
+        Assert.Contains("There is already a record 'files' of the type A.", Assert.Single((await _plans.SaveRecordAsync(new RecordDraft { ZoneId = zone, Name = "files", Values = ["10.20.1.32"] })).Blockers));
         Assert.Contains("takes no other", Assert.Single((await _plans.SaveRecordAsync(new RecordDraft { ZoneId = zone, Name = "files", Type = "CNAME", Values = ["x.contoso.com"] })).Blockers));
 
         var plan = await _plans.DeleteZoneAsync(zone);
@@ -450,10 +450,17 @@ public sealed class AzureNetworkTests
     [Fact]
     public async Task ANetwork_RegistersItsMachinesInOneZoneOnly()
     {
-        var plan = await _plans.CreateZoneAsync(new ZoneDraft("other.contoso.com", NewPlace) { Links = [new(Hub, RegistersMachines: true)] });
+        const string refusal = "already register in 'cloud.contoso.com'";
+        var draft = new ZoneDraft("other.contoso.com", NewPlace) { Links = [new(Hub, RegistersMachines: true)] };
+        Assert.Contains(refusal, Assert.Single((await _plans.CreateZoneAsync(draft)).Blockers));
 
-        Assert.Contains("already register in 'cloud.contoso.com'", Assert.Single(plan.Blockers));
+        // The same for a network that is linked already.
+        await DoAsync(await _plans.CreateZoneAsync(draft with { Links = [new(Hub, RegistersMachines: false)] }));
+        var other = ArmId.Of(InMemoryArm.Subscription, "rg-new", ArmTypes.PrivateZones, draft.Name);
+        Assert.Contains(refusal, Assert.Single((await _plans.LinkZoneAsync(other, new ZoneLinkDraft(Hub, RegistersMachines: true))).Blockers));
+
         await DoAsync(await _plans.LinkZoneAsync(Zone, new ZoneLinkDraft(Hub, RegistersMachines: false)));
+        await DoAsync(await _plans.LinkZoneAsync(other, new ZoneLinkDraft(Hub, RegistersMachines: true)));
     }
 
     [Theory]

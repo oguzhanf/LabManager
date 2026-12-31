@@ -212,6 +212,12 @@ public static partial class NetworkRules
             : $"'{name}' cannot be the name of a private DNS zone. It takes a name with at least two parts, such as cloud.contoso.com.";
     }
 
+    /// <summary>Whether Azure can keep the records of a network's machines in this zone. It does that in one zone for each network.</summary>
+    /// <param name="zone">The name of the zone.</param>
+    public static string? CheckRegistration(AzureInventory azure, string networkId, string zone) =>
+        azure.PrivateZones.FirstOrDefault(z => !ArmId.Same(z.Name, zone) && z.Links.Any(l => l.RegistersMachines && ArmId.Same(l.NetworkId, networkId))) is { } other
+            ? $"Machines of '{ArmId.NameOf(networkId)}' already register in '{other.Name}', and a network can only do that in one zone." : null;
+
     public static IReadOnlyList<string> CheckRecord(RecordDraft record)
     {
         var problems = new List<string>();
