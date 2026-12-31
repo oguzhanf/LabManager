@@ -227,12 +227,22 @@ a link into the path meanwhile. A disk behind a link is kept, and the result say
 ## State and trust
 
 State is in `%ProgramData%\LabManager`, owned by Administrators with an admin-only access list. A folder at that
-place that others own or can change is moved aside when the app starts, and so is every such file in it. Explorer gives
-an administrator full control of a folder and of everything in it when he looks into it and chooses Continue. The app
-takes that right away again as soon as it needs the folder. It does so for the user and for every other member of the
-group of administrators. An account that belongs to it only through another group counts as somebody else. Secrets for
-jobs go through a request file in that folder and are deleted after use. Lab files must pass a trust check before the app
-acts on them.
+place that others own or can change is moved aside when the app starts, and so is every such file in it.
+
+[Explorer gives](https://learn.microsoft.com/troubleshoot/windows-server/windows-security/dont-have-permission-access-folder)
+an administrator full control of a folder and of everything in it when he looks into it and chooses Continue. All of his
+programs can change it then, also those without administrator rights. The app takes that right away again as soon as it
+needs the folder. It does so for the user and for every other member of the group of administrators. An account that
+belongs to it only through another group counts as somebody else.
+
+Some settings decide what may run, and whom the app believes: the access levels, the source of modules, the lab folders,
+the server of the assistant and the pinned SSH host keys. `DecisiveSettings` lists their files. They are not believed any
+more once a program without administrator rights could change them: they are moved aside, and a notice names them. Access
+levels leave an empty file behind, because no file at all would mean the defaults. Everything else stays, because it
+decides nothing. A new setting of this kind belongs in that list.
+
+Secrets for jobs go through a request file in the state folder and are deleted after use. Lab files must pass a trust
+check before the app acts on them.
 
 The pages show every lab. `Backend.LabStore` marks those whose definition somebody besides administrators can change
 (`Lab.TrustProblem`), and they get the state `LabHealth.NotTrusted` with the reason. Such a lab has no actions that

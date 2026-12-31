@@ -86,7 +86,7 @@
         <!-- Stays until it is dismissed, so an update or a security message is never missed. -->
         <StackPanel Grid.Row="2" Spacing="4" Margin="12,0,12,8">
             <InfoBar x:Name="SecurityBar" IsOpen="False" IsClosable="True" />
-            <InfoBar x:Name="QuarantineBar" IsOpen="False" IsClosable="True" Severity="Warning" Title="Entries were quarantined">
+            <InfoBar x:Name="QuarantineBar" IsOpen="False" IsClosable="True" Severity="Warning" Title="Files were set aside">
                 <InfoBar.ActionButton>
                     <Button Content="Open folder" Click="OnOpenQuarantineFolder" />
                 </InfoBar.ActionButton>

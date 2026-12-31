@@ -25,6 +25,7 @@ namespace LabManager.Automation;
 /// into a quarantine folder (never followed or deleted); the rest (including entries an older
 /// version left owned by the current user) get owner Administrators and a protected SYSTEM + Administrators DACL.
 /// Another administrator of this computer counts like the user himself, see <see cref="AdministratorAccounts"/>.
+/// Only for settings that decide what may run neither of them is an exception, see <see cref="DecisiveSettings"/>.
 ///
 /// The HyperV project has its own SecureStateRootCheck for the ssh-key folder, which also
 /// validates the DACL; it cannot reference this assembly, so keep the two in step.
@@ -63,14 +64,32 @@ public static class SecureStateRoot
     {
         public EnsureResult(string path, string? quarantinedPath) : this(path, quarantinedPath, [], null) { }
 
+        /// <summary>The settings that are gone from their place. They were moved alone, or together with a folder.</summary>
+        public IReadOnlyList<SettingFile> LostSettings { get; init; } = [];
+
+        /// <summary>Which settings the user has to make again, and why. Null when it is none.</summary>
+        public string? SettingsMessage()
+        {
+            var names = LostSettings.Select(s => s.What).Distinct().ToList();
+            return names.Count == 0 ? null
+                : $"Programs without administrator rights could change {(names.Count == 1 ? names[0] : $"{string.Join(", ", names[..^1])} and {names[^1]}")}. " +
+                  "Lab Manager does not use what was saved there any more, so please choose again.";
+        }
+
         /// <summary>Warning text for the quarantined children, or null when nothing was moved.</summary>
-        public string? ChildQuarantineMessage() =>
-            QuarantinedChildren.Count == 0 || ChildQuarantinePath is null
-                ? null
-                : $"{QuarantinedChildren.Count} {(QuarantinedChildren.Count == 1 ? "entry" : "entries")} in {Path} " +
-                  $"{(QuarantinedChildren.Count == 1 ? "was" : "were")} a link, hard-linked, or open to changes by someone else, " +
-                  $"so {(QuarantinedChildren.Count == 1 ? "it was" : "they were")} moved to {ChildQuarantinePath}. " +
+        public string? ChildQuarantineMessage()
+        {
+            if (QuarantinedChildren.Count == 0 || ChildQuarantinePath is null) return null;
+
+            var others = QuarantinedChildren.Except(LostSettings.Select(s => s.Path), StringComparer.OrdinalIgnoreCase).Count();
+            var rest = others == 0
+                ? $"The old files were moved to {ChildQuarantinePath}. You can delete that folder."
+                : $"{others} {(others == 1 ? "entry" : "entries")} in {Path} " +
+                  $"{(others == 1 ? "was" : "were")} a link, hard-linked, or open to changes by someone else, " +
+                  $"so {(others == 1 ? "it was" : "they were")} moved to {ChildQuarantinePath}. " +
                   "Inspect the folder, then delete it.";
+            return SettingsMessage() is { } settings ? $"{settings} {rest}" : rest;
+        }
     }
 
     /// <summary>What the walk learned about one entry, by handle, without following links.</summary>
@@ -173,6 +192,10 @@ public static class SecureStateRoot
         IReadOnlyList<string> quarantinedChildren = [];
         string? childQuarantine = null;
 
+        // Before anything is moved, and before the root is locked: its children lose the rights then that they have from it.
+        var settings = vetChildren ? DecisiveSettings.FindIn(root) : [];
+        var open = DecisiveSettings.FindOpen(settings, CouldOthersChange);
+
         if (verdict is Verdict.UntrustedOwner or Verdict.OpenToOthers or Verdict.ReparsePoint)
         {
             quarantined = NewQuarantineName(root);
@@ -195,7 +218,7 @@ public static class SecureStateRoot
                 throw new InvalidOperationException($"'{root}' could not be secured: it is not owned by Administrators or SYSTEM.");
 
             if (vetChildren) quarantinedChildren = SecureChildren(
-                root, InspectNative, SecureNative, AdministratorAccounts.Read(), CreateQuarantineFolder, out childQuarantine);
+                root, InspectNative, SecureNative, AdministratorAccounts.Read(), CreateQuarantineFolder, out childQuarantine, open);
         }
 
         // Someone may have raced us between the checks: never trust without re-checking.
@@ -203,9 +226,23 @@ public static class SecureStateRoot
             throw new InvalidOperationException(
                 $"'{root}' could not be secured: it is not owned by Administrators or SYSTEM.");
 
+        // Without this file the defaults would count. An empty one says that the user has to choose the levels again.
+        var lost = settings.Where(s => !System.IO.Path.Exists(s.Path)).ToList();
+        var levels = System.IO.Path.Combine(root, SecureAccessLevelStore.FileName);
+        if (lost.Any(s => s.Path.Equals(levels, StringComparison.OrdinalIgnoreCase))) CreateNewFile(levels).Dispose();
+
         if (vetChildren) Vetted[Key(root)] = true;
 
-        return new EnsureResult(root, quarantined, quarantinedChildren, childQuarantine);
+        return new EnsureResult(root, quarantined, quarantinedChildren, childQuarantine) { LostSettings = lost };
+    }
+
+    /// <summary>Whether anybody besides Administrators and Windows owns a file or can change it, also the user himself.</summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static bool CouldOthersChange(string path)
+    {
+        using var info = InspectNative(path);
+        return info is null ? System.IO.Path.Exists(path)
+            : !ShouldKeepChild(info.IsReparsePoint, info.OwnerSid, linkCount: info.LinkCount, changedBy: info.ChangedBy);
     }
 
     /// <summary>The owner SID of a file or directory, or null when it cannot be read.</summary>
@@ -254,6 +291,12 @@ public static class SecureStateRoot
     private static readonly object TakingBack = new();
 
     /// <summary>
+    /// Raised when something was moved out of the state folder while the app runs, on the thread that needed the folder. At
+    /// the start of the app, only the result of <see cref="Ensure"/> says so.
+    /// </summary>
+    public static event Action<EnsureResult>? MovedWhileRunning;
+
+    /// <summary>
     /// Takes the rights of an administrator himself away again, in the whole state folder and as at start-up. Explorer
     /// gives him full control of everything in it when he looks into the folder and chooses Continue. Without this,
     /// nothing that needs the folder would work until the next start.
@@ -270,7 +313,12 @@ public static class SecureStateRoot
             if (IsTrusted(path, out var canTakeBack)) return true; // another thread was faster
             if (!canTakeBack || Inspect(root) != Verdict.Trusted) return false;
 
-            if (Ensure(root).ChildQuarantineMessage() is { } message) throw new InvalidOperationException(message);
+            var result = Ensure(root);
+            if (result.ChildQuarantineMessage() is { } message)
+            {
+                MovedWhileRunning?.Invoke(result);
+                if (!System.IO.Path.Exists(path)) throw new InvalidOperationException(message);
+            }
             return IsTrusted(path, out _);
         }
     }
@@ -318,13 +366,15 @@ public static class SecureStateRoot
     /// Returns the original paths that were moved. An entry that one of <paramref name="administrators"/> owns or has
     /// rights on is given to Administrators by <paramref name="secure"/> rather than moved.
     /// </summary>
+    /// <param name="toMove">Files that are moved in any case.</param>
     public static IReadOnlyList<string> SecureChildren(
         string root,
         Func<string, EntryInfo?> inspect,
         Action<EntryInfo> secure,
         IReadOnlyCollection<string>? administrators,
         Func<string, string> createQuarantine,
-        out string? quarantinePath)
+        out string? quarantinePath,
+        IReadOnlyCollection<string>? toMove = null)
     {
         var moved = new List<string>();
         string? quarantine = null;
@@ -336,7 +386,8 @@ public static class SecureStateRoot
                 var info = inspect(path);
                 if (info is null && !System.IO.Path.Exists(path)) continue; // gone since: files come and go while the app runs
 
-                if (info is not null && ShouldKeepChild(info.IsReparsePoint, info.OwnerSid, administrators, info.LinkCount, info.ChangedBy))
+                if (info is not null && toMove?.Contains(path, StringComparer.OrdinalIgnoreCase) != true
+                    && ShouldKeepChild(info.IsReparsePoint, info.OwnerSid, administrators, info.LinkCount, info.ChangedBy))
                 {
                     try
                     {

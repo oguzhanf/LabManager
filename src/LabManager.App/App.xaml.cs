@@ -1,4 +1,5 @@
 using LabManager.App.Services;
+using LabManager.Automation;
 using LabManager.Core.Capabilities;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -97,16 +98,11 @@ public partial class App : Application
             {
                 StateRootNotice =
                     $"The folder {state.Path} was owned by someone else, or others could change it, so it was not used. " +
-                    $"It was moved to {state.QuarantinedPath} (inspect it, then delete it) and a new one was created.";
+                    $"It was moved to {state.QuarantinedPath} (inspect it, then delete it) and a new one was created. {state.SettingsMessage()}".TrimEnd();
                 Log(StateRootNotice);
             }
 
-            StateRootQuarantineNotice = state.ChildQuarantineMessage();
-            if (StateRootQuarantineNotice is not null)
-            {
-                StateRootQuarantineFolder = state.ChildQuarantinePath;
-                Log(StateRootQuarantineNotice);
-            }
+            NoteQuarantine(state);
         }
         catch (Exception ex)
         {
@@ -130,6 +126,16 @@ public partial class App : Application
         if (AppServices.Access.CanView(CapabilityArea.Labs)) Automation.StartWarmWorkerInBackground();
         AutoUpdate.Start();
         AppUpdate.Start();
+    }
+
+    /// <summary>Keeps what the window says when something was moved out of the state folder.</summary>
+    public static void NoteQuarantine(SecureStateRoot.EnsureResult state)
+    {
+        if (state.ChildQuarantineMessage() is not { } message) return;
+
+        StateRootQuarantineNotice = message;
+        StateRootQuarantineFolder = state.ChildQuarantinePath;
+        Log(message);
     }
 
     public static void Log(string message)

@@ -61,6 +61,11 @@ believes:
   once, at the first start of a newer version. After that you can delete the old folder.
 - **Lab definitions, lab sources and the machine folder.** No job uses one of them while the account of the user can
   change it without administrator rights. Capabilities shows it and has a plan that protects the folder.
+- **Settings that decide what may run.** When you look into the state folder with Explorer, all of your programs can
+  change it from then on. So Lab Manager then sets these aside, tells you, and you choose again: the access levels, the
+  source of modules, the lab folders, the server of the assistant and the pinned SSH host keys. A program that used its
+  rights and then took them away again leaves no trace, so better read this folder as administrator, for example in a
+  terminal.
 - **The worker.** The app only talks to a worker that has administrator rights as well.
 - **Plan jobs** work only with the state folder of the app, whatever their command line says.
 

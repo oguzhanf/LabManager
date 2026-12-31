@@ -574,6 +574,66 @@ public class SshTests : IDisposable
         Assert.False(File.Exists(keys.PrivateKeyPath));
     }
 
+    // The files with the pins decide whom ssh believes ------------------------------------
+
+    private static void OpenToCurrentUser(string file)
+    {
+        var rights = new FileInfo(file).GetAccessControl();
+        rights.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(System.Security.Principal.WindowsIdentity.GetCurrent().User!,
+            System.Security.AccessControl.FileSystemRights.Modify, System.Security.AccessControl.AccessControlType.Allow));
+        new FileInfo(file).SetAccessControl(rights);
+    }
+
+    [Theory]
+    [InlineData("host_pins.json")]
+    [InlineData("known_hosts")]
+    public void Pins_that_other_programs_of_the_user_could_change_are_not_used(string name)
+    {
+        if (!Elevated()) return;
+        var keys = new SshKeyStore(SecureKeyDir());
+        keys.PinHostKey(VmA, ["10.0.0.5"], "10.0.0.5", KeyA);
+        Assert.True(keys.HasPin(VmA));
+
+        OpenToCurrentUser(Path.Combine(keys.Directory, name));
+
+        foreach (var use in new Action[] { () => keys.HasPin(VmA), keys.VerifyStorage, () => keys.PinHostKey(VmB, ["10.0.0.6"], "10.0.0.6", KeyB) })
+            Assert.StartsWith($"The pinned SSH host keys are not used, because programs that you run without administrator rights could change '{Path.Combine(keys.Directory, name)}'.",
+                Assert.Throws<InvalidOperationException>(use).Message);
+    }
+
+    /// <summary>The Automation project has the names of the files a second time, because it does not know this one.</summary>
+    [Fact]
+    public async Task The_start_of_the_app_sets_the_files_with_the_pins_aside_and_keeps_the_key()
+    {
+        if (!Elevated()) return;
+        var root = Path.Combine(_dir, "state");
+        LabManager.Automation.SecureStateRoot.Ensure(root);
+        var keys = new SshKeyStore(Path.Combine(root, "ssh"), FakeKeygen);
+        await keys.EnsureKeyAsync();
+        keys.PinHostKey(VmA, ["10.0.0.5"], "10.0.0.5", KeyA);
+        OpenToCurrentUser(keys.KnownHostsPath);
+
+        var result = LabManager.Automation.SecureStateRoot.Ensure(root);
+
+        Assert.Equal([keys.PinsPath, keys.KnownHostsPath], result.QuarantinedChildren.Order());
+        Assert.True(keys.HasKey);
+        keys.VerifyStorage();
+        Assert.False(keys.HasPin(VmA));
+    }
+
+    /// <summary>A file that ssh makes itself could belong to the user.</summary>
+    [Fact]
+    public void The_file_for_new_host_keys_is_there_before_ssh_needs_it()
+    {
+        if (!Elevated()) return;
+        var keys = new SshKeyStore(SecureKeyDir());
+
+        keys.VerifyStorage();
+
+        Assert.Null(KeyAcl.Evaluate(new FileInfo(keys.KnownHostsPath).GetAccessControl()));
+        Assert.False(keys.HasPinnedHostKey("10.0.0.5"));
+    }
+
     // Host key pins per VM identity (pure) ------------------------------------------------
 
     private static readonly Guid VmA = Guid.Parse("11111111-1111-1111-1111-111111111111");

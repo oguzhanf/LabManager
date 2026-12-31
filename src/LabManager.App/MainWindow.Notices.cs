@@ -26,11 +26,8 @@ public sealed partial class MainWindow
         else if (App.StateRootNotice is not null)
             SecurityBar.Message(InfoBarSeverity.Warning, "An untrusted state folder was set aside", App.StateRootNotice);
 
-        if (App.StateRootQuarantineNotice is not null)
-        {
-            QuarantineBar.Message = App.StateRootQuarantineNotice;
-            QuarantineBar.IsOpen = true;
-        }
+        ShowQuarantine();
+        SecureStateRoot.MovedWhileRunning += OnStateMoved;
 
         _noticeTimer = DispatcherQueue.CreateTimer();
         _noticeTimer.Interval = GoodNewsStays;
@@ -47,6 +44,7 @@ public sealed partial class MainWindow
 
     private void StopNotices()
     {
+        SecureStateRoot.MovedWhileRunning -= OnStateMoved;
         App.Jobs.Updated -= ShowRunningJobs;
         App.Jobs.Finished -= OnJobFinished;
         App.AutoUpdate.Updated -= OnAutomatedLabUpdated;
@@ -123,6 +121,21 @@ public sealed partial class MainWindow
     }
 
     // ---- Updates and security ----
+
+    private void ShowQuarantine()
+    {
+        if (App.StateRootQuarantineNotice is null) return;
+
+        QuarantineBar.Message = App.StateRootQuarantineNotice;
+        QuarantineBar.IsOpen = true;
+    }
+
+    /// <summary>For example when the user has looked into the state folder with Explorer.</summary>
+    private void OnStateMoved(SecureStateRoot.EnsureResult state)
+    {
+        App.NoteQuarantine(state);
+        DispatcherQueue.TryEnqueue(ShowQuarantine);
+    }
 
     private void OnOpenQuarantineFolder(object sender, RoutedEventArgs e)
     {

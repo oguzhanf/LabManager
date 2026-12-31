@@ -33,7 +33,11 @@ public sealed class SecureAccessLevelStore : IAccessLevelStore
         if (!File.Exists(_path)) return null;
 
         _files.AssertTrusted(_path);
-        return AccessLevelJson.Parse(File.ReadAllText(_path));
+        var text = File.ReadAllText(_path);
+
+        // See SecureStateRoot.Ensure.
+        if (text.Length == 0) throw new InvalidOperationException("Programs without administrator rights could change them, so they were set aside.");
+        return AccessLevelJson.Parse(text);
     }
 
     public void Save(IReadOnlyDictionary<CapabilityArea, AccessLevel> levels)

@@ -9,6 +9,9 @@ namespace LabManager.Automation;
 /// </summary>
 public sealed class SecureUserFiles : IUserFiles
 {
+    /// <summary>Which server the assistant asks, and the addresses that this server may name.</summary>
+    public const string AssistantSettings = "assistant-settings.json", AssistantPin = "assistant-endpoint-pin.json";
+
     private const string FolderName = "Users";
     private const long LongestOldFile = 20 << 20;
 

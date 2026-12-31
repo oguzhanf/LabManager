@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using LabManager.Core.Capabilities;
 using LabManager.Core.Folders;
 using LabManager.Core.PowerShell;
 
@@ -87,18 +88,150 @@ public class SecureStateRootTests : IDisposable
     {
         var root = Directory.CreateDirectory(Path.Combine(_base, "LabManager"));
         foreach (var administrator in Administrators) OpenTo(root, administrator);
-        File.WriteAllText(Path.Combine(root.FullName, "access-levels.json"), "x");
+        File.WriteAllText(Path.Combine(root.FullName, "job.ndjson"), "x");
 
         var kept = SecureStateRoot.Ensure(root.FullName);
         Assert.Null(kept.QuarantinedPath);
         Assert.Empty(kept.QuarantinedChildren);
-        Assert.True(File.Exists(Path.Combine(root.FullName, "access-levels.json")));
+        Assert.True(File.Exists(Path.Combine(root.FullName, "job.ndjson")));
 
         OpenTo(root, new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null));
         var result = SecureStateRoot.Ensure(root.FullName);
 
-        Assert.True(File.Exists(Path.Combine(result.QuarantinedPath!, "access-levels.json")));
+        Assert.True(File.Exists(Path.Combine(result.QuarantinedPath!, "job.ndjson")));
         Assert.Empty(Directory.EnumerateFileSystemEntries(root.FullName));
+        Assert.Null(result.SettingsMessage());
+    }
+
+    private static readonly string[] Settings =
+    [
+        "access-levels.json", "module-source.json", "lab-folders.json",
+        @"Users\S-1-5-21-1-2-3-1001\assistant-settings.json", @"Users\S-1-5-21-1-2-3-1001\assistant-endpoint-pin.json",
+        @"Users\S-1-5-21-1-2-3-1002\assistant-settings.json", @"Users\S-1-5-21-1-2-3-1002\assistant-endpoint-pin.json",
+        @"ssh\host_pins.json", @"ssh\known_hosts",
+    ];
+
+    /// <summary>A state folder as the app leaves it, with all settings that decide something, and two files that decide nothing.</summary>
+    private string NewState()
+    {
+        var root = Path.Combine(_base, "LabManager");
+        SecureStateRoot.Ensure(root);
+        foreach (var name in Settings.Concat(["job.ndjson", @"Users\S-1-5-21-1-2-3-1001\conversation.json"]))
+        {
+            SecureStateRoot.CreateDirectory(Path.GetDirectoryName(Path.Combine(root, name))!);
+            using var file = SecureStateRoot.CreateNewFile(Path.Combine(root, name));
+            file.WriteByte((byte)'x');
+        }
+
+        return root;
+    }
+
+    private static List<string> FilesIn(string root) =>
+        [.. Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Where(path => new FileInfo(path).Length > 0).Select(path => Path.GetRelativePath(root, path)).Order(StringComparer.Ordinal)];
+
+    /// <summary>
+    /// Programs of the user run without administrator rights. What they could write does not decide any more what may run, and
+    /// whom the app believes. Files that only count together go together, and those of another user stay.
+    /// </summary>
+    [ElevatedFact]
+    public void SettingsThatTheUserHimselfCouldChange_AreSetAside_AndNamed()
+    {
+        var root = NewState();
+        var before = FilesIn(root);
+        foreach (var (name, administrator) in new[] { ("access-levels.json", 0), (@"Users\S-1-5-21-1-2-3-1001\assistant-endpoint-pin.json", 1), (@"ssh\known_hosts", 0), ("job.ndjson", 0) })
+            OpenTo(new FileInfo(Path.Combine(root, name)), Administrators[administrator]);
+
+        var result = SecureStateRoot.Ensure(root);
+
+        string[] moved = ["access-levels.json", @"Users\S-1-5-21-1-2-3-1001\assistant-endpoint-pin.json", @"Users\S-1-5-21-1-2-3-1001\assistant-settings.json", @"ssh\host_pins.json", @"ssh\known_hosts"];
+        Assert.Equal(moved.Order(), result.QuarantinedChildren.Select(path => Path.GetRelativePath(root, path)).Order());
+        Assert.Equal(before.Except(moved), FilesIn(root));
+        Assert.Equal(moved.Length, FilesIn(result.ChildQuarantinePath!).Count);
+        Assert.Equal("Programs without administrator rights could change the access levels, the server of the assistant and the pinned SSH host keys. "
+            + $"Lab Manager does not use what was saved there any more, so please choose again. The old files were moved to {result.ChildQuarantinePath}. You can delete that folder.", result.ChildQuarantineMessage());
+
+        // "Nothing saved" would mean the defaults. So no area is above View, also at the next start, until the user has chosen.
+        var policy = new AccessPolicy(new SecureAccessLevelStore(root));
+        Assert.All(AreaCatalog.All, area => Assert.Equal(AccessLevel.View, policy.GetLevel(area.Area)));
+        Assert.Contains("Programs without administrator rights could change them", policy.Problem);
+        Assert.Empty(SecureStateRoot.Ensure(root).QuarantinedChildren);
+        Assert.NotNull(new AccessPolicy(new SecureAccessLevelStore(root)).Problem);
+
+        policy.SetLevel(CapabilityArea.Labs, AccessLevel.Manage);
+        var saved = new AccessPolicy(new SecureAccessLevelStore(root));
+        Assert.Equal((null, AccessLevel.Manage, AccessLevel.View), (saved.Problem, saved.GetLevel(CapabilityArea.Labs), saved.GetLevel(CapabilityArea.Machines)));
+    }
+
+    /// <summary>A file loses the rights that it has from the folder as soon as that is locked. They count all the same.</summary>
+    [ElevatedFact]
+    public void SettingsThatWereOpenThroughTheirFolder_AreSetAside()
+    {
+        var root = Directory.CreateDirectory(Path.Combine(_base, "LabManager"));
+        OpenTo(root, Administrators[0]);
+        foreach (var name in new[] { "lab-folders.json", "job.ndjson" }) File.WriteAllText(Path.Combine(root.FullName, name), "x");
+
+        var result = SecureStateRoot.Ensure(root.FullName);
+
+        Assert.Equal([Path.Combine(root.FullName, "lab-folders.json")], result.QuarantinedChildren);
+        Assert.StartsWith("Programs without administrator rights could change the lab folders.", result.ChildQuarantineMessage());
+        Assert.Equal(["job.ndjson"], FilesIn(root.FullName));
+    }
+
+    /// <summary>With the whole folder, the levels are gone as well.</summary>
+    [ElevatedFact]
+    public void WhenTheWholeFolderIsSetAside_TheLevelsAreNotTheDefaults()
+    {
+        var root = NewState();
+        OpenTo(new DirectoryInfo(root), new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null));
+
+        var result = SecureStateRoot.Ensure(root);
+
+        Assert.NotNull(result.QuarantinedPath);
+        Assert.Contains("the access levels, the source of PowerShell modules, the lab folders, the server of the assistant and the pinned SSH host keys", result.SettingsMessage());
+        Assert.Equal(["access-levels.json"], Directory.EnumerateFileSystemEntries(root).Select(Path.GetFileName));
+        Assert.NotNull(new AccessPolicy(new SecureAccessLevelStore(root)).Problem);
+    }
+
+    /// <summary>What needs the folder goes on, and the window says what is gone, whoever noticed it.</summary>
+    [ElevatedFact]
+    public void SettingsThatAreOpenedWhileTheAppRuns_AreSetAsideWithTheNextLookIntoTheFolder()
+    {
+        var root = NewState();
+        SecureStateRoot.Ensure(root);
+        var said = new List<SecureStateRoot.EnsureResult>();
+        void Note(SecureStateRoot.EnsureResult result) { if (result.Path == root) said.Add(result); }
+
+        SecureStateRoot.MovedWhileRunning += Note;
+        try
+        {
+            var (source, folders) = (Path.Combine(root, "module-source.json"), Path.Combine(root, "lab-folders.json"));
+            OpenTo(new DirectoryInfo(root), Administrators[0]);
+            OpenTo(new FileInfo(source), Administrators[0]);
+            SecureStateRoot.AssertTrusted(root);
+            Assert.False(File.Exists(source));
+            Assert.Equal(["the source of PowerShell modules"], Assert.Single(said).LostSettings.Select(s => s.What));
+
+            OpenTo(new FileInfo(folders), Administrators[0]);
+            Assert.StartsWith("Programs without administrator rights could change the lab folders.", Assert.Throws<InvalidOperationException>(() => SecureStateRoot.AssertTrusted(folders)).Message);
+            Assert.Equal(2, said.Count);
+        }
+        finally { SecureStateRoot.MovedWhileRunning -= Note; }
+    }
+
+    /// <summary>A link could lead to files of somebody else. It is set aside as such.</summary>
+    [Fact]
+    public void SettingsBehindALink_AreNotLookedAt()
+    {
+        var root = Directory.CreateDirectory(Path.Combine(_base, "LabManager")).FullName;
+        foreach (var name in new[] { @"LabManager\Users\one\assistant-settings.json", @"elsewhere\assistant-settings.json" })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(_base, name))!);
+            File.WriteAllText(Path.Combine(_base, name), "x");
+        }
+        using (var link = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{Path.Combine(root, "Users", "two")}\" \"{Path.Combine(_base, "elsewhere")}\"") { CreateNoWindow = true, UseShellExecute = false })!) link.WaitForExit();
+
+        try { Assert.Equal([Path.Combine(root, @"Users\one\assistant-settings.json")], DecisiveSettings.FindIn(root).Select(s => s.Path)); }
+        finally { Directory.Delete(Path.Combine(root, "Users", "two")); }
     }
 
     /// <summary>
@@ -110,7 +243,7 @@ public class SecureStateRootTests : IDisposable
     {
         var root = new DirectoryInfo(Path.Combine(_base, "LabManager"));
         SecureStateRoot.Ensure(root.FullName);
-        var file = new FileInfo(Path.Combine(root.FullName, "lab-folders.json"));
+        var file = new FileInfo(Path.Combine(root.FullName, "job.ndjson"));
         using (SecureStateRoot.CreateNewFile(file.FullName)) { }
 
         foreach (var administrator in Administrators)

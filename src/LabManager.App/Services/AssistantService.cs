@@ -9,6 +9,7 @@ using LabManager.Agent.Strata;
 using LabManager.Agent.Tools;
 using LabManager.App.Features;
 using LabManager.App.ViewModels;
+using LabManager.Automation;
 using LabManager.Automation.Protocol;
 using LabManager.Core.PowerShell;
 using LabManager.Core.Storage;
@@ -24,9 +25,9 @@ namespace LabManager.App.Services;
 /// </summary>
 public sealed class AssistantService
 {
-    private const string SettingsFile = "assistant-settings.json";
+    private const string SettingsFile = SecureUserFiles.AssistantSettings;
     private const string KeyFile = "assistant-key.dpapi";
-    private const string PinFile = "assistant-endpoint-pin.json";
+    private const string PinFile = SecureUserFiles.AssistantPin;
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
@@ -44,6 +45,14 @@ public sealed class AssistantService
         Connection = new StrataConnectionProvider(new StrataSetupClient(_http), () => _settings, LoadOverrideKey, LoadPin, SavePin);
         Chat = new ChatClient(_http, Connection);
         Store = new ConversationStore(_files);
+
+        // When they were set aside, there is no server any more. One that is still remembered here could name any address
+        // in its next answer, because the list of those that it may name is gone as well.
+        SecureStateRoot.MovedWhileRunning += _ =>
+        {
+            _settings = LoadSettings();
+            Connection.Invalidate();
+        };
     }
 
     public AssistantSettings Settings => _settings;

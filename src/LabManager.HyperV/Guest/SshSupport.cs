@@ -6,6 +6,8 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using LabManager.Core.Folders;
+using LabManager.HyperV.Folders;
 using Microsoft.Win32.SafeHandles;
 
 namespace LabManager.HyperV.Guest;
@@ -44,10 +46,35 @@ public sealed class SshKeyStore(
         EnsureDirectorySecure();
         foreach (var file in new[] { PrivateKeyPath, PublicKeyPath, KnownHostsPath, PinsPath })
             if (File.Exists(file)) EnsureFileSecure(file);
+
+        // ssh adds the key of a new host to this file. One that it makes itself could belong to the user, and then all of his
+        // programs could change it.
+        if (!File.Exists(KnownHostsPath)) KeyAcl.WriteAllText(KnownHostsPath, "");
+    }
+
+    /// <summary>
+    /// The pins say which computer is the right one. Whoever could change them may have done so, also a program that the user
+    /// runs without administrator rights. The app sets them aside at its start (DecisiveSettings in the Automation project),
+    /// and again when it finds that the user has looked into the folder.
+    /// </summary>
+    private void RefuseChangedPins()
+    {
+        foreach (var path in new[] { PinsPath, KnownHostsPath }.Where(File.Exists))
+        {
+            using var file = KeyFile.Open(path, forWrite: false);
+            var rights = new RawSecurityDescriptor(file.GetAccessControl().GetSecurityDescriptorBinaryForm(), 0);
+            if (new FolderRules(LabFolderKind.Definitions).OthersWhoCanChange(rights, isDirectory: false).FirstOrDefault() is { } who)
+                throw new InvalidOperationException(
+                    $"The pinned SSH host keys are not used, because {Accounts.Describe([who])} could change '{path}'. " +
+                    "Start Lab Manager again, which sets them aside. Then turn on OpenSSH in the machine again, or confirm its key when you connect.");
+        }
     }
 
     private void EnsureDirectorySecure()
     {
+        // First: a file loses the rights that it has from its folder when those are fixed.
+        RefuseChangedPins();
+
         var parent = Path.GetDirectoryName(Directory.TrimEnd('\\', '/'));
         if (!string.IsNullOrEmpty(parent))
         {

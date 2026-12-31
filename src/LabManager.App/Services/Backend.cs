@@ -108,7 +108,7 @@ internal static class Backend
         var old = wasHere && state.QuarantinedPath is null
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LabManager")
             : null;
-        var copied = UserFiles.TakeOver(old, "app-update-settings.json", "assistant-settings.json", "assistant-key.dpapi", "assistant-endpoint-pin.json", @"Assistant\*.json");
+        var copied = UserFiles.TakeOver(old, "app-update-settings.json", SecureUserFiles.AssistantSettings, "assistant-key.dpapi", SecureUserFiles.AssistantPin, @"Assistant\*.json");
         if (copied > 0) App.Log($"{copied} files with settings and conversations were copied from {old} to {UserFiles.PathOf("")}. The old ones are not used any more.");
 
         DeleteWhatIsBesideTheApp();
