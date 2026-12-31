@@ -90,6 +90,7 @@ Program Files, never in the Documents folder of the user.
   company usually does on purpose, the app installs nothing before the user has chosen a source.
 - The review of every installation and the log of its job show the address. When the source leads to another
   address, nothing is installed.
+- The app tells you when there is a newer version of AutomatedLab. It installs one only when you have reviewed that.
 - The process that installs gets a new, empty user profile below the state folder and a fixed set of
   environment variables. So PowerShell finds no settings, sources, credentials or programs of the user. The
   profile is deleted afterwards.
@@ -104,5 +105,3 @@ Limits:
 - PowerShell needs the NuGet provider to download modules. When it is missing, Windows PowerShell gets it
   from an address of Microsoft that is built into it, whatever source was chosen. The review shows that
   address too.
-- While Labs is at Manage, newer versions of AutomatedLab are installed without a review. At View they are
-  only announced.

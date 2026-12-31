@@ -36,8 +36,8 @@ community and is released under the MIT license. Lab Manager is not affiliated w
 - **Hybrid links.** Connect the network of a Hyper-V lab with a virtual network in Azure over a site-to-site VPN, and
   find and repair what is wrong with a link. This has not run with a real subscription yet either. More in
   [docs/hybrid-links.md](docs/hybrid-links.md).
-- **AutomatedLab updates.** The app can install AutomatedLab and keep it up to date, from the PowerShell Gallery or from
-  a source of your company. A notice appears in the status bar when an update is installed.
+- **AutomatedLab.** The app installs AutomatedLab from the PowerShell Gallery or from a source of your company. It tells
+  you when there is a newer version, and installs that when you have reviewed it.
 - **Cleanup.** Find stale labs and broken configuration, review the plan, then remove them. Trust checks
   fail closed: if the app cannot prove that an item belongs to a lab it created, it does not touch it.
 - **Guest access.** Run commands in guests with PowerShell Direct. Turn on OpenSSH in a guest and pin its

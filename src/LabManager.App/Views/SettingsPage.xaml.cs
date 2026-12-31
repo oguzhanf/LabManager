@@ -1,7 +1,6 @@
 using LabManager.App.Design;
 using LabManager.App.Features;
 using LabManager.App.Services;
-using LabManager.Automation;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
@@ -43,7 +42,7 @@ public sealed partial class SettingsPage : Page
     {
         base.OnNavigatedTo(e);
 
-        App.AutoUpdate.Changed += OnUpdatesChanged;
+        App.AutomatedLabUpdate.Changed += OnUpdatesChanged;
         App.AppUpdate.Changed += OnUpdatesChanged;
         App.Jobs.Updated += RenderAutomatedLab;
 
@@ -69,7 +68,7 @@ public sealed partial class SettingsPage : Page
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
-        App.AutoUpdate.Changed -= OnUpdatesChanged;
+        App.AutomatedLabUpdate.Changed -= OnUpdatesChanged;
         App.AppUpdate.Changed -= OnUpdatesChanged;
         App.Jobs.Updated -= RenderAutomatedLab;
     }
@@ -136,25 +135,22 @@ public sealed partial class SettingsPage : Page
 
     private void RenderAutomatedLab()
     {
-        var update = App.AutoUpdate;
+        var update = App.AutomatedLabUpdate;
         var installed = update.InstalledVersion ?? _installed;
-        var isNewer = UpdatePolicy.IsNewer(installed, update.NewestVersion);
-
-        // Also an update that was started here or on another page.
-        var isUpdating = update.IsUpdating || App.Jobs.Running.Any(j => j.RunsAlone);
+        var isUpdating = App.Jobs.Running.Any(j => j.RunsAlone);
 
         LabNameText.Text = installed is null ? "AutomatedLab" : $"AutomatedLab {installed}";
         LabPill.Look = isUpdating ? new(StatusKind.Progress, "Updating")
             : _isChecking ? new(StatusKind.Progress, "Checking")
             : installed is null ? new(StatusKind.Neutral, _labSources is null ? "Asking the worker" : "Not installed")
-            : isNewer ? new(StatusKind.Info, $"{update.NewestVersion} is available")
+            : update.HasUpdate ? new(StatusKind.Info, $"{update.NewestVersion} is available")
             : update.NewestVersion is not null ? new(StatusKind.Success, "Up to date")
             : new(StatusKind.Neutral, "Not checked yet");
         ShowStatus(LabStatusText, update.Status, update.LastChecked);
         LabCheckButton.IsEnabled = LabUpdateButton.IsEnabled = SourceButton.IsEnabled = !isUpdating && !_isChecking;
 
         var (source, whyChoose) = AppServices.ModuleSources.Current;
-        LabUpdateScope.Visibility = Show.If(isNewer && whyChoose is null);
+        LabUpdateScope.Visibility = Show.If(update.HasUpdate && whyChoose is null);
         SourceText.Text = whyChoose is null ? $"{source}" : "Not chosen yet";
         SourceButton.Content = whyChoose is null ? "Change…" : "Choose…";
         SourceBar.Visibility = Show.If(whyChoose is not null);
@@ -196,8 +192,7 @@ public sealed partial class SettingsPage : Page
 
         try
         {
-            // Updates as well when that is allowed now, as the scheduled check does.
-            await App.AutoUpdate.RunCycleAsync();
+            await App.AutomatedLabUpdate.CheckAsync();
         }
         catch (Exception ex)
         {
@@ -214,7 +209,7 @@ public sealed partial class SettingsPage : Page
     /// <summary>The job shows in the title bar, and the update service hears how it ends.</summary>
     private async void OnLabUpdateClick(object sender, RoutedEventArgs e)
     {
-        if (App.AutoUpdate is { InstalledVersion: { } installed, NewestVersion: { } newest })
+        if (App.AutomatedLabUpdate is { InstalledVersion: { } installed, NewestVersion: { } newest })
             await PlanFlow.ReviewAndApplyAsync(XamlRoot, "Update AutomatedLab", ct => HostReadiness.Setup.BuildUpdateAsync(installed, newest, ct));
     }
 

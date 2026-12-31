@@ -68,7 +68,7 @@ internal static class HostReadiness
             }
 
             var installed = Facts().AutomatedLabVersion;
-            App.AutoUpdate.OnSetupFinished(installed);
+            App.AutomatedLabUpdate.OnSetupFinished(installed);
 
             try
             {

@@ -51,8 +51,8 @@ checks the list before anything else and ends when it has another folder in it. 
 `Home` in the state folder, for the same reason. A new place that starts PowerShell calls `WorkProfile.Apply`, which
 sets both.
 
-Modules are installed in one place, by the plans of `HostSetup`. That includes the updates of AutomatedLab that nobody
-asks for. `ModuleSources` knows where they come from. `ModuleFeed` asks that source for the newest version with a single
+Modules are installed in one place, by the plans of `HostSetup`, also a newer version of AutomatedLab.
+`AutomatedLabUpdateService` only says that there is one. `ModuleSources` knows where they come from. `ModuleFeed` asks that source for the newest version with a single
 web request. `CleanProfile` prepares the process that installs: an empty profile and none of the user's environment
 variables. A new item for a module sets `SetupItem.From`. Then its address is in the review and in the log, and it is
 installed in such a process. [SECURITY.md](../SECURITY.md#powershell-modules) says why.
@@ -299,8 +299,8 @@ gets to see. They are checked again when it calls one.
 
 ## Updates
 
-AutomatedLab is installed or updated by the app, with a status-bar notice. The app can also check GitHub
-Releases for new versions of itself; this is a setting.
+AutomatedLab is installed and updated by plans that the user reviews. The app looks for new versions of itself on GitHub
+Releases, and a setting says whether it installs them.
 
 ## Sample data
 

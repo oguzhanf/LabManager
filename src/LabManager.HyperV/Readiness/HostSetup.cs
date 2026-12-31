@@ -312,6 +312,16 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
         BuildPlanAsync = cancellationToken => BuildPlanAsync(goal, folder, cancellationToken),
     };
 
+    /// <summary>A newer version of AutomatedLab as a fix for its capability.</summary>
+    /// <param name="from">The version that is installed.</param>
+    public CapabilityFix FixForUpdate(string from, string to) => new()
+    {
+        Id = $"setup.{InstallAutomatedLab.Id}-update",
+        Title = "Update AutomatedLab",
+        Description = $"Installs version {to} beside {from}.",
+        BuildPlanAsync = cancellationToken => BuildUpdateAsync(from, to, cancellationToken),
+    };
+
     /// <summary>Looks at what is already there and plans the rest.</summary>
     public Task<ChangePlan> BuildPlanAsync(SetupGoal goal, string? folder = null, CancellationToken cancellationToken = default) =>
         PlanAsync(goal, new SetupPayload { Folder = folder }, cancellationToken);

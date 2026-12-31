@@ -150,7 +150,7 @@ public static class ComputerCapabilities
                 with { Fixes = [setup.FixFor(HostSetup.InstallAutomatedLab)] });
         }
 
-        var isOld = Version.TryParse(newestVersion, out var newest) && Version.TryParse(installed, out var current) && newest > current;
+        var isOld = ModuleVersions.IsNewer(installed, newestVersion);
         CapabilityEvidence[] evidence =
         [
             new("Installed version", installed, EvidenceOutcome.Pass, facts.AutomatedLabFolder),
@@ -160,7 +160,8 @@ public static class ComputerCapabilities
         ];
 
         return AskFirst(!isOld ? CapabilityReport.Ready($"Version {installed}.", evidence)
-            : CapabilityReport.Limited($"Version {installed} works. Version {newestVersion} is available{(whyChoose is null ? " and is installed when no job runs" : "")}.", evidence));
+            : CapabilityReport.Limited($"Version {installed} works. Version {newestVersion} is available.", evidence)
+                with { Fixes = [setup.FixForUpdate(installed, newestVersion!)] });
     }
 
     /// <summary>Whether AutomatedLab loads a lab on this computer. Without this setting it asks, and a job cannot answer.</summary>

@@ -84,7 +84,6 @@ public sealed class ModuleSetupTests
         {
             Assert.Empty(report.Fixes);
             Assert.StartsWith("There is no gallery.", report.ManualAction);
-            Assert.DoesNotContain("is installed when", report.Summary);
         }
     }
 
@@ -92,8 +91,10 @@ public sealed class ModuleSetupTests
     public async Task AnUpdate_NamesBothVersions_AndRunsAlone()
     {
         var runner = new Recorder();
-        var plan = await new HostSetup(runner).BuildUpdateAsync("5.60.0", "5.61.0");
+        var report = ComputerCapabilities.AutomatedLab(new ComputerFacts { AutomatedLabVersion = "5.60.0" }, "5.61.0", new HostSetup(runner));
+        var plan = await report.Fixes.Single().BuildPlanAsync(CancellationToken.None);
 
+        Assert.Empty(runner.Installations);
         Assert.True(plan.RunsAlone);
         Assert.Contains("5.61.0 beside 5.60.0", plan.Summary);
         Assert.Contains(new PropertyChange("Version", null, "5.61.0"), plan.Steps[^1].Changes);
