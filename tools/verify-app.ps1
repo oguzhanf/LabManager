@@ -81,9 +81,20 @@ Test-App 'the map takes its browser from no variable' {
 }
 
 Test-App 'the licenses are there' {
-    $text = Get-Content (Join-Path $Folder 'Licenses\Microsoft.Web.WebView2.txt') -Raw
-    if ($text -notmatch 'Redistribution and use in source and binary forms') { 'the one of WebView2 has another text' }
-    $null = Get-Item (Join-Path $Folder 'Licenses\THIRD-PARTY-NOTICES.md')
+    $licenses = Join-Path $Folder 'Licenses'
+    foreach ($file in 'Microsoft.Web.WebView2.txt', 'Microsoft.Web.WebView2.Notice.txt', 'Microsoft.WindowsAppSDK.txt', 'Microsoft.WindowsAppSDK.Notice.txt',
+        'Microsoft.NETCore.App.Notice.txt', 'CommunityToolkit.Mvvm.Notice.txt') { if (-not (Test-Path "$licenses\$file")) { "there is no $file" } }
+
+    # The names in the first column of the table. One with a * stands for several packages.
+    $named = Get-Content "$licenses\THIRD-PARTY-NOTICES.md" | Where-Object { $_ -match '^\| (.+?) \|' } |
+        ForEach-Object { [regex]::Matches($Matches[1], '[A-Za-z][\w-]*(\.[\w-]+|\.\*)+').Value }
+
+    $parts = Get-Content (Join-Path $Folder 'LabManager.deps.json') -Raw | ConvertFrom-Json -AsHashtable
+    foreach ($entry in $parts.targets.Values | ForEach-Object GetEnumerator) {
+        $name = ($entry.Key -split '/')[0] -replace '^runtimepack\.' -replace '\.Runtime\.win-\w+$'
+        $ships = $entry.Value.Keys | Where-Object { $_ -in 'runtime', 'native', 'runtimeTargets', 'resources' }
+        if ($ships -and $name -notlike 'LabManager*' -and -not ($named | Where-Object { $name -like $_ })) { "$name is not in the list" }
+    }
 }
 
 if ($WithStart) {

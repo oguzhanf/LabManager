@@ -117,11 +117,26 @@
     <Content Include="Assets\morpho\**\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <!-- The license of WebView2 wants its text in what comes with the app. The installer takes all that is published. -->
+  <!--
+    What the licenses want to come with the app. The list has the text of all that are under MIT. The notices are about code
+    of others in the packages: those of the Windows App SDK and of .NET also cover the smaller ones.
+  -->
   <ItemGroup>
-    <Content Include="$(PkgMicrosoft_Web_WebView2)\LICENSE.txt" Link="Licenses\Microsoft.Web.WebView2.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\THIRD-PARTY-NOTICES.md" Link="Licenses\THIRD-PARTY-NOTICES.md" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(PkgMicrosoft_Web_WebView2)\LICENSE.txt" Link="Licenses\Microsoft.Web.WebView2.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(PkgMicrosoft_Web_WebView2)\NOTICE.txt" Link="Licenses\Microsoft.Web.WebView2.Notice.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(PkgMicrosoft_WindowsAppSDK)\license.txt" Link="Licenses\Microsoft.WindowsAppSDK.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(PkgMicrosoft_WindowsAppSDK)\NOTICE.txt" Link="Licenses\Microsoft.WindowsAppSDK.Notice.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(PkgCommunityToolkit_Mvvm)\ThirdPartyNotices.txt" Link="Licenses\CommunityToolkit.Mvvm.Notice.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <!-- .NET comes with the app, too. Which package that is, is only known during the build. -->
+  <Target Name="AddNoticeOfDotNet" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolveFrameworkReferences">
+    <ItemGroup>
+      <Content Include="@(ResolvedRuntimePack->WithMetadataValue('FrameworkName', 'Microsoft.NETCore.App')->'%(PackageDirectory)\THIRD-PARTY-NOTICES.TXT')"
+               Link="Licenses\Microsoft.NETCore.App.Notice.txt" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
 
   <!--
     Defining the "Msix" ProjectCapability here allows the Single-project MSIX Packaging
@@ -141,11 +156,11 @@
     <PropertyGroup> above to opt out.
   -->
   <ItemGroup>
-    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" GeneratePathProperty="true" />
     <!-- Newer than the one of the Windows App SDK: in an elevated app it does not take the browser from settings of the user. -->
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4129.50" GeneratePathProperty="true" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2526" />
-    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.3.1" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.3.1" GeneratePathProperty="true" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.5" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools.WinApp" Version="0.5.0" />
   </ItemGroup>
