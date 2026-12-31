@@ -75,6 +75,29 @@ public sealed class LabTrustCheckerTests : IDisposable
         Assert.Null(result.Problem);
     }
 
+    /// <summary>While a job runs, AutomatedLab deletes the files of a lab and writes new ones.</summary>
+    [Fact]
+    public async Task AutomatedLabCanReplaceAFile_WhileItIsRead_AndANewOneIsReadWhenItIsComplete()
+    {
+        var file = Path.Combine(_lab, "Lab.xml");
+        using (var old = Open(file).Stream)
+        {
+            File.Delete(file);
+            Assert.Equal("<a/>", new StreamReader(old!).ReadToEnd());
+        }
+
+        Task<TrustedOpen> opening;
+        await using (new FileStream(file, FileMode.CreateNew))
+        {
+            opening = Task.Run(() => Open(file));
+            await Task.Delay(200);
+            Assert.False(opening.IsCompleted);
+        }
+
+        using var stream = (await opening).Stream;
+        Assert.NotNull(stream);
+    }
+
     [Fact]
     public void DirectoryInPlaceOfFile_IsRefused()
     {

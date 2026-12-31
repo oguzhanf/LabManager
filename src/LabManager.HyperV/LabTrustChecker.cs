@@ -38,8 +38,8 @@ public static class LabTrustChecker
 
     /// <summary>
     /// Opens <paramref name="path"/> once, relative to its verified lab folder: read-only, others
-    /// may only read, reparse points not followed, single hard link, owner and DACL checked on the
-    /// opened handle. Returns the stream to parse.
+    /// may read or delete it but not change it, reparse points not followed, single hard link, owner
+    /// and DACL checked on the opened handle. Returns the stream to parse.
     /// </summary>
     public static TrustedOpen OpenTrusted(string path, string storeRoot) => OpenTrusted(path, storeRoot, checkAcl: true);
 
@@ -55,6 +55,14 @@ public static class LabTrustChecker
         if (dir is null) return TrustedOpen.Untrusted(folderProblem!);
 
         var handle = OpenRelative(dir, leaf, out var status);
+
+        // While AutomatedLab writes a file, nobody else can open it. That is over in a moment.
+        for (var attempt = 1; status == StatusSharingViolation && attempt < 20; attempt++)
+        {
+            Thread.Sleep(50);
+            handle = OpenRelative(dir, leaf, out status);
+        }
+
         if (handle is null)
             return status is StatusObjectNameNotFound or StatusObjectPathNotFound
                 ? TrustedOpen.Missing
@@ -193,7 +201,7 @@ public static class LabTrustChecker
             };
 
             status = NtCreateFile(out var handle, GenericRead | Synchronize, ref attributes, out _, IntPtr.Zero,
-                0, ShareRead, FileOpen,
+                0, ShareRead | ShareDelete, FileOpen,
                 FileOpenReparsePoint | FileNonDirectoryFile | FileSynchronousIoNonAlert, IntPtr.Zero, 0);
             if (status != 0) { handle?.Dispose(); return null; }
             return handle;
@@ -233,6 +241,7 @@ public static class LabTrustChecker
     private const uint Synchronize = 0x00100000;
     private const uint ShareRead = 1;
     private const uint ShareReadWrite = 3;
+    private const uint ShareDelete = 4;
     private const uint OpenExisting = 3;
     private const uint FileOpen = 1;
     private const uint FileFlagBackupSemantics = 0x02000000;
@@ -245,6 +254,7 @@ public static class LabTrustChecker
     private const uint AttributeReparsePoint = 0x400;
     private const uint StatusObjectNameNotFound = 0xC0000034;
     private const uint StatusObjectPathNotFound = 0xC000003A;
+    private const uint StatusSharingViolation = 0xC0000043;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct FileTime { public uint Low, High; }

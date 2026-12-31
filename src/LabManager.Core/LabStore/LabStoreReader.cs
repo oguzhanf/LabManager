@@ -355,7 +355,12 @@ public sealed class LabStoreReader : ILabStore
         if (_opener is null)
         {
             if (!File.Exists(path)) return null;
-            try { return XDocument.Load(path); }
+            try
+            {
+                using var plain = Open(path);
+                return XDocument.Load(plain);
+            }
+            catch (FileNotFoundException) { return null; }
             catch (System.Xml.XmlException ex) { damaged?.Add($"{file}: {ex.Message}"); return null; }
         }
 
@@ -372,6 +377,21 @@ public sealed class LabStoreReader : ILabStore
         try { return XDocument.Load(stream); }
         catch (System.Xml.XmlException ex) { damaged?.Add($"{file}: {ex.Message}"); return null; }
     }
+
+    /// <summary>
+    /// While a job runs, AutomatedLab deletes the files of a lab and writes new ones. This does not get in its way, and waits
+    /// for a file that is being written, because nobody else can open it then.
+    /// </summary>
+    private static FileStream Open(string path)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try { return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete); }
+            catch (IOException ex) when (ex.HResult == SharingViolation && attempt < 20) { Thread.Sleep(50); }
+        }
+    }
+
+    private const int SharingViolation = unchecked((int)0x80070020);
 
     private static bool ParseBool(string? v) =>
         bool.TryParse(v, out var b) && b;

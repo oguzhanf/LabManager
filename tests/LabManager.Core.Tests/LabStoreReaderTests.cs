@@ -160,4 +160,29 @@ public class LabStoreReaderTests
         var reader = new LabStoreReader(Path.Combine(FixturePath, "does-not-exist"));
         Assert.Empty(reader.ReadAllLabs());
     }
+
+    /// <summary>A job of AutomatedLab does so while the pages of the app look at the lab.</summary>
+    [Fact]
+    public async Task AFileThatIsBeingWritten_IsReadAMomentLater()
+    {
+        var store = Directory.CreateTempSubdirectory("lm-store-").FullName;
+        try
+        {
+            var file = Path.Combine(Directory.CreateDirectory(Path.Combine(store, "lab1")).FullName, "Lab.xml");
+            await File.WriteAllTextAsync(file, "<Lab><DefaultVirtualizationEngine>HyperV</DefaultVirtualizationEngine></Lab>");
+
+            Task<Lab> reading;
+            await using (new FileStream(file, FileMode.Open, FileAccess.Write, FileShare.Read))
+            {
+                reading = Task.Run(() => new LabStoreReader(store).ReadAllLabs().Single());
+                await Task.Delay(200);
+                Assert.False(reading.IsCompleted);
+            }
+
+            var lab = await reading;
+            Assert.Null(lab.ParseError);
+            Assert.Equal("HyperV", lab.DefaultVirtualizationEngine);
+        }
+        finally { Directory.Delete(store, recursive: true); }
+    }
 }
