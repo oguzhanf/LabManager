@@ -183,6 +183,8 @@ $logEverything = {
 <# Azure's gateway: a VPN server, and an answer to the question which public address somebody has. #>
 $becomeAzure = {
     Set-NetFirewallProfile -All -Enabled False
+    # Routing and Remote Access also listens on port 443, for another kind of VPN. The address service needs that port.
+    netsh.exe http add iplisten ipaddress=127.0.0.1 | Out-Null
     Import-Module RemoteAccess
     Install-RemoteAccess -VpnType VpnS2S | Out-Null
     Set-Service RemoteAccess -StartupType Automatic
@@ -190,8 +192,8 @@ $becomeAzure = {
 
     Set-Content C:\address.ps1 @'
         $certificate = New-SelfSignedCertificate -DnsName api.ipify.org -CertStoreLocation Cert:\LocalMachine\My
-        $listener = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Any, 443)
-        $listener.Start()
+        $listener = New-Object Net.Sockets.TcpListener ([Net.IPAddress]'203.0.113.100', 443)
+        while (-not $listener.Server.IsBound) { try { $listener.Start() } catch { Start-Sleep -Seconds 1 } }
         while ($true) {
             $client = $listener.AcceptTcpClient()
             try {
@@ -284,6 +286,9 @@ try {
         Restart-Guest $features.Keys
 
         Invoke-Guest azgw $becomeAzure | Out-Host
+        Wait-Until 'An answer of the address service' 2 {
+            "$(curl.exe --silent --insecure --max-time 5 --resolve api.ipify.org:443:203.0.113.100 https://api.ipify.org/)" -eq '203.0.113.1'
+        }
         if ($Scenario -eq 'Router') {
             $outside = (Get-VMNetworkAdapter -VMName lab1-RT1 | Where-Object SwitchName -EQ inet).MacAddress -replace '(..)(?!$)', '$1:'
             Invoke-Guest lab1-RT1 $becomeRouter $outside | Out-Host
