@@ -1,4 +1,5 @@
 using LabManager.Core.Networking;
+using LabManager.Hybrid.Diagnosis;
 
 namespace LabManager.Hybrid.Model;
 
@@ -57,8 +58,11 @@ public sealed record VpnInterfaceFacts
 
     public bool IsEnabled { get; init; } = true;
 
-    /// <summary>"Connected", "Disconnected", "Connecting".</summary>
+    /// <summary>"Connected", "Disconnected", "Connecting", "Unreachable".</summary>
     public required string State { get; init; }
+
+    /// <summary>True while Windows tries to connect and no earlier attempt has left a reason.</summary>
+    public bool IsTrying => State.Equals("Connecting", StringComparison.OrdinalIgnoreCase) && VpnErrors.KindOf(LastError) == VpnErrorKind.None;
 
     /// <summary>The error of the last attempt, or 0.</summary>
     public long LastError { get; init; }

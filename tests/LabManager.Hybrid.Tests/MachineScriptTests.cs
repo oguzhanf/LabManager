@@ -64,7 +64,10 @@ public class ReadingScriptTests : ScriptTests
     public async Task AVpnInterface_IsReadWithItsSettingsAndTheReasonItFailed()
     {
         _sandbox.StandIns = Server + Vpn + """
-            function Get-WinEvent { [pscustomobject]@{ Id = 20138; TimeCreated = [datetime]'2026-12-29T10:00:00Z'; Message = 'A demand dial connection failed.' } }
+            function Get-WinEvent {
+                [pscustomobject]@{ Id = 20169; TimeCreated = [datetime]'2026-12-29T10:01:00Z'; Message = 'Unable to contact a DHCP server.' }
+                [pscustomobject]@{ Id = 20138; TimeCreated = [datetime]'2026-12-29T10:00:00Z'; Message = 'A demand dial connection failed.' }
+            }
             function netsh.exe {
                 Record "netsh $args"
                 $file = @($args | Where-Object { $_ -like 'file=*' })[0].Substring(5)

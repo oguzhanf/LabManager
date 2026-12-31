@@ -242,7 +242,7 @@ public sealed class LinkService(LinkSources sources, ILinkStore store, ILinkPric
 
     public async Task<LinkReport> DiagnoseAsync(LinkEntry entry, Action<string>? report, CancellationToken ct)
     {
-        var facts = await _reader.ReadAsync(entry.Link, LinkParts.Everything, report, ct, entry.Record);
+        var facts = await _reader.ReadAsync(entry.Link, LinkParts.Everything | LinkParts.Attempt, report, ct, entry.Record);
         var link = entry.Record is null ? ForeignLinks.WithInterface(entry.Link, facts) ?? entry.Link : entry.Link;
 
         // The list learns from it too.

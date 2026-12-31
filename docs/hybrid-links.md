@@ -143,7 +143,8 @@ still has its address.
 
 ## Diagnosis
 
-The diagnosis looks at both ends, runs one check for each cause, and shows what it saw.
+The diagnosis looks at both ends, runs one check for each cause, and shows what it saw. When Windows is trying to connect at
+that moment, it waits up to two minutes for the result, because only that tells why an attempt fails.
 
 | Check | Finds | Can be repaired |
 |---|---|---|
@@ -156,7 +157,7 @@ The diagnosis looks at both ends, runs one check for each cause, and shows what 
 | VPN service | Routing and Remote Access is missing, off, stopped, or does not start by itself | Yes |
 | VPN interface | It is missing, disabled, connects to another address, or disconnects without traffic | Yes |
 | Connection settings | IKEv1, only Azure may start the tunnel, policy-based traffic selectors | Yes |
-| UDP 500 and 4500 | No answer from Azure, and where the packets stop: in the machine, in this host's network in Azure, or behind it | No |
+| UDP 500 and 4500 | No answer from Azure, and where the packets stop: in the machine or on this host, in this host's network in Azure, or behind it | No |
 | Encryption settings | The two ends have no settings in common | Yes |
 | Shared key | The keys differ, or the link uses AutomatedLab's built-in key | Yes |
 | Definition of the lab | It is damaged, or somebody besides administrators can change it | No. For the second, "Lab definitions" on the Capabilities page shows what can be done |

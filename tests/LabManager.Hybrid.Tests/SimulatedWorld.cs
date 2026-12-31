@@ -28,6 +28,9 @@ internal sealed class SimulatedInterface
     public string Key { get; set; } = "";
     public bool IsConnected { get; set; }
     public long LastError { get; set; }
+
+    /// <summary>How often somebody can look before an attempt that is running has a result.</summary>
+    public int LooksUntilResult { get; set; }
 }
 
 /// <summary>A Windows machine on the host. It knows what the scripts read and change, not how they do it.</summary>
@@ -108,6 +111,7 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
     public LinkSources Sources => new()
     {
         Azure = Azure, Access = this, Labs = this, Machines = this, HostNetwork = this, Host = this, Guests = this, PublicAddress = new SimulatedAddressService(this),
+        Delay = (_, ct) => { ct.ThrowIfCancellationRequested(); return Task.CompletedTask; },
     };
 
     public LinkService Service => new(Sources, this);
@@ -289,9 +293,10 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
             adapters = m.Adapters.Select((a, i) => new { name = i == 0 ? "Ethernet" : $"Ethernet {i + 1}", index = 5 + i, mac = a.Mac, addresses = a.Addresses, dns = Array.Empty<string>() }),
             gateway = m.DefaultGateway, missing = m.HasVpnRole ? [] : new[] { "DirectAccess-VPN", "Routing" }, needsRestart = m.WaitsForRestart,
             siteToSite = m.HasSiteToSite, service = m.HasVpnRole ? runs ? "Running" : "Stopped" : null, startType = m.HasVpnRole ? runs ? "Automatic" : "Disabled" : null,
-            interfaces = !runs ? [] : m.Interfaces.Select(i => new
+            interfaces = !runs ? [] : m.Interfaces.Select(i => (i.Key, i.Value, IsTrying: i.Value.LooksUntilResult-- > 0)).Select(i => new
             {
-                name = i.Key, destinations = new[] { i.Value.Destination }, enabled = true, state = i.Value.IsConnected ? "Connected" : "Disconnected", lastError = i.Value.LastError,
+                name = i.Key, destinations = new[] { i.Value.Destination }, enabled = true, state = i.IsTrying ? "Connecting" : i.Value.IsConnected ? "Connected" : "Disconnected",
+                lastError = i.IsTrying ? 910 : i.Value.LastError,
                 routes = i.Value.Routes, protocol = "IKEv2", authentication = "PSKOnly", stays = true, custom = i.Value.Encryption is not null,
                 encryptionMethod = Setting(i.Value, "EncryptionMethod"), integrityCheckMethod = Setting(i.Value, "IntegrityCheckMethod"), dhGroup = Setting(i.Value, "DHGroup"),
                 cipherTransformConstants = Setting(i.Value, "CipherTransformConstants"), authenticationTransformConstants = Setting(i.Value, "AuthenticationTransformConstants"),

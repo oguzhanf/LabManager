@@ -64,7 +64,7 @@ public class LinkDiagnoserTests
 
         var inTheLab = Check(Down(Healthy, 13805, AttemptProgress.NoAnswerOn500).With((HostFacts _) => Host()), "ports");
         Assert.Contains("the packets do not even leave this host", inTheLab.Text);
-        Assert.Contains("Allow UDP 500 in the firewall of 'lab1-GW1'", inTheLab.Advice);
+        Assert.StartsWith("Something in 'lab1-GW1' or on this host drops UDP 500.", inTheLab.Advice);
 
         var behindTheHost = Check(Down(Healthy, 13805, AttemptProgress.NoAnswerOn4500).With((HostFacts _) => Host(500, 4500)), "ports");
         Assert.Equal("Azure does not answer on UDP 4500.", behindTheHost.Text);
@@ -85,6 +85,14 @@ public class LinkDiagnoserTests
         var moved = Down(Healthy) with { PublicAddress = Reading.Of(new PublicAddressFacts { Addresses = [A("198.51.100.20")], Source = PublicAddressSource.Machine }) };
         Assert.Equal(CheckResult.NotChecked, Check(moved, "ports").Result);
         Assert.Equal("public-address", LinkDiagnoser.Diagnose(Link, moved).Cause!.Id);
+
+        // Where something answers such an address, it answers with the key and the settings of nobody.
+        foreach (var (error, id) in ((long, string)[])[(13801, "shared-key"), (13868, "encryption")])
+        {
+            var stranger = Down(Healthy, error) with { PublicAddress = moved.PublicAddress };
+            Assert.Equal(CheckResult.NotChecked, Check(stranger, id).Result);
+            Assert.Equal(["public-address", LinkDiagnosis.TunnelId], LinkDiagnoser.Diagnose(Link, stranger).Problems.Select(p => p.Id));
+        }
     }
 
     // ---- causes that only the user can solve ----
@@ -480,6 +488,24 @@ public class LinkRepairTests : IDisposable
         var (after, _) = await DiagnoseAsync();
         Assert.True(after.IsConnected);
         Assert.Empty(after.Problems.Select(p => $"{p.Id}: {p.Text}"));
+    }
+
+    [Fact]
+    public async Task ADiagnosisDuringAnAttempt_WaitsForItsResult_ButNotForEver()
+    {
+        await _world.LinkedAsync();
+        Tunnel.Key = "another-key-of-this-test";
+        _world.Redial();
+        var entry = Assert.Single((await _world.Service.ListAsync(default)).Links);
+
+        Tunnel.LooksUntilResult = 3;
+        Assert.Equal("shared-key", (await _world.Service.DiagnoseAsync(entry, null, default)).Diagnosis.Cause?.Id);
+
+        Tunnel.LooksUntilResult = 100;
+        var cause = (await _world.Service.DiagnoseAsync(entry, null, default)).Diagnosis.Cause!;
+        Assert.Equal((LinkDiagnosis.TunnelId, "The tunnel is down, and Windows is still trying to connect."), (cause.Id, cause.Text));
+        Assert.StartsWith("Check it again in a minute.", cause.Advice);
+        Assert.DoesNotContain(cause.Evidence, e => e.Contains("910"));
     }
 
     [Fact]

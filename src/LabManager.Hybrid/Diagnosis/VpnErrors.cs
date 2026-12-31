@@ -26,7 +26,7 @@ internal static class VpnErrors
 {
     public static VpnErrorKind KindOf(long code) => code switch
     {
-        0 => VpnErrorKind.None,
+        0 or 600 or 910 => VpnErrorKind.None, // the last two: Windows is still trying
         800 or 809 or 13805 => VpnErrorKind.NoAnswer,
         13801 => VpnErrorKind.DifferentKeys,
         13822 or 13825 or 13868 => VpnErrorKind.DifferentEncryption,

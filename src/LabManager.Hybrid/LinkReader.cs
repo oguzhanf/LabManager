@@ -35,6 +35,9 @@ public enum LinkParts
     /// <summary>What the account may do, and whether the key is AutomatedLab's.</summary>
     AzureRights = 1 << 4,
 
+    /// <summary>With <see cref="Machine"/>: the result of an attempt to connect that is still running. This can take a minute.</summary>
+    Attempt = 1 << 5,
+
     Everything = Machine | LabMachines | PublicAddress | AzureAccess | AzureRights,
 }
 
@@ -49,6 +52,7 @@ public sealed record LinkSources
     public required IHostProbe Host { get; init; }
     public required IGuestRunner Guests { get; init; }
     public PublicAddressService PublicAddress { get; init; } = new();
+    public Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = Task.Delay;
 }
 
 /// <summary>
@@ -59,6 +63,9 @@ public sealed class LinkReader(LinkSources sources)
 {
     /// <summary>With the open connections of this host: a route or an address must not cut them off.</summary>
     private const HostNetworkParts HostParts = HostNetworkParts.Picture | HostNetworkParts.Machines;
+
+    /// <summary>Windows gives up after about a minute, and each look takes some seconds of its own.</summary>
+    private const int LooksAtAttempt = 10;
 
     private readonly LinkMachines _machines = new(sources.Guests);
 
@@ -101,6 +108,14 @@ public sealed class LinkReader(LinkSources sources)
         {
             report?.Invoke($"Looking into '{gateway.Name}'");
             facts = facts with { Machine = await ReadGatewayMachineAsync(gateway, network.Value, facts.Gateway.Value?.PublicAddress, ct) };
+
+            for (var look = 0; look < LooksAtAttempt && (parts & LinkParts.Attempt) != 0 && facts.Machine.Value?.FindInterface(link.HyperV.InterfaceName) is { IsTrying: true }; look++)
+            {
+                report?.Invoke("Windows is still trying to connect the tunnel. Waiting for the result, which can take a minute");
+                await sources.Delay(TimeSpan.FromSeconds(5), ct);
+                facts = facts with { Machine = await ReadGatewayMachineAsync(gateway, network.Value, facts.Gateway.Value?.PublicAddress, ct) };
+                if (facts.Host.Value is { NatPorts: not null } host) facts = facts with { Host = Reading.Of(host with { NatPorts = sources.Host.GetNatPorts(gatewayAddress!.Value) }) };
+            }
         }
 
         if ((parts & LinkParts.PublicAddress) != 0)

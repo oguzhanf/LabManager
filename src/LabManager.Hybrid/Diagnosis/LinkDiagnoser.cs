@@ -48,6 +48,14 @@ public sealed class LinkDiagnoser
 
     private static bool IsAnswer(VpnErrorKind error) => error is VpnErrorKind.DifferentKeys or VpnErrorKind.DifferentEncryption or VpnErrorKind.DifferentVersion or VpnErrorKind.Refused;
 
+    /// <summary>
+    /// True when Azure expects the tunnel from another address. The other end finds the settings and the key of a link by
+    /// that address, so its answer then says nothing about the two.
+    /// </summary>
+    private bool IsStranger => _checks.Any(c => c is { Id: "public-address", Result: CheckResult.Problem });
+
+    private const string AfterTheAddress = "This can only be judged when Azure expects the right public address.";
+
     /// <summary>What the lab should reach. A public range that the link does not use is not missing: see <see cref="CheckPublicRanges"/>.</summary>
     private IReadOnlyList<Ipv4Prefix> AzureRanges => [.. (_facts.Network.Value?.LinkedRanges ?? []).Except(_unusedPublic.Select(p => p.Range))];
 
@@ -338,7 +346,7 @@ public sealed class LinkDiagnoser
 
         if (Error != VpnErrorKind.NoAnswer && attempt == AttemptProgress.Unknown)
         {
-            NotChecked(id, title, _machine is null ? "The gateway machine was not looked at." : "There was no attempt to connect yet.");
+            NotChecked(id, title, _machine is null ? "The gateway machine was not looked at." : _interface is { IsTrying: true } ? "Windows is still trying to connect." : "There was no attempt to connect yet.");
             return;
         }
 
@@ -361,7 +369,8 @@ public sealed class LinkDiagnoser
             if (missing.Count > 0)
             {
                 Problem(id, title, $"Azure does not answer on {silent}, and the packets do not even leave this host.",
-                    advice: $"Allow UDP {string.Join(" and ", missing)} in the firewall of '{MachineName}' and of this host.", evidence: evidence);
+                    advice: $"Something in '{MachineName}' or on this host drops UDP {string.Join(" and ", missing)}. A rule of Windows' own firewall in the machine does not stop its VPN, so look for " +
+                            "a security product, or for an access list on the network adapter of the machine in Hyper-V.", evidence: evidence);
                 return;
             }
         }
@@ -390,6 +399,8 @@ public sealed class LinkDiagnoser
             Fine(id, title, "The tunnel is up, so the settings fit.", evidence);
         else if (!current.IsEncryptionUnclear && fit == EncryptionFit.DoesNotFit)
             Mismatch($"The two ends have different settings: {string.Join("; ", differences.Select(d => $"{d.Setting} is {d.Azure} in Azure and {d.Windows} in Windows"))}.");
+        else if (Error == VpnErrorKind.DifferentEncryption && IsStranger)
+            NotChecked(id, title, AfterTheAddress, [.. evidence, .. LastError()]);
         else if (Error == VpnErrorKind.DifferentEncryption)
             Mismatch("The two ends found no encryption settings that both accept.");
         else if (current.IsEncryptionUnclear || fit == EncryptionFit.Unclear)
@@ -414,7 +425,9 @@ public sealed class LinkDiagnoser
         const string id = "shared-key", title = "Shared key";
         var noKey = _isConnected ? null : _machine?.Events.FirstOrDefault(e => e.Id == 20287);
 
-        if (Error == VpnErrorKind.DifferentKeys)
+        if (Error == VpnErrorKind.DifferentKeys && IsStranger)
+            NotChecked(id, title, AfterTheAddress, LastError());
+        else if (Error == VpnErrorKind.DifferentKeys)
             Problem(id, title, "The two ends have different shared keys.", LinkAspects.Key, evidence: LastError());
         else if (noKey is not null && Error is VpnErrorKind.Other or VpnErrorKind.None)
             Problem(id, title, "The VPN interface has no usable shared key.", LinkAspects.Key, evidence: [Describe(noKey)]);
@@ -735,13 +748,16 @@ public sealed class LinkDiagnoser
         else
         {
             var isExplained = _checks.Any(c => c.Result == CheckResult.Problem);
+            var isTrying = _interface is { IsTrying: true };
             if (!isExplained && _machine is not null) evidence.AddRange(_machine.Events.Take(3).Select(Describe));
 
             Problem(LinkDiagnosis.TunnelId, title,
                 isExplained ? "The tunnel is down. The problems above explain it."
-                    : !HasMachine ? "The tunnel is down. Azure alone does not tell why." : "The tunnel is down, and no check explains it.",
+                    : !HasMachine ? "The tunnel is down. Azure alone does not tell why."
+                    : isTrying ? "The tunnel is down, and Windows is still trying to connect." : "The tunnel is down, and no check explains it.",
                 HasMachine && _machine is not null ? LinkAspects.VpnService | LinkAspects.Interface : LinkAspects.None,
-                advice: !HasMachine ? "Compare the settings of your router with the exported ones." : isExplained ? null : "Connect it again. If it stays down, give both ends a new key.",
+                advice: !HasMachine ? "Compare the settings of your router with the exported ones." : isExplained ? null
+                    : isTrying ? "Check it again in a minute. When the attempt has ended, Windows tells why it failed." : "Connect it again. If it stays down, give both ends a new key.",
                 evidence: evidence);
         }
     }
@@ -749,7 +765,7 @@ public sealed class LinkDiagnoser
     // --- Helpers -------------------------------------------------------------------------------------
 
     private IReadOnlyList<string> LastError() =>
-        _interface is { LastError: not 0, IsConnected: false } ? [$"Windows: {VpnErrors.Explain(_interface.LastError)}"] : [];
+        _interface is { IsConnected: false } && Error != VpnErrorKind.None ? [$"Windows: {VpnErrors.Explain(_interface.LastError)}"] : [];
 
     private static string Describe(VpnEventFacts e) =>
         string.Create(CultureInfo.InvariantCulture, $"Windows, {e.Time.ToLocalTime():yyyy-MM-dd HH:mm}: {e.Message.ReplaceLineEndings(" ")} (event {e.Id})");

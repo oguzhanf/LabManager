@@ -129,7 +129,9 @@ internal static class MachineScripts
         # Extra evidence for a diagnosis. Nothing else depends on it, so a failure here is not reported as one.
         if ($Params.remote) {
             try {
-                $result.events = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'RemoteAccess'; Level = 1, 2, 3; StartTime = (Get-Date).AddDays(-1) } -MaxEvents 20 |
+                # Event 20169 comes every three minutes: no DHCP server gives addresses to dial-in clients. A link has none.
+                $result.events = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'RemoteAccess'; Level = 1, 2, 3; StartTime = (Get-Date).AddDays(-1) } -MaxEvents 500 |
+                    Where-Object { $_.Id -ne 20169 } | Select-Object -First 20 |
                     ForEach-Object { [ordered]@{ id = [int]$_.Id; time = $_.TimeCreated.ToUniversalTime().ToString('o'); message = [string]$_.Message } })
             } catch { }
 
