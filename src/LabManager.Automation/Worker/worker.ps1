@@ -791,14 +791,16 @@ function Invoke-GetHostVirtualSwitchesCommand {
 #
 # Roles lets a stage be skipped when the lab has no machine for it (each
 # Install-Lab call has fixed overhead). A stage without Roles always runs.
+#
+# Restarts names the roles that Windows only finishes after a restart, see Wait-RoleSetup.
 $script:InstallPhases = @(
     @{ Name = 'NetworkSwitches'; Switches = @('NetworkSwitches'); Label = 'Creating virtual switches' }
     @{ Name = 'BaseImages'; Switches = @('BaseImages'); Label = 'Preparing base images' }
     @{ Name = 'VMs'; Switches = @('VMs'); Label = 'Creating virtual machines' }
-    @{ Name = 'Domains'; Switches = @('Domains', 'Routing', 'DHCP', 'AdTrusts'); Label = 'Installing domains, routing and DHCP' }
+    @{ Name = 'Domains'; Switches = @('Domains', 'Routing', 'DHCP', 'AdTrusts'); Label = 'Installing domains, routing and DHCP'; Restarts = @('Routing') }
     @{ Name = 'FileServer'; Switches = @('FileServer'); Label = 'Installing file servers'; Roles = @('FileServer') }
     @{ Name = 'CA'; Switches = @('CA'); Label = 'Installing certificate authorities'; Roles = @('CaRoot', 'CaSubordinate') }
-    @{ Name = 'HyperV'; Switches = @('HyperV'); Label = 'Installing Hyper-V hosts'; Roles = @('HyperV') }
+    @{ Name = 'HyperV'; Switches = @('HyperV'); Label = 'Installing Hyper-V hosts'; Roles = @('HyperV'); Restarts = @('HyperV') }
     @{ Name = 'FailoverStorage'; Switches = @('FailoverStorage'); Label = 'Installing failover storage'; Roles = @('FailoverStorage') }
     @{ Name = 'FailoverCluster'; Switches = @('FailoverCluster'); Label = 'Installing failover clusters'; Roles = @('FailoverNode', 'FailoverStorage') }
     @{ Name = 'SQLServers'; Switches = @('SQLServers'); Label = 'Installing SQL Server'; Roles = @('SQLServer') }
@@ -850,6 +852,58 @@ function Test-PhaseNeeded {
     catch { return $true }  # Cannot tell: run the stage, Install-Lab decides.
 }
 
+function Wait-RoleSetup {
+    <#
+    .SYNOPSIS
+        Waits until Windows has finished the roles that it sets up in machines after a restart.
+    .DESCRIPTION
+        Until then, nothing else should run there. After a question for its roles, or one through WMI, an installer of
+        Windows can fail (0x800f0922). Windows then takes back every role that it was setting up, and restarts once more.
+        AutomatedLab only opens sessions at that time, and so does this.
+    #>
+    param([string[]]$Machines)
+
+    foreach ($machine in $Machines) {
+        $until = (Get-Date).AddMinutes(20)
+        $isSaid = $false
+        while ($true) {
+            $state = try {
+                Invoke-LabCommand -ComputerName $machine -ActivityName 'Looking whether Windows has finished its roles' -NoDisplay -PassThru -ErrorAction SilentlyContinue -ScriptBlock {
+                    $servicing = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing'
+                    # With RebootPending, Windows waits for a restart.
+                    if ((Test-Path "$servicing\PackagesPending") -and -not (Test-Path "$servicing\RebootPending")) { 'busy' } else { 'done' }
+                }
+            }
+            catch { }   # no answer: it restarts
+            if ($state -eq 'done') { break }
+            if ((Get-Date) -gt $until) {
+                Send-Log -Level 'Warning' -Message "After 20 minutes, Windows has still not finished the roles in '$machine'."
+                break
+            }
+            if (-not $isSaid) { Send-Log -Message "Windows finishes the roles in '$machine'."; $isSaid = $true }
+            Start-Sleep -Seconds 10
+        }
+        if ($isSaid) { Start-Sleep -Seconds 15 }   # for its last steps
+    }
+}
+
+function Invoke-InstallPhase {
+    <#
+    .SYNOPSIS
+        Runs one stage of Install-Lab. The next one may ask the machines something, so they have to be ready for that.
+    #>
+    param([hashtable]$Phase)
+
+    $splat = @{}
+    foreach ($switch in $Phase.Switches) { $splat[$switch] = $true }
+    $null = Install-Lab @splat
+
+    if ($Phase['Restarts']) {
+        $installed = Get-InstalledMachineNames
+        Wait-RoleSetup -Machines @(Get-LabVM -Role $Phase['Restarts'] | ForEach-Object { "$($_.Name)" } | Where-Object { $installed -contains $_ })
+    }
+}
+
 function Invoke-InstallPhases {
     <#
     .SYNOPSIS
@@ -866,12 +920,9 @@ function Invoke-InstallPhases {
         $index++
         Send-Progress -Stage $phase.Name -Message $phase.Label -StageIndex $index -StageCount $total
 
-        $splat = @{}
-        foreach ($switch in $phase.Switches) { $splat[$switch] = $true }
-
         # Write-Host lands on the information stream in 5.1, which is how
         # AutomatedLab's own progress output gets captured and republished.
-        if ($phase.Name -eq 'BaseImages') { Install-BaseImages } else { $null = Install-Lab @splat }
+        if ($phase.Name -eq 'BaseImages') { Install-BaseImages } else { Invoke-InstallPhase -Phase $phase }
         $finished += $phase.Name
     }
 
@@ -957,14 +1008,11 @@ $script:RoleFeatures = @{ Routing = 'Routing'; WebServer = 'Web-Server'; FileSer
 function Find-MissingFeatures {
     <#
     .SYNOPSIS
-        The features that a machine does not have. Waits while Windows still finishes the installation of some.
+        The features that a machine does not have. After a restart, call Wait-RoleSetup first.
     #>
     param([string]$Machine, [string[]]$Names)
 
     Invoke-LabCommand -ComputerName $Machine -ActivityName 'Looking for the features of its roles' -NoDisplay -PassThru -ArgumentList (, $Names) -ScriptBlock {
-        $needsRestart = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'
-        $until = (Get-Date).AddMinutes(10)
-        while ((Get-WindowsFeature | Where-Object { "$($_.InstallState)" -eq 'InstallPending' }) -and -not (Test-Path $needsRestart) -and (Get-Date) -lt $until) { Start-Sleep -Seconds 10 }
         $args[0] | Where-Object { -not (Get-WindowsFeature -Name $_).Installed }
     }
 }
@@ -974,8 +1022,8 @@ function Assert-RoleFeatures {
     .SYNOPSIS
         Makes sure that machines have the Windows features of their roles, or stops and says what Windows says.
     .DESCRIPTION
-        Windows finishes a feature after a restart. When AutomatedLab restarts the machine again before that, the feature can
-        be gone. The machine is then there without its role, and nothing says so.
+        Windows can take a role back that it sets up after a restart, see Wait-RoleSetup. The machine is then there without
+        its role, and AutomatedLab does not say so.
     #>
     param([string[]]$Machines)
 
@@ -990,6 +1038,7 @@ function Assert-RoleFeatures {
             try { $null = Install-WindowsFeature -Name $args[0] -IncludeAllSubFeature -IncludeManagementTools -WarningAction SilentlyContinue -ErrorAction Stop } catch { "$_" }
         }
         $null = Restart-LabVM -ComputerName $machine.Name -Wait
+        Wait-RoleSetup -Machines $machine.Name
         $missing = [string[]]@(Find-MissingFeatures -Machine $machine.Name -Names $missing)
         if ($missing) { throw "'$($machine.Name)' is there, but Windows does not install $($missing -join ', ') in it. $said".Trim() }
 

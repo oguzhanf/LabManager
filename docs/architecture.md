@@ -250,6 +250,9 @@ that AutomatedLab leaves:
   a job for machines that are added to one.
 - For some roles, AutomatedLab installs Windows features in the background, and does not look at what comes out. A job
   looks into the machines, installs what is missing, and fails with the answer of Windows when that does not work.
+- Windows finishes some roles after a restart, such as Routing. When something asks the machine for its roles then, or
+  uses WMI in it, an installer of Windows can fail with 0x800f0922. Windows takes the role back and restarts once more. So
+  a job only reads the registry until Windows has finished (`Wait-RoleSetup`).
 - `Remove-Lab` reports errors on its way and counts on going on. So the job lets it, and then looks whether the machines
   and the definition are gone.
 - At the start of a new lab, AutomatedLab would download LabSources and the tools of Sysinternals again. This is off.

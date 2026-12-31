@@ -7,6 +7,7 @@ $global:Sent = $null; $global:SentParameters = @{}         # the last template t
 $global:Sub = '/subscriptions/22222222-2222-2222-2222-222222222222'
 $global:Fail = @{}                                         # what goes wrong, by place
 $global:Answers = New-Object System.Collections.ArrayList  # what machines answer, one command after the other
+$global:Busy = 0                                           # how often a machine says that Windows still sets up a role
 
 function global:Note { param([string]$Text) $null = $global:Calls.Add($Text) }
 
@@ -202,7 +203,8 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
     function Restart-LabVM { [CmdletBinding()] param([string[]]$ComputerName, [switch]$Wait) Note "Restart-LabVM $($ComputerName -join ', ')" }
     function Invoke-LabCommand { [CmdletBinding()] param([string[]]$ComputerName, $ActivityName, [scriptblock]$ScriptBlock, [object[]]$ArgumentList, [switch]$NoDisplay, [switch]$PassThru)
         Note "in $($ComputerName -join ', '): $("$ScriptBlock".Trim())"
-        if ($PassThru -and $global:Answers.Count) { $global:Answers[0]; $global:Answers.RemoveAt(0) } }
+        if ("$ScriptBlock" -like '*PackagesPending*') { if ($global:Busy -gt 0) { $global:Busy--; 'busy' } else { 'done' } }
+        elseif ($PassThru -and $global:Answers.Count) { $global:Answers[0]; $global:Answers.RemoveAt(0) } }
     function Sync-LabAzureLabSources { [CmdletBinding()] param($Filter, [switch]$NoDisplay) Note "upload $Filter" }
     function Install-Lab {
         [CmdletBinding()] param([switch]$NetworkSwitches, [switch]$BaseImages, [switch]$VMs, [switch]$AzureServices, [switch]$Domains, [switch]$Routing, [switch]$DHCP, [switch]$AdTrusts, [switch]$SQLServers, [switch]$WebServers, [switch]$StartRemainingMachines, [switch]$PostInstallations, [switch]$InstallRdsCertificates, [switch]$InstallSshKnownHosts, [switch]$PostDeploymentTests)

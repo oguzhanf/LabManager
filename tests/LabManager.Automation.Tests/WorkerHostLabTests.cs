@@ -165,7 +165,23 @@ public sealed class WorkerHostLabTests : IClassFixture<WorkerFunctions>, IDispos
         Assert.Contains(calls, c => c.StartsWith("in lab1-SQL1, lab1-RTR1: ", StringComparison.Ordinal) && c.Contains("PasswordExpires = $false", StringComparison.Ordinal));
     }
 
-    /// <summary>AutomatedLab restarts a machine while Windows still finishes a feature, and does not look whether it is there.</summary>
+    /// <summary>A question for its roles, or through WMI, can make Windows take back a role that it sets up after a restart.</summary>
+    [Fact]
+    public async Task AMachine_IsLeftAlone_UntilWindowsHasFinishedItsRole()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var output = await RunAsync(Deployed + """
+            function global:Start-Sleep { Note 'wait' }
+            $global:Calls.Clear(); $global:Busy = 2
+            Add-Machines 'lab1-RTR1 -Role Routing'
+            """);
+
+        string[] calls = [.. output.Where(l => l.StartsWith("CALL ", StringComparison.Ordinal)).Select(l => l.Contains("Component Based Servicing", StringComparison.Ordinal) ? "look" : l)];
+        Assert.Equal(["look", "wait", "look", "wait", "look", "wait"], calls.SkipWhile(c => c != "CALL Install-Lab AdTrusts, DHCP, Domains, Routing").Skip(1).Take(6).Select(c => c.Replace("CALL ", "")));
+    }
+
+    /// <summary>Windows can take a role back when it finishes it after a restart, and AutomatedLab does not look whether it is there.</summary>
     [Theory]
     [InlineData("'Routing'", "DONE ")]
     [InlineData("'Routing', 'The source files could not be found.', 'Routing'", "FAILED 'lab1-RTR1' is there, but Windows does not install Routing in it. The source files could not be found.")]
@@ -179,7 +195,7 @@ public sealed class WorkerHostLabTests : IClassFixture<WorkerFunctions>, IDispos
             """);
 
         Assert.StartsWith(end, output.Last(l => l.StartsWith("DONE ", StringComparison.Ordinal) || l.StartsWith("FAILED ", StringComparison.Ordinal)));
-        Assert.Contains("CALL Restart-LabVM lab1-RTR1", output);
+        Assert.Contains("Component Based Servicing", output[Array.IndexOf(output, "CALL Restart-LabVM lab1-RTR1") + 1]);
         Assert.Equal(end == "DONE ", output.Contains("CALL Install-Lab Routing")); // sets it up
     }
 }

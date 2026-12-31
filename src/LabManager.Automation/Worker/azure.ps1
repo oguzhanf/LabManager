@@ -679,11 +679,7 @@ function Invoke-AzurePhases {
 
     $notInAzure = 'NetworkSwitches', 'BaseImages', 'VMs', 'AzureServices'
     $run = @(Get-RequestedPhases -Wanted $Wanted | Where-Object { $notInAzure -notcontains $_.Name -and (Test-PhaseNeeded -Phase $_) })
-    foreach ($phase in $run) {
-        $splat = @{}
-        foreach ($switch in $phase.Switches) { $splat[$switch] = $true }
-        Invoke-AzureStage -Name $phase.Name -Message $phase.Label -Body { $null = Install-Lab @splat }
-    }
+    foreach ($phase in $run) { Invoke-AzureStage -Name $phase.Name -Message $phase.Label -Body { Invoke-InstallPhase -Phase $phase } }
     $script:AzureJob.phasesRun = @($run | ForEach-Object { $_.Name })
 }
 
