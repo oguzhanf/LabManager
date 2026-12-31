@@ -3,6 +3,7 @@ using LabManager.App.Services;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Cleanup;
 using LabManager.Core.Folders;
+using LabManager.Core.LabStore;
 using LabManager.Core.Models;
 using LabManager.Core.Plans;
 using LabManager.HyperV.Folders;
@@ -14,7 +15,7 @@ namespace LabManager.App.Features;
 internal static class LabCapabilities
 {
     public const string AutomatedLab = "labs.automatedlab";
-    public const string Definitions = "labs.definitions";
+    public const string Definitions = TrustedDefinition.Capability;
     public const string Sources = "labs.sources";
     public const string MachineFolder = "labs.machinefolder";
     public const string Images = "labs.images";

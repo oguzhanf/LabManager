@@ -1,3 +1,4 @@
+using LabManager.Core.LabStore;
 using LabManager.Core.Models;
 
 namespace LabManager.Core.Inventory;
@@ -42,6 +43,14 @@ public static class HostAttention
             };
             if (item is not null) found.Add(item);
         }
+
+        // One entry for all of them: when others can change the folder of the labs, it is every lab.
+        var unused = overview.Labs.Where(l => l.Health == LabHealth.NotTrusted).Select(l => l.Name).ToList();
+        if (unused.Count > 0)
+            found.Add(new AttentionItem(AttentionLevel.Warning,
+                unused.Count == 1 ? $"{unused[0]} is not used" : $"{unused.Count} labs are not used",
+                $"Somebody besides administrators can change {(unused.Count == 1 ? "its definition" : $"the definitions of {string.Join(", ", unused)}")}, and a definition names scripts that run on this computer.",
+                "See what helps", "Capabilities", TrustedDefinition.Capability));
 
         var machines = overview.DistinctMachines;
 

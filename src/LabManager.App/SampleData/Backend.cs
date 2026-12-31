@@ -255,6 +255,8 @@ internal static class SampleWorld
         new("lab3-DC1", "lab3", "adatum.com", "lab3", "192.168.120.10", Server, 2, 4, null, ["RootDC"]),
         new("lab3-HV1", "lab3", "adatum.com", "lab3", "192.168.120.20", Server, 8, 32, null, ["HyperV"]),
 
+        new("lab4-DC1", "lab4", "tailwind.com", "lab4", "192.168.130.10", Server, 2, 4, VmState.Off, ["RootDC"]),
+
         new("router1", "", "", "External", "", Linux, 1, 1, VmState.Running, [], "192.168.1.60"),
         new("build-agent", "", "", "Default Switch", "", Linux, 4, 8, VmState.Off, []),
     ];
@@ -262,6 +264,7 @@ internal static class SampleWorld
     public static IReadOnlyList<HostVirtualSwitch> Switches { get; } = new[]
     {
         (Name: "lab1", Type: SwitchType.Internal), (Name: "lab2", Type: SwitchType.Internal),
+        (Name: "lab4", Type: SwitchType.Private),
         (Name: "External", Type: SwitchType.External), (Name: "Default Switch", Type: SwitchType.Internal),
         (Name: "isolated", Type: SwitchType.Private),
     }.Select(s => new HostVirtualSwitch
@@ -332,9 +335,13 @@ internal sealed class SampleLabs(string storePath) : ILabStore
         Define("lab1", "192.168.100.0/24"),
         Define("lab2", "192.168.110.0/24"),
         Define("lab3", "192.168.120.0/24"),
+        Define("lab4", "192.168.130.0/24", switchType: "Private", trustProblem: $"Lab.xml: {OpenToEverybody}"),
         Define("lab1-backup", "192.168.100.0/24", copyOf: "lab1"),
         DefineInAzure(),
     ];
+
+    /// <summary>What the real check says about a file that every user of the computer can change.</summary>
+    private static string? OpenToEverybody { get; } = AclTrust.Evaluate(AclTrust.Administrators, [new AceInfo("S-1-5-32-545", Allow: true, Rights: 0x2)]);
 
     /// <summary>The definition of the lab that <see cref="SampleAzure"/> has.</summary>
     private Lab DefineInAzure()
@@ -377,7 +384,7 @@ internal sealed class SampleLabs(string storePath) : ILabStore
         };
     }
 
-    private Lab Define(string name, string subnet, string? copyOf = null)
+    private Lab Define(string name, string subnet, string? copyOf = null, string switchType = "Internal", string? trustProblem = null)
     {
         var original = copyOf ?? name;
 
@@ -385,13 +392,14 @@ internal sealed class SampleLabs(string storePath) : ILabStore
         {
             Name = name,
             DirectoryPath = Path.Combine(StorePath, name),
+            TrustProblem = trustProblem,
             VmPath = @"D:\Hyper-V",
             DefaultVirtualizationEngine = "HyperV",
             Networks =
             [
                 new VirtualNetworkDefinition
                 {
-                    Name = original, SwitchType = "Internal", HostType = "HyperV", Subnets = [subnet], AddressSpace = subnet,
+                    Name = original, SwitchType = switchType, HostType = "HyperV", Subnets = [subnet], AddressSpace = subnet,
                 },
             ],
             Machines = SampleWorld.Machines.Where(m => m.Lab == original).Select(m => new LabMachine
@@ -411,7 +419,7 @@ internal sealed class SampleLabs(string storePath) : ILabStore
                     new LabNetworkAdapter
                     {
                         SwitchName = m.Network,
-                        SwitchType = "Internal",
+                        SwitchType = switchType,
                         Ipv4Address = m.Ip,
                         Ipv4PrefixLength = 24,
                         Ipv4DnsServers = [m.Ip[..(m.Ip.LastIndexOf('.') + 1)] + "10"],
