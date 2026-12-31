@@ -98,13 +98,3 @@ public sealed record SkippedVhd
     public string Path { get; init; } = "";
     public string Reason { get; init; } = "";
 }
-
-/// <summary>A physical adapter an external switch can bind to.</summary>
-public sealed record HostAdapterInfo
-{
-    public string Name { get; init; } = "";
-    public string InterfaceDescription { get; init; } = "";
-    public string Status { get; init; } = "";
-    public string LinkSpeed { get; init; } = "";
-    public bool UsedBySwitch { get; init; }
-}

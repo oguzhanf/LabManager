@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="LabManager.App.Views.LinksPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:design="using:LabManager.App.Design"
+    xmlns:views="using:LabManager.App.Views"
+    xmlns:vm="using:LabManager.App.ViewModels">
+
+    <Page.Resources>
+        <DataTemplate x:Key="LinkTemplate" x:DataType="vm:LinkItem">
+            <views:LinkRow Item="{x:Bind}" />
+        </DataTemplate>
+    </Page.Resources>
+
+    <Grid Margin="{StaticResource PageContentMargin}" RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <design:PageHeader x:Name="Header" Title="Hybrid links" IsBusy="True">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <design:ManageScope Area="Hybrid">
+                    <Button Content="New link" Style="{StaticResource AccentButtonStyle}" Click="OnNewClick" />
+                </design:ManageScope>
+                <Button Style="{StaticResource LmIconButtonStyle}" Click="OnRefreshClick"
+                        AutomationProperties.Name="Refresh" ToolTipService.ToolTip="Refresh">
+                    <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                </Button>
+            </StackPanel>
+        </design:PageHeader>
+
+        <StackPanel Grid.Row="1" Spacing="8">
+            <design:AccessNotice Area="Hybrid" />
+            <InfoBar x:Name="ProblemBar" IsClosable="False">
+                <InfoBar.ActionButton>
+                    <Button Content="What is needed" Click="OnNeedsClick" />
+                </InfoBar.ActionButton>
+            </InfoBar>
+        </StackPanel>
+
+        <design:EmptyState x:Name="NoLinks" Grid.Row="2" Glyph="&#xE71B;" Title="No links yet" Visibility="Collapsed"
+                           Message="A link connects a lab on this host with a virtual network in Azure, over a VPN tunnel between the two. Machines on both sides then reach each other at their own addresses.">
+            <design:ManageScope Area="Hybrid">
+                <Button Content="Create a link" Style="{StaticResource AccentButtonStyle}" Click="OnNewClick" />
+            </design:ManageScope>
+        </design:EmptyState>
+
+        <ScrollViewer x:Name="Lists" Grid.Row="2" Padding="0,0,16,0" Margin="0,0,-16,0" Visibility="Collapsed">
+            <StackPanel Spacing="20">
+                <Border x:Name="OursPanel" Style="{StaticResource LmPanelStyle}">
+                    <ListView x:Name="LinkList" SelectionMode="None" IsItemClickEnabled="True" ItemClick="OnLinkClick"
+                              ItemTemplate="{StaticResource LinkTemplate}" ItemContainerStyle="{StaticResource LmRowContainerStyle}"
+                              AutomationProperties.Name="Links of this host" />
+                </Border>
+
+                <StackPanel x:Name="OthersPanel" Spacing="8">
+                    <design:SectionHeader x:Name="OthersHeader" Title="Other connections in this subscription" />
+                    <Border Style="{StaticResource LmPanelStyle}">
+                        <ListView x:Name="OtherList" SelectionMode="None" IsItemClickEnabled="True" ItemClick="OnLinkClick"
+                                  ItemTemplate="{StaticResource LinkTemplate}" ItemContainerStyle="{StaticResource LmRowContainerStyle}"
+                                  AutomationProperties.Name="Other connections" />
+                    </Border>
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Page>

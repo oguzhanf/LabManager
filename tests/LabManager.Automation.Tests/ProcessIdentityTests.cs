@@ -69,4 +69,32 @@ public class ProcessIdentityTests
         Assert.False(host.IsWorkerAlive(stale));
         Assert.False(host.IsWorkerAlive(legacy));
     }
+
+    [Fact]
+    public async Task AWorkerOfAnotherVersion_IsStopped_AndOneOfThisVersionIsUsed()
+    {
+        var state = Directory.CreateTempSubdirectory("labman-lock-").FullName;
+        using var process = Process.Start(new ProcessStartInfo(WorkerHost.WindowsPowerShellPath)
+        {
+            ArgumentList = { "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 120" }, UseShellExecute = false, CreateNoWindow = true,
+        })!;
+        try
+        {
+            var host = new WorkerHost(state);
+            void Lock(string pipeName) => File.WriteAllText(host.LockFilePath,
+                $$"""{"pid":{{process.Id}},"pipeName":"{{pipeName}}","processStart":"{{process.StartTime.ToUniversalTime():o}}"}""");
+
+            Lock(WorkerHost.PipePrefix + "1");
+            Assert.Equal(process.Id, host.EnsureWorker().Pid);
+
+            Lock("LabManager.Worker.1");
+            Assert.ThrowsAny<Exception>(host.EnsureWorker); // it then starts one, and refuses to use this folder
+            Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)));
+        }
+        finally
+        {
+            if (!process.HasExited) process.Kill();
+            Directory.Delete(state, recursive: true);
+        }
+    }
 }

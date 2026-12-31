@@ -10,6 +10,7 @@ using LabManager.Agent.Tools;
 using LabManager.App.Features;
 using LabManager.App.ViewModels;
 using LabManager.Automation.Protocol;
+using LabManager.Core.PowerShell;
 
 namespace LabManager.App.Services;
 
@@ -223,23 +224,7 @@ public sealed class AppAgentHost : IAgentHost
     }
 
     /// <summary>Read from the module folders so describing the host never starts the 8 s worker.</summary>
-    public string? AutomatedLabVersion => _alVersion ??= FindModuleVersion();
-
-    private static string? FindModuleVersion()
-    {
-        var roots = new[]
-        {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsPowerShell", "Modules", "AutomatedLab"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell", "Modules", "AutomatedLab"),
-        };
-
-        return roots.Where(Directory.Exists)
-            .SelectMany(Directory.EnumerateDirectories)
-            .Select(d => Path.GetFileName(d))
-            .Select(n => Version.TryParse(n, out var v) ? v : null)
-            .Where(v => v is not null)
-            .Max()?.ToString();
-    }
+    public string? AutomatedLabVersion => _alVersion ??= ModuleFolders.Find("AutomatedLab")?.Version.ToString();
 
     public IReadOnlyList<OsEdition> GetOsEditions() =>
         new IsoCatalog().Load()

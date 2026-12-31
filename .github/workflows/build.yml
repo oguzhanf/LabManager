@@ -1,0 +1,88 @@
+# Builds everything and runs the tests at every push to a branch. Takes pictures of the app when the last commit asks for
+# them. CONTRIBUTING.md says how to use it.
+name: Build
+
+on:
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+# A newer push to the same branch replaces the run of the older one.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  solution:
+    name: Solution
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: .github/scripts/build.ps1 -Build LabManager.slnx
+
+  tests:
+    name: Tests
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the tests
+        run: .github/scripts/build.ps1 -Tests *
+      - name: Check the layout of the map
+        if: ${{ !cancelled() }}
+        run: .github/scripts/build.ps1 -Check tools/verify-lab-layout.mjs
+
+  # Takes long and depends on the PowerShell Gallery, so only when the last commit asks for it.
+  install:
+    name: Install AutomatedLab
+    if: contains(github.event.head_commit.message, '[install]')
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install and update it like the app does
+        env:
+          LABMANAGER_INSTALL_TESTS: 1
+        run: .github/scripts/build.ps1 -Tests HyperV -Named ModuleInstallTests
+
+  sample:
+    name: Sample build
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: .github/scripts/build.ps1 -Build src/LabManager.App -SampleData
+      - name: Take pictures
+        if: contains(github.event.head_commit.message, '[pictures')
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: .github/scripts/build.ps1 -PicturesFor $env:MESSAGE
+      - name: Keep the pictures
+        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[pictures') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures
+          path: pictures
+          retention-days: 3
+          if-no-files-found: ignore

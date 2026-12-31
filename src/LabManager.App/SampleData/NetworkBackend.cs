@@ -92,7 +92,7 @@ internal sealed class SampleNetworkReader : IHostNetworkReader
         [
             new HostRoute { Destination = Ipv4Prefix.Parse("0.0.0.0/0"), NextHop = A("192.168.1.1"), InterfaceId = AdapterId("External") },
             new HostRoute { Destination = Ipv4Prefix.Parse("10.20.5.0/24"), InterfaceId = AdapterId("Ethernet 2"), Metric = 256 },
-            new HostRoute { Destination = Ipv4Prefix.Parse("10.40.0.0/16"), NextHop = A("192.168.100.4"), InterfaceId = AdapterId("lab1"), Metric = 256, IsSaved = true },
+            new HostRoute { Destination = Ipv4Prefix.Parse("10.10.0.0/16"), NextHop = A("192.168.100.4"), InterfaceId = AdapterId("lab1"), Metric = 256, IsSaved = true },
             new HostRoute { Destination = Ipv4Prefix.Parse("10.90.0.0/16"), InterfaceId = AdapterId("Woodgrove VPN"), Metric = 1 },
             new HostRoute { Destination = Ipv4Prefix.Parse("172.28.80.0/20"), InterfaceId = AdapterId("Default Switch"), Metric = 256 },
             new HostRoute { Destination = Ipv4Prefix.Parse("192.168.1.0/24"), InterfaceId = AdapterId("External"), Metric = 256 },

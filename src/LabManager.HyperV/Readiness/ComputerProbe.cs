@@ -1,5 +1,6 @@
 using System.Management;
 using System.Security.Principal;
+using LabManager.Core.PowerShell;
 using Microsoft.Win32;
 
 namespace LabManager.HyperV.Readiness;
@@ -35,10 +36,14 @@ public sealed record ComputerFacts
     public bool HasSshClient { get; init; }
     public string? PowerShellVersion { get; init; }
 
-    /// <summary>The newest installed version of the AutomatedLab module, or null when there is none.</summary>
+    /// <summary>The newest version of AutomatedLab that is installed for all users, or null when there is none.</summary>
     public string? AutomatedLabVersion { get; init; }
 
     public string? AutomatedLabFolder { get; init; }
+
+    /// <summary>The newest version in the user's Documents folder, which the app does not use. See <see cref="ModuleFolders"/>.</summary>
+    public InstalledModule? AutomatedLabInDocuments { get; init; }
+
     public RemotingFacts Remoting { get; init; } = new();
     public bool IsElevated { get; init; }
 }
@@ -84,7 +89,7 @@ public sealed class ComputerProbe : IComputerProbe
         var system = First("SELECT HypervisorPresent FROM Win32_ComputerSystem");
         var windows = First("SELECT Caption, BuildNumber, OperatingSystemSKU FROM Win32_OperatingSystem");
         var service = First("SELECT State FROM Win32_Service WHERE Name='vmms'");
-        var (labVersion, labFolder) = FindModule("AutomatedLab");
+        var automatedLab = ModuleFolders.Find("AutomatedLab");
 
         return new ComputerFacts
         {
@@ -100,12 +105,13 @@ public sealed class ComputerProbe : IComputerProbe
             HyperVService = service is null ? ServiceState.Missing
                 : service["State"] as string == "Running" ? ServiceState.Running
                 : ServiceState.Stopped,
-            HasHyperVModule = Directory.Exists(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\Modules\Hyper-V")),
+            HasHyperVModule = Directory.Exists(Path.Combine(ModuleFolders.Windows, "Hyper-V")),
             HasConsole = File.Exists(Path.Combine(Environment.SystemDirectory, "vmconnect.exe")),
             HasSshClient = File.Exists(Guest.SshLauncher.SshPath),
             PowerShellVersion = Value(@"SOFTWARE\Microsoft\PowerShell\3\PowerShellEngine", "PowerShellVersion"),
-            AutomatedLabVersion = labVersion,
-            AutomatedLabFolder = labFolder,
+            AutomatedLabVersion = automatedLab?.Version.ToString(),
+            AutomatedLabFolder = automatedLab?.Folder,
+            AutomatedLabInDocuments = ModuleFolders.FindIn("AutomatedLab", [ModuleFolders.ThisUser]),
             Remoting = FindRemoting((key, name) =>
             {
                 using var opened = Registry.LocalMachine.OpenSubKey(key);
@@ -156,21 +162,6 @@ public sealed class ComputerProbe : IComputerProbe
         {
             return null;
         }
-    }
-
-    /// <summary>Looks in the folder where Windows PowerShell finds modules for all users.</summary>
-    private static (string? Version, string? Folder) FindModule(string name)
-    {
-        var root = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsPowerShell", "Modules", name);
-        if (!Directory.Exists(root)) return (null, null);
-
-        var newest = Directory.EnumerateDirectories(root)
-            .Select(folder => (Folder: folder, Version: Version.TryParse(Path.GetFileName(folder), out var v) ? v : null))
-            .Where(m => m.Version is not null)
-            .OrderByDescending(m => m.Version)
-            .FirstOrDefault();
-        return (newest.Version?.ToString(), newest.Folder);
     }
 
     private static bool KeyExists(string key)

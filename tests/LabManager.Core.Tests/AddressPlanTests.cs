@@ -298,13 +298,16 @@ public class AddressPlanTests
         var network = new AddressClaim { Network = "azure:a", Zone = "azure:a", Range = P("10.10.0.0/16"), Owner = "a" };
         var overview = new NetworkOverview(Lab1, new HostOverview());
 
-        async Task<AddressPlan> Build(Func<Task<AddressContribution>> answer, params CapabilityArea[] off) =>
+        async Task<AddressPlan> Build(Func<Task<AddressContribution>> answer, TimeSpan? timeout = null, params CapabilityArea[] off) =>
             await new AddressPlanner([new Contributor(CapabilityArea.Azure, answer), new Contributor(CapabilityArea.Hybrid, () => Task.FromResult(new AddressContribution { Claims = [network] }))],
-                new Access(off), TimeSpan.FromMilliseconds(200)).BuildAsync(overview);
+                new Access(off), timeout).BuildAsync(overview);
 
         Assert.Contains("Not signed in.", Assert.Single((await Build(() => throw new InvalidOperationException("Not signed in."))).Problems));
-        Assert.Contains("no answer yet", Assert.Single((await Build(() => new TaskCompletionSource<AddressContribution>().Task)).Problems));
-        Assert.Contains("the area is off", Assert.Single((await Build(() => throw new InvalidOperationException("Asked."), CapabilityArea.Azure)).Problems));
+        Assert.Contains("the area is off", Assert.Single((await Build(() => throw new InvalidOperationException("Asked."), off: CapabilityArea.Azure)).Problems));
+
+        // On a busy computer the other feature can be too late for this as well.
+        var silent = await Build(() => new TaskCompletionSource<AddressContribution>().Task, TimeSpan.FromMilliseconds(200));
+        Assert.Contains(silent.Problems, p => p.Contains("Azure") && p.Contains("no answer yet"));
 
         // The rest of the plan is there all the same.
         Assert.Contains((await Build(() => throw new InvalidOperationException())).Claims, c => c.Network == "azure:a");

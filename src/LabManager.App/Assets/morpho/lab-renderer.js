@@ -13,8 +13,8 @@
 
 import { LayoutEngine } from './vendor/force_layout.js';
 import {
-  CARD, GATEWAY_CARD, NETWORK_PAD, SWITCH_CARD, TAB_H, ZONE_TITLE_H, boundaryHull, cardOutline, computeLayout,
-  makeEngineGraph, topologyKey,
+  CARD, GATEWAY_CARD, LABEL_H, NAME_H, NETWORK_PAD, SWITCH_CARD, TAB_H, ZONE_TITLE_H, boundaryHull, cardSize, computeLayout,
+  makeEngineGraph, nameSpot, topologyKey, tunnelsOf,
 } from './lab-layout.js';
 
 const THEMES = {
@@ -169,7 +169,7 @@ export function setGraph(next) {
 function relayout(forceFit) {
   if (!data) return;
 
-  layout = computeLayout(data, LayoutEngine);
+  layout = computeLayout(data, LayoutEngine, { tunnel: tunnelLabelWidth, network: networkLabelWidth });
   buildOverlays();
 
   if (!viewPlaced || forceFit || autoFit) fitToView();
@@ -209,27 +209,20 @@ function networkLabel(node) {
   return subnets.length > 0 ? `${node.label}  ${subnets.join(', ')}` : node.label;
 }
 
+function networkLabelWidth(node) {
+  context.font = '600 11px "Segoe UI", system-ui, sans-serif';
+  return context.measureText(networkLabel(node)).width + 20;
+}
+
 /// Hulls, tab positions and tethers depend only on the layout, so compute them once.
 function buildOverlays() {
   networkShapes = layout.networks.map((net, index) => {
     const hull = boundaryHull(net.members, layout.wx, layout.wy, CARD, NETWORK_PAD);
-    const top = hull.reduce((best, p) => (p.y < best.y || (p.y === best.y && p.x < best.x)) ? p : best, hull[0]);
-    return {
-      net,
-      hull,
-      hue: index,
-      tab: { x: top.x + 14, y: top.y - 22, w: 0, h: 20 },
-      id: nodes[net.nodeIndex].id,
-    };
+    const node = nodes[net.nodeIndex];
+    return { net, hull, hue: index, tab: { ...nameSpot(hull), w: networkLabelWidth(node), h: NAME_H }, id: node.id };
   });
 
-  // Tab widths need a context; lab-layout is DOM-free, so measure here and then
-  // stack any tabs that landed on top of each other.
-  context.font = '600 11px "Segoe UI", system-ui, sans-serif';
-  for (const shape of networkShapes) {
-    shape.tab.w = context.measureText(networkLabel(nodes[shape.net.nodeIndex])).width + 20;
-  }
-
+  // Stack any tabs that landed on top of each other.
   const placed = [];
   for (const shape of networkShapes) {
     let guard = 0;
@@ -312,10 +305,6 @@ const toWorldY = sy => (sy - offsetY) / scale;
 
 // ---------------------------------------------------------------- hit testing
 
-function nodeSize(node) {
-  return node.kind === 'switch' ? SWITCH_CARD : node.kind === 'gateway' ? GATEWAY_CARD : CARD;
-}
-
 function isCard(node, index) {
   return node.kind === 'machine' || node.kind === 'gateway' || (node.kind === 'switch' && layout.loose.includes(index));
 }
@@ -330,7 +319,7 @@ function hitNode(clientX, clientY) {
   for (let i = nodes.length - 1; i >= 0; i--) {
     if (!isCard(nodes[i], i)) continue;
 
-    const size = nodeSize(nodes[i]);
+    const size = cardSize(nodes[i]);
     if (Math.abs(px - layout.wx[i]) <= size.w / 2 && Math.abs(py - layout.wy[i]) <= size.h / 2) return i;
   }
 
@@ -743,88 +732,59 @@ function drawRelations(colours) {
 
 // ---------------------------------------------------------------- tunnels
 
-/// What a tunnel ends at: the boundary of a network, the rectangle of a group, or a card.
-function outlineOf(index) {
-  const shape = networkShapes.find(s => s.net.nodeIndex === index);
-  if (shape) return shape.hull;
-
-  const group = layout.groups.find(g => g.nodeIndex === index);
-  return group
-    ? cardOutline(group.x + group.w / 2, group.y + group.h / 2, group)
-    : cardOutline(layout.wx[index], layout.wy[index], nodeSize(nodes[index]));
-}
-
-const middleOf = outline => ({
-  x: outline.reduce((sum, p) => sum + p.x, 0) / outline.length,
-  y: outline.reduce((sum, p) => sum + p.y, 0) / outline.length,
-});
-
-/// Where a straight line from the middle of an outline to a point crosses the outline.
-function exitOf(outline, to) {
-  const from = middleOf(outline);
-  const dx = to.x - from.x, dy = to.y - from.y;
-
-  for (let i = 0; i < outline.length; i++) {
-    const a = outline[i], b = outline[(i + 1) % outline.length];
-    const ex = b.x - a.x, ey = b.y - a.y;
-    const cross = dx * ey - dy * ex;
-    if (cross === 0) continue;
-
-    const along = ((a.x - from.x) * ey - (a.y - from.y) * ex) / cross;
-    const onEdge = ((a.x - from.x) * dy - (a.y - from.y) * dx) / cross;
-    if (along > 0 && onEdge >= 0 && onEdge <= 1) return { x: from.x + along * dx, y: from.y + along * dy };
-  }
-
-  return from;
-}
-
-/// A curve between the facing edges of two outlines, so that it does not run across what is in them.
-function curveBetween(a, b) {
-  const start = exitOf(a, middleOf(b));
-  const end = exitOf(b, middleOf(a));
-  const dx = (end.x - start.x) * 0.45;
-  const dy = (end.y - start.y) * 0.45;
-
-  return Math.abs(dx) >= Math.abs(dy)
-    ? [start, { x: start.x + dx, y: start.y }, { x: end.x - dx, y: end.y }, end]
-    : [start, { x: start.x, y: start.y + dy }, { x: end.x, y: end.y - dy }, end];
-}
-
 const TUNNEL_STATES = {
   Up: { sign: 'ok', word: 'connected' },
   Down: { sign: 'critical', word: 'not connected' },
+  Unknown: { sign: 'off', word: 'state not known' },
 };
+const TUNNEL_FONT = '600 12px "Segoe UI", system-ui, sans-serif';
+
+const tunnelText = (name, state) => name ? `${name}: ${state.word}` : state.word;
+
+function tunnelTextWidth(text) {
+  context.font = TUNNEL_FONT;
+  return context.measureText(text).width + 40;
+}
+
+/// Room for every state, so that a tunnel that goes down does not move the picture.
+const tunnelLabelWidth = relation => Math.max(...Object.values(TUNNEL_STATES).map(state => tunnelTextWidth(tunnelText(relation.label, state))));
 
 function findTunnels() {
-  return (data?.relations ?? []).filter(r => r.kind === 'tunnel' && r.from !== r.to).map(r => ({
-    label: r.label, curve: curveBetween(outlineOf(r.from), outlineOf(r.to)),
-    state: TUNNEL_STATES[r.state] ?? { sign: 'off', word: 'state not known' },
+  return tunnelsOf(data).map((relation, i) => ({
+    name: relation.label, state: TUNNEL_STATES[relation.state] ?? TUNNEL_STATES.Unknown, way: layout.tunnels[i].way, middle: layout.tunnels[i].label,
   }));
 }
 
-function drawTunnel({ curve: [a, b, c, d], state }, colours) {
+/// A way with round corners, as far as the pieces between them are long enough.
+function traceWay(way, radius) {
+  context.beginPath();
+  context.moveTo(way[0].x, way[0].y);
+
+  for (let i = 1; i < way.length - 1; i++) {
+    const [before, corner, after] = [way[i - 1], way[i], way[i + 1]];
+    const room = Math.min(Math.hypot(corner.x - before.x, corner.y - before.y), Math.hypot(after.x - corner.x, after.y - corner.y)) / 2;
+    context.arcTo(corner.x, corner.y, after.x, after.y, Math.min(radius, room));
+  }
+
+  context.lineTo(way.at(-1).x, way.at(-1).y);
+}
+
+function drawTunnel({ way, state }, colours) {
   const colour = colours[state.sign];
 
-  const trace = () => {
-    context.beginPath();
-    context.moveTo(a.x, a.y);
-    context.bezierCurveTo(b.x, b.y, c.x, c.y, d.x, d.y);
-  };
-
   // A wide pale line around the thin one keeps it readable across the boundaries it crosses.
-  trace();
+  traceWay(way, 16);
   context.strokeStyle = alpha(colour, 0.2);
   context.lineWidth = px(10);
   context.stroke();
 
-  trace();
   if (state.sign !== 'ok') context.setLineDash([px(9), px(6)]);
   context.strokeStyle = colour;
   context.lineWidth = px(2.6);
   context.stroke();
   context.setLineDash([]);
 
-  for (const end of [a, d]) {
+  for (const end of [way[0], way.at(-1)]) {
     context.beginPath();
     context.arc(end.x, end.y, px(4.5), 0, Math.PI * 2);
     context.fillStyle = colour;
@@ -832,17 +792,12 @@ function drawTunnel({ curve: [a, b, c, d], state }, colours) {
   }
 }
 
-function drawTunnelLabel({ label, curve: [a, b, c, d], state }, colours) {
+function drawTunnelLabel({ name, middle: { x, y }, state }, colours) {
   const colour = colours[state.sign];
-  const x = (a.x + 3 * b.x + 3 * c.x + d.x) / 8;
-  const y = (a.y + 3 * b.y + 3 * c.y + d.y) / 8;
-  const text = label ? `${label}: ${state.word}` : state.word;
+  const text = tunnelText(name, state);
+  const w = tunnelTextWidth(text);
 
-  context.font = '600 12px "Segoe UI", system-ui, sans-serif';
-  const w = context.measureText(text).width + 40;
-  const h = 26;
-
-  roundedRect(x - w / 2, y - h / 2, w, h, h / 2);
+  roundedRect(x - w / 2, y - LABEL_H / 2, w, LABEL_H, LABEL_H / 2);
   context.fillStyle = colours.labelFill;
   context.fill();
   context.strokeStyle = colour;
@@ -853,7 +808,7 @@ function drawTunnelLabel({ label, curve: [a, b, c, d], state }, colours) {
   context.fillStyle = colours.text;
   context.textAlign = 'left';
   context.textBaseline = 'middle';
-  context.font = '600 12px "Segoe UI", system-ui, sans-serif';
+  context.font = TUNNEL_FONT;
   context.fillText(text, x - w / 2 + 29, y + 0.5);
 }
 
@@ -862,17 +817,7 @@ function drawGatewayLines(colours) {
   for (const { gateway, way } of layout.lines) {
     context.strokeStyle = isAzure(nodes[gateway]) ? colours.azure : colours.lab;
     context.lineWidth = px(1.5);
-    context.beginPath();
-    context.moveTo(way[0].x, way[0].y);
-
-    // Round corners, as far as the pieces between them are long enough.
-    for (let i = 1; i < way.length - 1; i++) {
-      const [before, corner, after] = [way[i - 1], way[i], way[i + 1]];
-      const room = Math.min(Math.hypot(corner.x - before.x, corner.y - before.y), Math.hypot(after.x - corner.x, after.y - corner.y)) / 2;
-      context.arcTo(corner.x, corner.y, after.x, after.y, Math.min(9, room));
-    }
-
-    context.lineTo(way.at(-1).x, way.at(-1).y);
+    traceWay(way, 9);
     context.stroke();
   }
 }
@@ -1210,7 +1155,7 @@ export const inspect = {
   labRects: () => (layout?.groups ?? []).map(g => ({ name: g.name, x: g.x, y: g.y, w: g.w, h: g.h })),
   selected: () => selectedId,
   zones: () => (layout?.zones ?? []).map(z => ({ name: z.name, x: z.x, y: z.y, w: z.w, h: z.h })),
-  tunnels: () => (layout ? findTunnels() : []).map(t => ({ label: t.label, word: t.state.word })),
+  tunnels: () => (layout ? findTunnels() : []).map(t => ({ label: t.name, word: t.state.word })),
 };
 
 /// A legend for the domain lines: one coloured dot per domain. Hidden when nothing is related.

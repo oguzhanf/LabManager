@@ -76,8 +76,7 @@ internal static class SampleScreenshots
         // A web page is not part of what XAML draws, so it is taken separately and put in its place.
         foreach (var web in Descendants(root).OfType<WebView2>().Where(w => w.CoreWebView2 is not null && w.ActualWidth > 0))
         {
-            using var stream = new InMemoryRandomAccessStream();
-            await web.CoreWebView2.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png, stream);
+            using var stream = await CaptureAsync(web);
             picture.PutOnTop(await Layer.OfAsync(stream), PositionOf(web), root.XamlRoot.RasterizationScale);
         }
 
@@ -95,6 +94,25 @@ internal static class SampleScreenshots
         }
 
         await picture.SaveAsync(path);
+    }
+
+    /// <summary>A web view that has just started cannot be captured yet, which takes longer on a busy computer.</summary>
+    private static async Task<IRandomAccessStream> CaptureAsync(WebView2 web)
+    {
+        for (var tries = 1; ; tries++)
+        {
+            var stream = new InMemoryRandomAccessStream();
+            try
+            {
+                await web.CoreWebView2.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png, stream);
+                return stream;
+            }
+            catch (System.Runtime.InteropServices.COMException) when (tries < 20)
+            {
+                stream.Dispose();
+                await Task.Delay(TimeSpan.FromSeconds(1));
+            }
+        }
     }
 
     private static Point PositionOf(UIElement element) => element.TransformToVisual(null).TransformPoint(new Point(0, 0));

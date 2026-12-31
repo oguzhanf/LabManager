@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="LabManager.App.Views.LinkRow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:design="using:LabManager.App.Design"
+    IsTabStop="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+
+    <design:ResourceRow Glyph="&#xE71B;" Title="{x:Bind Item.Name, Mode=OneWay}" Subtitle="{x:Bind Item.Subtitle, Mode=OneWay}">
+        <Grid ColumnSpacing="16" SizeChanged="OnDetailsSizeChanged">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="EndsColumn" Width="*" />
+                <ColumnDefinition x:Name="TrafficColumn" Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- What each end says about the tunnel. -->
+            <StackPanel Spacing="2">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock Text="{x:Bind Item.HyperVEnd, Mode=OneWay}" Style="{StaticResource LmCaptionStyle}" TextWrapping="NoWrap"
+                               TextTrimming="CharacterEllipsis" Width="92" VerticalAlignment="Center" />
+                    <design:StatusPill Look="{x:Bind Item.HyperVLook, Mode=OneWay}" IsQuiet="True" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock Text="{x:Bind Item.AzureEnd, Mode=OneWay}" Style="{StaticResource LmCaptionStyle}" Width="92" VerticalAlignment="Center" />
+                    <design:StatusPill Look="{x:Bind Item.AzureLook, Mode=OneWay}" IsQuiet="True" />
+                </StackPanel>
+            </StackPanel>
+
+            <StackPanel x:Name="Traffic" Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                <TextBlock Text="{x:Bind Item.FromAzure, Mode=OneWay}" Style="{StaticResource LmCaptionStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="{x:Bind Item.ToAzure, Mode=OneWay}" Style="{StaticResource LmCaptionStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+        </Grid>
+        <design:ResourceRow.Status>
+            <design:StatusPill Look="{x:Bind Item.Look, Mode=OneWay}" />
+        </design:ResourceRow.Status>
+        <design:ResourceRow.Actions>
+            <design:ActionButtons Actions="{x:Bind Item.Actions, Mode=OneWay}" />
+        </design:ResourceRow.Actions>
+    </design:ResourceRow>
+</UserControl>

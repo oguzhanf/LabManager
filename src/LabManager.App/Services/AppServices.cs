@@ -4,6 +4,7 @@ using LabManager.Core.Capabilities;
 using LabManager.Core.Features;
 using LabManager.Core.Graph;
 using LabManager.Core.Plans;
+using LabManager.Core.PowerShell;
 
 namespace LabManager.App.Services;
 
@@ -14,6 +15,8 @@ namespace LabManager.App.Services;
 public static class AppServices
 {
     private static readonly Lazy<AccessPolicy> LazyAccess = new(() => new AccessPolicy(Backend.AccessLevels));
+
+    private static readonly Lazy<ModuleSources> LazyModuleSources = new(() => new ModuleSources(Backend.ModuleSourceStore, Backend.ReadRegisteredSources));
 
     private static readonly Lazy<FeatureCatalog> LazyCatalog = new(() => new FeatureCatalog(
         FeatureModules.All.SelectMany(m => m.Pages), FeatureModules.All.SelectMany(m => m.SettingsSections)));
@@ -32,6 +35,9 @@ public static class AppServices
     /// levels are in the state folder, and a folder that is not secured yet limits every area to View.
     /// </summary>
     public static AccessPolicy Access => LazyAccess.Value;
+
+    /// <summary>Where PowerShell modules are installed from.</summary>
+    public static ModuleSources ModuleSources => LazyModuleSources.Value;
 
     /// <summary>Pages and settings blocks.</summary>
     public static FeatureCatalog Catalog => LazyCatalog.Value;

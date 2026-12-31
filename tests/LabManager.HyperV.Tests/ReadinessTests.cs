@@ -2,6 +2,7 @@ using System.Text;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Models;
 using LabManager.Core.Plans;
+using LabManager.Core.PowerShell;
 using LabManager.HyperV.Guest;
 using LabManager.HyperV.Readiness;
 
@@ -77,6 +78,31 @@ public class ReadinessTests
     [InlineData("5.9.0", "5.61.0", ReadinessState.Limited)]
     public void AutomatedLab_ComparesVersionsAsNumbers(string? installed, string? newest, ReadinessState expected) =>
         Assert.Equal(expected, ComputerCapabilities.AutomatedLab(Healthy with { AutomatedLabVersion = installed }, newest, Setup).State);
+
+    [Fact]
+    public void AutomatedLab_OnlyInDocuments_IsNotUsed_AndTheReportSaysSo()
+    {
+        var copy = new InstalledModule(new Version(5, 60, 0), @"C:\Users\User\Documents\WindowsPowerShell\Modules\AutomatedLab\5.60.0");
+        var report = ComputerCapabilities.AutomatedLab(Healthy with { AutomatedLabVersion = null, AutomatedLabInDocuments = copy }, null, Setup);
+
+        Assert.Equal((ReadinessState.NeedsSetup, "setup.automatedlab"), (report.State, report.Fixes.Single().Id));
+        Assert.Contains("5.60.0 is only in your Documents folder", report.Summary);
+    }
+
+    [Fact]
+    public async Task EveryScript_FindsModulesOnlyInTheTrustedFolders()
+    {
+        var script = HyperVScripts.ComposeWithoutHyperV("$global:LmResult = @{ folders = $env:PSModulePath }");
+        var output = await new PowerShellProcessRunner().RunAsync(new HyperVInvocation("folders", script, "{}", TimeSpan.FromMinutes(1)), CancellationToken.None);
+        var ofHost = HyperVOperationResult.FromOutput("folders", output).GetData<Dictionary<string, string>>()!["folders"];
+
+        var ofGuests = new List<string>();
+        await GuestProcess.RunAsync(new GuestProcessSpec(GuestInvocation.DefaultPowerShell, ["-NoProfile", "-NonInteractive", "-Command", "$env:PSModulePath"]),
+            ofGuests.Add, TimeSpan.FromMinutes(1), CancellationToken.None);
+
+        foreach (var folders in new[] { ofHost, Assert.Single(ofGuests) })
+            Assert.Equal(ModuleFolders.Trusted, folders.Split(';', StringSplitOptions.RemoveEmptyEntries), StringComparer.OrdinalIgnoreCase);
+    }
 
     [Theory]
     [InlineData(null, null, ReadinessState.Ready)]

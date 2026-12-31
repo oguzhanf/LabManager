@@ -24,7 +24,7 @@ public sealed class JobHost
     {
         "DeployLab", "InstallLab", "StartLab", "StopLab", "StartLabVM", "StopLabVM", "RemoveLab",
         "CheckpointLab", "RestoreLabCheckpoint", "RemoveLabCheckpoint", "ExportLab",
-        "UpdateAutomatedLab", "RunScript", "ModifyLab",
+        "RunScript", "ModifyLab",
         "DeployAzureLab", "InstallAzureLab", "ModifyAzureLab", "RemoveAzureLab",
     };
 
@@ -36,8 +36,6 @@ public sealed class JobHost
     {
         "DeployAzureLab", "InstallAzureLab", "ModifyAzureLab", "RemoveAzureLab",
     };
-
-    public const string UpdateCommand = "UpdateAutomatedLab";
 
     /// <summary>
     /// The areas a command changes. A script is free text and can change anything, so it has its own. A command
@@ -155,39 +153,24 @@ public sealed class JobHost
                 $"'{running.Title}' is still running and changes the same thing. Wait for it to finish or cancel it.");
     }
 
+    /// <summary>A lab job starts further processes, and each of them would take what a new AutomatedLab has so far.</summary>
+    private void EnsureNothingRunsAlone()
+    {
+        if (ListSnapshots().FirstOrDefault(s => s.IsRunning && s.RunsAlone) is { } running)
+            throw new InvalidOperationException($"'{running.Title}' is running, and no other job can run at the same time. Try again when it has finished.");
+    }
+
     private async Task<string> StartCommandAsync(
         string command, IReadOnlyDictionary<string, object?> parameters, TimeSpan? startTimeout, CancellationToken cancellationToken)
     {
         _files.RequireVetted(_host.StateDirectory);
-
-        if (command == UpdateCommand && ListSnapshots().Any(s => s.IsRunning))
-            throw new InvalidOperationException(
-                "AutomatedLab cannot be updated while a job is running. Wait for it to finish or cancel it.");
-
-        if (ListSnapshots().Any(s => s.IsRunning && s.Command == UpdateCommand))
-            throw new InvalidOperationException(
-                "AutomatedLab is being updated. Try again when the update has finished.");
+        EnsureNothingRunsAlone();
 
         var jobId = Guid.NewGuid().ToString("D");
         var requestPath = WriteRequestFile(jobId, JsonSerializer.Serialize(new { command, parameters }));
 
-        var startInfo = new ProcessStartInfo { FileName = WorkerHost.WindowsPowerShellPath };
-
-        // A PSModulePath inherited from PowerShell 7 (or Visual Studio) breaks module
-        // loading in Windows PowerShell 5.1; let it rebuild its own default.
-        startInfo.Environment.Remove("PSModulePath");
-
-        foreach (var argument in new[]
-        {
-            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-            "-File", _host.WorkerScriptPath,
-            "-RunJob", jobId,
-            "-RequestFile", requestPath,
-            "-StateDirectory", _host.StateDirectory,
-        })
-            startInfo.ArgumentList.Add(argument);
-
-        await LaunchAsync(jobId, command, requestPath, startInfo, startTimeout, cancellationToken);
+        await LaunchAsync(
+            jobId, command, requestPath, _host.CreateStart("-RunJob", jobId, "-RequestFile", requestPath), startTimeout, cancellationToken);
         return jobId;
     }
 
@@ -216,6 +199,9 @@ public sealed class JobHost
         try
         {
             EnsureNothingElseRuns(plan.Scope);
+            EnsureNothingRunsAlone();
+            if (plan.RunsAlone && CountRunningJobs() > 0)
+                throw new InvalidOperationException($"'{plan.Title}' cannot start while a job is running. Wait for it to finish or cancel it.");
 
             var jobId = Guid.NewGuid().ToString("D");
             var request = new PlanJobRequest
@@ -271,8 +257,7 @@ public sealed class JobHost
                     if (new JobLogReader(logPath).ReadAll().Any(r => r.Type == WorkerRecordType.JobStarted))
                         return;
 
-                    throw new InvalidOperationException(
-                        $"The job process for '{name}' exited during start-up with code {process.ExitCode}.");
+                    throw new InvalidOperationException($"The job '{name}' did not start: {WorkerHost.ExplainExit(process.ExitCode)}");
                 }
 
                 if (DateTime.UtcNow > deadline)

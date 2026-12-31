@@ -21,8 +21,8 @@ internal static class LabCapabilities
         {
             Id = AutomatedLab, Title = "AutomatedLab", Area = CapabilityArea.Labs, Order = 10,
             Description = "The PowerShell module that builds labs from a definition.",
-        }, _ => Task.FromResult(ComputerCapabilities.AutomatedLab(
-            HostReadiness.Facts(), App.AutoUpdate.GalleryVersion, HostReadiness.Setup))),
+        }, _ => Task.FromResult(ComputerCapabilities.AutomatedLab(HostReadiness.Facts(), App.AutoUpdate.NewestVersion, HostReadiness.Setup)
+            with { Link = new CapabilityLink("Choose where modules come from", "Settings") })),
 
         new CapabilityProvider(new()
         {

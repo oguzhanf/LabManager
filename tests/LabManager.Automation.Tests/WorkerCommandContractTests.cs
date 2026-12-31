@@ -58,38 +58,18 @@ public class WorkerCommandContractTests(ITestOutputHelper output) : IDisposable
     }
 
     [LiveHostFact]
-    public async Task QuickCommands_ReturnResults_AndGetModuleInfoNeverCallsTheGallery()
+    public async Task QuickCommands_ReturnResults()
     {
         await using var client = await ConnectAsync();
 
         var info = await client.SendAsync("GetModuleInfo");
         Assert.Equal(WorkerRecordType.Result, info.Type);
 
-        var data = info.Data!.Value;
-        Assert.True(data.TryGetProperty("galleryVersion", out _));
-        Assert.False(string.IsNullOrWhiteSpace(data.GetProperty("installedVersion").GetString()));
+        Assert.False(string.IsNullOrWhiteSpace(info.Data!.Value.GetProperty("installedVersion").GetString()));
 
         var sources = await client.SendAsync("GetLabSources");
         Assert.Equal(WorkerRecordType.Result, sources.Type);
         Assert.True(sources.Data!.Value.TryGetProperty("tools", out _));
         Assert.True(sources.Data!.Value.GetProperty("drives").GetArrayLength() > 0);
-    }
-
-    [LiveHostFact]
-    public async Task CheckAutomatedLabUpdate_ReportsAVersionOrAClearError()
-    {
-        await using var client = await ConnectAsync();
-
-        var record = await client.SendAsync("CheckAutomatedLabUpdate");
-
-        Assert.Equal(WorkerRecordType.Result, record.Type);
-
-        var data = record.Data!.Value;
-        output.WriteLine(data.ToString());
-
-        var gallery = data.GetProperty("galleryVersion").GetString();
-        var error = data.GetProperty("error").GetString();
-        Assert.True(!string.IsNullOrEmpty(gallery) ^ !string.IsNullOrEmpty(error),
-            "Exactly one of galleryVersion and error must be set.");
     }
 }

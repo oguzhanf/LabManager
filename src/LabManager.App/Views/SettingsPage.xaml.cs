@@ -1,4 +1,5 @@
 using LabManager.App.Design;
+using LabManager.App.Features;
 using LabManager.App.Services;
 using LabManager.Automation;
 using Microsoft.UI.Xaml;
@@ -21,6 +22,7 @@ public sealed partial class SettingsPage : Page
     private string? _labSources;
     private bool _isLoading;
     private bool _isRestarting;
+    private bool _isChecking;
 
     public SettingsPage()
     {
@@ -43,6 +45,7 @@ public sealed partial class SettingsPage : Page
 
         App.AutoUpdate.Changed += OnUpdatesChanged;
         App.AppUpdate.Changed += OnUpdatesChanged;
+        App.Jobs.Updated += RenderAutomatedLab;
 
         _isLoading = true;
         AutoInstallToggle.IsOn = App.AppUpdate.AutoInstall;
@@ -51,7 +54,6 @@ public sealed partial class SettingsPage : Page
 
         try
         {
-            // From what the worker remembers of the last check, so this does not use the network.
             var info = await App.Automation.SendAsync<ModuleInfo>("GetModuleInfo");
             (_installed, _labSources) = (info?.InstalledVersion, info?.LabSourcesPath ?? "Not set");
         }
@@ -69,6 +71,7 @@ public sealed partial class SettingsPage : Page
         base.OnNavigatedFrom(e);
         App.AutoUpdate.Changed -= OnUpdatesChanged;
         App.AppUpdate.Changed -= OnUpdatesChanged;
+        App.Jobs.Updated -= RenderAutomatedLab;
     }
 
     private void OnUpdatesChanged() => DispatcherQueue.TryEnqueue(Render);
@@ -135,60 +138,77 @@ public sealed partial class SettingsPage : Page
     {
         var update = App.AutoUpdate;
         var installed = update.InstalledVersion ?? _installed;
-        var isNewer = UpdatePolicy.IsNewer(installed, update.GalleryVersion);
+        var isNewer = UpdatePolicy.IsNewer(installed, update.NewestVersion);
+
+        // Also an update that was started here or on another page.
+        var isUpdating = update.IsUpdating || App.Jobs.Running.Any(j => j.RunsAlone);
 
         LabNameText.Text = installed is null ? "AutomatedLab" : $"AutomatedLab {installed}";
-        LabPill.Look = update.IsUpdating ? new(StatusKind.Progress, "Updating")
+        LabPill.Look = isUpdating ? new(StatusKind.Progress, "Updating")
+            : _isChecking ? new(StatusKind.Progress, "Checking")
             : installed is null ? new(StatusKind.Neutral, _labSources is null ? "Asking the worker" : "Not installed")
-            : isNewer ? new(StatusKind.Info, $"{update.GalleryVersion} is available")
-            : update.GalleryVersion is not null ? new(StatusKind.Success, "Up to date")
+            : isNewer ? new(StatusKind.Info, $"{update.NewestVersion} is available")
+            : update.NewestVersion is not null ? new(StatusKind.Success, "Up to date")
             : new(StatusKind.Neutral, "Not checked yet");
         ShowStatus(LabStatusText, update.Status, update.LastChecked);
-        LabCheckButton.IsEnabled = LabUpdateButton.IsEnabled = !update.IsUpdating;
-        LabUpdateScope.Visibility = Show.If(isNewer);
+        LabCheckButton.IsEnabled = LabUpdateButton.IsEnabled = SourceButton.IsEnabled = !isUpdating && !_isChecking;
+
+        var (source, whyChoose) = AppServices.ModuleSources.Current;
+        LabUpdateScope.Visibility = Show.If(isNewer && whyChoose is null);
+        SourceText.Text = whyChoose is null ? $"{source}" : "Not chosen yet";
+        SourceButton.Content = whyChoose is null ? "Change…" : "Choose…";
+        SourceBar.Visibility = Show.If(whyChoose is not null);
+        if (whyChoose is not null) SourceBar.Message(InfoBarSeverity.Warning, "Choose where modules come from", $"{whyChoose} Until you have chosen, Lab Manager installs no modules and only tells you about new versions.");
     }
 
-    private async void OnLabCheckClick(object sender, RoutedEventArgs e)
+    private async void OnSourceClick(object sender, RoutedEventArgs e)
     {
-        LabCheckButton.IsEnabled = false;
-        LabPill.Look = new StatusLook(StatusKind.Progress, "Checking");
+        try
+        {
+            if (await ModuleSourceDialog.AskAsync(XamlRoot, AppServices.ModuleSources) is not { } source) return;
+
+            AppServices.ModuleSources.Choose(source, AppServices.Access);
+            _ = AppServices.Capabilities.CheckAsync(LabCapabilities.AutomatedLab);
+        }
+        catch (Exception ex)
+        {
+            App.Log($"The source of modules was not changed: {ex}");
+            App.Notify(InfoBarSeverity.Error, "The source was not changed", ex.Message);
+            return;
+        }
+
+        await CheckForAutomatedLabAsync();
+    }
+
+    private async void OnLabCheckClick(object sender, RoutedEventArgs e) => await CheckForAutomatedLabAsync();
+
+    private async Task CheckForAutomatedLabAsync()
+    {
+        _isChecking = true;
+        RenderAutomatedLab();
 
         try
         {
             // Updates as well when that is allowed now, as the scheduled check does.
-            await App.AutoUpdate.RunCycleAsync(allowUpdate: true);
+            await App.AutoUpdate.RunCycleAsync();
         }
         catch (Exception ex)
         {
             App.Notify(InfoBarSeverity.Error, "The check for updates failed", ex.Message);
         }
+        finally
+        {
+            _isChecking = false;
+        }
 
         Render();
     }
 
+    /// <summary>The job shows in the title bar, and the update service hears how it ends.</summary>
     private async void OnLabUpdateClick(object sender, RoutedEventArgs e)
     {
-        if (App.Automation.CountRunningJobs() is > 0 and var running)
-        {
-            App.Notify(InfoBarSeverity.Warning, "AutomatedLab cannot be updated now",
-                $"{Format.Count(running, "job is", "jobs are")} running. Wait until nothing runs.");
-            return;
-        }
-
-        if (!await Dialogs.ConfirmAsync(XamlRoot, "Update AutomatedLab now?",
-                "It is installed from the PowerShell Gallery, and the worker restarts with the new version.", "Update"))
-            return;
-
-        try
-        {
-            await App.AutoUpdate.UpdateNowAsync();
-        }
-        catch (Exception ex)
-        {
-            App.Notify(InfoBarSeverity.Error, "AutomatedLab was not updated", ex.Message);
-        }
-
-        Render();
+        if (App.AutoUpdate is { InstalledVersion: { } installed, NewestVersion: { } newest })
+            await PlanFlow.ReviewAndApplyAsync(XamlRoot, "Update AutomatedLab", ct => HostReadiness.Setup.BuildUpdateAsync(installed, newest, ct));
     }
 
     // ---- Worker ----

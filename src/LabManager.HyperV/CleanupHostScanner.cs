@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using LabManager.Core.Cleanup;
 using LabManager.Core.Models;
+using LabManager.Core.PowerShell;
 
 namespace LabManager.HyperV;
 
@@ -80,6 +81,7 @@ public static class CleanupHostScanner
             CreateNoWindow = true,
             StandardOutputEncoding = Encoding.UTF8,
         };
+        ModuleFolders.Restrict(info);
         info.ArgumentList.Add("-NoProfile");
         info.ArgumentList.Add("-NonInteractive");
         info.ArgumentList.Add("-EncodedCommand");

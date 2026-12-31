@@ -121,6 +121,9 @@ public sealed record ChangePlan
     /// <summary>What the plan changes as a whole: "hybrid:lab1". Only one plan per scope runs at a time.</summary>
     public required string Scope { get; init; }
 
+    /// <summary>True when no other job may run at the same time, because the plan replaces what jobs use.</summary>
+    public bool RunsAlone { get; init; }
+
     public required string Title { get; init; }
 
     public string Summary { get; init; } = "";

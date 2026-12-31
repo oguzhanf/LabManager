@@ -383,19 +383,6 @@ internal static class HyperVScripts
 
     // --- switches ---------------------------------------------------------------
 
-    internal const string ListHostAdapters = """
-        $used = @(Get-VMSwitch | ForEach-Object { $_.NetAdapterInterfaceDescription })
-        $global:LmResult = @(Get-NetAdapter -Physical | ForEach-Object {
-            [ordered]@{
-                Name = $_.Name
-                InterfaceDescription = $_.InterfaceDescription
-                Status = [string]$_.Status
-                LinkSpeed = [string]$_.LinkSpeed
-                UsedBySwitch = [bool]($used -contains $_.InterfaceDescription)
-            }
-        })
-        """;
-
     internal const string CreateSwitch = """
         $splat = @{ Name = $P.Name }
         switch ($P.SwitchType) {

@@ -29,6 +29,9 @@ public sealed record JobSnapshot
     /// <summary>For a plan job: what the plan changes as a whole. Empty for any other.</summary>
     public string Scope { get; init; } = "";
 
+    /// <summary>True for a plan that no other job may run beside, see <see cref="Core.Plans.ChangePlan.RunsAlone"/>.</summary>
+    public bool RunsAlone { get; init; }
+
     /// <summary>True for a job that applies a change plan.</summary>
     public bool IsPlan => Command == PlanJobRunner.CommandName;
 
@@ -73,6 +76,9 @@ public static class JobStateEvaluator
             Command = command,
             Title = started?.Title is { Length: > 0 } title ? title : DescribeCommand(command, started),
             Scope = Parameter(started, "scope"),
+            RunsAlone = started?.Parameters is { ValueKind: JsonValueKind.Object } parameters
+                && parameters.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object
+                && plan.TryGetProperty("runsAlone", out var alone) && alone.ValueKind == JsonValueKind.True,
             LabName = Parameter(started, "labName"),
             Started = started is not null && started.Timestamp != default
                 ? started.Timestamp

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using LabManager.Core.PowerShell;
 using Microsoft.Win32.SafeHandles;
 
 namespace LabManager.Automation;
@@ -282,7 +283,9 @@ public static class SecureStateRoot
                     try
                     {
                         secure(info);
-                        if (info.IsDirectory) Visit(path);
+
+                        // An installation can be working in its profile, and what is in there is never read again.
+                        if (info.IsDirectory && System.IO.Path.GetRelativePath(root, path) != CleanProfile.FolderName) Visit(path);
                     }
                     finally
                     {

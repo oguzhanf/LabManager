@@ -13,7 +13,7 @@
 
     Job (-RunJob <jobId> -RequestFile <path>)
         A detached, single-purpose process for one LONG command (deploying a lab,
-        removing one, updating AutomatedLab ...). It reads its request, writes
+        removing one ...). It reads its request, writes
         %ProgramData%\LabManager\Jobs\<jobId>.ndjson, and exits. The job log is the
         source of truth: the app follows it, and finds it again after a restart.
         Long commands never run in the warm worker, so they cannot block it and a
@@ -54,6 +54,22 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+function Get-UntrustedModuleFolders {
+    <#
+    .SYNOPSIS
+        The folders where PowerShell looks for modules, apart from those of Windows and Program Files.
+    .DESCRIPTION
+        There should be none: the app sets the folders (ModuleFolders.cs), and the processes that AutomatedLab starts
+        get them from this one. But Windows PowerShell adds the user's Documents folder when it takes the setting for its
+        own default, and every program of the user can put a module there. Uses no command that comes from a module.
+    #>
+    $trusted = @("$PSHOME\Modules", "$([Environment]::GetFolderPath('ProgramFiles'))\WindowsPowerShell\Modules")
+    $env:PSModulePath -split ';' | Where-Object { $_ -and $trusted -notcontains $_ }
+}
+
+# First of all, before a command loads a module.
+if (Get-UntrustedModuleFolders) { exit 3 }   # WorkerHost.UntrustedModuleFolders
 
 function Assert-SecureStateRoot {
     <#
@@ -115,11 +131,11 @@ function New-StateFileStream {
     .SYNOPSIS
         Creates a new file (CreateNew) owned by Administrators and returns its write stream.
     #>
-    param([string]$Path)
+    param([string]$Path, [System.IO.FileShare]$Share = 'None')
 
     New-Object System.IO.FileStream($Path, [System.IO.FileMode]::CreateNew,
         [System.Security.AccessControl.FileSystemRights]'WriteData, AppendData',
-        [System.IO.FileShare]::None, 4096, [System.IO.FileOptions]::None, (New-StateSecurity))
+        $Share, 4096, [System.IO.FileOptions]::None, (New-StateSecurity))
 }
 
 function Assert-TrustedPath {
@@ -192,14 +208,11 @@ $script:CommandResult = $null
 $script:CollectOutput = $false
 $script:CollectedOutput = $null
 
-# Last gallery lookup, so opening Settings never has to hit the network.
-$script:GalleryCache = @{ version = $null; error = $null; checkedAt = $null }
-
 # Commands that run as jobs. The warm worker refuses them.
 $script:LongCommands = @(
     'DeployLab', 'InstallLab', 'StartLab', 'StopLab', 'StartLabVM', 'StopLabVM', 'RemoveLab',
     'CheckpointLab', 'RestoreLabCheckpoint', 'RemoveLabCheckpoint', 'ExportLab',
-    'UpdateAutomatedLab', 'RunScript', 'ModifyLab',
+    'RunScript', 'ModifyLab',
     'DeployAzureLab', 'InstallAzureLab', 'ModifyAzureLab', 'RemoveAzureLab'
 )
 
@@ -255,7 +268,8 @@ function Write-JobLog {
 
     $path = Join-Path $script:JobDirectory "$JobId.ndjson"
     if (Test-Path -LiteralPath $path) { Assert-TrustedPath -Path $path }
-    else { (New-StateFileStream -Path $path).Dispose() }
+    # Readable from the first moment: the app looks for this file all the time while it starts the job.
+    else { (New-StateFileStream -Path $path -Share ReadWrite).Dispose() }
     # UTF8 without BOM, append, readable by the app while we hold it open.
     $stream = [System.IO.File]::Open($path, 'Append', 'Write', 'ReadWrite')
     try {
@@ -386,20 +400,15 @@ function Get-InstalledAutomatedLab {
         Select-Object -First 1
 }
 
-function Get-GalleryProblem {
+function Import-AutomatedLab {
     <#
     .SYNOPSIS
-        Returns a clear message when PSGallery cannot be used, else $null.
+        Loads AutomatedLab, or says what to do when it is missing.
     #>
-    if (-not (Get-Command Find-Module -ErrorAction SilentlyContinue)) {
-        return 'PowerShellGet is not available in Windows PowerShell, so PSGallery cannot be queried. Install the PowerShellGet module.'
+    if (-not (Get-InstalledAutomatedLab)) {
+        throw 'AutomatedLab is not installed for all users of this computer. Open Capabilities to install it.'
     }
-    $nuget = Get-PackageProvider -ListAvailable -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -eq 'NuGet' }
-    if (-not $nuget) {
-        return "The NuGet package provider is not installed, so PSGallery cannot be queried. Run 'Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force' in an elevated Windows PowerShell."
-    }
-    $null
+    Import-Module AutomatedLab -ErrorAction Stop
 }
 
 function Get-ChildDirectoryNames {
@@ -482,53 +491,11 @@ function Invoke-PingCommand {
 
 function Invoke-GetModuleInfoCommand {
     $installed = Get-InstalledAutomatedLab
-    $installedText = if ($installed) { $installed.Version.ToString() } else { $null }
-
-    # Never calls the gallery: that is CheckAutomatedLabUpdate's job. A lookup here
-    # could stall the single-threaded worker whenever the host is offline.
-    $gallery = $script:GalleryCache.version
-
-    Set-CommandResult @{
-        installedVersion = $installedText
-        loadedVersion    = (Get-Module AutomatedLab).Version.ToString()
-        galleryVersion   = $gallery
-        latestVersion    = $gallery
-        updateAvailable  = ($null -ne $gallery -and $null -ne $installed -and
-                            [version]$gallery -gt $installed.Version)
-        checkedAt        = $script:GalleryCache.checkedAt
-        checkError       = $script:GalleryCache.error
-        labSourcesPath   = (Get-LabSourcesLocationInternal)
-    }
-}
-
-function Invoke-CheckAutomatedLabUpdateCommand {
-    $installed = Get-InstalledAutomatedLab
-    $gallery = $null
-    $problem = Get-GalleryProblem
-
-    if (-not $problem) {
-        try {
-            $gallery = (Find-Module -Name AutomatedLab -Repository PSGallery -ErrorAction Stop).Version.ToString()
-        }
-        catch {
-            # No gallery access is a normal offline condition, not a failure.
-            $problem = "Could not reach PSGallery: $($_.Exception.Message)"
-        }
-    }
-
-    $script:GalleryCache = @{
-        version   = $gallery
-        error     = $problem
-        checkedAt = (Get-Date).ToUniversalTime().ToString('o')
-    }
 
     Set-CommandResult @{
         installedVersion = if ($installed) { $installed.Version.ToString() } else { $null }
-        galleryVersion   = $gallery
-        updateAvailable  = ($null -ne $gallery -and $null -ne $installed -and
-                            [version]$gallery -gt $installed.Version)
-        checkedAt        = $script:GalleryCache.checkedAt
-        error            = $problem
+        loadedVersion    = (Get-Module AutomatedLab).Version.ToString()
+        labSourcesPath   = (Get-LabSourcesLocationInternal)
     }
 }
 
@@ -1340,30 +1307,6 @@ function Invoke-ModifyLabCommand {
     }
 }
 
-function Invoke-UpdateAutomatedLabCommand {
-    <#
-    .SYNOPSIS
-        Installs the newest AutomatedLab from PSGallery.
-    .DESCRIPTION
-        Runs in a job that has NOT imported AutomatedLab, because the module files
-        being replaced would otherwise be locked. The AutomatedLab documentation
-        installs and upgrades with Install-Module -SkipPublisherCheck -AllowClobber.
-    #>
-    $before = Get-InstalledAutomatedLab
-    $problem = Get-GalleryProblem
-    if ($problem) { throw $problem }
-
-    Send-Log -Message 'Installing the newest AutomatedLab from PSGallery.'
-    Install-Module -Name AutomatedLab -Repository PSGallery -Scope AllUsers `
-        -Force -AllowClobber -SkipPublisherCheck -ErrorAction Stop
-
-    $after = Get-InstalledAutomatedLab
-    Set-CommandResult @{
-        previousVersion  = if ($before) { $before.Version.ToString() } else { $null }
-        installedVersion = if ($after) { $after.Version.ToString() } else { $null }
-    }
-}
-
 function Invoke-RunScriptCommand {
     <#
     .SYNOPSIS
@@ -1415,7 +1358,6 @@ function Invoke-QuickCommand {
     switch ($Command) {
         'Ping' { Invoke-PingCommand }
         'GetModuleInfo' { Invoke-GetModuleInfoCommand }
-        'CheckAutomatedLabUpdate' { Invoke-CheckAutomatedLabUpdateCommand }
         'GetLabSources' { Invoke-GetLabSourcesCommand }
         'GetHostVirtualSwitches' { Invoke-GetHostVirtualSwitchesCommand }
         'GetAvailableOperatingSystems' { Invoke-GetAvailableOperatingSystemsCommand }
@@ -1444,7 +1386,7 @@ function Invoke-LongCommand {
     param([string]$Command, [hashtable]$Parameters)
 
     # All others load a lab.
-    if ($Command -notin 'UpdateAutomatedLab', 'RunScript') { Assert-LabRemoting }
+    if ($Command -ne 'RunScript') { Assert-LabRemoting }
 
     switch ($Command) {
         'DeployLab' { Invoke-DeployLabCommand -Parameters $Parameters }
@@ -1455,7 +1397,6 @@ function Invoke-LongCommand {
         'InstallAzureLab' { Invoke-InstallAzureLabCommand -Parameters $Parameters }
         'ModifyAzureLab' { Invoke-ModifyAzureLabCommand -Parameters $Parameters }
         'RemoveAzureLab' { Invoke-RemoveAzureLabCommand -Parameters $Parameters }
-        'UpdateAutomatedLab' { Invoke-UpdateAutomatedLabCommand }
         'RunScript' { Invoke-RunScriptCommand -Parameters $Parameters }
         { $_ -in 'StartLab', 'StopLab', 'StartLabVM', 'StopLabVM', 'RemoveLab',
                  'CheckpointLab', 'RestoreLabCheckpoint', 'RemoveLabCheckpoint' } {
@@ -1512,7 +1453,7 @@ function Invoke-Request {
 }
 
 function Start-WorkerServer {
-    Import-Module AutomatedLab -ErrorAction Stop
+    Import-AutomatedLab
 
     $lockFile = Join-Path $StateDirectory 'worker.lock'
     # Created owned by Administrators; Set-Content below then overwrites it in place.
@@ -1660,7 +1601,7 @@ function Invoke-JobMain {
         }
 
         if ($needsModule) {
-            $null = Invoke-Streamed -Body { Import-Module AutomatedLab -ErrorAction Stop }
+            $null = Invoke-Streamed -Body { Import-AutomatedLab }
         }
 
         $data = Invoke-Streamed -Body { Invoke-LongCommand -Command $command -Parameters $parameters }

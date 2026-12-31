@@ -16,7 +16,7 @@ you ship; the table reflects the upstream license at the time of writing.
 | CommunityToolkit.Mvvm | MIT |
 | System.Management, System.CodeDom | MIT |
 | System.Security.Cryptography.ProtectedData | MIT |
-| Azure.ResourceManager, Azure.Core, System.ClientModel (Azure SDK for .NET) | MIT |
+| Azure.ResourceManager, Azure.ResourceManager.Network, Azure.ResourceManager.Compute, Azure.Core, System.ClientModel (Azure SDK for .NET) | MIT |
 | Microsoft.Bcl.AsyncInterfaces, Microsoft.Extensions.*, System.Memory.Data (used by the Azure SDK) | MIT |
 | Microsoft.Identity.Client (MSAL.NET, the sign-in to Azure), Microsoft.IdentityModel.Abstractions, Microsoft.Bcl.Cryptography | MIT |
 | Microsoft.WindowsAppSDK and its parts, with Microsoft.Windows.AI.MachineLearning | Microsoft Software License Terms; redistribution of the app with the Windows App SDK runtime is permitted by those terms |
