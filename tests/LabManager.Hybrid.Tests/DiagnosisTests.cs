@@ -99,6 +99,14 @@ public class LinkDiagnoserTests
             Assert.Equal(CheckResult.NotChecked, Check(stranger, id).Result);
             Assert.Equal(["public-address", LinkDiagnosis.TunnelId], LinkDiagnoser.Diagnose(Link, stranger).Problems.Select(p => p.Id));
         }
+
+        // The same for an interface that connects to another server: what happens there says nothing about Azure.
+        foreach (var (error, id) in ((long, string)[])[(809, "ports"), (13801, "shared-key"), (13868, "encryption")])
+        {
+            var elsewhere = Down(Healthy, error).With((GatewayMachineFacts m) => m with { Interfaces = [m.Interfaces[0] with { Destinations = ["203.0.113.250"] }] });
+            Assert.Equal(CheckResult.NotChecked, Check(elsewhere, id).Result);
+            Assert.Equal(["interface", LinkDiagnosis.TunnelId], LinkDiagnoser.Diagnose(Link, elsewhere).Problems.Select(p => p.Id));
+        }
     }
 
     // ---- causes that only the user can solve ----

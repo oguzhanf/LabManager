@@ -48,13 +48,18 @@ public sealed class LinkDiagnoser
 
     private static bool IsAnswer(VpnErrorKind error) => error is VpnErrorKind.DifferentKeys or VpnErrorKind.DifferentEncryption or VpnErrorKind.DifferentVersion or VpnErrorKind.Refused;
 
-    /// <summary>
-    /// True when Azure expects the tunnel from another address. The other end finds the settings and the key of a link by
-    /// that address, so its answer then says nothing about the two.
-    /// </summary>
-    private bool IsStranger => _checks.Any(c => c is { Id: "public-address", Result: CheckResult.Problem });
+    /// <summary>True when the VPN interface connects to something else than the gateway. What happened then says nothing about the gateway.</summary>
+    private bool LeadsElsewhere =>
+        !_isConnected && _interface is { } current && _facts.Gateway.Value?.PublicAddress is { } target && !(current.Destinations is [var only] && only == target);
 
-    private const string AfterTheAddress = "This can only be judged when Azure expects the right public address.";
+    private const string AfterTheInterface = "This can only be judged when the VPN interface connects to the gateway in Azure.";
+
+    /// <summary>
+    /// Why an answer says nothing about the settings and the key of this link, or null. The other end finds them by the address
+    /// that the tunnel comes from, and another server has its own.
+    /// </summary>
+    private string? WhyWorthless => LeadsElsewhere ? AfterTheInterface
+        : _checks.Any(c => c is { Id: "public-address", Result: CheckResult.Problem }) ? "This can only be judged when Azure expects the right public address." : null;
 
     /// <summary>What the lab should reach. A public range that the link does not use is not missing: see <see cref="CheckPublicRanges"/>.</summary>
     private IReadOnlyList<Ipv4Prefix> AzureRanges => [.. (_facts.Network.Value?.LinkedRanges ?? []).Except(_unusedPublic.Select(p => p.Range))];
@@ -292,9 +297,8 @@ public sealed class LinkDiagnoser
             return;
         }
 
-        var target = _facts.Gateway.Value?.PublicAddress;
-        if (target is not null && !_isConnected && !(current.Destinations is [var only] && only == target))
-            Problem(id, title, $"'{name}' connects to {string.Join(", ", current.Destinations)}, but the gateway in Azure has the address {target}.", LinkAspects.Interface);
+        if (LeadsElsewhere)
+            Problem(id, title, $"'{name}' connects to {string.Join(", ", current.Destinations)}, but the gateway in Azure has the address {_facts.Gateway.Value!.PublicAddress}.", LinkAspects.Interface);
         else if (!current.IsEnabled)
             Problem(id, title, $"'{name}' is disabled.", LinkAspects.Interface);
         else if (!current.UsesSharedKey || !current.Protocol.Equals("IKEv2", StringComparison.OrdinalIgnoreCase))
@@ -316,7 +320,7 @@ public sealed class LinkDiagnoser
 
         if (HasMachine && !connection.Protocol.Equals("IKEv2", StringComparison.OrdinalIgnoreCase))
             Problem(id, title, $"The connection uses {connection.Protocol}. Windows only has IKEv2.", LinkAspects.Connection);
-        else if (connection.Mode == "InitiatorOnly" || Error == VpnErrorKind.Refused)
+        else if (connection.Mode == "InitiatorOnly" || (Error == VpnErrorKind.Refused && !LeadsElsewhere))
             Problem(id, title, "Only Azure may start this connection. Behind NAT it has to be the Hyper-V end.", LinkAspects.Connection, evidence: [$"Connection mode: {connection.Mode}.", .. LastError()]);
         else if (connection.UsesPolicySelectors)
             Problem(id, title, "The connection only accepts traffic between single pairs of ranges. Windows offers all of them at once.", LinkAspects.Connection, evidence: ["Policy-based traffic selectors are on."]);
@@ -332,6 +336,12 @@ public sealed class LinkDiagnoser
         if (_isConnected)
         {
             Fine(id, title, "The tunnel is up, so both ports work.");
+            return;
+        }
+
+        if (LeadsElsewhere)
+        {
+            NotChecked(id, title, AfterTheInterface);
             return;
         }
 
@@ -410,8 +420,8 @@ public sealed class LinkDiagnoser
             Fine(id, title, "The tunnel is up, so the settings fit.", evidence);
         else if (!current.IsEncryptionUnclear && fit == EncryptionFit.DoesNotFit)
             Mismatch($"The two ends have different settings: {string.Join("; ", differences.Select(d => $"{d.Setting} is {d.Azure} in Azure and {d.Windows} in Windows"))}.");
-        else if (Error == VpnErrorKind.DifferentEncryption && IsStranger)
-            NotChecked(id, title, AfterTheAddress, [.. evidence, .. LastError()]);
+        else if (Error == VpnErrorKind.DifferentEncryption && WhyWorthless is { } reason)
+            NotChecked(id, title, reason, [.. evidence, .. LastError()]);
         else if (Error == VpnErrorKind.DifferentEncryption)
             Mismatch("The two ends found no encryption settings that both accept.");
         else if (current.IsEncryptionUnclear || fit == EncryptionFit.Unclear)
@@ -436,8 +446,8 @@ public sealed class LinkDiagnoser
         const string id = "shared-key", title = "Shared key";
         var noKey = _isConnected ? null : _machine?.Events.FirstOrDefault(e => e.Id == 20287);
 
-        if (Error == VpnErrorKind.DifferentKeys && IsStranger)
-            NotChecked(id, title, AfterTheAddress, LastError());
+        if (Error == VpnErrorKind.DifferentKeys && WhyWorthless is { } reason)
+            NotChecked(id, title, reason, LastError());
         else if (Error == VpnErrorKind.DifferentKeys)
             Problem(id, title, "The two ends have different shared keys.", LinkAspects.Key, evidence: LastError());
         else if (noKey is not null && Error is VpnErrorKind.Other or VpnErrorKind.None)

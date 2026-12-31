@@ -1,3 +1,4 @@
+using LabManager.Hybrid.Diagnosis;
 using LabManager.Hybrid.Model;
 using LabManager.Hybrid.Plans;
 using Xunit.Abstractions;
@@ -176,7 +177,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
         await world.WaitForSilenceAsync();
 
         var report = await world.DiagnoseAsync();
-        Assert.Equal(broken.Cause, report.Diagnosis.Cause?.Id);
+        Assert.Equal([broken.Cause], report.Diagnosis.Problems.Select(p => p.Id).Where(id => id != LinkDiagnosis.TunnelId));
         Assert.Contains(broken.Says, $"{report.Diagnosis.Cause!.Text} {report.Diagnosis.Cause.Advice}");
 
         if (broken.ByHand is { } solve) await solve(world);
