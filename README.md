@@ -77,7 +77,8 @@ one that is installed, and keeps settings, conversations and jobs.
 
 Uninstalling removes only the app. Your labs, machines and networks, AutomatedLab and its folders stay as they are. What
 Lab Manager has saved stays in `%ProgramData%\LabManager` for the next installation: settings, conversations, job logs,
-guest credentials and the SSH key for guests. Delete that folder if you do not need them any more.
+guest credentials, the SSH key for guests, and which labs this computer deployed to Azure. Delete that folder if you do
+not need them any more.
 
 ### Update signing
 

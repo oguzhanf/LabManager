@@ -16,6 +16,7 @@
     Button   The button to press instead: one of the row, or of the page when there is no row.
     Fill     The fields by their headings: a text, an option of a list, or $true and $false for a check box.
     Then     The button that leads to the review. "Review" when it is left out.
+    Ends     A text that shows that it is there. "What happens" when it is left out, the heading in every review.
     Refused  What the form says when it must not accept this. There is no review then.
     With     More options for the app: '--azure', 'out' shows it while nobody is signed in to Azure.
     Shows    A text of the page to wait for, when there is nothing to open. The picture is of the page then.
@@ -91,6 +92,9 @@ $table = [ordered]@{
     'lab-azure'      = @{ Page = 'NewLab:azure:domain'; Fill = [ordered]@{ 'Name of the lab' = 'azlab2'; 'Password of the administrator' = $password; 'Public addresses' = '203.0.113.10' }; Then = 'Deploy' }
     'lab-change'     = @{ Page = 'ModifyLab:lab1:+Routing'; Fill = @{}; Then = 'Review changes' }
     'lab-azure-change' = @{ Page = 'ModifyLab:azlab1:+WebServer'; Button = 'Add a network adapter'; Fill = @{}; Then = 'Review changes' }
+
+    # ---- The assistant ----
+    'assistant'      = @{ Page = 'Assistant'; Fill = @{ 'Message' = 'Delete what azlab-old has left in Azure' }; Then = 'Send'; Ends = 'The assistant wants to delete something' }
 }
 
 $names = @($table.Keys | Where-Object { $name = $_; -not $Forms -or ($Forms | Where-Object { $name -like $_ }) })
@@ -194,9 +198,10 @@ function Show-Form([string] $Name, $Form) {
         Press-Element $next
     }
 
-    $result = Find-Element Text, StatusBar 'What happens', 'The plan could not be built*' -Seconds 90
+    $end = $Form.Ends ?? 'What happens'
+    $result = Find-Element Text, StatusBar $end, 'The plan could not be built*' -Seconds 90
     Save-Dialog "$Name-review" $result
-    if ((Get-Name $result) -ne 'What happens') { throw 'The plan could not be built.' }
+    if ((Get-Name $result) -ne $end) { throw 'The plan could not be built.' }
 }
 
 $failed = @()

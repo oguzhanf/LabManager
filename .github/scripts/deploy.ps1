@@ -201,7 +201,7 @@ function Show-NewTraces($Before) {
 
 <# The app as everybody gets it: the MSI, installed for all users. #>
 function Install-App {
-    tools/build-installer.ps1 *> "$results\installer.log"
+    tools/build-installer.ps1 -WithoutSignature *> "$results\installer.log"
     $msi = Get-ChildItem artifacts -Filter *.msi
     $code = (Start-Process msiexec.exe -ArgumentList '/i', "`"$($msi.FullName)`"", '/qn', '/l*', "`"$results\msi.log`"" -Wait -PassThru).ExitCode
     if ($code -ne 0) { throw "The installation ended with code $code." }

@@ -10,7 +10,7 @@ namespace LabManager.App.Services;
 
 /// <summary>
 /// A model with fixed answers. Every request is answered here and none leaves the app. It uses the real tools of
-/// the app, so the approval cards can be seen: ask it to remove something, or for a script.
+/// the app, so the approval cards can be seen: ask it to remove something, for a script, or for something in Azure.
 /// </summary>
 internal sealed class SampleAssistant : HttpMessageHandler
 {
@@ -65,7 +65,8 @@ internal sealed class SampleAssistant : HttpMessageHandler
         var question = (string?)messages.Last(m => Role(m) == ChatRoles.User)!["content"] ?? "";
 
         var (tool, arguments, answer) =
-            question.Contains("remove", StringComparison.OrdinalIgnoreCase) ? ("remove_lab", (object)new { labName = "lab3" }, AfterAChange)
+            question.Contains("azure", StringComparison.OrdinalIgnoreCase) ? ("azure_delete", (object)new { kind = "leftovers", name = "azlab-old" }, AfterAChange)
+            : question.Contains("remove", StringComparison.OrdinalIgnoreCase) ? ("remove_lab", new { labName = "lab3" }, AfterAChange)
             : question.Contains("script", StringComparison.OrdinalIgnoreCase) ? ("run_powershell", new
             {
                 script = string.Join("\n", Enumerable.Range(1, 24).Select(i => $"Get-VHD -Path 'D:\\Hyper-V\\disk{i:00}.vhdx' | Select-Object Path, FileSize")),
