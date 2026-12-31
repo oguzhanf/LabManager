@@ -9,6 +9,8 @@ using LabManager.Core.Networking;
 using LabManager.Core.Roles;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.Globalization.NumberFormatting;
 
 namespace LabManager.App.Views;
 
@@ -68,11 +70,37 @@ internal sealed class LabInspector(DetailPane pane, NewLabViewModel model, Actio
         {
             Header = header, Value = value, Minimum = least, Maximum = most, SmallChange = step, LargeChange = step * 4, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
         };
-        box.ValueChanged += (_, e) =>
+        var last = value;
+        void Change(double wanted)
         {
-            if (!double.IsNaN(e.NewValue)) model.Edit(() => set(e.NewValue), redraws: false);
-        };
+            if (double.IsNaN(wanted) || wanted == last) return;
+            last = wanted;
+            model.Edit(() => set(wanted), redraws: false);
+        }
+        box.ValueChanged += (_, e) => Change(e.NewValue);
+
+        // The box itself says what was typed only when the user leaves it. Until then, a button that waits for a change would stay off.
+        void Listen(object sender, RoutedEventArgs args)
+        {
+            box.Loaded -= Listen;
+            if (FindInput(box) is not { } input || box.NumberFormatter is not INumberParser parser) return;
+            input.TextChanged += (_, _) =>
+            {
+                if (parser.ParseDouble(input.Text.Trim()) is { } typed && typed >= least && typed <= most) Change(typed);
+            };
+        }
+        box.Loaded += Listen;
         return _fields.Add(box, help);
+    }
+
+    private static TextBox? FindInput(DependencyObject parent)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if ((child as TextBox ?? FindInput(child)) is { } found) return found;
+        }
+        return null;
     }
 
     private void Choice(string header, IReadOnlyList<string> options, string selected, Action<int> set, string help = "", bool redraws = false)
