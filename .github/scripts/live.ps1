@@ -144,29 +144,37 @@ switch ($PSCmdlet.ParameterSetName) {
         foreach ($project in 'Automation', 'HyperV') {
             dotnet publish "$old\src\LabManager.$project" --output "$old\out" -v quiet -clp:NoSummary
             if ($LASTEXITCODE -ne 0) { throw "LabManager.$project of $AddStateOf could not be built (code $LASTEXITCODE)." }
-            Add-Type -Path "$old\out\LabManager.$project.dll"
         }
 
         # The same calls as in its app. PowerShell would turn $null into an empty text.
-        $default = [NullString]::Value
-        $null = [LabManager.Automation.SecureStateRoot]::Ensure($default, $true)
-        $worker = [LabManager.Automation.WorkerHost]::new($default, "$old\out\Worker\worker.ps1")
-        $jobs = [LabManager.Automation.JobHost]::new($worker, $null)
-        foreach ($script in "'works'", 'Start-Sleep -Seconds 1800') {
-            $parameters = [Collections.Generic.Dictionary[string, object]]::new()
-            $parameters['description'] = 'Live check'
-            $parameters['script'] = [string] $script
-            $id = $jobs.StartJobAsync('RunScript', $parameters, [Threading.CancellationToken]::None, $null).GetAwaiter().GetResult()
-            while ($script -notlike 'Start-Sleep*' -and $jobs.GetSnapshot($id).IsRunning) { Start-Sleep -Milliseconds 200 }
-        }
-        $lock = $worker.EnsureWorker()
+        Set-Content "$old\use.ps1" @"
+            `$ErrorActionPreference = 'Stop'
+            Add-Type -Path '$old\out\LabManager.Automation.dll', '$old\out\LabManager.HyperV.dll'
+            `$default = [NullString]::Value
+            `$null = [LabManager.Automation.SecureStateRoot]::Ensure(`$default, `$true)
+            `$worker = [LabManager.Automation.WorkerHost]::new(`$default, '$old\out\Worker\worker.ps1')
+            `$jobs = [LabManager.Automation.JobHost]::new(`$worker, `$null)
+            foreach (`$script in "'works'", 'Start-Sleep -Seconds 1800') {
+                `$parameters = [Collections.Generic.Dictionary[string, object]]::new()
+                `$parameters['description'] = 'Live check'
+                `$parameters['script'] = [string] `$script
+                `$id = `$jobs.StartJobAsync('RunScript', `$parameters, [Threading.CancellationToken]::None, `$null).GetAwaiter().GetResult()
+                while (`$script -eq "'works'" -and `$jobs.GetSnapshot(`$id).IsRunning) { Start-Sleep -Milliseconds 200 }
+            }
+            `$null = `$worker.EnsureWorker()
 
-        # Any key serves as the one of a machine.
-        $keys = [LabManager.HyperV.Guest.SshKeyStore]::new($default, $null)
-        $key = $keys.EnsureKeyAsync([Threading.CancellationToken]::None).GetAwaiter().GetResult()
-        $keys.PinHostKey([guid]::NewGuid(), [string[]] '192.168.100.10', '192.168.100.10', ($key -split ' ')[0..1] -join ' ')
+            # Any key serves as the one of a machine.
+            `$keys = [LabManager.HyperV.Guest.SshKeyStore]::new(`$default, `$null)
+            `$key = `$keys.EnsureKeyAsync([Threading.CancellationToken]::None).GetAwaiter().GetResult()
+            `$keys.PinHostKey([guid]::NewGuid(), [string[]] '192.168.100.10', '192.168.100.10', (`$key -split ' ')[0..1] -join ' ')
+"@
 
-        Write-Host "The worker of $AddStateOf runs as process $($lock.Pid). Its state folder:"
+        # What a step starts ends with the step. So Windows starts it, and it ends before the new version starts.
+        $program = "`"$PSHOME\pwsh.exe`" -NoProfile -Command `"`$problem = 'none'; try { & '$old\use.ps1' } catch { `$problem = `$_ }; Set-Content '$old\problem.txt' `$problem`""
+        $started = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $program }
+        for ($i = 0; $i -lt 180 -and -not (Test-Path "$old\problem.txt"); $i++) { Start-Sleep -Seconds 1 }
+        $problem = Get-Content "$old\problem.txt" -Raw -ErrorAction SilentlyContinue
+        if ("$problem".Trim() -ne 'none') { throw "Version $AddStateOf did not work (code $($started.ReturnValue)): $problem" }
         icacls "$env:ProgramData\LabManager" /t
     }
 
