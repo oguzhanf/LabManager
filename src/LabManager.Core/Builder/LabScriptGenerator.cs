@@ -188,11 +188,24 @@ public static class LabScriptGenerator
         Line("}");
         Line("Add-LabMachineDefinition @machine");
 
-        var chosen = machine.Nics.Select((n, i) => (Index: i, Servers: SplitList(n.Dns))).Where(n => n.Servers.Count > 0 && draft.Azure is null).ToList();
-        if (chosen.Count > 0) Line("# AutomatedLab would replace these DNS servers with a domain controller of the lab.");
-        foreach (var (index, servers) in chosen)
-            Line($"(Get-LabMachineDefinition -ComputerName {PowerShellText.Quote(machine.Name)}).NetworkAdapters[{PowerShellText.Number(index)}].Ipv4DnsServers = [AutomatedLab.IPAddress[]]({PowerShellText.QuoteList(servers)})");
+        var fixedDns = machine.Nics.Select((n, i) => (Index: i, Servers: FixedDnsServers(WayOut.Of(machine, n, draft, all), all))).Where(n => n.Servers.Length > 0 && draft.Azure is null).ToList();
+        if (fixedDns.Count > 0) Line("# Set afterwards, because AutomatedLab would replace these DNS servers with a machine of the lab.");
+        foreach (var (index, servers) in fixedDns)
+            Line($"(Get-LabMachineDefinition -ComputerName {PowerShellText.Quote(machine.Name)}).NetworkAdapters[{PowerShellText.Number(index)}].Ipv4DnsServers = [AutomatedLab.IPAddress[]]({servers})");
         Line();
+    }
+
+    /// <summary>
+    /// The DNS servers that an adapter has to keep, or none. AutomatedLab adds 0.0.0.0 to every adapter that is given to it.
+    /// When it saves the lab, it replaces each list that has this address, or the first of its default servers.
+    /// </summary>
+    private static string FixedDnsServers(WayOut way, IReadOnlyCollection<MachineDraft> all)
+    {
+        if (way.Dns.Count > 0) return PowerShellText.QuoteList(way.Dns);
+        if (!way.HasDefaultDns) return "";
+
+        var servers = all.Any(m => m.HasRole("Routing")) ? new[] { "DefaultDnsForwarder2" } : ["DefaultDnsForwarder1", "DefaultDnsForwarder2"];
+        return string.Join(", ", servers.Select(s => $"(Get-LabConfigurationItem -Name {s})"));
     }
 
     /// <summary>The definition plus a closing note about what the job does next. For display only.</summary>
@@ -253,9 +266,6 @@ public static class LabScriptGenerator
         if (way.Gateway.Length > 0) e.Append($" -Ipv4Gateway {PowerShellText.Quote(way.Gateway)}");
 
         if (way.Dns.Count > 0) e.Append($" -Ipv4DNSServers {PowerShellText.QuoteList(way.Dns)}");
-        else if (way.HasDefaultDns)
-            // In a lab with a router, AutomatedLab replaces every list that has the first of them.
-            e.Append(" -Ipv4DNSServers ").Append(all.Any(m => m.HasRole("Routing")) ? "" : "(Get-LabConfigurationItem -Name DefaultDnsForwarder1), ").Append("(Get-LabConfigurationItem -Name DefaultDnsForwarder2)");
 
         return e.ToString();
     }

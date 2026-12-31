@@ -60,20 +60,22 @@ public class SwitchFactsTests
         Assert.Contains("Add-LabVirtualNetworkDefinition -Name 'lab-net' -AddressSpace '192.168.64.0/24'", script);
         Assert.Contains("-Ipv4Address '192.168.64.5/24' -Ipv4Gateway '192.168.64.1'", script);
         Assert.Contains("-Ipv4Address '192.168.64.6/24' -Ipv4Gateway '192.168.64.1'", script);
-        Assert.Contains("-Ipv4DNSServers (Get-LabConfigurationItem -Name DefaultDnsForwarder1)", script);
+        Assert.All(draft.Machines, m => Assert.Contains(DnsOf(m) + "(Get-LabConfigurationItem -Name DefaultDnsForwarder1), (Get-LabConfigurationItem -Name DefaultDnsForwarder2))", script));
         Assert.Contains("192.168.64.5/24, gateway 192.168.64.1",
             HostLabReview.Deploy(draft, LabDraftValidator.Validate(draft, new HostCapacity(), "Example-Passw0rd"), DateTimeOffset.UnixEpoch).Steps.SelectMany(s => s.Changes).Select(c => c.After).Single(t => t?.Contains(".64.5") == true));
 
         // AutomatedLab would replace the first DNS server by a router of the lab, which is not connected to the outside here.
         var router = draft.AddMachine("Windows Server 2025 Datacenter", "Routing");
-        Assert.Contains("-Ipv4Address '192.168.64.7/24' -Ipv4Gateway '192.168.64.1' -Ipv4DNSServers (Get-LabConfigurationItem -Name DefaultDnsForwarder2)", LabScriptGenerator.Generate(draft));
-        Assert.DoesNotContain("DefaultDnsForwarder1", LabScriptGenerator.Generate(draft));
+        Assert.All(draft.Machines, m => Assert.Contains(DnsOf(m) + "(Get-LabConfigurationItem -Name DefaultDnsForwarder2))", LabScriptGenerator.Generate(draft)));
         draft.Machines.Remove(router);
 
         // The domain controller of a lab answers for names, and AutomatedLab knows it.
         draft.AddMachine("Windows Server 2025 Datacenter", "RootDC");
         Assert.DoesNotContain("DefaultDnsForwarder", LabScriptGenerator.Generate(draft));
     }
+
+    /// <summary>AutomatedLab adds an address of its own to the servers of an adapter, so the script sets them when the machine is defined.</summary>
+    private static string DnsOf(MachineDraft machine) => $"(Get-LabMachineDefinition -ComputerName '{machine.Name}').NetworkAdapters[0].Ipv4DnsServers = [AutomatedLab.IPAddress[]](";
 
     [Fact]
     public void AMachine_HasOnlyOneWayOut()
