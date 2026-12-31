@@ -236,6 +236,7 @@ try {
     Part 'Build of the tests' {
         .github/scripts/build.ps1 -Build tests/LabManager.Hybrid.Tests | Out-Host
         if ($LASTEXITCODE) { throw 'The tests do not compile.' }
+        dotnet build-server shutdown | Out-Null # the machines need the memory
     }
     Part 'Rest of the download' {
         $download.WaitForExit()
@@ -265,8 +266,10 @@ try {
         }
     }
     Part 'First start of all machines' {
+        $free = { '{0:n1} GB' -f ((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB) }
+        Write-Host "Free memory: $(& $free)"
         Start-VM -Name @($machines.Keys)
-        foreach ($name in $machines.Keys) { Wait-Guest $name }
+        foreach ($name in $machines.Keys) { Wait-Guest $name; Write-Host ('{0:mm\:ss}  {1} answers. Free memory: {2}' -f $clock.Elapsed, $name, (& $free)) }
     }
     Part 'Setup of the machines' {
         foreach ($name in $machines.Keys) { Set-Addresses $name }

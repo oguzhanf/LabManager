@@ -221,6 +221,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
     {
         var world = new TunnelWorld(output);
         await world.TryAsync("The lab reaches the internet through its router", () => AssertInternetAsync(world), isNeeded: true);
+        await world.TryAsync("What makes the router ready for a tunnel", () => ExploreRouterAsync(world));
         var before = await world.ReadTracesAsync();
 
         await LinkAsync(world, "A new link with a gateway of the size VpnGw1AZ, on the router of the lab", GatewaySizes.VpnGw1AZ, hostUsesLink: false);
@@ -272,6 +273,57 @@ public class TunnelLiveTests(ITestOutputHelper output)
 
         await world.TryAsync("No log has a secret", world.AssertNoSecretInLogsAsync);
         world.AssertAllWorked();
+    }
+
+    /// <summary>For whoever looks for the cause: Windows says that such a router has site-to-site VPN, and a tunnel gets the error 633.</summary>
+    private static async Task ExploreRouterAsync(TunnelWorld world)
+    {
+        const string state = """
+            function Show($what, $object, $names) { "${what}: $(($object.PSObject.Properties | Where-Object { $_.Name -match $names -and $_.Name -notmatch '^(PS|Cim)' } | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ', ')" }
+            Show access (Get-RemoteAccess) 'Status|Installed|Type'
+            try { Show server (Get-VpnServerConfiguration -ErrorAction Stop) '.' } catch { "server: $_" }
+            Show registry (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\RemoteAccess\Parameters') '.'
+            Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}' -ErrorAction SilentlyContinue | Get-ItemProperty -ErrorAction SilentlyContinue |
+                Where-Object { $_.DriverDesc -match 'IKEv2|SSTP' } | ForEach-Object { Show $_.DriverDesc $_ 'Endpoint|EnableFor' }
+            netsh.exe routing ip nat dump | Where-Object { $_ -match '^\s*(add|set) ' } | ForEach-Object { "nat: $("$_".Trim())" }
+            "services: RemoteAccess $((Get-Service RemoteAccess).Status), RasMan $((Get-Service RasMan).Status), IKEEXT $((Get-Service IKEEXT).Status)"
+            Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'RemoteAccess'; Id = 20063; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction SilentlyContinue |
+                ForEach-Object { "event $($_.TimeCreated.ToString('HH:mm:ss')): $($_.Message)" }
+            """;
+        const string probe = """
+            Add-VpnS2SInterface -Name probe -Protocol IKEv2 -Destination 203.0.113.100 -AuthenticationMethod PSKOnly -SharedSecret probe -IPv4Subnet 10.250.0.0/16:100 -NumberOfTries 1
+            try { Connect-VpnS2SInterface -Name probe -ErrorAction Stop } catch { "probe: $_" }
+            "probe: error $((Get-VpnS2SInterface -Name probe).LastError)"
+            Remove-VpnS2SInterface -Name probe -Force
+            """;
+        (string What, string Script)[] ways =
+        [
+            ("Install-RemoteAccess, although it is installed", "Install-RemoteAccess -VpnType VpnS2S -ErrorAction Stop | Out-String"),
+            ("a restart of the service", "Restart-Service RemoteAccess -Force -ErrorAction Stop"),
+            ("Uninstall-RemoteAccess and Install-RemoteAccess", "Uninstall-RemoteAccess -VpnType VpnS2S -Force -ErrorAction Stop | Out-String; Install-RemoteAccess -VpnType VpnS2S -ErrorAction Stop | Out-String"),
+        ];
+
+        async Task<bool> IsReadyAsync(string when)
+        {
+            world.Log($"---- {when}\n{string.Join('\n', await world.LinesAsync(Router, state))}");
+            var said = await world.LinesAsync(Router, probe);
+            world.Log($"  {string.Join(" ", said)}");
+            return !said.Any(l => l.Contains("633"));
+        }
+
+        if (await IsReadyAsync("As AutomatedLab has left it")) return;
+        foreach (var way in ways)
+        {
+            world.Log($"---- {way.What}: {string.Join(" ", (await world.LinesAsync(Router, $"try {{ {way.Script} }} catch {{ \"said: $_\" }}")).Where(l => !l.StartsWith("WARNING: Waiting")))}");
+            if (await IsReadyAsync($"After {way.What}")) break;
+        }
+
+        await world.DoAsync(Router, """
+            if (-not (netsh.exe routing ip nat dump | Where-Object { $_ -match 'mode=full' })) {
+                $outside = (Get-NetIPAddress -IPAddress 192.168.200.4).InterfaceAlias
+                netsh.exe routing ip nat install | Out-Null; netsh.exe routing ip nat add interface $outside | Out-Null; netsh.exe routing ip nat set interface $outside mode=full | Out-Null
+            }
+            """);
     }
 
     /// <summary>The names of the internet are not set up in this lab, so it takes an address that has answered for years.</summary>
