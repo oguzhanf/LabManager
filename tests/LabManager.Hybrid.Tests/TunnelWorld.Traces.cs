@@ -44,7 +44,8 @@ internal sealed partial class TunnelWorld
     public async Task<IReadOnlyList<string>> ReadTracesAsync()
     {
         var lines = new List<string>();
-        foreach (var machine in (string[])[Router, Machine]) lines.AddRange((await LinesAsync(machine, MachineTraces)).Select(l => $"{machine} {l}"));
+        foreach (var machine in _inventory.GetVirtualMachines().Select(m => m.Name).Where(n => n.StartsWith("lab")).Order())
+            lines.AddRange((await LinesAsync(machine, MachineTraces)).Select(l => $"{machine} {l}"));
         lines.AddRange((await AskHostAsync(HostTraces)).Select(l => $"this host {l}"));
         lines.AddRange(Directory.EnumerateFiles(Path.Combine(Folder, "state")).Select(f => $"state {Path.GetFileName(f)}"));
         foreach (var id in Arm.Ids.Order(StringComparer.OrdinalIgnoreCase))

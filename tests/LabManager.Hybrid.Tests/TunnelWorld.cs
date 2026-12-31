@@ -40,12 +40,12 @@ public sealed class TunnelFactAttribute : FactAttribute
 /// </summary>
 internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostProbe, ICredentialVault
 {
-    public const string Router = "lab1-RT1", Machine = "lab1-M1", AzureGateway = "azgw", AzureMachine = "azm1";
+    public const string Router = "lab1-RT1", Machine = "lab1-M1", SecondMachine = "lab2-M1", AzureGateway = "azgw", AzureMachine = "azm1";
 
     /// <summary>What the simulator gives to the first public IP, and what the NAT of this host makes of the lab.</summary>
     public const string AzureAddress = "203.0.113.100", OwnAddress = "203.0.113.1";
 
-    public const string LabRange = "192.168.100.0/24", MachineAddress = "192.168.100.10", AzureRange = "10.0.0.0/16", AzureMachineAddress = "10.0.1.4";
+    public const string MachineAddress = "192.168.100.10", SecondMachineAddress = "192.168.110.10", AzureRange = "10.0.0.0/16", AzureMachineAddress = "10.0.1.4";
 
     private const string Folder = @"D:\live";
 
@@ -96,7 +96,7 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
         var store = Path.Combine(Folder, "AutomatedLab", "Labs");
         new FolderTree(LabFolderKind.Definitions).Create(store);
         Define(store, "lab1", "192.168.100.0", (Router, "192.168.100.4", "Routing"), (Machine, MachineAddress, null));
-        Define(store, "lab2", "192.168.110.0");
+        Define(store, "lab2", "192.168.110.0", (SecondMachine, SecondMachineAddress, null)); // the machine is not in every setup
         return new CheckedLabStore(store, LabTrustChecker.CreateOpener(store));
     }
 
@@ -179,6 +179,8 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
         }
     }
 
+    public int Failures => _failed.Count;
+
     public void AssertAllWorked() => Assert.True(_failed.Count == 0, $"{_failed.Count} failed:\n{string.Join("\n\n", _failed)}");
 
     /// <summary>Writes down what both ends say, for somebody who only has the log.</summary>
@@ -192,7 +194,19 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
 
         try { Log($"---- this host\n{string.Join('\n', await AskHostAsync(DescribeHost))}"); }
         catch (Exception ex) { Log($"---- this host does not say anything: {ex.Message}"); }
+
+        try { Log($"---- this host, as the app sees it\n{string.Join('\n', Describe(await _host.ReadAsync(HostNetworkParts.Picture | HostNetworkParts.Machines)))}"); }
+        catch (Exception ex) { Log($"---- the app cannot read this host: {ex.Message}"); }
     }
+
+    private static IEnumerable<string> Describe(HostNetwork host) =>
+    [
+        .. host.Switches.Select(s => $"switch {s.Name} ({s.Id}): {s.Type}, owner {host.FindOwner(s)?.Title ?? "none"}, addresses {string.Join(", ", host.AdaptersOn(s).SelectMany(i => i.Addresses).Select(a => a.Address))}"),
+        .. host.Machines.Select(m => $"machine {m.Name}: {string.Join(", ", m.NetworkAdapters.Select(a => $"{a.MacAddress} on {a.SwitchName} ({a.SwitchId})"))}"),
+        .. host.SystemNetworks.Select(n => $"network of Windows {n.Name} ({n.Id}): {n.Type} {string.Join(", ", n.Ranges)}"),
+        .. host.NatNetworks.Select(n => $"nat {n.Name}: {n.Range}"),
+        .. host.Problems.Select(p => $"not read: {p}"),
+    ];
 
     private const string DescribeMachine = """
         if (Get-Command Get-VpnS2SInterface -ErrorAction SilentlyContinue) {
@@ -241,6 +255,19 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
             Network = network, Labs = [lab1], Gateway = gateway.Machine, PublicEndpoint = new PublicEndpoint { Address = address!.Single, Source = address.Source },
             GatewaySize = gatewaySize, HostUsesLink = hostUsesLink,
         }, KeySource.Generated, null, default);
+    }
+
+    /// <summary>The way of the form for a change: the link as it is, with these labs.</summary>
+    public async Task<ChangePlan> PlanLabsAsync(params string[] names)
+    {
+        var entry = await FindLinkAsync();
+        var labs = await Service.ReadLabsAsync(default);
+        var network = await Service.ReadNetworkAsync(entry.Link.Azure.VirtualNetworkId, default);
+        return await Service.PlanChangeAsync(entry, link => LinkDrafter.Change(link, new LinkChoices
+        {
+            Network = network, Labs = [.. labs.Where(l => names.Contains(l.Name))], Gateway = link.HyperV.Gateway, PublicEndpoint = link.HyperV.PublicEndpoint,
+            Names = link.Names, HostUsesLink = link.HostUsesLink,
+        }, labs), null, default);
     }
 
     /// <summary>The only link there is, as the list on the page has it.</summary>
@@ -314,6 +341,36 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
         throw new TimeoutException($"The tunnel did not {(isUp ? "come up" : "go down")} within {minutes} minutes: {last}.");
     }
 
+    /// <summary>Waits until nothing gets from the lab to Azure any more, and Windows has a reason for a tunnel that is down.</summary>
+    public async Task WaitForSilenceAsync()
+    {
+        var start = _clock.Elapsed;
+        while (await PingAsync(Machine, AzureMachineAddress) > 0)
+        {
+            if (_clock.Elapsed - start > TimeSpan.FromMinutes(5)) throw new TimeoutException("The lab still reaches Azure after 5 minutes.");
+            await Task.Delay(TimeSpan.FromSeconds(5));
+        }
+
+        var now = "";
+        for (var i = 0; i < 24; i++)
+        {
+            try
+            {
+                var tunnel = await AskAsync(Router, ReadTunnel);
+                var (state, error) = (tunnel.GetProperty("state").GetString()!, tunnel.GetProperty("error").GetInt64());
+                now = $"{state} {error}";
+                if (state is "" or "Connected" || error != 0) break;
+            }
+            catch (GuestException ex)
+            {
+                now = ex.Message;
+                break;
+            }
+            await Task.Delay(TimeSpan.FromSeconds(5));
+        }
+        Log($"  Silent after {(_clock.Elapsed - start).TotalSeconds:0} s. Tunnel: {now}");
+    }
+
     private const string ReadTunnel = """
         $i = Get-VpnS2SInterface -ErrorAction SilentlyContinue | Select-Object -First 1
         Write-Result @{ state = "$($i.ConnectionState)"; error = [long]$i.LastError }
@@ -330,12 +387,12 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
             """, ("to", to), ("size", size), ("inOnePiece", inOnePiece))).GetProperty("answers").GetInt32();
 
     /// <summary>Each side reaches the other by its own address, also with packets that do not fit into one.</summary>
-    public async Task AssertTrafficAsync()
+    public async Task AssertTrafficAsync(string machine = Machine, string address = MachineAddress)
     {
         // The first packets can get lost while a machine finds its way.
-        for (var i = 0; i < 6 && await PingAsync(Machine, AzureMachineAddress) < 4; i++) await Task.Delay(TimeSpan.FromSeconds(5));
+        for (var i = 0; i < 6 && await PingAsync(machine, AzureMachineAddress) < 4; i++) await Task.Delay(TimeSpan.FromSeconds(5));
 
-        (string From, string To)[] ways = [(Machine, AzureMachineAddress), (AzureMachine, MachineAddress)];
+        (string From, string To)[] ways = [(machine, AzureMachineAddress), (AzureMachine, address)];
         foreach (var way in ways)
         {
             var (small, large) = (await PingAsync(way.From, way.To), await PingAsync(way.From, way.To, size: 6000));
@@ -555,7 +612,7 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
 
     public IReadOnlyList<int>? GetNatPorts(Ipv4Address outside) => _probe.GetNatPorts(outside);
 
-    GuestCredential? ICredentialVault.Read(string target) => target.EndsWith("lab:lab1", StringComparison.Ordinal) ? _account : null;
+    GuestCredential? ICredentialVault.Read(string target) => target.Contains(":lab:", StringComparison.Ordinal) ? _account : null;
     void ICredentialVault.Write(string target, GuestCredential credential) => throw new NotSupportedException();
     bool ICredentialVault.Delete(string target) => throw new NotSupportedException();
 

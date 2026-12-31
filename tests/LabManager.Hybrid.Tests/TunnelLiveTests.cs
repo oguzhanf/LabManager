@@ -1,4 +1,5 @@
 using LabManager.Hybrid.Model;
+using LabManager.Hybrid.Plans;
 using Xunit.Abstractions;
 using static LabManager.Hybrid.Tests.TunnelWorld;
 
@@ -13,13 +14,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
         var world = new TunnelWorld(output);
         var before = await world.ReadTracesAsync();
 
-        await world.TryAsync("A new link with a gateway of the size Basic, in a lab without a way out", async () =>
-        {
-            await world.ApplyAsync(await world.PlanNewAsync(GatewaySizes.Basic, hostUsesLink: true));
-            await world.WaitForTunnelAsync(isUp: true);
-        }, isNeeded: true);
-
-        await world.TryAsync("Machines on both sides reach each other", world.AssertTrafficAsync, isNeeded: true);
+        await LinkAsync(world, "A new link with a gateway of the size Basic, in a lab without a way out", GatewaySizes.Basic, hostUsesLink: true);
         await world.TryAsync("A file gets to the other side, both ways", () => AssertFilesAsync(world));
         await world.TryAsync("This host reaches the machine in Azure", async () =>
             Assert.Equal(4, (await AskHostAsync($"ping.exe -n 4 -w 3000 {AzureMachineAddress}; exit 0")).Count(l => l.Contains("TTL="))));
@@ -58,6 +53,186 @@ public class TunnelLiveTests(ITestOutputHelper output)
 
         await world.TryAsync("No log has a secret", world.AssertNoSecretInLogsAsync);
         world.AssertAllWorked();
+    }
+
+    // ---- repairs ----
+
+    /// <param name="Cause">The check that has to name it.</param>
+    /// <param name="Break">What somebody does to the link. The app knows nothing about it.</param>
+    /// <param name="ByHand">What the user does, where the app can only say what is wrong. Null: the plan for the repair does it.</param>
+    private sealed record Breakage(string What, string Cause, Func<TunnelWorld, Task> Break, Func<TunnelWorld, Task>? ByHand = null);
+
+    /// <summary>Ends the tunnel from Azure's side. The gateway machine then has to dial again, with what it has by now.</summary>
+    private const string HangUp = "Disconnect-VpnS2SInterface -Name lab -Force -ErrorAction SilentlyContinue";
+
+    private static Breakage BlockedInMachine(int port) => new($"the firewall of the gateway machine blocks UDP {port}", "ports", async world =>
+    {
+        await world.DoAsync(Router, $"New-NetFirewallRule -DisplayName 'Live check blocks' -Direction Outbound -Protocol UDP -RemotePort {port} -Action Block | Out-Null");
+        await world.DoAsync(AzureGateway, HangUp);
+    }, UnblockAsync);
+
+    /// <summary>The switch in front of azgw drops the packets, so this host has sent them.</summary>
+    private static Breakage BlockedOnTheWay(int port) => new($"something in front of Azure drops UDP {port}", "ports", async world =>
+    {
+        await AskHostAsync($"Get-VMNetworkAdapter -VMName azgw | Where-Object {{ $_.SwitchName -eq 'wan' }} | Add-VMNetworkAdapterExtendedAcl -Action Deny -Direction Inbound -LocalPort {port} -Protocol UDP -Weight 10");
+        await world.DoAsync(AzureGateway, HangUp);
+    }, UnblockAsync);
+
+    private static async Task UnblockAsync(TunnelWorld world)
+    {
+        await world.DoAsync(Router, "Remove-NetFirewallRule -DisplayName 'Live check blocks' -ErrorAction SilentlyContinue");
+        await AskHostAsync("Get-VMNetworkAdapter -VMName azgw | Get-VMNetworkAdapterExtendedAcl | Remove-VMNetworkAdapterExtendedAcl");
+    }
+
+    private static Func<TunnelWorld, Task> OnRouter(string script, bool hangUp = false) => async world =>
+    {
+        await world.DoAsync(Router, $"$i = @(Get-VpnS2SInterface -ErrorAction SilentlyContinue)[0]\n{script}");
+        if (hangUp) await world.DoAsync(AzureGateway, HangUp);
+    };
+
+    private static readonly Breakage[] Breakages =
+    [
+        new("somebody changed the shared key in Azure", "shared-key", world => { world.Arm.Keys[world.ConnectionId] = SharedKeys.Generate(); return Task.CompletedTask; }),
+        new("somebody changed the encryption of the VPN interface", "encryption", OnRouter(
+            "Set-VpnS2SInterface -Name $i.Name -CustomPolicy -EncryptionMethod AES128 -IntegrityCheckMethod SHA1 -DHGroup Group14 -CipherTransformConstants AES128 -AuthenticationTransformConstants SHA196 -PfsGroup PFS2048 -Force", hangUp: true)),
+        BlockedInMachine(500), BlockedInMachine(4500), BlockedOnTheWay(500), BlockedOnTheWay(4500),
+        new("the VPN service is stopped and turned off", "vpn-service", OnRouter("Stop-Service RemoteAccess -Force; Set-Service RemoteAccess -StartupType Disabled")),
+        new("the VPN interface is gone", "interface", OnRouter("Disconnect-VpnS2SInterface -Name $i.Name -Force; Remove-VpnS2SInterface -Name $i.Name -Force")),
+        new("the VPN interface leads to another address", "interface", OnRouter("Set-VpnS2SInterface -Name $i.Name -Destination 203.0.113.99 -Force", hangUp: true)),
+        new("the NAT of this host is gone", "way-out", _ => AskHostAsync("Get-NetNat | Remove-NetNat -Confirm:$false")),
+        new("this host has another public address", "public-address", _ => AskHostAsync("""
+            New-NetIPAddress -InterfaceAlias 'vEthernet (wan)' -IPAddress 203.0.113.7 -PrefixLength 24 | Out-Null
+            Remove-NetIPAddress -InterfaceAlias 'vEthernet (wan)' -IPAddress 203.0.113.1 -Confirm:$false
+            """)),
+        new("a machine of the lab has lost its route", "lab-routes", world => world.DoAsync(Machine, $"Remove-NetRoute -DestinationPrefix {AzureRange} -Confirm:$false")),
+        new("the VPN interface has no route to Azure", "ranges", OnRouter("Set-VpnS2SInterface -Name $i.Name -IPv4Subnet '10.99.0.0/16:100' -Force")),
+        new("Azure does not know the range of the lab", "ranges", world =>
+        {
+            world.LocalGateway["localNetworkAddressSpace"]!["addressPrefixes"] = new System.Text.Json.Nodes.JsonArray("192.168.99.0/24");
+            return Task.CompletedTask;
+        }),
+        new("the gateway machine is turned off", "machine", _ => AskHostAsync($"Stop-VM -Name {Router} -TurnOff"), _ => AskHostAsync($"Start-VM -Name {Router}")),
+    ];
+
+    [TunnelFact("Repairs")]
+    public async Task ABrokenLink_IsDiagnosedAndRepaired_WhateverBrokeIt()
+    {
+        var world = new TunnelWorld(output);
+        await LinkAsync(world, "A new link", GatewaySizes.Basic, hostUsesLink: false);
+
+        foreach (var broken in Breakages)
+        {
+            var failures = world.Failures;
+            await world.TryAsync($"Found and repaired: {broken.What}", () => BreakAndRepairAsync(world, broken));
+            if (world.Failures > failures) await world.TryAsync("The link works again for what comes next", () => HealAsync(world), isNeeded: true);
+        }
+
+        world.AssertAllWorked();
+    }
+
+    private static async Task BreakAndRepairAsync(TunnelWorld world, Breakage broken)
+    {
+        await broken.Break(world);
+        await world.TellGatewayAsync();
+        await world.WaitForSilenceAsync();
+
+        var report = await world.DiagnoseAsync();
+        Assert.Equal(broken.Cause, report.Diagnosis.Cause?.Id);
+
+        if (broken.ByHand is { } solve) await solve(world);
+        else await world.ApplyAsync(await world.Service.PlanRepairAsync(await world.FindLinkAsync(), null, KeySource.Generated, null, default));
+
+        await world.WaitForTunnelAsync(isUp: true, minutes: 10);
+        await world.AssertTrafficAsync();
+        Assert.Empty((await world.DiagnoseAsync()).Diagnosis.Problems.Select(p => p.Text));
+    }
+
+    /// <summary>Undoes by hand what a repair may have left, and sets up the rest again.</summary>
+    private static async Task HealAsync(TunnelWorld world)
+    {
+        await AskHostAsync($"if ((Get-VM -Name {Router}).State -ne 'Running') {{ Start-VM -Name {Router}; Start-Sleep -Seconds 60 }}");
+        await AskHostAsync("if (-not (Get-NetNat)) { New-NetNat -Name again -InternalIPInterfaceAddressPrefix 192.168.100.0/24 | Out-Null }");
+        await UnblockAsync(world);
+        await world.DoAsync(Router, "Set-Service RemoteAccess -StartupType Automatic; Start-Service RemoteAccess");
+        await world.ApplyAsync(await world.Service.PlanRepairAsync(await world.FindLinkAsync(), LinkAspects.Link | LinkAspects.Key, KeySource.Generated, null, default));
+        await world.WaitForTunnelAsync(isUp: true);
+    }
+
+    // ---- the router of the lab ----
+
+    [TunnelFact("Router")]
+    public async Task ALink_WithTheRouterOfTheLab_LeavesTheLabItsInternetAndTakesAnotherLab()
+    {
+        var world = new TunnelWorld(output);
+        await world.TryAsync("The lab reaches the internet through its router", () => AssertInternetAsync(world), isNeeded: true);
+        var before = await world.ReadTracesAsync();
+
+        await LinkAsync(world, "A new link with a gateway of the size VpnGw1AZ, on the router of the lab", GatewaySizes.VpnGw1AZ, hostUsesLink: false);
+        await world.TryAsync("The lab still reaches the internet", () => AssertInternetAsync(world));
+        await world.TryAsync("A file gets to the other side, both ways", () => AssertFilesAsync(world));
+        await world.TryAsync("Both ends say that all is well", () => AssertIsHealthyAsync(world));
+
+        await world.TryAsync("Found and repaired: somebody changed the encryption in Azure", () => BreakAndRepairAsync(world, new("", "encryption", _ =>
+        {
+            var policy = world.Arm[world.ConnectionId]!["properties"]!["ipsecPolicies"]![0]!;
+            (policy["ikeEncryption"], policy["ikeIntegrity"], policy["dhGroup"], policy["pfsGroup"]) = ("AES256", "SHA384", "ECP384", "ECP384");
+            return Task.CompletedTask;
+        })));
+
+        await world.TryAsync("A new shared key that the user has entered", async () =>
+        {
+            var key = SharedKeys.Generate();
+            await world.ApplyAsync(await world.Service.PlanRepairAsync(await world.FindLinkAsync(), LinkAspects.Key, KeySource.Entered, null, default), key);
+            Assert.Equal(key, world.Arm.Keys[world.ConnectionId]);
+            await world.WaitForTunnelAsync(isUp: true);
+            await world.AssertTrafficAsync();
+        });
+
+        await world.TryAsync("A second lab joins the link", async () =>
+        {
+            await world.ApplyAsync(await world.PlanLabsAsync("lab1", "lab2"));
+            await world.WaitForTunnelAsync(isUp: true);
+            await world.AssertTrafficAsync();
+            await world.AssertTrafficAsync(SecondMachine, SecondMachineAddress);
+            await AssertInternetAsync(world);
+        });
+
+        await world.TryAsync("The first lab goes on when the second one leaves", async () =>
+        {
+            await world.ApplyAsync(await world.PlanLabsAsync("lab1"));
+            await world.WaitForTunnelAsync(isUp: true);
+            await world.AssertTrafficAsync();
+            Assert.Equal(0, await world.PingAsync(AzureMachine, SecondMachineAddress));
+        });
+
+        await world.TryAsync("Removing the link takes away what it has made", async () =>
+        {
+            await world.ApplyAsync(await world.Service.PlanRemovalAsync(await world.FindLinkAsync(), null, default));
+            await AssertIsAsBeforeAsync(world, before);
+            await AssertInternetAsync(world);
+        });
+
+        await world.TryAsync("No log has a secret", world.AssertNoSecretInLogsAsync);
+        world.AssertAllWorked();
+    }
+
+    /// <summary>The names of the internet are not set up in this lab, so it takes an address that has answered for years.</summary>
+    private static async Task AssertInternetAsync(TunnelWorld world)
+    {
+        foreach (var address in (string[])["1.1.1.1", AzureAddress])
+            Assert.True((await world.AskAsync(Machine, "Write-Result @{ open = (New-Object Net.Sockets.TcpClient).ConnectAsync($Params.to, 443).Wait(10000) }", ("to", address))).GetProperty("open").GetBoolean(), $"{Machine} does not reach {address}.");
+    }
+
+    // ---- what more than one of them needs ----
+
+    private static async Task LinkAsync(TunnelWorld world, string what, string gatewaySize, bool hostUsesLink)
+    {
+        await world.TryAsync(what, async () =>
+        {
+            await world.ApplyAsync(await world.PlanNewAsync(gatewaySize, hostUsesLink));
+            await world.WaitForTunnelAsync(isUp: true);
+        }, isNeeded: true);
+        await world.TryAsync("Machines on both sides reach each other", () => world.AssertTrafficAsync(), isNeeded: true);
     }
 
     /// <summary>Each receiver sees the address of the machine that sends, so nothing on the way translates it.</summary>

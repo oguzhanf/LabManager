@@ -9,6 +9,7 @@
 
   The networks, and who is in them:
     lab1   192.168.100.0/24  lab1-RT1 (.4) gets the tunnel, and lab1-M1 (.10) is another machine of the lab
+    lab2   192.168.110.0/24  lab2-M1 (.10), a machine of a lab that joins the link later (only in the setup Router)
     wan    203.0.113.0/24    what is the internet for the tunnel: this computer (.1) and azgw (.100), the gateway of Azure
     azure  10.0.0.0/16       azgw (10.0.0.4) and azm1 (10.0.1.4), a machine in the virtual network
   This computer is between lab1 and wan. Its NAT lets everything of the lab come from 203.0.113.1.
@@ -50,6 +51,7 @@ $machines = [ordered]@{
 if ($Scenario -eq 'Router') {
     $machines['lab1-RT1'].inet = '192.168.200.4/24 192.168.200.1'
     $machines['lab1-M1'].lab1 += ' 192.168.100.4'
+    $machines['lab2-M1'] = @{ lab2 = '192.168.110.10/24' }
 }
 
 $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -250,7 +252,8 @@ try {
 
         foreach ($name in $machines.Keys) {
             New-VHD -Path "$work\$name.vhdx" -ParentPath "$work\base.vhdx" -Differencing | Out-Null
-            New-VM -Name $name -Generation 2 -MemoryStartupBytes 2GB -VHDPath "$work\$name.vhdx" | Out-Null
+            # This computer has 13 GB for all of them.
+            New-VM -Name $name -Generation 2 -MemoryStartupBytes $(if ($name -in 'lab1-RT1', 'azgw') { 2GB } else { 1.5GB }) -VHDPath "$work\$name.vhdx" | Out-Null
             Set-VM -Name $name -ProcessorCount 2 -StaticMemory -AutomaticCheckpointsEnabled $false
             Get-VMNetworkAdapter -VMName $name | Remove-VMNetworkAdapter
             foreach ($network in $machines[$name].Keys) { Add-VMNetworkAdapter -VMName $name -SwitchName $network }
