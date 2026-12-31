@@ -393,10 +393,15 @@ public static partial class HostNetworkPlanner
         var title = HostService.TitleOf(name);
         var service = now.FindService(name);
 
+        // Windows also translates the addresses of these networks with it, and does not set that up again when it starts.
+        var others = name == HostService.WinNat ? now.SystemNetworks.Where(n => n.Type.Equals("ICS", StringComparison.OrdinalIgnoreCase)).Select(n => n.Title).Distinct().ToList() : [];
+        string[] warnings = others.Count == 0 ? []
+            : [$"When it stopped, {string.Join(" and ", others)} lost the connection to other networks. That may not come back before this computer restarts."];
+
         return service is null or { State: HostServiceState.NotInstalled } ? NetworkPlanPart.Blocked($"{title} is not installed on this host.")
             : service.IsDisabled ? NetworkPlanPart.Blocked($"The service {title} ({name}) is disabled. Someone or a policy did that, so turn it on in the Services app if it is not wanted.")
             : service.State == HostServiceState.Running ? NetworkPlanPart.Unchanged($"service:{name}", new PlanResource("Windows service", title, name, Host), $"Keep {title} running")
-            : Make(now, new StartServiceChange { Name = name, Title = title });
+            : Make(now, new StartServiceChange { Name = name, Title = title }, warnings);
     }
 
     /// <summary>Sets the VLAN of a machine's adapter. The plan then also needs the Machines area.</summary>

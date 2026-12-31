@@ -221,6 +221,10 @@ the assistant.
 
 A repair uses the values of a lab only when nobody else [can change that lab](#labs-that-others-can-change).
 
+When Windows NAT (`WinNat`) stops, WSL loses its way to other networks too, and a start does not bring it back. That takes a
+restart of the service `hns` and then of WSL, or of the computer. The Default Switch is the same kind of network. The app
+leaves both alone, so its plan only says so.
+
 ## Tests
 
 The scripts run for real in the tests, with stand-ins for the network cmdlets and module loading turned off, so a

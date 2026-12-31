@@ -313,6 +313,16 @@ public class HostNetworkPlannerSwitchTests
         Assert.Contains("not installed", Outcome(HostNetworkPlanner.StartService(With(HostServiceState.NotInstalled, false), HostService.WinNat)));
     }
 
+    /// <summary>On a real host, WSL reached nothing after Windows NAT had stopped and started again.</summary>
+    [Fact]
+    public void StartingWindowsNat_SaysWhichNetworksOfWindowsMayStayWithoutAConnection()
+    {
+        IReadOnlyList<string> Warnings(HostNetwork host) => HostNetworkPlanner.StartService(View(host with { Services = [new HostService(HostService.WinNat, HostServiceState.Stopped, false)] }), HostService.WinNat).Warnings;
+
+        Assert.StartsWith("When it stopped, the Default Switch of Windows lost the connection to other networks.", Assert.Single(Warnings(Lab1Host)));
+        Assert.Empty(Warnings(Lab1Host with { SystemNetworks = [] }));
+    }
+
     [Fact]
     public void TheVlanOfAMachine_NeedsTheMachinesAreaToo()
     {

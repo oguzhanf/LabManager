@@ -278,6 +278,10 @@ public sealed partial class HostNetworkLiveTests(ITestOutputHelper output) : IAs
 
         Assert.Equal(["Up", "Running"], await RealHost.AskAsync("(Get-NetAdapter -Name 'vEthernet (net1)').Status; (Get-Service -Name WinNat).Status"));
         await _host.AssertHasAsync("switch net1: Internal", "address 192.168.150.1/24 on vEthernet (net1): Active and Persistent");
+
+        // WSL reaches nothing since WinNat stopped, as the plan says. A restart of hns or of WSL alone does not help.
+        await RealHost.AskAsync("Restart-Service -Name hns -Force; wsl.exe --shutdown");
+        Assert.Equal("yes", await _host.OtherReachesInternetAsync());
     }
 
     [ThrowawayHostFact]
