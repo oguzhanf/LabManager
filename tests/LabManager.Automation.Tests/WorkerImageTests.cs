@@ -26,7 +26,9 @@ public sealed class WorkerImageTests : IClassFixture<WorkerFunctions>, IDisposab
         function global:Get-Partition { [CmdletBinding()] param($DiskNumber)
             [pscustomobject]@{ PartitionNumber = 2; GptType = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'; Size = 100MB; AccessPaths = @("$(Get-Folder $global:Open)\system\") }
             [pscustomobject]@{ PartitionNumber = 4; GptType = '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'; Size = 50GB; AccessPaths = @("$(Get-Folder $global:Open)\windows\") } }
+        function global:Remove-PartitionAccessPath { [CmdletBinding()] param($DiskNumber, $PartitionNumber, $AccessPath) $global:Letters.Remove($PartitionNumber) }
         function global:Add-PartitionAccessPath { [CmdletBinding()] param($DiskNumber, $PartitionNumber, $AccessPath)
+            $global:Letters[$PartitionNumber] = $AccessPath
             $null = New-PSDrive -Name $AccessPath.TrimEnd(':') -PSProvider FileSystem -Root "$(Get-Folder $global:Open)\$(if ($PartitionNumber -eq 2) { 'system' } else { 'windows' })" -Description 'test' -Scope Global }
         function global:Invoke-Bcdboot {
             Note "bcdboot $($args[2..5] -join ' ' -replace '\b[A-Z]:', 'X:')"
@@ -35,12 +37,13 @@ public sealed class WorkerImageTests : IClassFixture<WorkerFunctions>, IDisposab
             foreach ($file in 'EFI\Boot\bootx64.efi', 'EFI\Microsoft\Boot\BCD') { $null = New-Item -Force "$($args[2])\$file" }
             $global:LASTEXITCODE = 0 }
         $script:Bcdboot = 'Invoke-Bcdboot'
-        $global:Open = $null; $global:Parents = @{}
+        $global:Open = $null; $global:Parents = @{}; $global:Letters = @{}
         function global:Get-VM { }
 
         # AutomatedLab makes an image when there is none. It does not notice that bcdboot failed.
         $global:InstallLab = ${function:Install-Lab}
         function global:Install-Lab { [CmdletBinding()] param([switch]$BaseImages, [switch]$VMs)
+            if ($VMs -and $global:Letters.Count -gt 1) { throw "Cannot find drive. A drive with the name '$($global:Letters.Values)' does not exist." } # Windows remembers them
             if ($BaseImages) {
                 foreach ($machine in $global:Machines) {
                     $machine.OperatingSystem.BaseDiskPath = "$((Get-Lab).Target.Path)\BASE_Server2022.vhdx"

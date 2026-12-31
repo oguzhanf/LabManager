@@ -128,8 +128,13 @@ function Add-BootFiles {
 
         # Without /offline, it takes newer files when this computer uses them itself.
         $output = & $script:Bcdboot "$from\Windows" /s $to /f UEFI /offline
-        if ($LASTEXITCODE -ne 0) {
-            throw "The base image '$(Split-Path $Image -Leaf)' has no boot files, so no machine could start from it, and bcdboot of this computer cannot add them (code $LASTEXITCODE). Use a newer ISO of this system. $(@($output | Where-Object { "$_".Trim() }) -join ' ')".Trim()
+        $code = $LASTEXITCODE
+
+        # Windows remembers the letters, also for the disks of machines that are based on this one. AutomatedLab looks for
+        # Windows on the partition that has a letter, so the other one must not have one.
+        Remove-PartitionAccessPath -DiskNumber $disk.DiskNumber -PartitionNumber $system.PartitionNumber -AccessPath $to -ErrorAction Stop
+        if ($code -ne 0) {
+            throw "The base image '$(Split-Path $Image -Leaf)' has no boot files, so no machine could start from it, and bcdboot of this computer cannot add them (code $code). Use a newer ISO of this system. $(@($output | Where-Object { "$_".Trim() }) -join ' ')".Trim()
         }
     }
     finally { Dismount-VHD -Path $Image }
