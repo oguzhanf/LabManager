@@ -27,7 +27,7 @@ public sealed record NetworkFacts
     public IEnumerable<SubnetFacts> MachineSubnets => Subnets.Where(s => s != GatewaySubnet);
 
     /// <summary>The peered networks that use the gateway of this one, so a link reaches them as well.</summary>
-    public IEnumerable<PeeringFacts> SharesGatewayWith => Peerings.Where(p => p.SharesGateway);
+    public IEnumerable<PeeringFacts> SharesGatewayWith => Peerings.Where(p => p.GatewayUse == GatewayUse.Yes);
 
     /// <summary>Every range that is reached through the gateway of this network. Its own come first.</summary>
     public IReadOnlyList<Ipv4Prefix> LinkedRanges => [.. AddressSpace.Concat(SharesGatewayWith.SelectMany(p => p.RemoteAddressSpace)).Distinct()];
@@ -45,6 +45,21 @@ public sealed record SubnetFacts
     public IReadOnlyList<string> UsedBy { get; init; } = [];
 }
 
+/// <summary>Whether a peered network uses the gateway of this one. Both sides of the peering have to be set for that.</summary>
+public enum GatewayUse
+{
+    /// <summary>No, and nothing says that it should.</summary>
+    No,
+
+    /// <summary>This side allows it, and the other does not do it. Machines there then have no way back to the lab.</summary>
+    OnlyAllowed,
+
+    /// <summary>This side allows it, and the other could not be read.</summary>
+    Unknown,
+
+    Yes,
+}
+
 /// <summary>A peering with another virtual network.</summary>
 public sealed record PeeringFacts
 {
@@ -52,8 +67,21 @@ public sealed record PeeringFacts
     public required string RemoteNetworkId { get; init; }
     public IReadOnlyList<Ipv4Prefix> RemoteAddressSpace { get; init; } = [];
 
-    /// <summary>True when the peering works and the other network may use the gateway of this one.</summary>
-    public bool SharesGateway { get; init; }
+    public GatewayUse GatewayUse { get; init; }
+
+    /// <summary>The name of the peering on the other side, when it was read.</summary>
+    public string? OtherSide { get; init; }
+
+    /// <summary>Why the other side is not known.</summary>
+    public string? NotRead { get; init; }
+
+    /// <summary>Why a link does not reach this network although it may use the gateway. Null when it does, and when nothing says that it should.</summary>
+    public string? Obstacle => GatewayUse switch
+    {
+        GatewayUse.OnlyAllowed => $"The link does not reach '{ResourceIds.NameOf(RemoteNetworkId)}'. That network may use the gateway, but its own side of the peering does not, so its machines have no way back to the lab.",
+        GatewayUse.Unknown => $"It is not known whether the link reaches '{ResourceIds.NameOf(RemoteNetworkId)}'. That network may use the gateway, but its own side of the peering could not be read. {NotRead}".TrimEnd(),
+        _ => null,
+    };
 }
 
 /// <summary>A gateway of a virtual network.</summary>

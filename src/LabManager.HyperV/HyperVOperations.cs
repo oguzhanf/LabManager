@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using LabManager.Core.Capabilities;
+using LabManager.Core.Cleanup;
 
 namespace LabManager.HyperV;
 
@@ -98,14 +99,40 @@ public sealed class HyperVOperations
     /// given, those disk files are deleted too, but only if they belong to this VM
     /// and no other VM uses them; the rest are reported as skipped.
     /// </summary>
-    public Task<HyperVOperationResult> RemoveVmAsync(
+    public async Task<HyperVOperationResult> RemoveVmAsync(
         string vmId, IReadOnlyList<string>? deleteVhdPaths = null, CancellationToken ct = default)
     {
-        var paths = deleteVhdPaths ?? [];
+        var result = await RunAsync("RemoveVm", HyperVScripts.RemoveVm, Vm(vmId, ("VhdPaths", (deleteVhdPaths ?? []).ToArray())), Long, ct);
+        if (!result.Success || result.GetData<RemovedVm>() is not { } removed) return result;
 
-        return RunAsync("RemoveVm", HyperVScripts.RemoveVm,
-            Vm(vmId, ("DeleteVhds", paths.Count > 0), ("VhdPaths", paths.ToArray())), Long, ct);
+        var outcome = new RemoveVmOutcome { SkippedVhds = removed.SkippedVhds ?? [] };
+        foreach (var path in removed.FreeVhds ?? [])
+        {
+            if (await DeleteDiskAsync(path) is { } reason) outcome.SkippedVhds.Add(new SkippedVhd { Path = path, Reason = reason });
+            else outcome.DeletedVhds.Add(path);
+        }
+
+        return result with { DataJson = JsonSerializer.Serialize(outcome) };
     }
+
+    /// <summary>What the script did.</summary>
+    /// <param name="FreeVhds">The disks to delete. No machine uses them any more.</param>
+    private sealed record RemovedVm(List<string>? FreeVhds, List<SkippedVhd>? SkippedVhds);
+
+    /// <summary>
+    /// Deletes the file of a disk that the user has confirmed. A script would delete by path, and somebody who can change a
+    /// folder in that path could lead it to a file in another place.
+    /// </summary>
+    /// <returns>Null when it is gone, else why it is not.</returns>
+    private static Task<string?> DeleteDiskAsync(string path) => Task.Run(() =>
+    {
+        try
+        {
+            SafeDelete.DeleteConfirmedFile(path);
+            return null;
+        }
+        catch (IOException ex) { return $"Could not be deleted: {ex.Message}"; }
+    });
 
     // --- compute --------------------------------------------------------------
 
@@ -203,16 +230,23 @@ public sealed class HyperVOperations
                 ("ControllerNumber", controllerNumber), ("ControllerLocation", controllerLocation)), Quick, ct);
     }
 
-    /// <summary>Detaches a disk and, with <paramref name="deleteFile"/>, deletes its file if no other VM uses it.</summary>
-    public Task<HyperVOperationResult> DetachVhdAsync(
+    /// <summary>Detaches a disk and, with <paramref name="deletePath"/>, deletes its file.</summary>
+    /// <param name="deletePath">
+    /// The file that the user has confirmed. Nothing changes when another disk is attached there by now, or another VM uses it.
+    /// </param>
+    public async Task<HyperVOperationResult> DetachVhdAsync(
         string vmId, string controllerType, int controllerNumber, int controllerLocation,
-        bool deleteFile = false, CancellationToken ct = default)
+        string? deletePath = null, CancellationToken ct = default)
     {
         OneOf(controllerType, ControllerTypes, nameof(controllerType));
 
-        return RunAsync("DetachVhd", HyperVScripts.DetachVhd,
+        var result = await RunAsync("DetachVhd", HyperVScripts.DetachVhd,
             Vm(vmId, ("ControllerType", controllerType), ("ControllerNumber", controllerNumber),
-                ("ControllerLocation", controllerLocation), ("DeleteFile", deleteFile)), Slow, ct);
+                ("ControllerLocation", controllerLocation), ("DeletePath", deletePath)), Slow, ct);
+
+        return result.Success && deletePath is not null && await DeleteDiskAsync(deletePath) is { } reason
+            ? new HyperVOperationResult { Operation = result.Operation, Error = $"The disk is detached, but its file is still there. {reason}" }
+            : result;
     }
 
     public Task<HyperVOperationResult> CreateVhdAsync(

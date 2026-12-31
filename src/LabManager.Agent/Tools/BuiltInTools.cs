@@ -151,11 +151,13 @@ public static class BuiltInTools
                 }));
             }) { Area = CapabilityArea.Labs });
 
-        // The jobs behind these tools act on Hyper-V and refuse any other lab. Say so before asking for approval.
+        // The jobs behind these tools act on Hyper-V. They refuse any other lab, and one that others can change.
+        // Say so before asking for approval.
         async Task<string?> RequireLab(ToolArgs a, CancellationToken ct) =>
             FindLab((await host.GetInventoryAsync(ct)).Overview, a.GetString("labName")) switch
             {
                 null => $"No lab named '{a.GetString("labName")}'. Use list_labs.",
+                { Health: LabHealth.NotTrusted } lab => lab.HealthDetail,
                 { Definition.IsHyperVOnly: false } lab => $"'{lab.Name}' is not a Hyper-V lab, and this tool only works on those.",
                 _ => null,
             };

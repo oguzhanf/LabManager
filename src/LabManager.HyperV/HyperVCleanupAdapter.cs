@@ -13,7 +13,7 @@ public sealed class HyperVCleanupAdapter(
     Func<IReadOnlyList<HostVirtualMachine>> listVms,
     Func<IReadOnlyList<HostVirtualSwitch>> listSwitches) : ICleanupHyperV
 {
-    public async Task RemoveVmAsync(string name, bool deleteDisks, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<string>> RemoveVmAsync(string name, bool deleteDisks, CancellationToken cancellationToken = default)
     {
         var vm = await FindVmAsync(name);
 
@@ -27,7 +27,9 @@ public sealed class HyperVCleanupAdapter(
                 .Where(d => !d.SharedWithOtherVm).Select(d => d.Path).ToList() ?? [];
         }
 
-        Check(await operations.RemoveVmAsync(vm.Id, paths, cancellationToken));
+        var result = await operations.RemoveVmAsync(vm.Id, paths, cancellationToken);
+        Check(result);
+        return result.GetData<RemoveVmOutcome>()?.SkippedVhds.Select(s => $"{s.Path} ({s.Reason})").ToList() ?? [];
     }
 
     public async Task RemoveSwitchAsync(string name, CancellationToken cancellationToken = default)

@@ -5,8 +5,12 @@ using LabManager.Core.Models;
 namespace LabManager.HyperV;
 
 /// <summary>Gathers a <see cref="CleanupInventory"/> from the lab store, Hyper-V and the disk. Read-only.</summary>
+/// <param name="machineFolder">
+/// Where new labs put their machines. It widens what Cleanup may delete, so it must come from a place that only
+/// administrators can change.
+/// </param>
 public sealed class CleanupInventoryLoader(
-    LabStoreReader? labStore = null, HyperVInventory? hyperV = null, string? stateDirectory = null)
+    string machineFolder, LabStoreReader? labStore = null, HyperVInventory? hyperV = null, string? stateDirectory = null)
 {
     // Cleanup always reads definitions through the trust gate: each file is opened once,
     // checked via its handle, and parsed from that stream. Read-only views use a plain reader.
@@ -25,10 +29,7 @@ public sealed class CleanupInventoryLoader(
 
         // A lab folder that others could have edited must not widen what cleanup may delete.
         var trustProblems = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var vmFolders = new List<(string Path, string Source)>();
-
-        if (ConfiguredVmPath() is { } configured)
-            vmFolders.Add((configured, "AutomatedLab VmPath setting"));
+        var vmFolders = new List<(string Path, string Source)> { (machineFolder, "the folder for new machines, see Settings") };
 
         foreach (var lab in labs)
         {
@@ -76,31 +77,5 @@ public sealed class CleanupInventoryLoader(
             Roots = roots,
             NowUtc = DateTime.UtcNow,
         };
-    }
-
-    /// <summary>
-    /// AutomatedLab's VM path when the user has set one (PSFramework keeps it in the
-    /// registry). Absent by default, in which case AutomatedLab chooses a drive itself.
-    /// </summary>
-    internal static string? ConfiguredVmPath()
-    {
-        foreach (var hive in new[] { Microsoft.Win32.Registry.LocalMachine, Microsoft.Win32.Registry.CurrentUser })
-        {
-            try
-            {
-                using var key = hive.OpenSubKey(@"SOFTWARE\Microsoft\WindowsPowerShell\PSFramework\Config\Default");
-                if (key?.GetValue("AutomatedLab.VmPath") is not string raw) continue;
-
-                // PSFramework stores "<Type>:<value>"; a drive-rooted value has its colon at index 1.
-                var colon = raw.IndexOf(':');
-                var value = colon > 1 ? raw[(colon + 1)..] : raw;
-                if (CleanupRoots.Normalize(value) is { } path) return path;
-            }
-            catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or IOException)
-            {
-            }
-        }
-
-        return null;
     }
 }

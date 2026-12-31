@@ -113,15 +113,24 @@ tools/sample-screenshots.ps1 -Pages Home, Map, LabDetail:lab1 -NoBuild
   something needs its name typed.
 - Cleanup and lab operations check that a lab file is trusted before acting on it, and refuse when they
   cannot decide.
+- AutomatedLab runs scripts and programs from its folders as administrator. So the app creates the folders for lab
+  definitions, lab sources and machines in such a way that only administrators can change them. It never changes a
+  folder that exists without asking: Capabilities says who can change it and what does not work because of that, and
+  offers a plan that protects it.
+- The app does not use the settings stored for AutomatedLab, because other programs can change them. Choose the folders
+  for lab sources and machines in Settings.
 - The app loads PowerShell modules only from Windows and from Program Files, which only administrators can change. It
   does not use a module in your Documents folder. A script that you run on the host can add a folder itself:
   `$env:PSModulePath += ';C:\Tools\Modules'`.
 - The app installs modules from one source only, which you can choose in Settings. The review and the job log show its
   address. PowerShell gets an empty user profile for the installation, so sources or settings of your own do not count.
 - SSH host keys of guests are pinned on first use.
+- Lab Manager does not add the certificates of lab machines to the trusted certificates of this computer. So Remote
+  Desktop asks once for each machine whether you trust it.
 - The assistant sends its API key only to the endpoint you pinned. A change of endpoint needs your
   confirmation. Plain HTTP is accepted only for loopback and private network addresses.
-- AutomatedLab lab files can contain plain-text credentials and product keys. The app hides them by default.
+- AutomatedLab lab files can contain plain-text credentials and product keys. The app hides them by default, and only
+  administrators can read the files in a folder that the app has created or protected.
 
 See [SECURITY.md](SECURITY.md) to report a vulnerability, [docs/architecture.md](docs/architecture.md)
 for the design and [docs/design-system.md](docs/design-system.md) for the look of the app.

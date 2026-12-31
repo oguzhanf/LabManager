@@ -72,18 +72,79 @@ public class WorkerScriptTests(WorkerFunctions worker) : IClassFixture<WorkerFun
         Assert.Contains("Open Capabilities to install it", Assert.Single(answer));
     }
 
+    /// <summary>Needs administrator rights, because the file belongs to the administrators.</summary>
+    [ElevatedFact]
+    public async Task AWorkerThatCannotStart_TellsTheAppWhy()
+    {
+        var folder = Directory.CreateTempSubdirectory("lm-reason-").FullName;
+        try
+        {
+            var host = new WorkerHost(Path.Combine(folder, "LabManager"), ScriptPath);
+            SecureStateRoot.Ensure(host.StateDirectory);
+            Assert.Null(host.TakeStartError());
+
+            var answer = await worker.RunAsync(folder, """
+                function Import-AutomatedLab { throw 'A file is missing.' }
+                try { Start-Worker } catch { "ended: $_" }
+                """);
+
+            Assert.Equal(["ended: A file is missing."], answer);
+            Assert.Equal("A file is missing.", host.TakeStartError());
+            Assert.Null(host.TakeStartError());
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    [Fact]
+    public async Task ALabFile_ThatRefersToAnotherFile_DoesNotReadThatFile()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var folder = Directory.CreateTempSubdirectory("lm-reference-").FullName;
+        try
+        {
+            var other = Path.Combine(folder, "other.txt");
+            File.WriteAllText(other, "content-of-another-file");
+            File.WriteAllText(Path.Combine(folder, "Machines.xml"),
+                $"<!DOCTYPE Machines [<!ENTITY other SYSTEM \"{new Uri(other).AbsoluteUri}\">]><Machines><Machine><Name>&other;</Name></Machine></Machines>");
+
+            var answer = Assert.Single(await worker.RunAsync(folder, """
+                try { (Get-MachineNamesFromLabDirectory -Directory $env:ProgramData) -join ', ' } catch { "$_" }
+                """));
+
+            Assert.Contains(@"\Machines.xml' cannot be read", answer);
+            Assert.DoesNotContain("content-of-another-file", answer);
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    [Fact]
+    public async Task OnlyAdministratorsAndTheSystem_CanConnectToTheWorker()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var rules = await worker.RunAsync(Path.GetTempPath(), """
+            $pipe = New-WorkerPipe -Name ([guid]::NewGuid().ToString('N'))
+            try { $pipe.GetAccessControl().GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { "$($_.AccessControlType) $($_.IdentityReference)" } }
+            finally { $pipe.Dispose() }
+            """);
+
+        Assert.Equal(["Allow S-1-5-18", "Allow S-1-5-32-544"], rules.Order(StringComparer.Ordinal));
+    }
+
     [Fact]
     public void EveryInstallLab51Switch_ThatIsAPhase_AppearsInThePhaseList()
     {
         // The switches of Install-Lab in AutomatedLab 5.61. NoValidation,
-        // DelayBetweenComputers and CreateCheckPoints are modifiers, not phases.
+        // DelayBetweenComputers and CreateCheckPoints are modifiers, not phases,
+        // and InstallRdsCertificates is left out on purpose.
         string[] phases =
         [
             "NetworkSwitches", "BaseImages", "VMs", "Domains", "AdTrusts", "DHCP", "Routing", "PostInstallations",
             "SQLServers", "Orchestrator2012", "WebServers", "SharepointServer", "CA", "ADFS", "DSCPullServer",
             "VisualStudio", "Office2013", "Office2016", "AzureServices", "TeamFoundation", "FailoverStorage",
             "FailoverCluster", "FileServer", "HyperV", "WindowsAdminCenter", "Scvmm", "Scom", "Dynamics",
-            "RemoteDesktop", "ConfigurationManager", "StartRemainingMachines", "InstallRdsCertificates",
+            "RemoteDesktop", "ConfigurationManager", "StartRemainingMachines",
             "InstallSshKnownHosts", "PostDeploymentTests",
         ];
 
@@ -153,7 +214,8 @@ public class WorkerScriptTests(WorkerFunctions worker) : IClassFixture<WorkerFun
         Assert.True(At("Invoke-ModifyAddScript -Text $addScript") < remove);
 
         Assert.True(secondDefinition < At("Export-LabDefinition -Force"));
-        Assert.True(At("Export-LabDefinition -Force") < At("Import-Lab -Path"));
+        Assert.True(At("Export-LabDefinition -Force") < At("Assert-TrustedLab -LabName $labName -Again"));
+        Assert.True(At("Assert-TrustedLab -LabName $labName -Again") < At("Import-Lab -Path"));
         Assert.True(At("Import-Lab -Path") < At("Invoke-InstallPhases"));
     }
 
@@ -178,7 +240,8 @@ public class WorkerScriptTests(WorkerFunctions worker) : IClassFixture<WorkerFun
         Assert.Contains("Assert-ModifiableLab", body);
         Assert.Contains("is a copy", script);
         Assert.Contains("also defines it", script);
-        Assert.Contains("not a folder named after the VM", body);
+        Assert.Contains("Assert-OwnDiskFolder", body);
+        Assert.Contains("not a folder named after the VM", script);
         Assert.Contains("More than one VM is named", body);
     }
 

@@ -287,6 +287,10 @@ public class NetworkDiagnosisTests
 
         // On another switch it cannot have an address of this one.
         Assert.Single(Run(now.WithSwitch("lab2", "192.168.101.1/24"), WithStranger("192.168.101.9")));
+
+        // Someone else says that it has another address. That is no reason to delete the port.
+        var rumor = Untrusted(Lab("lab1", "192.168.100.0/24", ("ROUTER", "192.168.100.99")), "guest");
+        Assert.Empty(Run(now, LabInventoryBuilder.Build([Lab1, rumor], WithStranger().DistinctMachines.Select(m => m.Host!).ToList())));
     }
 
     [Fact]
@@ -333,15 +337,88 @@ public class NetworkDiagnosisTests
 
     // ---- what a lab file says ----
 
-    [Fact]
-    public void ARepairWithValuesFromALabThatOthersCanChange_IsRefused()
+    private static readonly NameRule StaleRule =
+        new() { Id = "{1}", Namespaces = NameRuleChange.NamespacesOf("contoso.com"), Servers = ["192.168.100.99"], Comment = NameRule.OwnComment };
+
+    /// <summary>The findings whose repairs take values from the definition of a lab, with a host that has the problem and what the repair does.</summary>
+    private static readonly Dictionary<string, (HostNetwork Host, string Repair)> FromLabFiles = new()
     {
-        var untrusted = new Lab { Name = Lab1.Name, DirectoryPath = Lab1.DirectoryPath, Networks = Lab1.Networks, Machines = Lab1.Machines, TrustProblem = "Lab.xml can be written by Users." };
+        ["lab.address:lab1"] = (Host.WithSwitch("lab1", null), "Update address:vEthernet (lab1), Create nat"),
+        ["lab.nat:lab1"] = (Host.WithSwitch("lab1", "192.168.100.1/24"), "NoChange address:vEthernet (lab1), Create nat"),
+        ["machine.gateway:lab1/192.168.100.1"] = (Host.WithSwitch("lab1", "192.168.100.77/24"), "Update address:vEthernet (lab1)"),
+        ["address.host:192.168.100.11"] = (Host.WithSwitch("lab1", "192.168.100.11/24"), "Update address:vEthernet (lab1)"),
+        ["machine.vlan:DC1/lab1"] = (Healthy, "Update vlan:DC1/nic"),
+        ["name.missing:contoso.com"] = (Healthy, "Create name:contoso.com"),
+        ["name.server:contoso.com"] = (Healthy with { NameRules = [StaleRule] }, "Update name:contoso.com"),
+    };
 
-        var (finding, repair) = Single(Host.WithSwitch("lab1", null), Deployed(untrusted));
+    public static TheoryData<string> FindingsFromLabFiles => [.. FromLabFiles.Keys];
 
-        Assert.Equal("lab.address:lab1", finding.Id);
-        Assert.Contains("other people can change it", repair);
+    [Theory]
+    [MemberData(nameof(FindingsFromLabFiles))]
+    public void ARepairTakesItsValuesFromALabAsItIsNow_AndOnlyWhenOthersCannotChangeIt(string id)
+    {
+        var (network, expected) = FromLabFiles[id];
+        var lab = new Lab
+        {
+            Name = "lab1", DirectoryPath = "", Networks = Lab1.Networks,
+            Machines =
+            [
+                new LabMachine
+                {
+                    Name = "DC1", DomainName = "contoso.com", Roles = [new MachineRole { Name = "RootDC" }],
+                    NetworkAdapters = [new LabNetworkAdapter { SwitchName = "lab1", Ipv4Address = "192.168.100.10", Ipv4PrefixLength = 24, Ipv4Gateway = "192.168.100.1", AccessVlanId = 30 }],
+                },
+                Lab1.Machines[1],
+            ],
+        };
+        var machines = Deployed(lab).DistinctMachines.Select(m => m.Host! with { GuestIpAddresses = [m.Definition!.NetworkAdapters[0].Ipv4Address] }).ToList();
+
+        // Finds the problem in the first labs, and plans the repair when there are the second ones.
+        string Repair(Lab[] found, Lab[] now)
+        {
+            var finding = Assert.Single(Run(network, LabInventoryBuilder.Build(found, machines)), f => f.Id == id);
+            var part = finding.Repairs[0].Plan(View(network, LabInventoryBuilder.Build(now, machines)));
+            return part.Blockers.Count > 0 ? string.Join(" ", part.Blockers) : string.Join(", ", part.Steps.Select(s => $"{s.Action} {s.Id}"));
+        }
+
+        Assert.Equal(expected, Repair([lab], [lab]));
+        Assert.Contains("somebody besides administrators can change it. Lab.xml", Repair([Untrusted(lab)], [Untrusted(lab)]));
+
+        // Nothing is left of the values when the lab is gone. Otherwise, a file that was there for a moment would be enough.
+        Assert.Matches("There is no lab|The labs have changed", Repair([Untrusted(lab)], []));
+
+        // A copy that others can change is in nobody's way.
+        Assert.Equal(expected, Repair([Untrusted(lab, "a"), lab], [Untrusted(lab, "a"), lab]));
+    }
+
+    [Fact]
+    public void ALabThatOthersCanChange_DoesNotSetTheRangeForNat()
+    {
+        var labs = Deployed(Lab1, Untrusted(Lab("guest", "192.168.104.0/24")));
+
+        var (finding, _) = Single(Host.WithSwitch("lab1", "192.168.100.1/24").WithNat("lab1", "192.168.0.0/16"), labs);
+
+        Assert.Equal("Limit NAT to 192.168.100.0/24", finding.Repairs[0].Title);
+    }
+
+    [Fact]
+    public void ALabThatNamesTheDomainOfAnotherOne_AddsNoServerToIt()
+    {
+        static Lab WithDomain(Lab lab) => new()
+        {
+            Name = lab.Name, DirectoryPath = "", Networks = lab.Networks,
+            Machines = lab.Machines.Select(m => new LabMachine { Name = m.Name, DomainName = "contoso.com", Roles = [new MachineRole { Name = "RootDC" }], NetworkAdapters = m.NetworkAdapters }).ToList(),
+        };
+
+        var lab1 = WithDomain(Lab("lab1", "192.168.100.0/24", ("DC1", "192.168.100.10")));
+        var guest = Untrusted(WithDomain(Lab("a", "192.168.110.0/24", ("ROGUE", "192.168.110.66"))));
+
+        var domain = Assert.Single(View(Healthy, Deployed(guest, lab1)).Domains);
+
+        Assert.Equal("lab1", domain.LabName);
+        Assert.Equal([A("192.168.100.10")], domain.Servers);
+        Assert.Equal("a", Assert.Single(View(Healthy, Deployed(guest)).Domains).LabName);
     }
 
     // ---- what is not known ----

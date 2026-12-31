@@ -400,9 +400,10 @@ public sealed partial class LabBuilderView : UserControl
         var title = $"Deploy '{draft.Name}'";
         if (_model.IsAzure) return AzureLabJobs.ReviewAndStartAsync(XamlRoot, title, ct => AzureFeature.LabReviews.DeployAsync(draft, ct), _model.Password);
 
-        var parameters = new Dictionary<string, object?> { ["labName"] = draft.Name, ["script"] = LabScriptGenerator.Generate(draft), ["installationPassword"] = _model.Password };
+        var folder = draft.VmPath.Length > 0 ? draft.VmPath : _model.Host.DefaultVmPath;
+        var parameters = new Dictionary<string, object?> { ["labName"] = draft.Name, ["script"] = LabScriptGenerator.Generate(draft, folder), ["installationPassword"] = _model.Password };
         return PlanFlow.ReviewAndApplyAsync(XamlRoot, title,
-            _ => Task.FromResult(HostLabReview.Deploy(draft, _model.Validation, DateTimeOffset.Now)), _ => App.Automation.StartJobAsync("DeployLab", parameters));
+            ct => LabCapabilities.AddBlockersAsync(HostLabReview.Deploy(draft, _model.Validation, DateTimeOffset.Now, folder), folder, ct), _ => App.Automation.StartJobAsync("DeployLab", parameters));
     }
 
     private async Task ApplyAsync()

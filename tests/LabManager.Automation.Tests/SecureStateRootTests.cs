@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using LabManager.Core.Folders;
 using LabManager.Core.PowerShell;
 
 namespace LabManager.Automation.Tests;
@@ -43,6 +44,117 @@ public class SecureStateRootTests : IDisposable
     public void ALinkIsNeverTrusted_EvenWhenItsOwnerLooksRight() =>
         Assert.Equal(SecureStateRoot.Verdict.ReparsePoint,
             SecureStateRoot.Evaluate(true, true, SecureStateRoot.SystemSid));
+
+    [Fact]
+    public void WhatOthersCanChange_IsNotTrusted_WhoeverOwnsIt()
+    {
+        const string me = "S-1-5-21-1-2-3-1001", colleague = "S-1-5-21-1-2-3-1002", everybody = "S-1-5-11";
+        Assert.Equal(SecureStateRoot.Verdict.OpenToOthers, SecureStateRoot.Evaluate(true, false, SecureStateRoot.AdministratorsSid, isOpen: true));
+        Assert.Equal(SecureStateRoot.Verdict.UntrustedOwner, SecureStateRoot.Evaluate(true, false, me, isOpen: true));
+
+        Assert.False(SecureStateRoot.ShouldKeepChild(false, SecureStateRoot.AdministratorsSid, changedBy: [everybody]));
+        Assert.False(SecureStateRoot.ShouldKeepChild(false, SecureStateRoot.AdministratorsSid, changedBy: [me]), "run-time checks accept nobody else");
+        Assert.True(SecureStateRoot.ShouldKeepChild(false, SecureStateRoot.AdministratorsSid, [me, colleague], changedBy: [colleague, me]));
+        Assert.False(SecureStateRoot.ShouldKeepChild(false, SecureStateRoot.AdministratorsSid, [me], changedBy: [me, colleague]), "he is no administrator");
+        Assert.False(SecureStateRoot.ShouldKeepChild(false, SecureStateRoot.AdministratorsSid, [me], changedBy: [me, everybody]));
+    }
+
+    /// <summary>Gives an entry to Administrators, and an account the right to change it.</summary>
+    private static void OpenTo(FileSystemInfo entry, SecurityIdentifier who)
+    {
+        var below = entry is DirectoryInfo ? InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit : InheritanceFlags.None;
+        FileSystemSecurity security = entry is DirectoryInfo folder ? folder.GetAccessControl() : ((FileInfo)entry).GetAccessControl();
+        security.SetOwner(new SecurityIdentifier(SecureStateRoot.AdministratorsSid));
+        security.AddAccessRule(new FileSystemAccessRule(who, FileSystemRights.Modify, below, PropagationFlags.None, AccessControlType.Allow));
+
+        if (entry is DirectoryInfo directory) directory.SetAccessControl((DirectorySecurity)security);
+        else ((FileInfo)entry).SetAccessControl((FileSecurity)security);
+    }
+
+    /// <summary>
+    /// The user himself, and an administrator who mostly is somebody else: the account that Windows brings along. It stays in
+    /// the group of administrators.
+    /// </summary>
+    private static SecurityIdentifier[] Administrators =>
+        [WindowsIdentity.GetCurrent().User!, new(AdministratorAccounts.ReadMembers().Single(sid => sid.EndsWith("-500", StringComparison.Ordinal)))];
+
+    /// <summary>
+    /// Every user can change a folder that an administrator made at the root of a drive, and move it to the place of the
+    /// state folder. A right of an administrator himself is only taken away: Windows Explorer adds one to look into the folder.
+    /// </summary>
+    [ElevatedFact]
+    public void Ensure_SetsAFolderOfAdministratorsAside_ThatEverybodyCouldChange()
+    {
+        var root = Directory.CreateDirectory(Path.Combine(_base, "LabManager"));
+        foreach (var administrator in Administrators) OpenTo(root, administrator);
+        File.WriteAllText(Path.Combine(root.FullName, "access-levels.json"), "x");
+
+        var kept = SecureStateRoot.Ensure(root.FullName);
+        Assert.Null(kept.QuarantinedPath);
+        Assert.Empty(kept.QuarantinedChildren);
+        Assert.True(File.Exists(Path.Combine(root.FullName, "access-levels.json")));
+
+        OpenTo(root, new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null));
+        var result = SecureStateRoot.Ensure(root.FullName);
+
+        Assert.True(File.Exists(Path.Combine(result.QuarantinedPath!, "access-levels.json")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(root.FullName));
+    }
+
+    /// <summary>
+    /// Explorer gives an administrator full control of a folder and of everything in it when he looks into it and chooses
+    /// Continue. The app has to go on working after that, and not only from the next start on.
+    /// </summary>
+    [ElevatedFact]
+    public void ARightOfAnAdministratorHimself_IsTakenAway_WhileTheAppRuns()
+    {
+        var root = new DirectoryInfo(Path.Combine(_base, "LabManager"));
+        SecureStateRoot.Ensure(root.FullName);
+        var file = new FileInfo(Path.Combine(root.FullName, "lab-folders.json"));
+        using (SecureStateRoot.CreateNewFile(file.FullName)) { }
+
+        foreach (var administrator in Administrators)
+        {
+            OpenTo(root, administrator);
+            OpenTo(file, administrator);
+
+            SecureStateRoot.AssertTrusted(root.FullName);
+
+            SecureStateRoot.AssertTrusted(file.FullName);
+            foreach (var rules in new[] { root.GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier)), file.GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier)) })
+                Assert.DoesNotContain(rules.Cast<FileSystemAccessRule>(), r => administrator.Equals(r.IdentityReference));
+        }
+
+        // Not in a folder that this process has never checked as a whole.
+        var elsewhere = new FileInfo(Path.Combine(_base, "x.json"));
+        using (SecureStateRoot.CreateNewFile(elsewhere.FullName)) { }
+        OpenTo(elsewhere, Administrators[0]);
+        Assert.Throws<InvalidOperationException>(() => SecureStateRoot.AssertTrusted(elsewhere.FullName));
+    }
+
+    /// <summary>The folder is also secured while jobs run, and they delete their files.</summary>
+    [Fact]
+    public void SecureChildren_LeavesOutAFileThatIsGoneSince()
+    {
+        var root = Directory.CreateDirectory(Path.Combine(_base, "LabManager")).FullName;
+        File.WriteAllText(Path.Combine(root, "request.json"), "x");
+
+        Assert.Empty(SecureStateRoot.SecureChildren(root, path => { File.Delete(path); return null; }, _ => { },
+            null, () => throw new InvalidOperationException("no quarantine expected"), out _));
+    }
+
+    [ElevatedFact]
+    public void AFileThatEverybodyCanChange_IsRefused_AndSetAsideAtTheNextStart()
+    {
+        var root = Path.Combine(_base, "LabManager");
+        SecureStateRoot.Ensure(root);
+        var path = Path.Combine(root, "open.json");
+        using (SecureStateRoot.CreateNewFile(path)) { }
+        OpenTo(new FileInfo(path), new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null));
+
+        Assert.Throws<InvalidOperationException>(() => SecureStateRoot.AssertTrusted(path));
+        Assert.Equal([path], SecureStateRoot.Ensure(root).QuarantinedChildren);
+    }
 
     [ElevatedFact]
     public void Ensure_CreatesTheRootOwnedByAdministrators_WithAProtectedAdministratorsAndSystemDacl()
@@ -123,10 +235,10 @@ public class SecureStateRootTests : IDisposable
     {
         const string me = "S-1-5-21-1-2-3-1001";
         Assert.False(SecureStateRoot.ShouldKeepChild(false, me), "run-time checks must not accept the user's own SID");
-        Assert.True(SecureStateRoot.ShouldKeepChild(false, me, me));
-        Assert.False(SecureStateRoot.ShouldKeepChild(false, "S-1-5-21-1-2-3-1002", me));
-        Assert.False(SecureStateRoot.ShouldKeepChild(true, me, me));
-        Assert.False(SecureStateRoot.ShouldKeepChild(false, me, me, linkCount: 2));
+        Assert.True(SecureStateRoot.ShouldKeepChild(false, me, [me]));
+        Assert.False(SecureStateRoot.ShouldKeepChild(false, "S-1-5-21-1-2-3-1002", [me]));
+        Assert.False(SecureStateRoot.ShouldKeepChild(true, me, [me]));
+        Assert.False(SecureStateRoot.ShouldKeepChild(false, me, [me], linkCount: 2));
     }
 
     [Fact]
@@ -141,7 +253,7 @@ public class SecureStateRootTests : IDisposable
         var quarantineDir = Path.Combine(_base, "LabManager.untrusted-mig");
         var moved = SecureStateRoot.SecureChildren(root,
             p => Fake(p, n => n == "mine.txt" ? me : "S-1-5-21-1-2-3-1002"),
-            e => secured.Add(Path.GetFileName(e.Path)), me, () => Directory.CreateDirectory(quarantineDir).FullName, out _);
+            e => secured.Add(Path.GetFileName(e.Path)), [me], () => Directory.CreateDirectory(quarantineDir).FullName, out _);
 
         Assert.Equal(["mine.txt"], secured);
         Assert.Equal([Path.Combine(root, "theirs.txt")], moved);
@@ -151,13 +263,13 @@ public class SecureStateRootTests : IDisposable
     [Fact]
     public void ChildQuarantineMessage_NamesTheCountAndFolder_AndIsNullWhenNothingWasMoved()
     {
-        Assert.Null(new SecureStateRoot.EnsureResult(@"C:", null).ChildQuarantineMessage());
+        Assert.Null(new SecureStateRoot.EnsureResult(@"C:\state", null).ChildQuarantineMessage());
 
-        var two = new SecureStateRoot.EnsureResult(@"C:", null, ["a", "b"], @"C:.untrusted-1");
+        var two = new SecureStateRoot.EnsureResult(@"C:\state", null, ["a", "b"], @"C:\state.untrusted-1");
         Assert.Contains("2 entries", two.ChildQuarantineMessage());
-        Assert.Contains(@"C:.untrusted-1", two.ChildQuarantineMessage());
+        Assert.Contains(@"C:\state.untrusted-1", two.ChildQuarantineMessage());
 
-        var one = new SecureStateRoot.EnsureResult(@"C:", null, ["a"], @"C:.untrusted-1");
+        var one = new SecureStateRoot.EnsureResult(@"C:\state", null, ["a"], @"C:\state.untrusted-1");
         Assert.Contains("1 entry", one.ChildQuarantineMessage());
     }
 

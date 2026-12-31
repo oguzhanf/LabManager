@@ -1,4 +1,5 @@
 using LabManager.Core.Capabilities;
+using LabManager.Core.Cleanup;
 
 namespace LabManager.Core.LabStore;
 
@@ -8,7 +9,8 @@ namespace LabManager.Core.LabStore;
 /// This is the safe cleanup for a backup copy of a lab. AutomatedLab's own removal
 /// would delete the VMs, and a backup copy references the same VMs as the original.
 /// Because it deletes a directory tree, the target is checked to be strictly inside
-/// the lab store root before anything is removed.
+/// the lab store root before anything is removed, and each item is deleted through an
+/// open handle: a folder in it that becomes a link meanwhile stops the deletion.
 /// </summary>
 public static class LabDefinitionDeleter
 {
@@ -53,6 +55,6 @@ public static class LabDefinitionDeleter
 
         if (AzureDefinitionCheck.Find(full) is { } reason) throw new InvalidOperationException(reason);
 
-        Directory.Delete(full, recursive: true);
+        SafeDelete.DeleteTree(full, storeRoot);
     }
 }

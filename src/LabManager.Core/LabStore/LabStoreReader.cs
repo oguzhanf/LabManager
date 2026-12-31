@@ -53,20 +53,26 @@ public sealed class LabStoreReader : ILabStore
     }
 
     /// <summary>Reads a single lab from its directory.</summary>
-    public Lab ReadLab(string labDirectory)
+    public Lab ReadLab(string labDirectory) => ReadLab(labDirectory, trustProblem: null);
+
+    /// <param name="trustProblem">
+    /// What an earlier check of the lab found. The result has it too, and its machines go by their own names: such a lab
+    /// does not decide that a machine which exists under another name is meant.
+    /// </param>
+    internal Lab ReadLab(string labDirectory, string? trustProblem)
     {
         var name = Path.GetFileName(labDirectory.TrimEnd(Path.DirectorySeparatorChar));
 
         try
         {
-            var problems = new List<string>();
+            List<string> problems = trustProblem is null ? [] : [trustProblem];
             // A damaged definition file must not look like a lab that defines nothing: that lab could be cleaned
             // up, and the damaged file is what says whether it has machines in Azure.
             var damaged = new List<string>();
             var labDoc = TryLoad(Path.Combine(labDirectory, "Lab.xml"), problems, damaged: damaged);
             var engine = labDoc?.Root?.Element("DefaultVirtualizationEngine")?.Value ?? "";
             var platform = LabPlatforms.Parse(engine);
-            var machines = ReadMachines(labDirectory, platform, problems, damaged);
+            var machines = ReadMachines(labDirectory, platform, problems, damaged, hasFriendlyNames: trustProblem is null);
             var switches = ReadCreatedSwitches(labDirectory, problems);
 
             return new Lab
@@ -78,6 +84,7 @@ public sealed class LabStoreReader : ILabStore
                 CreatedSwitches = switches,
                 TrustProblem = problems.Count == 0 ? null : string.Join("; ", problems),
                 ParseError = damaged.Count == 0 ? null : string.Join("; ", damaged),
+                IsOtherFolder = labDoc is null && machines.Count == 0 && switches.Count == 0 && Directory.EnumerateFileSystemEntries(labDirectory).Any(),
                 VmPath = labDoc?.Root?.Element("Target")?.Attribute("Path")?.Value ?? "",
                 DefaultVirtualizationEngine = engine,
                 Azure = ReadAzureSettings(labDoc),
@@ -86,7 +93,7 @@ public sealed class LabStoreReader : ILabStore
         }
         catch (Exception ex)
         {
-            return new Lab { Name = name, DirectoryPath = labDirectory, ParseError = ex.Message };
+            return new Lab { Name = name, DirectoryPath = labDirectory, ParseError = ex.Message, TrustProblem = trustProblem };
         }
     }
 
@@ -222,22 +229,22 @@ public sealed class LabStoreReader : ILabStore
     }
 
     private List<LabMachine> ReadMachines(
-        string labDirectory, LabPlatform labPlatform, List<string> problems, List<string> damaged)
+        string labDirectory, LabPlatform labPlatform, List<string> problems, List<string> damaged, bool hasFriendlyNames)
     {
         var doc = TryLoad(Path.Combine(labDirectory, "Machines.xml"), problems, damaged: damaged);
         if (doc?.Root is null) return [];
 
         return doc.Root.Elements()
             .Where(e => e.Name.LocalName == "Machine")
-            .Select(e => ParseMachine(e, labPlatform))
+            .Select(e => ParseMachine(e, labPlatform, hasFriendlyNames))
             .OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
 
-    private static LabMachine ParseMachine(XElement e, LabPlatform labPlatform) => new()
+    private static LabMachine ParseMachine(XElement e, LabPlatform labPlatform, bool hasFriendlyName) => new()
     {
         Name = e.Element("Name")?.Value ?? "",
-        FriendlyName = e.Element("FriendlyName")?.Value ?? "",
+        FriendlyName = hasFriendlyName ? e.Element("FriendlyName")?.Value ?? "" : "",
         Platform = LabPlatforms.Parse(e.Element("HostType")?.Value, labPlatform),
         AzureProperties = ReadItems(e.Element("AzureProperties")),
         DomainName = e.Element("DomainName")?.Value ?? "",

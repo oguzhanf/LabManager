@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <Compile Include="..\LabManager.Core.Tests\SampleNetwork.cs" Link="SampleNetwork.cs" />
+    <Compile Include="..\LabManager.Automation.Tests\FakeModules.cs" Link="FakeModules.cs" />
   </ItemGroup>
 
   <ItemGroup>

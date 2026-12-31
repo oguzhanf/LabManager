@@ -127,6 +127,15 @@ internal static class SampleNetwork
         }).ToList(),
     };
 
+    /// <summary>The same networks and machines in the files of another lab.</summary>
+    public static Lab Copy(Lab lab, string name, string? trustProblem = null) => new()
+    {
+        Name = name, DirectoryPath = $@"C:\Labs\{name}", Networks = lab.Networks, Machines = lab.Machines, TrustProblem = trustProblem,
+    };
+
+    /// <summary>The same lab in files that others can change.</summary>
+    public static Lab Untrusted(Lab lab, string? name = null) => Copy(lab, name ?? lab.Name, "Lab.xml can be written by Users.");
+
     /// <summary>
     /// A lab in Azure. Its network can have the name of a switch here, and the same addresses while nothing links the two.
     /// All its machines are domain controllers.

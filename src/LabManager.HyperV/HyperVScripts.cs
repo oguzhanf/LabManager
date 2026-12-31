@@ -177,6 +177,7 @@ internal static class HyperVScripts
         }
         """;
 
+    /// <summary>It deletes no file. <see cref="HyperVOperations"/> does that, because it can check an open file.</summary>
     internal const string RemoveVm = """
         $vm = Get-LmVm
         if ($vm.State.ToString() -ne 'Off') { throw "The VM must be turned off before it is removed (current state: $($vm.State))." }
@@ -184,16 +185,13 @@ internal static class HyperVScripts
         foreach ($d in @(Get-VMHardDiskDrive -VM $vm)) { $chain += @(Get-LmDiskChain $d.Path) }
         $otherChains = @(Get-VM | Where-Object { $_.Id -ne $vm.Id } | Get-VMHardDiskDrive | ForEach-Object { Get-LmDiskChain $_.Path })
         Remove-VM -VM $vm -Force
-        $deleted = @(); $skipped = @()
-        if ($P.DeleteVhds -eq $true) {
-            foreach ($path in @($P.VhdPaths)) {
-                if ($chain -notcontains $path) { $skipped += [ordered]@{ Path = $path; Reason = 'Not a disk of this VM.' }; continue }
-                if ($otherChains -contains $path) { $skipped += [ordered]@{ Path = $path; Reason = 'Still used by another VM.' }; continue }
-                try { Remove-Item -LiteralPath $path -Force; $deleted += $path }
-                catch { $skipped += [ordered]@{ Path = $path; Reason = 'Could not be deleted: ' + $_.Exception.Message } }
-            }
+        $free = @(); $skipped = @()
+        foreach ($path in @($P.VhdPaths)) {
+            if ($chain -notcontains $path) { $skipped += [ordered]@{ Path = $path; Reason = 'Not a disk of this VM.' }; continue }
+            if ($otherChains -contains $path) { $skipped += [ordered]@{ Path = $path; Reason = 'Still used by another VM.' }; continue }
+            $free += $path
         }
-        $global:LmResult = [ordered]@{ DeletedVhds = @($deleted); SkippedVhds = @($skipped) }
+        $global:LmResult = [ordered]@{ FreeVhds = @($free); SkippedVhds = @($skipped) }
         """;
 
     // --- compute ------------------------------------------------------------
@@ -282,14 +280,12 @@ internal static class HyperVScripts
             $_.ControllerNumber -eq [int]$P.ControllerNumber -and
             $_.ControllerLocation -eq [int]$P.ControllerLocation })
         if ($d.Count -eq 0) { throw 'No disk is attached at that controller location.' }
-        $path = $d[0].Path
-        if ($P.DeleteFile -eq $true) {
+        if ($P.DeletePath) {
+            if ($d[0].Path -ne $P.DeletePath) { throw "Another disk is attached there by now, so nothing was changed: $($d[0].Path)" }
             $others = @(Get-VM | Where-Object { $_.Id -ne $vm.Id } | Get-VMHardDiskDrive | ForEach-Object { Get-LmDiskChain $_.Path })
-            if ($others -contains $path) { throw 'The disk is still used by another VM, so it was not detached or deleted.' }
+            if ($others -contains $P.DeletePath) { throw 'The disk is still used by another VM, so it was not detached or deleted.' }
         }
         Remove-VMHardDiskDrive -VMHardDiskDrive $d[0]
-        if ($P.DeleteFile -eq $true) { Remove-Item -LiteralPath $path -Force }
-        $global:LmResult = [ordered]@{ Path = $path; Deleted = ($P.DeleteFile -eq $true) }
         """;
 
     internal const string CreateVhd = """

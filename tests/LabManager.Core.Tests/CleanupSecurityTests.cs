@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using LabManager.Core.Cleanup;
+using LabManager.Core.LabStore;
 using LabManager.Core.Models;
 
 namespace LabManager.Core.Tests;
@@ -246,6 +247,22 @@ public class SafeDeleteTests : IDisposable
         Assert.True(File.Exists(Precious));
     }
 
+    /// <summary>
+    /// Both places are in the root, and still nobody has confirmed that one. A folder of a lab can become such a link while
+    /// the lab is deleted, and would then lead to the definition of another one.
+    /// </summary>
+    [Fact]
+    public void RefusesAFileBehindAJunction_ThatLeadsToAnotherFolderInTheRoot()
+    {
+        var other = Path.Combine(_root, "lab1", "Lab.xml");
+        Directory.CreateDirectory(Path.GetDirectoryName(other)!);
+        File.WriteAllText(other, "<Lab />");
+        if (!Junction(Path.Combine(_root, "link"), Path.Combine(_root, "lab1"))) return;
+
+        Assert.Contains("is really", Assert.Throws<IOException>(() => SafeDelete.DeleteFile(Path.Combine(_root, "link", "Lab.xml"), _root)).Message);
+        Assert.True(File.Exists(other));
+    }
+
     [Fact]
     public void RefusesAJunctionAsTheTarget_AndLeavesItsDestinationAlone()
     {
@@ -268,6 +285,23 @@ public class SafeDeleteTests : IDisposable
         Assert.True(File.Exists(Precious));
     }
 
+    /// <summary>A folder in a lab folder can become a link while the definition is deleted.</summary>
+    [Fact]
+    public void ALabDefinition_IsDeletedInTheSameWay()
+    {
+        var lab = Path.Combine(_root, "lab1");
+        Directory.CreateDirectory(lab);
+        File.WriteAllText(Path.Combine(lab, "Lab.xml"), "<Lab />");
+        if (!Junction(Path.Combine(lab, "Certificates"), _outside)) return;
+
+        Assert.Throws<IOException>(() => LabDefinitionDeleter.Delete(lab, _root, MemoryAccessStore.Policy()));
+        Assert.True(File.Exists(Precious));
+
+        Directory.Delete(Path.Combine(lab, "Certificates"));
+        LabDefinitionDeleter.Delete(lab, _root, MemoryAccessStore.Policy());
+        Assert.False(Directory.Exists(lab));
+    }
+
     [Fact]
     public void RefusesWhenTheRootItselfIsReachedOnlyThroughALinkToElsewhere()
     {
@@ -278,6 +312,23 @@ public class SafeDeleteTests : IDisposable
 
         Assert.Throws<IOException>(() => SafeDelete.DeleteFile(Path.Combine(other, "x.vhdx"), _root));
         Assert.True(File.Exists(Path.Combine(other, "x.vhdx")));
+    }
+
+    /// <summary>Whoever puts a link in the place of the lab store must not decide what is deleted.</summary>
+    [Theory]
+    [InlineData("store", "store")]
+    [InlineData("store", @"store\Labs")]
+    public void RefusesARootThatIsALink_OrIsBehindOne(string link, string root)
+    {
+        Directory.CreateDirectory(Path.Combine(_outside, "Labs", "lab1"));
+        Directory.CreateDirectory(Path.Combine(_outside, "lab1"));
+        if (!Junction(Path.Combine(_temp, link), _outside)) return;
+
+        var store = Path.Combine(_temp, root);
+        Assert.Contains("is a link", Assert.Throws<IOException>(() => SafeDelete.DeleteTree(Path.Combine(store, "lab1"), store)).Message);
+
+        Assert.True(Directory.Exists(Path.Combine(_outside, "Labs", "lab1")));
+        Assert.True(Directory.Exists(Path.Combine(_outside, "lab1")));
     }
 
     [Fact]

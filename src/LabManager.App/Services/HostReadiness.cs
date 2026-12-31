@@ -50,12 +50,14 @@ internal static class HostReadiness
 
     /// <summary>
     /// After a setup job, checks everything again, because one item often makes several capabilities work. Also starts
-    /// the AutomatedLab worker with a new AutomatedLab: it has the old one loaded, or could not start without one.
+    /// the AutomatedLab worker with a new AutomatedLab: it has the old one loaded, or could not start without one. And
+    /// reads the labs again: one that was not used before, because somebody else could change it, can be now.
     /// </summary>
     public static void OnJobFinished(JobSnapshot job)
     {
         if (job.Scope != HostSetup.Scope) return;
 
+        _ = App.Host.RefreshAsync();
         _ = Task.Run(async () =>
         {
             string? before;

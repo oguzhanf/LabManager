@@ -198,13 +198,6 @@ public static class ComputerCapabilities
                 with { Fixes = [setup.FixFor(HostSetup.AddSshClient)] };
     }
 
-    /// <summary>The drive to create the lab sources folder on: the one with the most free space, or null when none has enough.</summary>
-    public static string? DriveForLabSources(IEnumerable<HostVolume> volumes) =>
-        volumes.Where(v => v.FreeBytes >= LittleDisk && v.Name.Length >= 1 && char.IsAsciiLetter(v.Name[0]))
-            .OrderByDescending(v => v.FreeBytes)
-            .Select(v => v.Name[..1].ToUpperInvariant())
-            .FirstOrDefault();
-
     private static EvidenceOutcome Outcome(bool? found) => found switch
     {
         true => EvidenceOutcome.Pass,

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using LabManager.Core.Folders;
 using LabManager.Core.Networking;
 
 namespace LabManager.Core.Builder;
@@ -211,6 +212,8 @@ public static partial class LabDraftValidator
             if (!AbsolutePathPattern().IsMatch(draft.VmPath) || draft.VmPath.Any(char.IsControl)
                 || draft.VmPath.IndexOfAny(['<', '>', '"', '|', '?', '*']) >= 0)
                 error("The VM path must be a full path on a local drive, such as D:\\LabVMs.", "lab");
+            else if (LabFolderFinder.FindProblem(draft.VmPath) is { } problem)
+                error($"The machines cannot go to '{draft.VmPath}'. {problem}", "lab");
         }
 
         if (draft.OsDiskGb is < 20 or > 2000)

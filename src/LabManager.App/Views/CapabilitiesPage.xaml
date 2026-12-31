@@ -136,7 +136,21 @@
 
                                                         <StackPanel Spacing="4" Visibility="{x:Bind FixVisibility, Mode=OneWay}">
                                                             <TextBlock Text="What Lab Manager can do" Style="{StaticResource LmColumnHeaderStyle}" />
-                                                            <TextBlock Text="{x:Bind FixDescription, Mode=OneWay}" TextWrapping="Wrap" />
+                                                            <ItemsControl ItemsSource="{x:Bind Fixes, Mode=OneWay}">
+                                                                <ItemsControl.ItemsPanel>
+                                                                    <ItemsPanelTemplate>
+                                                                        <StackPanel Spacing="12" />
+                                                                    </ItemsPanelTemplate>
+                                                                </ItemsControl.ItemsPanel>
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate x:DataType="vm:FixItem">
+                                                                        <StackPanel Spacing="6">
+                                                                            <TextBlock Text="{x:Bind Description}" TextWrapping="Wrap" />
+                                                                            <Button Tag="{x:Bind}" Click="OnFixClick" Content="{x:Bind Title}" Visibility="{x:Bind ButtonVisibility}" />
+                                                                        </StackPanel>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
                                                         </StackPanel>
 
                                                         <StackPanel Spacing="6" Visibility="{x:Bind NeedsVisibility}">

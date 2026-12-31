@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using LabManager.Automation.Protocol;
 using LabManager.Core.Capabilities;
+using LabManager.Core.LabStore;
 using LabManager.Core.Plans;
 
 namespace LabManager.Automation;
@@ -49,6 +50,7 @@ public sealed class JobHost
     private const string WorkerProcessName = "powershell";
 
     private readonly WorkerHost _host;
+    private readonly ILabStore _labs;
     private readonly Func<int, DateTimeOffset?, bool> _isAlive;
     private readonly PlanRunnerProcess? _planRunner;
     private readonly IStateFiles _files;
@@ -61,17 +63,20 @@ public sealed class JobHost
     // A log only grows, so what was read from it holds until it does. Several readers use this at once.
     private readonly ConcurrentDictionary<string, (long Length, JobSnapshot Snapshot)> _read = new();
 
+    /// <param name="labs">Marks the labs whose definition others can change. No job starts for one of them.</param>
     /// <param name="planRunner">Starts plan jobs. Without it, plans cannot be started from here.</param>
     public JobHost(
         WorkerHost host,
+        ILabStore labs,
         Func<int, DateTimeOffset?, bool>? isProcessAlive = null,
         PlanRunnerProcess? planRunner = null)
-        : this(host, isProcessAlive, planRunner, new SecureStateFiles()) { }
+        : this(host, labs, isProcessAlive, planRunner, new SecureStateFiles()) { }
 
     internal JobHost(
-        WorkerHost host, Func<int, DateTimeOffset?, bool>? isProcessAlive, PlanRunnerProcess? planRunner, IStateFiles files)
+        WorkerHost host, ILabStore labs, Func<int, DateTimeOffset?, bool>? isProcessAlive, PlanRunnerProcess? planRunner, IStateFiles files)
     {
         _host = host;
+        _labs = labs;
         _planRunner = planRunner;
         _files = files;
         _processNames = planRunner is null ? [WorkerProcessName] : [WorkerProcessName, planRunner.ProcessName];
@@ -93,7 +98,8 @@ public sealed class JobHost
     // ---- start ----
 
     /// <exception cref="AccessDeniedException">An area the command changes is not at Manage.</exception>
-    public Task<string> StartJobAsync(
+    /// <exception cref="InvalidOperationException">For example, the definition of the lab is gone, or others can change it.</exception>
+    public async Task<string> StartJobAsync(
         string command,
         IReadOnlyDictionary<string, object?> parameters,
         IAccessPolicy access,
@@ -101,9 +107,11 @@ public sealed class JobHost
         TimeSpan? startTimeout = null)
     {
         EnsureMayStart(command, access);
-        return AzureCommands.Contains(command)
-            ? throw new InvalidOperationException($"'{command}' changes resources in Azure, so it only starts after a review.")
-            : StartCommandAsync(command, parameters, startTimeout, cancellationToken);
+        if (AzureCommands.Contains(command))
+            throw new InvalidOperationException($"'{command}' changes resources in Azure, so it only starts after a review.");
+
+        await EnsureDefinitionIsTrustedAsync(command, parameters, cancellationToken);
+        return await StartCommandAsync(command, parameters, startTimeout, cancellationToken);
     }
 
     /// <summary>
@@ -112,6 +120,7 @@ public sealed class JobHost
     /// </summary>
     /// <param name="review">What the command will do. AutomatedLab does it, so no executor applies this plan.</param>
     /// <exception cref="AccessDeniedException">An area the command or the plan changes is not at Manage.</exception>
+    /// <exception cref="InvalidOperationException">See <see cref="StartJobAsync"/>.</exception>
     public async Task<string> StartReviewedJobAsync(
         string command,
         IReadOnlyDictionary<string, object?> parameters,
@@ -123,6 +132,7 @@ public sealed class JobHost
     {
         EnsureMayStart(command, access);
         PlanGuard.EnsureCanApply(review, approval, access);
+        await EnsureDefinitionIsTrustedAsync(command, parameters, cancellationToken);
 
         await _startingPlan.WaitAsync(cancellationToken);
         try
@@ -143,6 +153,19 @@ public sealed class JobHost
             throw new ArgumentException($"'{command}' is not a job command.", nameof(command));
 
         foreach (var area in AreasOf(command)) access.RequireManage(area, "This job");
+    }
+
+    /// <summary>
+    /// AutomatedLab does what the definition of a lab says, so nobody else may be able to change it. A new lab has none
+    /// yet: its job writes it.
+    /// </summary>
+    private async Task EnsureDefinitionIsTrustedAsync(
+        string command, IReadOnlyDictionary<string, object?> parameters, CancellationToken cancellationToken)
+    {
+        if (parameters.GetValueOrDefault("labName") is not { } lab) return;
+
+        if (command is "DeployLab" or "DeployAzureLab") await TrustedDefinition.FindAsync(_labs, $"{lab}", cancellationToken);
+        else await TrustedDefinition.ReadAsync(_labs, $"{lab}", cancellationToken);
     }
 
     /// <summary>Two runs that both find something missing would both create it.</summary>

@@ -61,6 +61,16 @@ public sealed class AreaItem(AreaInfo info) : ObservableItem
 /// <summary>One observed fact.</summary>
 public sealed record EvidenceItem(StatusLook Look, string Label, string Value, string Source);
 
+/// <summary>Something that Lab Manager can do about a capability.</summary>
+/// <param name="hasButton">False when it is the only one: its button is in the header.</param>
+public sealed class FixItem(CapabilityFix fix, bool hasButton)
+{
+    internal CapabilityFix Fix { get; } = fix;
+    public string Title => Fix.Title;
+    public string Description => Fix.Description;
+    public Visibility ButtonVisibility { get; } = Show.If(hasButton);
+}
+
 /// <summary>A capability with its latest result. Updated in place, so an open one stays open.</summary>
 public sealed class CapabilityItem : ObservableItem
 {
@@ -104,10 +114,12 @@ public sealed class CapabilityItem : ObservableItem
     internal CapabilityLink? Link => _status.Report.Link;
     public string LinkTitle => Link?.Title ?? "";
 
+    /// <summary>The first one, for the header.</summary>
     internal CapabilityFix? Fix => _status.Report.Fixes.FirstOrDefault();
     public string FixTitle => Fix?.Title ?? "";
-    public string FixDescription => Fix?.Description ?? "";
     public Visibility FixVisibility => Show.IfAny(Fix);
+
+    public IReadOnlyList<FixItem> Fixes => _status.Report.Fixes.Select(f => new FixItem(f, hasButton: _status.Report.Fixes.Count > 1)).ToList();
 
     public string Checked => _status.CheckedAt is { } at ? $"Checked {Format.When(at)}" : "";
 

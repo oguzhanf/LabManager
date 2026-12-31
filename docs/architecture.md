@@ -8,7 +8,7 @@ Lab Manager is a WinUI 3 / .NET 10 app that sits on top of AutomatedLab and Hype
 |---|---|
 | `LabManager.App` | WinUI 3 shell: pages, view models, WebView2 graph host, one module per feature |
 | `LabManager.Core` | Lab model, lab-store reader, builder (draft, validator, script generator), graph, cleanup planner, capabilities and access levels, change plans |
-| `LabManager.HyperV` | Hyper-V inventory and operations through WMI, guest access, lab trust checks, what this computer needs and how to set it up |
+| `LabManager.HyperV` | Hyper-V inventory and operations through WMI, guest access, lab trust checks, the rights of the lab folders, what this computer needs and how to set it up |
 | `LabManager.Automation` | Worker client, job host, plan jobs, protocol, `worker.ps1` |
 | `LabManager.Agent` | AI assistant: chat client, tool loop, tools, endpoint policy |
 | `LabManager.Azure` | The Azure session: account, tenant, subscription and client |
@@ -91,11 +91,12 @@ dependency does not work is Blocked and names it. A fix only builds a change pla
 | `machines.console` | the Hyper-V tools are installed | add the tools |
 | `machines.capacity` | there is memory and disk space for another machine | |
 | `labs.automatedlab` | the newest known version is installed for all users | install it from the chosen source of modules |
-| `labs.definitions` | every lab definition can be read | |
-| `labs.sources` | the lab sources folder exists | download the folder |
+| `labs.definitions` | only administrators can read and change the lab definitions, and none is damaged | protect the folder, or take over a lab of somebody else |
+| `labs.sources` | the lab sources folder exists, and only administrators can change it | download or protect the folder |
+| `labs.machinefolder` | only administrators can change the disks of machines and the base images | protect the folder |
 | `labs.images` | there are ISOs, and they have been scanned | |
 | `labs.remoting` | this computer may connect to lab machines the way AutomatedLab does. No job loads a lab before that | let AutomatedLab change the settings |
-| `labs.deploy` | jobs can run, and Hyper-V, AutomatedLab, lab sources, images and remoting work | |
+| `labs.deploy` | jobs can run, and Hyper-V, AutomatedLab, the three folders, images and remoting work | |
 | `guests.direct` | an account for guests is stored | |
 | `guests.ssh` (optional) | the OpenSSH client is installed | add the client |
 | `hostscripts.run` | jobs can run | |
@@ -106,7 +107,8 @@ What works, but not fully, is Limited.
 
 The checks run shortly after the start, when the Capabilities page opens with old results, and after a setup job.
 Home and the menu say when something needs setup. `IsOptional` keeps a capability that many people never use out of
-both. The fixes for this computer are the plans of `HostSetup`, which one executor applies.
+both. The fixes for this computer are the plans of `HostSetup`, and those for the folders of labs are the plans of
+`FolderPlans`. See [Folders of labs](#folders-of-labs).
 
 Every area (`CapabilityArea`) has a level. Off hides its pages and assistant tools, View allows reading, Manage
 allows changes. Areas that cost money (Azure, hybrid links) start at View and all others at Manage. The levels are
@@ -202,11 +204,68 @@ The planner compares lab folders, Hyper-V objects and switches. It lists stale l
 configuration, flags items for review, and removes only items that pass trust checks. When a check cannot
 decide, the item is left alone.
 
+Files and folders are deleted with `SafeDelete`, also the disks of a machine and the definition of a lab. It checks the
+open file or folder and deletes that one. Deleting by path, as a script does, can end in another place when somebody puts
+a link into the path meanwhile. A disk behind a link is kept, and the result says so.
+
 ## State and trust
 
-State is in `%ProgramData%\LabManager`, owned by Administrators with an admin-only access list. Secrets for
-jobs go through a request file in that folder and are deleted after use. Lab files must pass a trust check
-before the app acts on them.
+State is in `%ProgramData%\LabManager`, owned by Administrators with an admin-only access list. A folder at that
+place that others own or can change is moved aside when the app starts, and so is every such file in it. Explorer gives
+an administrator full control of a folder and of everything in it when he looks into it and chooses Continue. The app
+takes that right away again as soon as it needs the folder. It does so for the user and for every other member of the
+group of administrators. An account that belongs to it only through another group counts as somebody else. Secrets for
+jobs go through a request file in that folder and are deleted after use. Lab files must pass a trust check before the app
+acts on them.
+
+The pages show every lab. `Backend.LabStore` marks those whose definition somebody besides administrators can change
+(`Lab.TrustProblem`), and they get the state `LabHealth.NotTrusted` with the reason. Such a lab has no actions that
+use its definition, and it cannot hide or rename a machine of another lab.
+
+Ask `TrustedDefinition.WhyNot` before you act on a value of a lab, or read the lab again with
+`TrustedDefinition.ReadAsync`. `JobHost` does so for every job on a lab. Only for a new deployment may the definition be
+missing. What writes to a lab file reads it through a `LabFileOpener`, which checks the file it opened.
+
+## Folders of labs
+
+AutomatedLab runs as administrator. It runs the scripts that a lab definition names and programs from the lab sources, and
+it builds machines on base images. So only administrators and Windows may change these folders:
+
+| Folder | Who can read it when it is new |
+|---|---|
+| Lab definitions, `%ProgramData%\AutomatedLab` | Administrators, because the definitions hold passwords |
+| Lab sources, `LabSources` on a drive | Every user |
+| Machines, `AutomatedLab-VMs` on a drive | Administrators. Every machine can read the base images, which are directly in the folder. Hyper-V gives each machine access to its own disks |
+
+- `FolderRules` has the rules and `FolderTree` reads and sets the rights. `folders.ps1` checks the same in a job, because
+  that starts later than the app looked. A test compares the two.
+- The app creates the folder for lab definitions when it starts, and the others when a lab needs them. Each has its
+  rights before anything is in it.
+- A folder that exists only changes through a plan of `FolderPlans`. It names the folder, its owner, the labs and the
+  machines in it. The rights of before are saved in the state folder, and the review has the command that sets them
+  again. A disk gets its new rights in one step, with an entry for its machine, so that the machine can still open it.
+- What is in the folder is used after the plan, also when other people could change it until then. So the review says what
+  to look at first, and that a file which somebody has open stays open until the computer restarts.
+- An item can refuse administrators. The plan turns on the privileges for backup and restore, with which they can set its
+  rights all the same.
+- What other people can change stops the jobs that use it. Every job on a lab uses its definition. Only those that
+  install something or create machines use the lab sources and the machine folder. What only other programs of the same
+  user can change is shown as Limited and stops nothing, because Windows does not keep these programs apart. For the
+  definition of a lab it counts as well.
+- A definition keeps full paths, also of the day it was made. A job that installs something checks what it names outside
+  the lab sources in the same way, with the folders above it. Whoever can rename one of these can put something else in
+  its place. Of what is on another computer, nobody can tell who may change it: only scripts that run on this computer
+  stop the job then. A lab whose own files are in another folder is not used. It is a copy, and AutomatedLab would work
+  with the original.
+- A job checks the definition again after it has written it, because by default everybody may add files to the lab store.
+- A lab that somebody else can change is shown and not used. A plan that protects the folder leaves it as it is, because
+  it would count as checked otherwise. It has a plan of its own, which says who could change it. Labs that only the user
+  himself can change are part of the plan for the folder: Explorer gives him rights on each of them when he looks into it.
+- The settings that are stored for AutomatedLab are not loaded, because other programs can change them. Every command to
+  the worker names the folders instead. `LabFolderService` takes what the user chose in Settings, which is in
+  `lab-folders.json` in the state folder, or else what it finds on the drives.
+- While AutomatedLab loads, it reads the samples in the lab sources, and it does not load when there is no such folder. So
+  it is loaded with a folder that has no samples, and also works on a new computer.
 
 ## Assistant
 

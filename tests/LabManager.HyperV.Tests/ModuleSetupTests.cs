@@ -1,6 +1,8 @@
 using LabManager.Core.Capabilities;
+using LabManager.Core.Folders;
 using LabManager.Core.Plans;
 using LabManager.Core.PowerShell;
+using LabManager.HyperV.Folders;
 using LabManager.HyperV.Guest;
 using LabManager.HyperV.Readiness;
 
@@ -132,8 +134,8 @@ public sealed class ModuleSetupTests
 }
 
 /// <summary>
-/// Installs and updates AutomatedLab for all users of this computer, the way the app does. For a computer that is thrown
-/// away afterwards: GitHub runs it when a commit message has [install] in it.
+/// Installs and updates AutomatedLab for all users of this computer, and sets up what else it needs, the way the app does.
+/// For a computer that is thrown away afterwards: GitHub runs it when a commit message has [install] in it.
 /// </summary>
 public sealed class ModuleInstallTests
 {
@@ -146,7 +148,7 @@ public sealed class ModuleInstallTests
     }
 
     [InstallFact]
-    public async Task AutomatedLab_IsInstalledAndUpdated_FromTheChosenSourceOnly()
+    public async Task AutomatedLab_IsInstalledAndUpdated_FromTheChosenSourceOnly_AndSetUp()
     {
         var state = Path.Combine(AppContext.BaseDirectory, $"state-{Guid.NewGuid():N}");
         var runner = new PowerShellProcessRunner(state);
@@ -175,6 +177,23 @@ public sealed class ModuleInstallTests
             // What the profile of the user had is as it was.
             Assert.Equal(before, File.Exists(RegisteredSources.DefaultPath) ? File.GetLastWriteTimeUtc(RegisteredSources.DefaultPath) : default);
             Assert.False((await setup.BuildPlanAsync(HostSetup.InstallAutomatedLab)).HasChanges);
+
+            // These steps load it, on a computer without LabSources. AutomatedLab reads the snippets of the user when it
+            // loads, and a broken one would stop it.
+            var snippets = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "automatedlab", "snippets");
+            Directory.CreateDirectory(snippets);
+            File.WriteAllText(Path.Combine(snippets, "AutomatedLab.Snippet.Broken.psd1"), "not PowerShell data");
+            var sources = Path.Combine(Path.GetPathRoot(Environment.SystemDirectory)!, "LabSources");
+            Assert.False(Directory.Exists(sources));
+            foreach (var (goal, folder) in new (SetupGoal, string?)[] { (HostSetup.AllowLabRemoting, null), (HostSetup.CreateLabSources, sources) })
+            {
+                var (result, _) = await ModuleSetupTests.ApplyAsync(await setup.BuildPlanAsync(goal, folder), runner);
+                Assert.True(result.Succeeded, result.Error);
+            }
+
+            Assert.True(Directory.Exists(Path.Combine(sources, "CustomRoles")));
+            var report = FolderTree.Inspect(sources, LabFolderKind.Sources, CancellationToken.None);
+            Assert.True(report.IsProtected, $"{report.Owner}; {string.Join(", ", report.ChangedBy)}; {string.Join(", ", report.Foreign.Take(5))}");
         }
         finally
         {

@@ -133,7 +133,7 @@ internal sealed class NewLabViewModel
             return Plan is { } plan
                 ? plan.Add.Count > 0 ? LabScriptGenerator.GenerateAdd(plan.Add, plan.Lab, plan.Media)
                     : plan.HasChanges ? string.Join(Environment.NewLine, LabModifyPlanner.Describe(plan)) : "Nothing has changed yet."
-                : Draft.Machines.Count == 0 ? "The lab has no machine yet." : LabScriptGenerator.GeneratePreview(Draft);
+                : Draft.Machines.Count == 0 ? "The lab has no machine yet." : LabScriptGenerator.GeneratePreview(Draft, Host.DefaultVmPath);
         }
         catch (ArgumentException ex)
         {
@@ -232,7 +232,7 @@ internal sealed class NewLabViewModel
             AvailableMemoryBytes = host is { AvailableMemoryBytes: > 0 } ? host.AvailableMemoryBytes : HostFacts.AvailableMemoryBytes(),
             LogicalProcessors = host is { LogicalProcessorCount: > 0 } ? host.LogicalProcessorCount : null,
             FreeBytesByVolume = host is { Volumes.Count: > 0 } ? host.Volumes.ToDictionary(v => v.Name, v => v.FreeBytes, StringComparer.OrdinalIgnoreCase) : HostFacts.FreeBytesByVolume(),
-            DefaultVmPath = host?.VirtualMachinePath ?? "",
+            DefaultVmPath = sources?.VmPath ?? Host.DefaultVmPath,
             ExistingVmNames = [.. overview.Labs.SelectMany(l => l.Machines).Concat(overview.UnmanagedMachines).Select(m => m.Name).Where(n => n.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase)],
             ExistingLabNames = [.. overview.Labs.Select(l => l.Name)],
             ExistingSwitchNames = [.. HostSwitches.Select(s => s.Name)],

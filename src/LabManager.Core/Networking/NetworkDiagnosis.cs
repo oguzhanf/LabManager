@@ -61,7 +61,7 @@ public static class NetworkDiagnosis
         [
             .. new[]
             {
-                CheckAddresses(plan), CheckNat(view), CheckLabs(view), CheckGateways(view), CheckSwitches(view), CheckAdapters(view),
+                CheckAddresses(view, plan), CheckNat(view), CheckLabs(view), CheckGateways(view), CheckSwitches(view), CheckAdapters(view),
                 CheckServices(view), CheckVlans(view), CheckPortMappings(view), CheckRoutes(view), CheckDuplicates(view), CheckNames(view), CheckUnknown(view, plan),
             }.SelectMany(f => f).OrderBy(f => f.Severity),
         ];
@@ -74,8 +74,10 @@ public static class NetworkDiagnosis
 
     // ---- addresses ----
 
-    private static IEnumerable<NetworkFinding> CheckAddresses(AddressPlan plan)
+    private static IEnumerable<NetworkFinding> CheckAddresses(NetworkOverview view, AddressPlan plan)
     {
+        var known = new Lazy<IReadOnlyList<AddressClaim>>(() => HostAddresses.From(view.Trusted).Claims);
+
         foreach (var overlap in plan.Overlaps.Where(o => o.IsConflict))
         {
             var (a, b) = (overlap.First, overlap.Second);
@@ -84,8 +86,8 @@ public static class NetworkDiagnosis
             var free = new[] { a, b }.Any(c => c.Zone == AddressClaim.HostZone) ? plan.FindFreeOnHost() : plan.FindFree();
 
             // A NAT range that is too wide can be made again. Everything else needs new addresses for its machines.
-            var labs = plan.Claims.Where(c => a.Holds.Contains(c.Network) && c.Use == AddressUse.Network).Select(c => c.Range).Distinct().ToList();
-            var smaller = a.Use == AddressUse.Container && labs.Count > 0 && Ipv4Prefix.Covering(labs) is var covering && !covering.Overlaps(b.Range) ? covering : (Ipv4Prefix?)null;
+            var labs = a.Use != AddressUse.Container ? [] : known.Value.Where(c => a.Holds.Contains(c.Network) && c.Use == AddressUse.Network).Select(c => c.Range).Distinct().ToList();
+            var smaller = labs.Count > 0 && Ipv4Prefix.Covering(labs) is var covering && !covering.Overlaps(b.Range) ? covering : (Ipv4Prefix?)null;
 
             yield return new NetworkFinding
             {
@@ -210,14 +212,31 @@ public static class NetworkDiagnosis
     private static HostSwitch? FindSwitch(NetworkOverview view, string name) =>
         view.Network.Switches.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>
+    /// The plan of a repair with values from lab files. They are looked up again, in the labs that nobody else can change:
+    /// a lab can be gone or be another one since the problem was found.
+    /// </summary>
+    /// <param name="labs">The labs that the finding is about.</param>
+    /// <param name="plan">Gets <see cref="NetworkOverview.Trusted"/>. Null when the values are not there.</param>
+    private static NetworkPlanPart FromLabs(NetworkOverview view, IEnumerable<string> labs, Func<NetworkOverview, NetworkPlanPart?> plan) =>
+        plan(view.Trusted) ?? NetworkPlanPart.Blocked(labs.Select(view.FindDistrust).FirstOrDefault(d => d is not null) ?? "The labs have changed since this problem was found. Check again.");
+
+    /// <summary>The adapters of the machines on this host, as their labs define them.</summary>
+    private static IEnumerable<(MachineOverview Machine, LabNetworkAdapter Adapter)> FindAdapters(NetworkOverview view) =>
+        view.Host.DistinctMachines.Where(m => m is { IsDeployed: true, Definition: not null }).SelectMany(m => m.Definition!.NetworkAdapters, (m, a) => (m, a));
+
+    private static bool IsOn(LabNetworkAdapter adapter, string switchName) => string.Equals(adapter.SwitchName, switchName, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>The machines whose gateway nobody has.</summary>
     private static IEnumerable<NetworkFinding> CheckGateways(NetworkOverview view)
     {
         var now = view.Network;
         if (!now.Knows(HostNetworkParts.Adapters | HostNetworkParts.Switches)) yield break;
 
-        var adapters = view.Host.DistinctMachines.Where(m => m is { IsDeployed: true, Definition: not null })
-            .SelectMany(m => m.Definition!.NetworkAdapters, (m, a) => (Machine: m, Adapter: a))
+        static Ipv4Prefix? FindRange(NetworkOverview view, string switchName, Ipv4Address address) =>
+            view.LabNetworksOn(switchName).Select(l => l.Range).FirstOrDefault(r => r?.Contains(address) == true);
+
+        var adapters = FindAdapters(view)
             .Where(x => !x.Adapter.UseDhcp && Ipv4Address.TryParse(x.Adapter.Ipv4Gateway, out _) && Ipv4Address.TryParse(x.Adapter.Ipv4Address, out _));
 
         foreach (var group in adapters.GroupBy(x => (Switch: x.Adapter.SwitchName.ToUpperInvariant(), x.Adapter.Ipv4Gateway)))
@@ -232,7 +251,7 @@ public static class NetworkDiagnosis
             if (ranges.Count > 0 && !now.AdaptersOn(hostSwitch).SelectMany(i => i.Addresses).Any(a => ranges.Any(r => r.Contains(a.Address.Address)))) continue;
 
             var names = group.Select(x => x.Machine.Name).Distinct().ToList();
-            var range = ranges.Where(r => r.Contains(gateway)).Select(r => (Ipv4Prefix?)r).FirstOrDefault();
+            var range = FindRange(view, switchName, gateway);
 
             yield return new NetworkFinding
             {
@@ -247,8 +266,10 @@ public static class NetworkDiagnosis
                     Seen("Gateway in the lab definition", gateway.ToString()),
                     Wrong("This host on the switch", string.Join(", ", now.AdaptersOn(hostSwitch).SelectMany(i => i.Addresses).Select(a => a.Address)) is { Length: > 0 } own ? own : "No address"),
                 ],
-                Repairs = range is { } network && now.AdaptersOn(hostSwitch).Any()
-                    ? [new NetworkRepair($"Give this host {gateway}", v => HostNetworkPlanner.SetHostAddress(v.Network, switchName, new Ipv4HostAddress(gateway, network.Length)))]
+                Repairs = range is not null && now.AdaptersOn(hostSwitch).Any()
+                    ? [new NetworkRepair($"Give this host {gateway}", v => FromLabs(v, group.Select(x => x.Machine.LabName), known =>
+                        FindRange(known, switchName, gateway) is { } network && FindAdapters(known).Any(x => IsOn(x.Adapter, switchName) && x.Adapter.Ipv4Gateway == group.Key.Ipv4Gateway)
+                            ? HostNetworkPlanner.SetHostAddress(v.Network, switchName, new Ipv4HostAddress(gateway, network.Length)) : null))]
                     : [],
                 ManualAction = range is null ? "Give the machines a gateway that is in their network." : null,
             };
@@ -369,6 +390,7 @@ public static class NetworkDiagnosis
         if (!now.Knows(HostNetworkParts.Switches | HostNetworkParts.Adapters | HostNetworkParts.SystemNetworks)) yield break;
 
         static string Text(int? vlanId) => vlanId is { } id ? $"VLAN {id}" : "no VLAN";
+        static int? Planned(LabNetworkAdapter plan) => plan.AccessVlanId > 0 ? plan.AccessVlanId : null;
         var live = new List<(HostSwitch Switch, int? VlanId)>();
 
         foreach (var machine in view.Host.DistinctMachines.Where(m => m is { Host: not null, Definition: not null }))
@@ -376,13 +398,13 @@ public static class NetworkDiagnosis
             foreach (var hostSwitch in now.Switches)
             {
                 var adapters = machine.Host!.NetworkAdapters.Where(a => string.Equals(a.SwitchId, hostSwitch.Id, StringComparison.OrdinalIgnoreCase)).ToList();
-                var planned = machine.Definition!.NetworkAdapters.Where(a => string.Equals(a.SwitchName, hostSwitch.Name, StringComparison.OrdinalIgnoreCase)).ToList();
+                var planned = machine.Definition!.NetworkAdapters.Where(a => IsOn(a, hostSwitch.Name)).ToList();
 
                 // With several on one switch nothing tells which is which.
                 if (adapters is not [var adapter] || planned is not [var plan] || adapter.VlanMode is not (VlanMode.Untagged or VlanMode.Access)) continue;
 
                 int? isIn = adapter.VlanMode == VlanMode.Access ? adapter.VlanId : null;
-                int? shouldBe = plan.AccessVlanId > 0 ? plan.AccessVlanId : null;
+                var shouldBe = Planned(plan);
                 live.Add((hostSwitch, isIn));
                 if (isIn == shouldBe) continue;
 
@@ -394,10 +416,9 @@ public static class NetworkDiagnosis
                     Title = $"'{machine.Name}' is in another VLAN than its lab defines.",
                     Detail = "It does not reach machines that are in the VLAN of the lab.",
                     Evidence = [Seen("Switch", hostSwitch.Name), Wrong("Is in", Text(isIn)), Expected("The lab defines", Text(shouldBe))],
-                    Repairs = [new NetworkRepair($"Set it to {Text(shouldBe)}", v => FromLab(v, machine.LabName, () =>
-                        v.Host.DistinctMachines.FirstOrDefault(m => m.Host?.Id == machine.Host.Id) is { Host: { } host } found && host.NetworkAdapters.FirstOrDefault(a => a.Id == adapter.Id) is { } current
-                            ? HostNetworkPlanner.SetMachineVlan(v, found, current, shouldBe)
-                            : NetworkPlanPart.Blocked($"'{machine.Name}' has no such adapter any more.")))],
+                    Repairs = [new NetworkRepair($"Set it to {Text(shouldBe)}", v => FromLabs(v, [machine.LabName], known =>
+                        FindAdapters(known).FirstOrDefault(x => x.Machine.Host?.Id == machine.Host.Id && IsOn(x.Adapter, hostSwitch.Name)) is ({ Host: { } host } found, { } wanted) && Planned(wanted) == shouldBe
+                        && host.NetworkAdapters.FirstOrDefault(a => a.Id == adapter.Id) is { } current ? HostNetworkPlanner.SetMachineVlan(v, found, current, shouldBe) : null))],
                 };
             }
         }
@@ -421,12 +442,6 @@ public static class NetworkDiagnosis
             };
         }
     }
-
-    /// <summary>For a repair whose values come from a lab file, which other people may be able to change.</summary>
-    private static NetworkPlanPart FromLab(NetworkOverview view, string labName, Func<NetworkPlanPart> plan) =>
-        view.Host.Labs.FirstOrDefault(l => l.Name == labName)?.Definition.TrustProblem is { } distrust
-            ? NetworkPlanPart.Blocked($"The definition of lab '{labName}' is not used, because other people can change it. {distrust}")
-            : plan();
 
     // ---- port mappings and routes ----
 
@@ -480,23 +495,21 @@ public static class NetworkDiagnosis
     {
         var now = view.Network;
 
-        var used = view.Host.DistinctMachines.Where(m => m is { IsDeployed: true, Definition: not null })
-            // What a machine reports counts more than what its lab planned: someone may have solved this already.
-            .SelectMany(m => m.Definition!.NetworkAdapters.Where(a => !a.UseDhcp && (m.Host!.GuestIpAddresses.Count == 0 || m.Host.GuestIpAddresses.Contains(a.Ipv4Address))),
-                (m, a) => (m.Name, a.SwitchName, a.Ipv4Address))
-            .Where(x => Ipv4Address.TryParse(x.Ipv4Address, out _)).ToList();
+        // What a machine reports counts more than what its lab planned: someone may have solved this already.
+        static IEnumerable<(MachineOverview Machine, LabNetworkAdapter Adapter)> FindUsed(NetworkOverview view) => FindAdapters(view).Where(x =>
+            !x.Adapter.UseDhcp && Ipv4Address.TryParse(x.Adapter.Ipv4Address, out _) && x.Machine.Host!.GuestIpAddresses is var reported && (reported.Count == 0 || reported.Contains(x.Adapter.Ipv4Address)));
 
-        foreach (var group in used.GroupBy(x => (Switch: x.SwitchName.ToUpperInvariant(), x.Ipv4Address)))
+        static Ipv4HostAddress? FindBetter(NetworkOverview view, string switchName) => view.LabNetworksOn(switchName).Select(view.FindHostAddress).FirstOrDefault(a => a is not null);
+
+        foreach (var group in FindUsed(view).GroupBy(x => (Switch: x.Adapter.SwitchName.ToUpperInvariant(), x.Adapter.Ipv4Address)))
         {
-            var names = group.Select(x => x.Name).Distinct().ToList();
+            var names = group.Select(x => x.Machine.Name).Distinct().ToList();
             var address = Ipv4Address.Parse(group.Key.Ipv4Address);
-            var switchName = group.First().SwitchName;
+            var switchName = group.First().Adapter.SwitchName;
             var own = FindSwitch(view, switchName) is { } hostSwitch ? now.AdaptersOn(hostSwitch).FirstOrDefault(i => i.Addresses.Any(a => a.Address.Address == address)) : null;
 
             if (own is not null)
             {
-                var better = view.LabNetworksOn(switchName).Select(view.FindHostAddress).FirstOrDefault(a => a is not null);
-
                 yield return new NetworkFinding
                 {
                     Id = $"address.host:{address}",
@@ -505,11 +518,11 @@ public static class NetworkDiagnosis
                     Title = $"This host and '{names[0]}' both have the address {address}.",
                     Detail = "Which of them answers is a matter of chance.",
                     Evidence = [Wrong($"This host on '{own.Name}'", address.ToString()), Wrong(names[0], address.ToString())],
-                    Repairs = better is { } free
-                        ? [new NetworkRepair($"Give this host {free}", v => v.Network.FindInterface(own.Id) is { } adapter
-                            ? HostNetworkPlanner.SetAddresses(v, own.Id, Ipv4Settings.From(adapter, v.Network) is var settings
-                                ? settings with { Addresses = [.. settings.Addresses.Where(a => a.Address != address), free] } : settings)
-                            : NetworkPlanPart.Blocked("The adapter is gone."))]
+                    Repairs = FindBetter(view, switchName) is { } free
+                        ? [new NetworkRepair($"Give this host {free}", v => FromLabs(v, group.Select(x => x.Machine.LabName), known =>
+                            FindUsed(known).Any(x => IsOn(x.Adapter, switchName) && x.Adapter.Ipv4Address == group.Key.Ipv4Address) && FindBetter(known, switchName) == free && v.Network.FindInterface(own.Id) is { } adapter
+                                ? HostNetworkPlanner.SetAddresses(v, own.Id, Ipv4Settings.From(adapter, v.Network) is var settings
+                                    ? settings with { Addresses = [.. settings.Addresses.Where(a => a.Address != address), free] } : settings) : null))]
                         : [],
                 };
             }
@@ -535,7 +548,8 @@ public static class NetworkDiagnosis
         if (!now.Knows(HostNetworkParts.NameRules)) yield break;
 
         static NetworkRepair Ask(LabDomain domain) =>
-            new($"Use the DNS servers of '{domain.LabName}'", v => FromLab(v, domain.LabName, () => HostNetworkPlanner.SetNameRule(v.Network, domain.Name, domain.Servers)));
+            new($"Use the DNS servers of '{domain.LabName}'", v => FromLabs(v, [domain.LabName], known =>
+                known.Domains.FirstOrDefault(d => d.Name == domain.Name) is { } live ? HostNetworkPlanner.SetNameRule(v.Network, live.Name, live.Servers) : null));
 
         foreach (var rule in now.NameRules.Where(r => r.IsOurs))
         {

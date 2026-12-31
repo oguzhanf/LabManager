@@ -77,6 +77,9 @@ internal static class MachineFacts
     /// <summary>What is unusual about the machine and what it means.</summary>
     public static IEnumerable<string> NotesOn(MachineOverview machine)
     {
+        var distrust = App.Host.FindLab(machine.LabName) is { Health: LabHealth.NotTrusted } lab ? lab.HealthDetail : null;
+        if (distrust is not null) yield return distrust;
+
         if (machine.HostStateUnknown)
             yield return machine.Platform switch
             {
@@ -90,7 +93,8 @@ internal static class MachineFacts
                          "which may not be the one you mean. Rename one of them.";
 
         if (machine.IsMissing)
-            yield return $"{machine.LabName} defines this machine, but it does not exist {Places.Of(machine.Platform)}. Install what remains of the lab to create it.";
+            yield return $"{machine.LabName} defines this machine, but it does not exist {Places.Of(machine.Platform)}."
+                + (distrust is null ? " Install what remains of the lab to create it." : "");
 
         if (machine.Azure?.IsBilledWhileOff == true)
             yield return "It was shut down from inside, so it keeps its hardware and Azure bills it as if it were running. Stop it here to give that back.";

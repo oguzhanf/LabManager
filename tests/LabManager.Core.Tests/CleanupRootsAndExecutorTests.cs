@@ -262,6 +262,18 @@ public class CleanupExecutorTests : IDisposable
     }
 
     [Fact]
+    public async Task ADiskThatIsStillThere_IsNamedInTheResult()
+    {
+        _hyperV.Kept.Add(@"D:\vms\scratch.vhdx (Could not be deleted: it is in use.)");
+        var vm = new CleanupAction { Kind = CleanupActionKind.RemoveVm, Target = "scratch", Description = "d", Destructive = true, DeleteDisks = true };
+
+        var result = Assert.Single((await Executor().ExecuteAsync([vm], Typed(vm))).Results);
+
+        Assert.True(result.Success);
+        Assert.Equal(@"VM removed. Kept: D:\vms\scratch.vhdx (Could not be deleted: it is in use.)", result.Message);
+    }
+
+    [Fact]
     public async Task UnavailableHyperV_FailsWithAClearMessage()
     {
         var executor = new CleanupExecutor(_roots, new UnavailableCleanupHyperV(), WriteLog, MemoryAccessStore.Policy());
@@ -316,6 +328,7 @@ public class CleanupExecutorTests : IDisposable
     private sealed class FakeHyperV : ICleanupHyperV
     {
         public List<string> Calls { get; } = [];
+        public List<string> Kept { get; } = [];
         public bool Fail { get; set; }
 
         private Task Record(string call)
@@ -325,7 +338,12 @@ public class CleanupExecutorTests : IDisposable
             return Task.CompletedTask;
         }
 
-        public Task RemoveVmAsync(string name, bool deleteDisks, CancellationToken ct = default) => Record($"removevm {name} {deleteDisks}");
+        public async Task<IReadOnlyList<string>> RemoveVmAsync(string name, bool deleteDisks, CancellationToken ct = default)
+        {
+            await Record($"removevm {name} {deleteDisks}");
+            return Kept;
+        }
+
         public Task RemoveSwitchAsync(string name, CancellationToken ct = default) => Record($"removeswitch {name}");
         public Task ConnectNicAsync(string vm, string adapter, string sw, CancellationToken ct = default) => Record($"connect {vm}/{adapter}/{sw}");
     }

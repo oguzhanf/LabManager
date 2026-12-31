@@ -32,7 +32,11 @@ internal static class Backend
 
     public static IAccessLevelStore AccessLevels { get; } = new SecureAccessLevelStore();
 
-    public static ILabStore LabStore { get; } = new LabStoreReader();
+    /// <summary>
+    /// For everything that shows labs. It marks those that others can change: see <see cref="TrustedDefinition"/>.
+    /// </summary>
+    public static ILabStore LabStore { get; } =
+        new CheckedLabStore(LabStoreReader.DefaultStorePath, LabTrustChecker.CreateOpener(LabStoreReader.DefaultStorePath));
 
     public static IHyperVInventory HyperVInventory { get; } = new HyperVInventory();
 
@@ -54,8 +58,11 @@ internal static class Backend
         new(new GuestCredentialStore(), labOfVm, access);
 
     /// <summary>Everything Cleanup looks at. Only reads.</summary>
-    public static Task<CleanupInventory> LoadCleanupInventoryAsync(CancellationToken cancellationToken) =>
-        new CleanupInventoryLoader().LoadAsync(cancellationToken);
+    public static async Task<CleanupInventory> LoadCleanupInventoryAsync(CancellationToken cancellationToken)
+    {
+        var folders = await Task.Run(() => FolderBackend.Folders.Current, cancellationToken);
+        return await new CleanupInventoryLoader(folders.Machines).LoadAsync(cancellationToken);
+    }
 
     /// <summary>Carries the assistant's requests. No redirects: one must never take the API key to another host.</summary>
     public static HttpMessageHandler CreateAssistantHandler() => new HttpClientHandler { AllowAutoRedirect = false };
