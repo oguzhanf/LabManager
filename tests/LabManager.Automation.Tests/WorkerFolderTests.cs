@@ -109,7 +109,7 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
                 "$kind $($script:FolderRights[$kind])"
                 foreach ($item in {{string.Join(", ", rights.Select(r => $"'{r}'"))}}) {
                     foreach ($directory in $true, $false) { "$kind $directory $item $((Get-OthersWhoCanChange -Sddl $item -Kind $kind -Directory:$directory) -join ' ')" }
-                    foreach ($drive in $true, $false) { "$kind above $drive $item $((Get-OthersWhoCanReplace -Sddl $item -Kind $kind -Drive:$drive) -join ' ')" }
+                    foreach ($drive in $true, $false) { foreach ($missing in $true, $false) { "$kind above $drive $missing $item $((Get-OthersWhoCanReplace -Sddl $item -Kind $kind -Drive:$drive -Missing:$missing) -join ' ')" } }
                 }
             }
             """);
@@ -124,7 +124,8 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
                 foreach (var directory in new[] { true, false })
                     expected.Add($"{kind} {directory} {item} {string.Join(' ', rules.OthersWhoCanChange(new RawSecurityDescriptor(item), directory))}".Trim());
                 foreach (var drive in new[] { true, false })
-                    expected.Add($"{kind} above {drive} {item} {string.Join(' ', rules.OthersWhoCanReplace(new RawSecurityDescriptor(item), drive))}".Trim());
+                    foreach (var missing in new[] { true, false })
+                        expected.Add($"{kind} above {drive} {missing} {item} {string.Join(' ', rules.OthersWhoCanReplace(new RawSecurityDescriptor(item), drive, missing))}".Trim());
             }
         }
 
@@ -147,6 +148,7 @@ public sealed class WorkerFolderTests : IClassFixture<WorkerFunctions>, IDisposa
         foreach (var (folder, kind) in new[]
                  {
                      ("AutomatedLab", LabFolderKind.Definitions), (@"AutomatedLab\Labs", LabFolderKind.Definitions),
+                     (@"AutomatedLab\Assets", LabFolderKind.Definitions), (@"AutomatedLab\Stores", LabFolderKind.Definitions),
                      (@"AutomatedLab\Labs\lab1", LabFolderKind.Definitions), ("Machines", LabFolderKind.Machines),
                  })
         {

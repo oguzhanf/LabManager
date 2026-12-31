@@ -211,6 +211,18 @@ function Find-ProblemInFolder {
     $null
 }
 
+function Find-ProblemWith {
+    <#
+    .SYNOPSIS
+        The first problem with a file, or with a folder and everything below it, as a sentence, or $null.
+    #>
+    param([System.IO.FileSystemInfo]$Item, [string]$Kind)
+
+    if ($Item -is [System.IO.DirectoryInfo]) { return Find-ProblemInFolder -Path $Item.FullName -Kind $Kind }
+    $problem = Find-FolderProblem -Item $Item -Kind $Kind
+    if ($problem) { "'$($Item.FullName)' $problem." } else { $null }
+}
+
 function Find-ProblemAt {
     <#
     .SYNOPSIS
@@ -221,9 +233,7 @@ function Find-ProblemAt {
 
     $isThere = Test-Path -LiteralPath $Path
     if ($isThere) {
-        $item = Get-Item -LiteralPath $Path -Force
-        if ($item -is [System.IO.DirectoryInfo]) { $problem = Find-ProblemInFolder -Path $Path -Kind $Kind }
-        else { $problem = Find-FolderProblem -Item $item -Kind $Kind; if ($problem) { $problem = "'$Path' $problem." } }
+        $problem = Find-ProblemWith -Item (Get-Item -LiteralPath $Path -Force) -Kind $Kind
         if ($problem) { return $problem }
     }
 
@@ -271,6 +281,44 @@ function New-LabFolder {
     (New-Object System.IO.DirectoryInfo($Path)).Create($rights)
 }
 
+function Assert-LabStore {
+    <#
+    .SYNOPSIS
+        Stops when somebody else can change the folder where AutomatedLab keeps the labs, and files of its own. Creates what
+        is missing. LabStoreFolder.cs checks the same before a setup step loads AutomatedLab.
+    .DESCRIPTION
+        AutomatedLab writes product keys to Assets as soon as it is loaded, and lists to Stores later, all as administrator.
+        A link there would lead it to other files. Labs of other people do not count: no job uses them.
+    .PARAMETER Again
+        The job has changed something since it checked the first time.
+    #>
+    param([switch]$Again)
+
+    $what = "Open Capabilities, 'Lab definitions', to see what can be done.$(if (-not $Again) { ' Nothing was changed.' })"
+    $root = Join-Path $env:ProgramData 'AutomatedLab'
+    foreach ($name in 'Labs', 'Assets', 'Stores') {
+        if (-not (Test-Path -LiteralPath "$root\$name")) { New-LabFolder -Path "$root\$name" -Kind 'Definitions' }
+    }
+
+    foreach ($folder in $root, "$root\Labs") {
+        $problem = Find-FolderProblem -Item (Get-Item -LiteralPath $folder -Force) -Kind 'Definitions'
+        if ($problem) { throw "The folder with the labs, '$folder', $problem. AutomatedLab runs the scripts that a lab names as administrator, so no job uses these labs. $what" }
+    }
+
+    # Everything else is of AutomatedLab.
+    $why = 'AutomatedLab writes there as administrator, so no job uses it.'
+    foreach ($item in (Get-Item -LiteralPath $root -Force).GetFileSystemInfos()) {
+        $problem = if ($item.Name -ne 'Labs') { Find-ProblemWith -Item $item -Kind 'Definitions' }
+        if ($problem) { throw "$problem $why $what" }
+    }
+
+    # It creates these when they are missing. By default everybody may add something to the folder, and could do that first.
+    foreach ($file in 'ProductKeys.xml', 'ProductKeysCustom.xml') {
+        $problem = Find-ProblemAt -Path "$root\Assets\$file" -Kind 'Definitions'
+        if ($problem) { throw "$problem $why $what" }
+    }
+}
+
 function Assert-TrustedLab {
     <#
     .SYNOPSIS
@@ -284,17 +332,11 @@ function Assert-TrustedLab {
     param([string]$LabName, [switch]$Again)
 
     Assert-LabName -Name $LabName
+    Assert-LabStore -Again:$Again
     $unchanged = if ($Again) { '' } else { ' Nothing was changed.' }
     $what = "Open Capabilities, 'Lab definitions', to see what can be done.$unchanged"
 
-    $store = Split-Path -Path (Get-LabStorePath -LabName $LabName) -Parent
-    foreach ($folder in (Split-Path -Path $store -Parent), $store) {
-        if (-not (Test-Path -LiteralPath $folder)) { New-LabFolder -Path $folder -Kind 'Definitions' }
-        $problem = Find-FolderProblem -Item (Get-Item -LiteralPath $folder -Force) -Kind 'Definitions'
-        if ($problem) { throw "The folder with the labs, '$folder', $problem. AutomatedLab runs the scripts that a lab names as administrator, so no job uses these labs. $what" }
-    }
-
-    $lab = Join-Path $store $LabName
+    $lab = Get-LabStorePath -LabName $LabName
     if (-not (Test-Path -LiteralPath $lab)) { return }
 
     $problem = Find-ProblemInFolder -Path $lab -Kind 'Definitions'

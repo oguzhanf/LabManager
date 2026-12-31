@@ -260,6 +260,10 @@ machine that runs writes the files of a checkpoint itself. Each can change what 
   that starts later than the app looked. A test compares the two.
 - The app creates the folder for lab definitions when it starts, and the others when a lab needs them. Each has its
   rights before anything is in it.
+- AutomatedLab keeps files of its own beside the labs, in `Assets` and `Stores`. It writes there as administrator as soon
+  as it is loaded, and a link would lead it to other files. So `Assert-LabStore` looks at them before the worker or a job
+  loads it, and `LabStoreFolder` before a setup step does. A script gets AutomatedLab loaded in the same way when it calls
+  one of its commands. While the check fails, the worker does not start. The check under Capabilities needs no worker.
 - A folder that exists only changes through a plan of `FolderPlans`. It names the folder, its owner, the labs and the
   machines in it. The rights of before are saved in the state folder, and the review has the command that sets them
   again. A disk gets its new rights in one step, with an entry for its machine, so that the machine can still open it.

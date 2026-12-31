@@ -434,6 +434,7 @@ function Import-AutomatedLab {
         throw 'AutomatedLab is not installed for all users of this computer. Open Capabilities to install it.'
     }
 
+    Assert-LabStore   # it writes there while it loads
     $prepare = Disable-StoredSettings -Module $settings
     Import-Module -Name $settings.Path -ErrorAction Stop
 
@@ -1731,8 +1732,10 @@ function Import-JobModules {
     #>
     param([string]$Command, [hashtable]$Parameters)
 
-    # A script only gets it when it asks.
-    if ($Command -ne 'RunScript' -or ($Parameters.ContainsKey('importAutomatedLab') -and [bool]$Parameters['importAutomatedLab'])) {
+    # A script only gets it when it asks, or when it calls one of its commands. PowerShell would load it then by itself, and
+    # nothing would be checked before.
+    $isAsked = $Command -ne 'RunScript' -or ($Parameters.ContainsKey('importAutomatedLab') -and [bool]$Parameters['importAutomatedLab'])
+    if ($isAsked -or ("$($Parameters['script'])" -match '(?i)\b[a-z]+-(Lab|LW)|AutomatedLab' -and (Get-InstalledAutomatedLab))) {
         Import-AutomatedLab
         Set-LabFolders -Parameters $Parameters
         return

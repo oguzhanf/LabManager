@@ -227,7 +227,8 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
     /// Says which folder above this one is a link or can be renamed by somebody else, and what helps. The path would then
     /// lead to something else. Null when there is none.
     /// </summary>
-    public string? FindProblemAbove(string path)
+    /// <param name="isMissing">The file or folder is not there, and nobody else may be able to create it.</param>
+    public string? FindProblemAbove(string path, bool isMissing = false)
     {
         for (var above = Path.GetDirectoryName(path.TrimEnd('\\')); above is not null; above = Path.GetDirectoryName(above))
         {
@@ -235,8 +236,39 @@ public sealed class FolderTree(LabFolderKind kind, string administrators = AclTr
 
             using var item = FolderItem.Open(above, toChange: false);
             if (item.IsLink) return $"'{above}' is a link to another place. Use the folder that it leads to.";
-            if (_rules.OthersWhoCanReplace(item.Rights, isDrive: Path.GetPathRoot(above) == above).FirstOrDefault() is { } who)
-                return $"'{above}' can be renamed by {Accounts.Describe([who])}, and another folder put in its place. Let only administrators change it.";
+            if (_rules.OthersWhoCanReplace(item.Rights, isDrive: Path.GetPathRoot(above) == above, isMissing).FirstOrDefault() is { } who)
+            {
+                return isMissing ? $"'{path}' does not exist, and can be created by {Accounts.Describe([who])}."
+                    : $"'{above}' can be renamed by {Accounts.Describe([who])}, and another folder put in its place. Let only administrators change it.";
+            }
+
+            isMissing = false;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The first link in a folder, or the first item that somebody else can change, as a sentence. The folder itself counts
+    /// as well. Null when there is none.
+    /// </summary>
+    /// <param name="path">A folder, or a single file.</param>
+    /// <param name="isAlone">What is in the folder does not count.</param>
+    public string? FindOpenItem(string path, bool isAlone = false)
+    {
+        var items = new Stack<string>([path]);
+        while (items.TryPop(out var next))
+        {
+            try
+            {
+                using var item = FolderItem.Open(next, toChange: false);
+                if (item.IsLink) return $"'{next}' is a link to another place.";
+                if (_rules.OthersWhoCanChange(item.Rights, item.IsDirectory).FirstOrDefault() is { } who) return $"'{next}' can be changed by {Accounts.Describe([who])}.";
+                foreach (var found in item.IsDirectory && !isAlone ? Directory.GetFileSystemEntries(next) : []) items.Push(found);
+            }
+            catch (Win32Exception ex) when (FolderItem.IsGone(ex)) { }
+            catch (DirectoryNotFoundException) { }
+            catch (Exception ex) when (ex is Win32Exception or UnauthorizedAccessException) { return ex.Message; }
         }
 
         return null;

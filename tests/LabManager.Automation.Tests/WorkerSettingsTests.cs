@@ -40,13 +40,51 @@ public sealed class WorkerSettingsTests : IDisposable
         if (!OperatingSystem.IsWindows()) return;
 
         var answers = await RunAsync("""
-            Import-JobModules -Command 'RunScript' -Parameters @{ script = 'Get-Lab' }
+            Import-JobModules -Command 'RunScript' -Parameters @{ script = '& $command' }
             "loaded before the script: $(@(Get-Module AutomatedLab).Count)"
             Import-Module AutomatedLab
             Get-UsedSettings
             """);
 
         Assert.Equal(["loaded before the script: 0", "none"], answers);
+    }
+
+    /// <summary>PowerShell would load it at the first command, and nobody would look first at the folder that it writes to.</summary>
+    [Theory]
+    [InlineData("Get-LabVM | Start-VM", 1)]
+    [InlineData("Restart-Service vmms", 0)]
+    public async Task AScriptThatCallsAutomatedLab_FindsItLoaded(string script, int loaded)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        Assert.Equal([$"{loaded}"], await RunAsync($$"""
+            Import-JobModules -Command 'RunScript' -Parameters @{ script = '{{script}}' }
+            @(Get-Module AutomatedLab).Count
+            """));
+    }
+
+    /// <summary>It writes product keys while it is loaded, as administrator. A link would lead it to another file.</summary>
+    [Theory]
+    [InlineData("$null = New-Item -ItemType Junction -Path $store\\Stores -Target $other", "Stores' is a link to another place.")]
+    [InlineData("$null = icacls $store /grant '*S-1-5-32-545:(OI)(CI)M'", "AutomatedLab', can be changed by every user of this computer.")]
+    [InlineData("Set-Content $store\\Assets\\x.xml x; $null = icacls $store\\Assets\\x.xml /grant '*S-1-5-32-545:M'", @"Assets\x.xml' can be changed by every user of this computer.")]
+    [InlineData("$null = icacls $store\\Assets /grant '*S-1-5-32-545:(WD)'", @"Assets\ProductKeys.xml' does not exist, and can be created by every user of this computer.")]
+    [InlineData("$null = New-Item -ItemType Directory $store\\Labs\\lab2; $null = icacls $store\\Labs\\lab2 /grant '*S-1-5-32-545:(OI)(CI)M'", null)] // no job uses it
+    public async Task WhenOthersCanChangeWhereAutomatedLabWrites_ItIsNotLoaded(string change, string? because)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var answers = await RunAsync($$"""
+            $store = "$folder\AutomatedLab"; $other = "$folder\elsewhere"
+            $null = New-Item -ItemType Directory $store\Assets, $other
+            {{change}}
+            try { Import-AutomatedLab } catch { "$_" }
+            "loaded: $(@(Get-Module AutomatedLab).Count)"
+            if (Test-Path $store\Stores) { if ((Get-Item $store\Stores).LinkType) { [System.IO.Directory]::Delete("$store\Stores") } }
+            """);
+
+        Assert.Equal(because is null ? "loaded: 1" : "loaded: 0", answers[^1]);
+        if (because is not null) Assert.Contains(because, Assert.Single(answers[..^1]));
     }
 
     [Fact]

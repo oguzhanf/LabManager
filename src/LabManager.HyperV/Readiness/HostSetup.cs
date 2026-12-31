@@ -48,7 +48,8 @@ public sealed record SetupPayload
 
 /// <summary>Everything the app can set up on this computer, and the plans that do it.</summary>
 /// <param name="modules">Where modules come from now. Null for the PowerShell Gallery.</param>
-public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceState>? modules = null)
+/// <param name="labStore">Another one only in tests.</param>
+public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceState>? modules = null, LabStoreFolder? labStore = null)
 {
     public const string PlanKind = "host.setup";
 
@@ -404,6 +405,7 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
     {
         if (item == LabSources && PlanJson.FromElement<SetupPayload>(payload).Folder is { } folder && new FolderTree(LabFolderKind.Sources).FindProblemAbove(folder) is { } above)
             throw new InvalidOperationException($"'{folder}' cannot be protected: {above}");
+        if (item.ApplyScript.Contains(ImportAutomatedLab, StringComparison.Ordinal)) (labStore ?? LabStoreFolder.OfThisComputer).Prepare();
 
         return RunAsync(item, item.ApplyScript, payload, TimeSpan.FromMinutes(60), needsCleanProfile: item.From is not null, cancellationToken);
     }
@@ -442,9 +444,10 @@ public sealed class HostSetup(IHyperVProcessRunner runner, Func<ModuleSourceStat
 }
 
 /// <summary>Applies setup plans, one item after the other, in the process of the plan job.</summary>
-public sealed class HostSetupExecutor(IHyperVProcessRunner runner) : IPlanExecutor
+/// <param name="labStore">Another one only in tests.</param>
+public sealed class HostSetupExecutor(IHyperVProcessRunner runner, LabStoreFolder? labStore = null) : IPlanExecutor
 {
-    private readonly HostSetup _setup = new(runner);
+    private readonly HostSetup _setup = new(runner, labStore: labStore);
 
     public Task<StepCheck> CheckAsync(ChangeStep step, PlanContext context, CancellationToken cancellationToken) =>
         _setup.CheckAsync(HostSetup.Find(step.Id), PayloadOf(context), cancellationToken);

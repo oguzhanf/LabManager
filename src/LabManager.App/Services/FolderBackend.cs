@@ -33,7 +33,7 @@ internal static class FolderBackend
     {
         if (!AppServices.Access.CanManage(CapabilityArea.Labs)) return;
 
-        try { new FolderTree(LabFolderKind.Definitions).Create(LabStoreReader.DefaultStorePath); }
+        try { LabStoreFolder.OfThisComputer.Create(); }
         catch (Exception ex) { App.Log($"The folder for lab definitions was not created: {ex}"); } // the first job tries again
     }
 }

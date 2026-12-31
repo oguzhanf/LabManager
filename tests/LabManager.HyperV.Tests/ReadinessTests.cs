@@ -7,6 +7,7 @@ using LabManager.Core.Folders;
 using LabManager.Core.Models;
 using LabManager.Core.Plans;
 using LabManager.Core.PowerShell;
+using LabManager.HyperV.Folders;
 using LabManager.HyperV.Guest;
 using LabManager.HyperV.Readiness;
 
@@ -200,13 +201,60 @@ public class ReadinessTests
     [InlineData(2, PlanOutcome.Failed)]
     public async Task AStepWhoseProcessEndsInTheMiddle_IsTriedOnceMore(int ends, PlanOutcome expected)
     {
+        using var folder = new RightsFolder();
         var runner = new SetupRunner { Ends = ends };
-        var plan = await new HostSetup(runner).BuildPlanAsync(HostSetup.AllowLabRemoting);
-        var result = await new PlanRunner(new FixedAccess(AccessLevel.Manage))
-            .RunAsync(plan, new PlanApproval(plan.Id), new HostSetupExecutor(runner), null, null, CancellationToken.None);
 
-        Assert.Equal(expected, result.Outcome);
+        Assert.Equal(expected, (await AllowLabRemotingAsync(runner, folder)).Outcome);
         Assert.Equal(["remoting:labs", "remoting:labs"], runner.Applied);
+    }
+
+    /// <summary>A step that loads AutomatedLab, with a lab store below a temporary folder.</summary>
+    private static async Task<PlanResult> AllowLabRemotingAsync(SetupRunner runner, RightsFolder folder)
+    {
+        var plan = await new HostSetup(runner).BuildPlanAsync(HostSetup.AllowLabRemoting);
+        return await new PlanRunner(new FixedAccess(AccessLevel.Manage))
+            .RunAsync(plan, new PlanApproval(plan.Id), new HostSetupExecutor(runner, new LabStoreFolder(folder["AutomatedLab"], RightsFolder.Me)), null, null, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task BeforeAStepLoadsAutomatedLab_TheFoldersItWritesToHaveTheirRights()
+    {
+        using var folder = new RightsFolder();
+        var runner = new SetupRunner();
+
+        Assert.Equal(PlanOutcome.Succeeded, (await AllowLabRemotingAsync(runner, folder)).Outcome);
+
+        Assert.Equal(["Assets", "Labs", "Stores"], Directory.GetDirectories(folder["AutomatedLab"]).Select(d => Path.GetFileName(d)).Order());
+        Assert.True(folder.Inspect("AutomatedLab", LabFolderKind.Definitions).IsProtected);
+        Assert.Equal(["remoting:labs"], runner.Applied);
+    }
+
+    /// <summary>AutomatedLab writes product keys while it is loaded, as administrator. A link would lead it to another file.</summary>
+    [Theory]
+    [InlineData("link", @"AutomatedLab\Stores' is a link to another place.")]
+    [InlineData("folder", @"AutomatedLab' can be changed by every user of this computer.")]
+    [InlineData("file", @"AutomatedLab\Assets\x.xml' can be changed by every user of this computer.")]
+    [InlineData("missing", @"AutomatedLab\Assets\ProductKeys.xml' does not exist, and can be created by every user of this computer.")]
+    [InlineData("lab", null)] // nothing uses a lab of somebody else
+    public async Task AStepThatLoadsAutomatedLab_ChangesNothing_WhenOthersCanChangeWhereItWrites(string what, string? problem)
+    {
+        using var folder = new RightsFolder();
+        Directory.CreateDirectory(folder[@"AutomatedLab\Assets"]);
+        switch (what)
+        {
+            case "link": folder.Write(@"elsewhere\x.txt"); folder.Link(@"AutomatedLab\Stores", "elsewhere"); break;
+            case "folder": folder.Allow("AutomatedLab", FileSystemRights.Modify); break;
+            case "file": folder.Write(@"AutomatedLab\Assets\x.xml"); folder.Allow(@"AutomatedLab\Assets\x.xml", FileSystemRights.Modify); break;
+            case "missing": folder.Allow(@"AutomatedLab\Assets", FileSystemRights.CreateFiles); break;
+            case "lab": folder.Write(@"AutomatedLab\Labs\lab2\Lab.xml"); folder.Allow(@"AutomatedLab\Labs\lab2", FileSystemRights.Modify); break;
+        }
+
+        var runner = new SetupRunner();
+        var result = await AllowLabRemotingAsync(runner, folder);
+
+        Assert.Equal(problem is null, result.Succeeded);
+        Assert.Equal(problem is null ? ["remoting:labs"] : [], runner.Applied);
+        if (problem is not null) Assert.Contains(problem, result.Error);
     }
 
     [Fact]

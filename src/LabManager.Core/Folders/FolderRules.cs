@@ -107,10 +107,11 @@ public sealed class FolderRules(LabFolderKind kind, string administrators = AclT
 
     /// <summary>Who else can rename a folder above a lab folder, and then put another one in its place.</summary>
     /// <param name="isDrive">A drive cannot be renamed, but what is directly on it can.</param>
-    public IReadOnlyList<string> OthersWhoCanReplace(RawSecurityDescriptor above, bool isDrive)
+    /// <param name="isMissing">What should be in the folder is not there, so whoever may add something can create it.</param>
+    public IReadOnlyList<string> OthersWhoCanReplace(RawSecurityDescriptor above, bool isDrive, bool isMissing = false)
     {
         var owner = above.Owner?.Value ?? Everyone;
-        var others = OthersWith(above, 0x40 | 0x40000 | 0x80000 | All | (isDrive ? 0 : 0x10000 | AllWrite));
+        var others = OthersWith(above, 0x40 | 0x40000 | 0x80000 | All | (isDrive ? 0 : 0x10000 | AllWrite) | (isMissing ? 0x2 | 0x4 | AllWrite : 0));
         return IsOther(owner) ? [owner, .. others.Where(o => o != owner)] : others;
     }
 
