@@ -85,6 +85,23 @@ jobs:
         if: ${{ !cancelled() }}
         run: .github/scripts/live.ps1 -ShowOutput
 
+  networks:
+    name: Networks of a real host
+    if: contains(github.event.head_commit.message, '[live]') || contains(github.event.head_commit.message, '[networks]')
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Change its networks like the app does
+        env:
+          LABMANAGER_LIVE_CHANGES: 1
+        run: .github/scripts/build.ps1 -Tests HyperV -Named RawDataLiveTests
+      - name: Show what these tests wrote
+        if: ${{ !cancelled() }}
+        run: .github/scripts/live.ps1 -ShowOutput
+
   sample:
     name: Sample build
     runs-on: windows-2025
