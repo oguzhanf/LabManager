@@ -346,19 +346,72 @@ public class SshTests : IDisposable
         Assert.Contains("StrictHostKeyChecking=accept-new", spec.Arguments);
     }
 
+    /// <summary>Started alone, or through the shell, ssh could end up in a terminal with a program and settings of the user.</summary>
     [Fact]
-    public void Interactive_session_prefers_windows_terminal_and_has_no_batch_mode()
+    public void Interactive_session_has_the_console_window_of_windows_and_no_batch_mode()
     {
-        var keys = Keys();
-        var wt = SshLauncher.BuildInteractive(keys, "10.0.0.9", "admin", "vm1", @"C:\wt.exe");
-        Assert.Equal(@"C:\wt.exe", wt.FileName);
-        Assert.Equal(["new-tab", "--title", "vm1"], wt.ArgumentList.Take(3));
-        Assert.DoesNotContain("BatchMode=yes", wt.ArgumentList);
-        Assert.Equal("admin@10.0.0.9", wt.ArgumentList[^1]);
+        var start = SshLauncher.BuildInteractive(Keys(), "10.0.0.9", "admin");
 
-        var plain = SshLauncher.BuildInteractive(keys, "10.0.0.9", "admin", "vm1", null);
-        Assert.EndsWith("ssh.exe", plain.FileName);
-        Assert.True(plain.UseShellExecute);
+        Assert.Equal(Path.Combine(Environment.SystemDirectory, "conhost.exe"), start.FileName);
+        Assert.False(start.UseShellExecute);
+        Assert.Equal(["--", SshLauncher.SshPath, "-F", "none"], start.ArgumentList.Take(4));
+        Assert.DoesNotContain("BatchMode=yes", start.ArgumentList);
+        Assert.Equal(["--", "admin@10.0.0.9"], start.ArgumentList.TakeLast(2));
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern nint GetStdHandle(int which);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern bool SetStdHandle(int which, nint handle);
+
+    /// <summary>
+    /// Only on GitHub, because a window opens. A script takes the place of ssh and writes down what it gets. A test has
+    /// pipes as standard handles, like an app that was started by a script.
+    /// </summary>
+    [Fact]
+    public async Task The_console_window_passes_all_arguments_on()
+    {
+        if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true") return;
+
+        var script = Path.Combine(_dir, "ssh.cmd");
+        File.WriteAllText(script, "@>\"%~dp0arguments.txt\" echo %*");
+        var start = SshLauncher.BuildInteractive(Keys(), "10.0.0.9", "admin");
+        start.ArgumentList[start.ArgumentList.IndexOf(SshLauncher.SshPath)] = script;
+
+        int[] standard = [-10, -11, -12];
+        var handles = standard.Select(GetStdHandle).ToList();
+        LabManager.Core.Security.ProcessEnvironment.DropStandardHandles();
+        try
+        {
+            using var window = System.Diagnostics.Process.Start(start)!;
+            await window.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(1));
+        }
+        finally
+        {
+            foreach (var (which, handle) in standard.Zip(handles)) SetStdHandle(which, handle);
+        }
+
+        Assert.Equal(string.Join(' ', start.ArgumentList.Skip(2)), File.ReadAllText(Path.Combine(_dir, "arguments.txt")).Trim());
+    }
+
+    /// <summary>Asks ssh itself: its defaults do not show in the arguments.</summary>
+    [Fact]
+    public async Task Ssh_knows_only_the_settings_and_host_keys_of_the_app()
+    {
+        if (!File.Exists(SshLauncher.SshPath)) return;
+
+        var keys = Keys();
+        var spec = SshLauncher.BuildRunCommand(keys, "10.0.0.9", "root", "id");
+        Assert.Equal(["-F", "none"], spec.Arguments.Take(2));
+
+        var settings = new List<string>();
+        var result = await GuestProcess.RunAsync(spec with { Arguments = ["-G", .. spec.Arguments] }, settings.Add, TimeSpan.FromMinutes(1), CancellationToken.None);
+
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        foreach (var name in new[] { "userknownhostsfile", "globalknownhostsfile" })
+            Assert.Equal($"{name} {keys.KnownHostsPath}", Assert.Single(settings, s => s.StartsWith(name + " ", StringComparison.Ordinal)));
+        Assert.Contains("identityagent none", settings);
     }
 
     [Theory]
@@ -373,7 +426,7 @@ public class SshTests : IDisposable
     public void Hostile_addresses_are_rejected(string address)
     {
         var keys = Keys();
-        Assert.Throws<ArgumentException>(() => SshLauncher.BuildInteractive(keys, address, "admin", "vm", @"C:\wt.exe"));
+        Assert.Throws<ArgumentException>(() => SshLauncher.BuildInteractive(keys, address, "admin"));
         Assert.Throws<ArgumentException>(() => SshLauncher.BuildRunCommand(keys, address, "admin", "id"));
     }
 
@@ -389,7 +442,7 @@ public class SshTests : IDisposable
     public void Hostile_user_names_are_rejected(string user)
     {
         var keys = Keys();
-        Assert.Throws<ArgumentException>(() => SshLauncher.BuildInteractive(keys, "10.0.0.9", user, "vm", @"C:\wt.exe"));
+        Assert.Throws<ArgumentException>(() => SshLauncher.BuildInteractive(keys, "10.0.0.9", user));
         Assert.Throws<ArgumentException>(() => SshLauncher.BuildRunCommand(keys, "10.0.0.9", user, "id"));
     }
 
@@ -403,19 +456,6 @@ public class SshTests : IDisposable
         Assert.Null(SshAddress.Normalize("fe80::1%eth0"));
         Assert.Null(SshAddress.Normalize("0.0.0.0"));
         Assert.Equal("admin@10.0.0.9", SshLauncher.BuildRunCommand(keys, " 10.0.0.9 ", "admin", "id").Arguments[^2]);
-    }
-
-    [Fact]
-    public void Windows_terminal_arguments_have_semicolons_escaped()
-    {
-        var keys = Keys();
-        var wt = SshLauncher.BuildInteractive(keys, "10.0.0.9", "admin", "vm; new-tab -p cmd & \"x\"", @"C:\wt.exe");
-        Assert.All(wt.ArgumentList, a => Assert.DoesNotMatch(@"(?<!\\);", a));
-        Assert.Equal(@"vm\; new-tab -p cmd & ""x""", wt.ArgumentList[2]);
-
-        // Without wt there is no separator to escape.
-        var plain = SshLauncher.BuildInteractive(keys, "10.0.0.9", "admin", "a;b", null);
-        Assert.DoesNotContain("a;b", plain.ArgumentList);
     }
 
     [Fact]

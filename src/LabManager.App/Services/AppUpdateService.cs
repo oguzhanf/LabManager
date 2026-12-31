@@ -26,6 +26,7 @@ public sealed class AppUpdateService(AutomationService automation)
     private const long MaxMsiBytes = 1L << 30;
     private const long MaxChecksumBytes = 4096;
     private const string PublicKeyResource = "update-public-key.txt";
+    private const string SettingsFile = "app-update-settings.json";
     private const int MaxRedirects = 5;
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
@@ -34,7 +35,6 @@ public sealed class AppUpdateService(AutomationService automation)
 
     private readonly SemaphoreSlim _cycle = new(1, 1);
     private readonly CancellationTokenSource _stop = new();
-    private readonly string _settingsPath = Path.Combine(Backend.UserDirectory, "app-update-settings.json");
 
     private bool? _autoInstall;
     private PendingRelease? _pending;
@@ -71,10 +71,9 @@ public sealed class AppUpdateService(AutomationService automation)
             _autoInstall = value;
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(_settingsPath)!);
-                File.WriteAllText(_settingsPath, JsonSerializer.Serialize(new Settings { AutoInstall = value }, JsonOptions));
+                Backend.UserFiles.Write(SettingsFile, JsonSerializer.SerializeToUtf8Bytes(new Settings { AutoInstall = value }, JsonOptions));
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
                 App.Log($"Could not save the update settings: {ex.Message}");
             }
@@ -416,10 +415,9 @@ public sealed class AppUpdateService(AutomationService automation)
     {
         try
         {
-            if (File.Exists(_settingsPath))
-                return JsonSerializer.Deserialize<Settings>(File.ReadAllText(_settingsPath)) ?? new Settings();
+            if (Backend.UserFiles.Read(SettingsFile) is { } content) return JsonSerializer.Deserialize<Settings>(content) ?? new Settings();
         }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException)
         {
             App.Log($"Could not read the update settings: {ex.Message}");
         }

@@ -1,3 +1,6 @@
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using LabManager.Automation.Protocol;
 
 namespace LabManager.Automation.Tests;
@@ -9,6 +12,69 @@ namespace LabManager.Automation.Tests;
 public class WorkerClientFakePipeTests
 {
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
+
+    /// <summary>It has found out the name of the pipe and was faster than the worker.</summary>
+    [ElevatedFact]
+    public async Task AProgramWithoutAdministratorRights_CannotAnswerInPlaceOfTheWorker()
+    {
+        // This is the owner that Windows gives to the pipe of such a program. That of the worker belongs to the administrators.
+        var user = WindowsIdentity.GetCurrent().User!;
+        var security = new PipeSecurity();
+        security.SetOwner(user);
+        security.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.FullControl, AccessControlType.Allow));
+
+        var name = $"LabManager.Test.{Guid.NewGuid():N}";
+        await using var server = NamedPipeServerStreamAcl.Create(
+            name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 0, security);
+
+        var error = await Assert.ThrowsAsync<WorkerConnectionException>(() => WorkerClient.ConnectAsync(name, Limit));
+        Assert.Contains("Another program", error.Message);
+    }
+
+    /// <summary>Windows PowerShell makes the pipe here as worker.ps1 does. The other tests have one of .NET.</summary>
+    [Fact]
+    public async Task ThePipeOfTheWorker_IsAccepted()
+    {
+        var name = $"LabManager.Test.{Guid.NewGuid():N}";
+        var start = new System.Diagnostics.ProcessStartInfo(WorkerHost.WindowsPowerShellPath) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var argument in (string[])["-NoProfile", "-NonInteractive", "-Command",
+            $"$pipe = New-Object System.IO.Pipes.NamedPipeServerStream('{name}', 'InOut', 1, 'Byte', 'Asynchronous'); $pipe.WaitForConnection(); Start-Sleep 30"])
+            start.ArgumentList.Add(argument);
+
+        using var worker = System.Diagnostics.Process.Start(start)!;
+        try
+        {
+            await using var client = await WorkerClient.ConnectAsync(name, TimeSpan.FromSeconds(30));
+            Assert.True(client.IsConnected);
+        }
+        finally
+        {
+            worker.Kill();
+        }
+    }
+
+    /// <summary>The worker outlives the app, so it has to notice itself that there is no app any more.</summary>
+    [Fact]
+    public async Task TheWorker_WaitsForTheApp_UntilTheAppIsUninstalled()
+    {
+        using var worker = new WorkerFunctions();
+        var answers = await worker.RunAsync(AppContext.BaseDirectory, $$"""
+            $name = 'LabManager.Test.{{Guid.NewGuid():N}}'
+            function New-TestPipe { New-Object System.IO.Pipes.NamedPipeServerStream($name, 'InOut', 1, 'Byte', 'Asynchronous') }
+
+            $pipe = New-TestPipe
+            $app = New-Object System.IO.Pipes.NamedPipeClientStream('.', $name, 'InOut')
+            $app.Connect(5000)
+            "the app connects: $(Wait-ForApp -Pipe $pipe -ScriptPath 'C:\Elsewhere\worker.ps1' -Seconds 1)"
+            $app.Dispose(); $pipe.Dispose()
+
+            $pipe = New-TestPipe
+            "its script is gone: $(Wait-ForApp -Pipe $pipe -ScriptPath 'C:\Elsewhere\worker.ps1' -Seconds 1)"
+            $pipe.Dispose()
+            """);
+
+        Assert.Equal(["the app connects: True", "its script is gone: False"], answers);
+    }
 
     [Fact]
     public async Task ARecordSplitAcrossTwoWrites_IsReassembled()

@@ -11,6 +11,7 @@ using LabManager.App.Features;
 using LabManager.App.ViewModels;
 using LabManager.Automation.Protocol;
 using LabManager.Core.PowerShell;
+using LabManager.Core.Storage;
 
 namespace LabManager.App.Services;
 
@@ -23,29 +24,26 @@ namespace LabManager.App.Services;
 /// </summary>
 public sealed class AssistantService
 {
+    private const string SettingsFile = "assistant-settings.json";
+    private const string KeyFile = "assistant-key.dpapi";
+    private const string PinFile = "assistant-endpoint-pin.json";
+
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
-    private readonly string _settingsPath;
-    private readonly string _keyPath;
+    private readonly IUserFiles _files = Backend.UserFiles;
     private readonly HttpClient _http = new(Backend.CreateAssistantHandler()) { Timeout = TimeSpan.FromMinutes(10) };
-    private readonly string _pinPath;
 
     private AssistantSettings _settings;
 
     public static AssistantService Instance { get; } = new();
 
-    public AssistantService(string? directory = null)
+    private AssistantService()
     {
-        var root = directory ?? Backend.UserDirectory;
-        _settingsPath = Path.Combine(root, "assistant-settings.json");
-        _keyPath = Path.Combine(root, "assistant-key.dpapi");
-        _pinPath = Path.Combine(root, "assistant-endpoint-pin.json");
-
         _settings = LoadSettings();
         Host = new AppAgentHost();
         Connection = new StrataConnectionProvider(new StrataSetupClient(_http), () => _settings, LoadOverrideKey, LoadPin, SavePin);
         Chat = new ChatClient(_http, Connection);
-        Store = new ConversationStore(Path.Combine(root, "Assistant"));
+        Store = new ConversationStore(_files);
     }
 
     public AssistantSettings Settings => _settings;
@@ -54,7 +52,7 @@ public sealed class AssistantService
     public ConversationStore Store { get; }
     public AppAgentHost Host { get; }
 
-    public bool HasOverrideKey => File.Exists(_keyPath);
+    public bool HasOverrideKey => File.Exists(_files.PathOf(KeyFile));
 
     public AgentLoop CreateLoop(IApprovalHandler approvals)
     {
@@ -72,25 +70,15 @@ public sealed class AssistantService
 
     public void Save(AssistantSettings settings, string? newApiKey, bool clearKey)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_settingsPath)!);
-        File.WriteAllText(_settingsPath, JsonSerializer.Serialize(settings, JsonOptions));
+        _files.Write(SettingsFile, JsonSerializer.SerializeToUtf8Bytes(settings, JsonOptions));
 
         // Saving a different setup URL is the user choosing a new endpoint: forget the old pin.
-        if (!string.Equals(settings.SetupUrl, _settings.SetupUrl, StringComparison.OrdinalIgnoreCase)
-            && File.Exists(_pinPath))
-            File.Delete(_pinPath);
+        if (!string.Equals(settings.SetupUrl, _settings.SetupUrl, StringComparison.OrdinalIgnoreCase)) _files.Delete(PinFile);
         _settings = settings;
 
-        if (clearKey)
-        {
-            if (File.Exists(_keyPath)) File.Delete(_keyPath);
-        }
+        if (clearKey) _files.Delete(KeyFile);
         else if (!string.IsNullOrWhiteSpace(newApiKey))
-        {
-            var blob = ProtectedData.Protect(
-                Encoding.UTF8.GetBytes(newApiKey.Trim()), null, DataProtectionScope.CurrentUser);
-            File.WriteAllBytes(_keyPath, blob);
-        }
+            _files.Write(KeyFile, ProtectedData.Protect(Encoding.UTF8.GetBytes(newApiKey.Trim()), null, DataProtectionScope.CurrentUser));
 
         Connection.Invalidate();
     }
@@ -138,10 +126,9 @@ public sealed class AssistantService
     {
         try
         {
-            if (File.Exists(_settingsPath))
-                return JsonSerializer.Deserialize<AssistantSettings>(File.ReadAllText(_settingsPath)) ?? new();
+            if (_files.Read(SettingsFile) is { } content) return JsonSerializer.Deserialize<AssistantSettings>(content) ?? new();
         }
-        catch (Exception ex) when (ex is JsonException or IOException)
+        catch (Exception ex) when (ex is JsonException or IOException or InvalidOperationException or UnauthorizedAccessException)
         {
             App.Log($"Assistant settings unreadable, using defaults: {ex.Message}");
         }
@@ -153,29 +140,30 @@ public sealed class AssistantService
     {
         try
         {
-            return File.Exists(_pinPath) ? JsonSerializer.Deserialize<EndpointPin>(File.ReadAllText(_pinPath)) : null;
+            return _files.Read(PinFile) is { } content ? JsonSerializer.Deserialize<EndpointPin>(content) : null;
         }
-        catch (Exception ex) when (ex is JsonException or IOException)
+        catch (JsonException)
         {
             return null;
         }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            // Not "none": then any server would be trusted at its first answer.
+            throw new StrataEndpointException($"The address that the assistant may use cannot be read. {ex.Message}");
+        }
     }
 
-    private void SavePin(EndpointPin pin)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(_pinPath)!);
-        File.WriteAllText(_pinPath, JsonSerializer.Serialize(pin, JsonOptions));
-    }
+    private void SavePin(EndpointPin pin) => _files.Write(PinFile, JsonSerializer.SerializeToUtf8Bytes(pin, JsonOptions));
 
     private string? LoadOverrideKey()
     {
         try
         {
-            if (!File.Exists(_keyPath)) return null;
-            return Encoding.UTF8.GetString(
-                ProtectedData.Unprotect(File.ReadAllBytes(_keyPath), null, DataProtectionScope.CurrentUser));
+            return _files.Read(KeyFile) is { } content
+                ? Encoding.UTF8.GetString(ProtectedData.Unprotect(content, null, DataProtectionScope.CurrentUser))
+                : null;
         }
-        catch (Exception ex) when (ex is CryptographicException or IOException)
+        catch (Exception ex) when (ex is CryptographicException or IOException or InvalidOperationException or UnauthorizedAccessException)
         {
             return null;
         }

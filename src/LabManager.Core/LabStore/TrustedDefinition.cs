@@ -11,6 +11,9 @@ namespace LabManager.Core.LabStore;
 /// </summary>
 public static class TrustedDefinition
 {
+    /// <summary>The capability that says who can change the definitions, and has the plans that protect them.</summary>
+    public const string Capability = "labs.definitions";
+
     /// <summary>Why the definition of a lab is not used, ready to show. Null when it is.</summary>
     public static string? WhyNot(Lab lab) => lab.TrustProblem is { } problem ? Refusal(lab.Name, problem) : null;
 

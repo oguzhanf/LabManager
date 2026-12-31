@@ -29,6 +29,14 @@ community and is released under the MIT license. Lab Manager is not affiliated w
 - **Operate labs and machines.** Start, stop, checkpoint, restore and export them. Change processors, memory, disks,
   network adapters, firmware and checkpoints of any machine in one pane, beside the list, the lab or the map. Labs in
   Azure are in the same lists. Before one is completed or removed, you see what is created or deleted and what it costs.
+- **Azure.** Build labs in Azure in the same builder, and manage the networks, machines and costs there. The app also
+  finds what labs have left behind. [docs/azure.md](docs/azure.md) says how to set it up. It has not run with a real
+  subscription yet.
+- **Networks of this computer.** See which lab uses which switch, NAT network and address range, plan changes, and find
+  out why something does not work. More in [docs/networking.md](docs/networking.md).
+- **Hybrid links.** Connect the network of a Hyper-V lab with a virtual network in Azure over a site-to-site VPN, and
+  find and repair what is wrong with a link. This has not run with a real subscription yet either. More in
+  [docs/hybrid-links.md](docs/hybrid-links.md).
 - **AutomatedLab updates.** The app can install AutomatedLab and keep it up to date, from the PowerShell Gallery or from
   a source of your company. A notice appears in the status bar when an update is installed.
 - **Cleanup.** Find stale labs and broken configuration, review the plan, then remove them. Trust checks
@@ -64,7 +72,12 @@ community and is released under the MIT license. Lab Manager is not affiliated w
    **More info**, then **Run anyway**, if you trust the release. You can compare the file with the
    `.sha256` published next to it.
 
-The installer puts the app in `%ProgramFiles%\Lab Manager` and adds a Start menu shortcut.
+The installer puts the app in `%ProgramFiles%\Lab Manager` and adds a Start menu shortcut. A newer version replaces the
+one that is installed, and keeps settings, conversations and jobs.
+
+Uninstalling removes only the app. Your labs, machines and networks, AutomatedLab and its folders stay as they are. What
+Lab Manager has saved stays in `%ProgramData%\LabManager` for the next installation: settings, conversations, job logs,
+guest credentials and the SSH key for guests. Delete that folder if you do not need them any more.
 
 ### Update signing
 
@@ -86,11 +99,12 @@ dotnet test LabManager.slnx --no-build
 
 GitHub does both for every push, see [CONTRIBUTING.md](CONTRIBUTING.md#builds-on-github).
 
-To build the installer, run `tools/build-installer.ps1` in PowerShell 7. It publishes the app, builds
+To build the installer of a release, run `tools/build-installer.ps1` in PowerShell 7. It publishes the app, builds
 `artifacts/LabManager-X.Y.Z.msi` with the WiX toolset (restored from NuGet) and writes the `.sha256` and
 `.sig` files. It signs with the key in `%LOCALAPPDATA%\LabManager-release\update-signing-key.bin` and creates
 a new key there if none exists, then writes the public half to `src/LabManager.App/update-public-key.txt`.
 A copy you build with your own key updates only from releases that you sign. The script does not install anything.
+For an installer to try out, add `-WithoutSignature -Version 0.1.57`: that needs no key and leaves the public one alone.
 
 Tests marked as live need a Hyper-V host and are skipped unless you set `LABMANAGER_LIVE_TESTS=1`.
 
@@ -124,9 +138,14 @@ tools/sample-screenshots.ps1 -Pages Home, Map, LabDetail:lab1 -NoBuild
   for lab sources and machines in Settings.
 - The app loads PowerShell modules only from Windows and from Program Files, which only administrators can change. It
   does not use a module in your Documents folder. A script that you run on the host can add a folder itself:
-  `$env:PSModulePath += ';C:\Tools\Modules'`.
+  `$env:PSModulePath += ";$env:ProgramFiles\Own modules"`. Choose one that only administrators can change, as
+  this one. A new folder at the root of `C:` can be changed by every user. The script finds programs in the `PATH` of
+  the computer, not in the part of it that you have added for yourself.
 - The app installs modules from one source only, which you can choose in Settings. The review and the job log show its
   address. PowerShell gets an empty user profile for the installation, so sources or settings of your own do not count.
+- What other programs of yours can change does not decide what the app runs: not environment variables, not your
+  profile, not the settings of ssh or Windows Terminal.
+  [SECURITY.md](SECURITY.md#other-programs-of-the-user) has the details.
 - SSH host keys of guests are pinned on first use.
 - Lab Manager does not add the certificates of lab machines to the trusted certificates of this computer. So Remote
   Desktop asks once for each machine whether you trust it.
@@ -140,8 +159,9 @@ for the design and [docs/design-system.md](docs/design-system.md) for the look o
 
 ## Reporting issues
 
-Please open an issue at <https://github.com/oguzhanf/LabManager/issues>. Remove passwords, keys and host
-names from logs before you attach them.
+Please open an issue at <https://github.com/oguzhanf/LabManager/issues>. The app writes its log to
+`%ProgramData%\LabManager\labmanager-diagnostics.log`. Remove passwords, keys and host names from logs before you
+attach them.
 
 ## Third-party software
 

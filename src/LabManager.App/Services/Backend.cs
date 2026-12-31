@@ -1,9 +1,11 @@
+using System.Security.Principal;
 using LabManager.App.Features;
 using LabManager.Automation;
 using LabManager.Core.Capabilities;
 using LabManager.Core.Cleanup;
 using LabManager.Core.LabStore;
 using LabManager.Core.PowerShell;
+using LabManager.Core.Security;
 using LabManager.HyperV;
 using LabManager.HyperV.Guest;
 using LabManager.HyperV.Readiness;
@@ -24,11 +26,21 @@ internal static class Backend
     public static string StateDirectory => WorkerHost.DefaultStateDirectory;
 
     /// <summary>Settings and caches of the current user.</summary>
-    public static string UserDirectory { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LabManager");
+    public static SecureUserFiles UserFiles { get; } = new(StateDirectory, WindowsIdentity.GetCurrent().User!.Value);
 
-    /// <summary>Where the diagnostics log goes.</summary>
-    public static string LogDirectory => AppContext.BaseDirectory;
+    /// <summary>
+    /// Where the diagnostics log goes: the state folder, so that only administrators can read it and an uninstallation
+    /// leaves nothing beside the app. Until that folder is known to be safe, the folder of the app.
+    /// </summary>
+    public static string LogDirectory => SecureStateRoot.IsVetted(StateDirectory) ? StateDirectory : AppContext.BaseDirectory;
+
+    /// <summary>
+    /// Where the browser of the map keeps its files, instead of beside the app. They are of no use to the next start, so each
+    /// has a folder of its own among the temporary files, and nothing has to believe what an earlier one has left.
+    /// </summary>
+    public static string? BrowserDirectory => Path.Combine(Path.GetTempPath(), BrowserName);
+
+    private static readonly string BrowserName = $"Browser-{Guid.NewGuid():N}";
 
     public static IAccessLevelStore AccessLevels { get; } = new SecureAccessLevelStore();
 
@@ -83,7 +95,40 @@ internal static class Backend
     public static void Open(Microsoft.UI.Xaml.Window window) => window.Activate();
 
     /// <summary>Makes the state folder safe to use. Runs before anything else touches it.</summary>
-    public static SecureStateRoot.EnsureResult PrepareState() => SecureStateRoot.Ensure();
+    public static SecureStateRoot.EnsureResult PrepareState()
+    {
+        // The one of Windows itself, which only administrators can change, in case the state folder cannot be used.
+        ProcessEnvironment.UseTemporaryFolder(Path.Combine(Environment.SystemDirectory, @"config\systemprofile\AppData\Local\Temp"));
+
+        var wasHere = Directory.Exists(StateDirectory);
+        var state = SecureStateRoot.Ensure();
+        ProcessEnvironment.UseTemporaryFolder(TemporaryFolder.Prepare(StateDirectory));
+
+        // Where version 0.1 kept them. Without a state folder it was never here, and the files are from somebody else.
+        var old = wasHere && state.QuarantinedPath is null
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LabManager")
+            : null;
+        var copied = UserFiles.TakeOver(old, "app-update-settings.json", "assistant-settings.json", "assistant-key.dpapi", "assistant-endpoint-pin.json", @"Assistant\*.json");
+        if (copied > 0) App.Log($"{copied} files with settings and conversations were copied from {old} to {UserFiles.PathOf("")}. The old ones are not used any more.");
+
+        DeleteWhatIsBesideTheApp();
+        return state;
+    }
+
+    /// <summary>Version 0.1 wrote its log and the files of its browser there. An uninstallation would leave them.</summary>
+    private static void DeleteWhatIsBesideTheApp()
+    {
+        var (log, browser) = (Path.Combine(AppContext.BaseDirectory, App.DiagnosticsLogName), Path.Combine(AppContext.BaseDirectory, "LabManager.exe.WebView2"));
+        try
+        {
+            File.Delete(log);
+            if (Directory.Exists(browser)) Directory.Delete(browser, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            App.Log($"Old files beside the app are left, and the next start tries again: {ex.Message}");
+        }
+    }
 
     /// <summary>
     /// Throws in a sample-data build, before something that would touch files or software of the real computer.

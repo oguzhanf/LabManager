@@ -283,7 +283,7 @@ public sealed class InventoryService(ILabStore labStore, IHyperVInventory hyperV
             // Without the VM list nothing can be called missing: the build marks
             // every machine's state unknown instead of "not on this host". The same
             // goes for a machine in Azure while Azure has not been read.
-            var overview = LabInventoryBuilder.Build(labs, machines, switches, hostInfo, machinesKnown, azure);
+            var overview = LabInventoryBuilder.Build(labs, machines, switches, hostInfo, machinesKnown, azure) with { MachineFolder = FindMachineFolder() };
             var running = machines.Where(m => m.State == VmState.Running).Select(m => m.Id).ToHashSet();
 
             return new InventoryResult
@@ -293,6 +293,12 @@ public sealed class InventoryService(ILabStore labStore, IHyperVInventory hyperV
                 LabStoreError = labStoreError,
             };
         }, cancellationToken);
+
+    private static string? FindMachineFolder()
+    {
+        try { return FolderBackend.Folders.Current.Machines; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or FormatException) { return null; } // Settings says why
+    }
 
     /// <summary>
     /// Fetches guest-reported addresses and returns an overview with them attached.

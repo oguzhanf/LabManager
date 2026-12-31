@@ -1,4 +1,5 @@
 using System.Text.Json;
+using LabManager.App.Services;
 using LabManager.Core.Graph;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -67,7 +68,8 @@ public sealed partial class MorphoGraphView : UserControl
 
         try
         {
-            await Web.EnsureCoreWebView2Async();
+            await Web.EnsureCoreWebView2Async(await CoreWebView2Environment.CreateWithOptionsAsync(
+                browserExecutableFolder: null, userDataFolder: Backend.BrowserDirectory, options: new CoreWebView2EnvironmentOptions()));
 
             var assets = Path.Combine(AppContext.BaseDirectory, "Assets", "morpho");
             if (!File.Exists(Path.Combine(assets, "index.html")))

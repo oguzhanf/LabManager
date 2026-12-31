@@ -58,12 +58,12 @@ public class ReadinessTests
     [InlineData(61, 1340, ReadinessState.Ready)]
     [InlineData(3, 1340, ReadinessState.Limited)]
     [InlineData(61, 20, ReadinessState.Limited)]
-    public void Capacity_LooksAtTheVolumeWhereNewDisksGo(int freeMemoryGb, int freeOnDataGb, ReadinessState expected)
+    public void Capacity_LooksAtTheVolumeWhereNewLabsPutTheirMachines(int freeMemoryGb, int freeOnDataGb, ReadinessState expected)
     {
         var host = new HyperVHostInfo
         {
             ComputerName = "HOST1", TotalMemoryBytes = 128L << 30, AvailableMemoryBytes = (long)freeMemoryGb << 30,
-            VirtualHardDiskPath = @"D:\Hyper-V\Virtual Hard Disks",
+            VirtualHardDiskPath = @"C:\ProgramData\Microsoft\Windows\Virtual Hard Disks",
             Volumes =
             [
                 new HostVolume { Name = "C:", FreeBytes = 5L << 30, TotalBytes = 476L << 30 },
@@ -71,7 +71,7 @@ public class ReadinessTests
             ],
         };
 
-        Assert.Equal(expected, ComputerCapabilities.Capacity(host).State);
+        Assert.Equal(expected, ComputerCapabilities.Capacity(host, @"D:\AutomatedLab-VMs").State);
     }
 
     [Theory]

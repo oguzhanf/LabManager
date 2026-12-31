@@ -62,13 +62,20 @@ public sealed class WorkerClient : IAsyncDisposable
     public static async Task<WorkerClient> ConnectAsync(
         string pipeName, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
+        // The worker runs as administrator, so its pipe belongs to the administrators. A program without these rights cannot
+        // make such a pipe, also when it knows the name and is faster than the worker.
         var pipe = new NamedPipeClientStream(
-            ".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            ".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
 
         try
         {
             await pipe.ConnectAsync(
                 (int)(timeout ?? TimeSpan.FromSeconds(15)).TotalMilliseconds, cancellationToken);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            await pipe.DisposeAsync();
+            throw new WorkerConnectionException("Another program answers in place of the AutomatedLab worker. Restart the worker in Settings.");
         }
         catch
         {

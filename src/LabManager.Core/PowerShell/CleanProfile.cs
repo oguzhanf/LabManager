@@ -13,6 +13,9 @@ public static class CleanProfile
     /// <summary>The folder for these profiles, below the state folder. What is in it is never read again.</summary>
     public const string FolderName = "Profiles";
 
+    /// <summary>In the same folder, the temporary files of everything that needs no profile of its own.</summary>
+    public const string TemporaryFolderName = "Temp";
+
     /// <summary>
     /// Has to run in the process before the first of these commands. Two things do not follow the environment: Windows
     /// can keep the folder for local data somewhere else, and the registry can name programs that PackageManagement loads.

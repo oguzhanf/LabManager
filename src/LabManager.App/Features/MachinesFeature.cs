@@ -52,7 +52,7 @@ public sealed class MachinesFeature : FeatureModule
         {
             Id = Capacity, Title = "Room for machines", Area = CapabilityArea.Machines, Order = 40, DependsOn = [HyperV],
             Description = "Memory and disk space for another machine.",
-        }, _ => Task.FromResult(ComputerCapabilities.Capacity(Backend.HyperVInventory.GetHostInfo()))),
+        }, _ => Task.FromResult(ComputerCapabilities.Capacity(Backend.HyperVInventory.GetHostInfo(), FolderBackend.Folders.Current.Machines))),
     ];
 
     public override IReadOnlyList<PlanExecutorRegistration> PlanExecutors =>

@@ -87,6 +87,7 @@ internal sealed class SampleNetworkReader : IHostNetworkReader
             new HostSwitch { Id = SwitchId("isolated"), Name = "isolated", Type = SwitchType.Private },
             new HostSwitch { Id = SwitchId("lab1"), Name = "lab1", Type = SwitchType.Internal },
             new HostSwitch { Id = SwitchId("lab2"), Name = "lab2", Type = SwitchType.Internal },
+            new HostSwitch { Id = SwitchId("lab4"), Name = "lab4", Type = SwitchType.Private },
         ],
         Routes =
         [

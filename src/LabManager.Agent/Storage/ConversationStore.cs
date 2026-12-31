@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using LabManager.Agent.Chat;
+using LabManager.Core.Storage;
 
 namespace LabManager.Agent.Storage;
 
@@ -15,8 +16,10 @@ public sealed class Conversation
 }
 
 /// <summary>Persists conversations as one JSON file each.</summary>
-public sealed class ConversationStore(string? directory = null)
+public sealed class ConversationStore(IUserFiles files)
 {
+    private const string Folder = "Assistant";
+
     private static readonly JsonSerializerOptions Options = new()
     {
         WriteIndented = true,
@@ -24,26 +27,28 @@ public sealed class ConversationStore(string? directory = null)
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    public string Directory { get; } = directory ?? Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "LabManager", "Assistant");
-
     public void Save(Conversation conversation)
     {
-        // Ids are generated here, but a loaded file could carry anything; keep the path safe.
-        var file = PathFor(conversation.Id);
         conversation.Updated = DateTimeOffset.Now;
-        System.IO.Directory.CreateDirectory(Directory);
-        File.WriteAllText(file, JsonSerializer.Serialize(conversation, Options));
+        files.Write(NameFor(conversation.Id), JsonSerializer.SerializeToUtf8Bytes(conversation, Options));
     }
 
-    public Conversation? Load(string id)
+    public Conversation? Load(string id) => Read(NameFor(id));
+
+    /// <summary>Saved conversations, most recently updated first.</summary>
+    public IReadOnlyList<Conversation> List() => files.List(Folder)
+        .Where(name => name.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+        .Select(name => Read(Path.Combine(Folder, name))).OfType<Conversation>()
+        .OrderByDescending(c => c.Updated).ToList();
+
+    public void Delete(string id) => files.Delete(NameFor(id));
+
+    /// <summary>Null also for a damaged file: it is skipped, not fatal.</summary>
+    private Conversation? Read(string name)
     {
-        var file = PathFor(id);
-        if (!File.Exists(file)) return null;
         try
         {
-            return JsonSerializer.Deserialize<Conversation>(File.ReadAllText(file), Options);
+            return files.Read(name) is { } content ? JsonSerializer.Deserialize<Conversation>(content, Options) : null;
         }
         catch (Exception ex) when (ex is JsonException or IOException)
         {
@@ -51,34 +56,6 @@ public sealed class ConversationStore(string? directory = null)
         }
     }
 
-    /// <summary>Saved conversations, most recently updated first.</summary>
-    public IReadOnlyList<Conversation> List()
-    {
-        if (!System.IO.Directory.Exists(Directory)) return [];
-
-        var result = new List<Conversation>();
-        foreach (var file in System.IO.Directory.EnumerateFiles(Directory, "*.json"))
-        {
-            try
-            {
-                if (JsonSerializer.Deserialize<Conversation>(File.ReadAllText(file), Options) is { } c)
-                    result.Add(c);
-            }
-            catch (Exception ex) when (ex is JsonException or IOException)
-            {
-                // A damaged file is skipped, not fatal.
-            }
-        }
-
-        return result.OrderByDescending(c => c.Updated).ToList();
-    }
-
-    public void Delete(string id)
-    {
-        var file = PathFor(id);
-        if (File.Exists(file)) File.Delete(file);
-    }
-
-    private string PathFor(string id) =>
-        Path.Combine(Directory, Path.GetFileName(id) + ".json");
+    /// <summary>Ids are generated here, but a loaded file could carry anything; keep the path safe.</summary>
+    private static string NameFor(string id) => Path.Combine(Folder, Path.GetFileName(id) + ".json");
 }

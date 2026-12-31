@@ -77,12 +77,9 @@ public sealed class IsoCatalog
         public List<OperatingSystemEntry> Entries { get; set; } = [];
     }
 
-    private readonly string _cachePath;
+    private const string FileName = "iso-catalog.json";
 
-    public IsoCatalog(string? cachePath = null) =>
-        _cachePath = cachePath ?? Path.Combine(Backend.UserDirectory, "iso-catalog.json");
-
-    public string CachePath => _cachePath;
+    public string CachePath => Backend.UserFiles.PathOf(FileName);
 
     /// <summary>Entries from ISOs that have not changed since they were scanned. Empty when there is no cache.</summary>
     public IReadOnlyList<OperatingSystemEntry> Load() => LoadSnapshot().Entries;
@@ -97,8 +94,7 @@ public sealed class IsoCatalog
 
         var validSet = new HashSet<string>(valid, StringComparer.OrdinalIgnoreCase);
 
-        // An entry from an ISO that was never stamped (a cache written before stamps
-        // existed) is stale too: nothing says it still matches the file.
+        // An entry from an ISO that was never stamped is stale too: nothing says it still matches the file.
         var unstamped = stored.Entries
             .Select(e => e.IsoPath)
             .Where(p => p.Length > 0 && !stored.Isos.Any(i => i.Path.Equals(p, StringComparison.OrdinalIgnoreCase)))
@@ -112,7 +108,7 @@ public sealed class IsoCatalog
     /// <summary>True when the cache is missing, stale, or does not know about an ISO that is on disk.</summary>
     public bool NeedsRefresh(IEnumerable<string> isosOnDisk)
     {
-        if (!File.Exists(_cachePath)) return true;
+        if (!File.Exists(CachePath)) return true;
 
         var snapshot = LoadSnapshot();
         return IsoCacheRules.NeedsRefresh(snapshot.ValidIsos, snapshot.StaleIsos, isosOnDisk);
@@ -135,17 +131,16 @@ public sealed class IsoCatalog
 
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_cachePath)!);
-            File.WriteAllText(_cachePath, JsonSerializer.Serialize(stored, Options));
+            Backend.UserFiles.Write(FileName, JsonSerializer.SerializeToUtf8Bytes(stored, Options));
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
         {
             // Caching is an optimisation; failing to write it must not fail the scan.
         }
     }
 
     public DateTimeOffset? LastScanned() =>
-        File.Exists(_cachePath) ? File.GetLastWriteTime(_cachePath) : null;
+        File.Exists(CachePath) ? File.GetLastWriteTime(CachePath) : null;
 
     /// <summary>
     /// Rescans in the background when the cache is out of date. Returns true when a scan
@@ -184,19 +179,11 @@ public sealed class IsoCatalog
 
     private Stored? Read()
     {
-        if (!File.Exists(_cachePath)) return null;
-
         try
         {
-            var json = File.ReadAllText(_cachePath);
-
-            // The first version stored a bare array of entries and no stamps.
-            if (json.TrimStart().StartsWith('['))
-                return new Stored { Entries = JsonSerializer.Deserialize<List<OperatingSystemEntry>>(json, Options) ?? [] };
-
-            return JsonSerializer.Deserialize<Stored>(json, Options);
+            return Backend.UserFiles.Read(FileName) is { } json ? JsonSerializer.Deserialize<Stored>(json, Options) : null;
         }
-        catch (Exception ex) when (ex is JsonException or IOException)
+        catch (Exception ex) when (ex is JsonException or IOException or InvalidOperationException or UnauthorizedAccessException)
         {
             // A corrupt cache is not worth failing over; it will be rebuilt.
             return null;
