@@ -34,7 +34,7 @@ Set-Location (Split-Path (Split-Path $PSScriptRoot))
 $results = (New-Item results -ItemType Directory -Force).FullName
 $work = (New-Item D:\live -ItemType Directory -Force).FullName # the drive with the most room
 
-# Windows Server 2025, evaluation, English. Its first image has no desktop.
+# Windows Server 2025, evaluation, English. Its first image has no desktop, and the second one has.
 $windows = 'https://go.microsoft.com/fwlink/?linkid=2293312&clcid=0x409&culture=en-us&country=us'
 $iso = "$work\windows.iso"
 
@@ -73,14 +73,14 @@ function Wait-Until([string] $What, [int] $Minutes, [scriptblock] $Condition) {
 }
 
 <# A disk on which Windows is ready to start for the first time. #>
-function New-WindowsDisk([string] $Path) {
+function New-WindowsDisk([string] $Path, [int] $Image = 1) {
     $media = (Mount-DiskImage $iso -PassThru | Get-Volume).DriveLetter
     $disk = New-VHD -Path $Path -SizeBytes 40GB -Dynamic | Mount-VHD -Passthru | Initialize-Disk -PartitionStyle GPT -PassThru
     try {
         $disk | New-Partition -Size 260MB -DriveLetter S | Format-Volume -FileSystem FAT32 -Force | Out-Null
         $disk | New-Partition -UseMaximumSize -DriveLetter W | Format-Volume -FileSystem NTFS -Force | Out-Null
 
-        $output = dism.exe /Apply-Image "/ImageFile:${media}:\sources\install.wim" /Index:1 /ApplyDir:W:\
+        $output = dism.exe /Apply-Image "/ImageFile:${media}:\sources\install.wim" "/Index:$Image" /ApplyDir:W:\
         if ($LASTEXITCODE -ne 0) { throw "Windows could not be put on the disk: $($output | Select-Object -Last 5)" }
         $output = bcdboot.exe W:\Windows /s S: /f UEFI
         if ($LASTEXITCODE -ne 0) { throw "The disk could not be made ready to start (code $LASTEXITCODE): $($output -join "`n")" }
@@ -125,16 +125,15 @@ function Restart-Guest([string[]] $Machines) {
     }
 }
 
-<# What the screen of a machine shows, for when it does not answer. PowerShell 7 cannot hand over the reference that this needs. #>
+<# What the screen of a machine shows, for when it does not answer. PowerShell 7 does not have the commands for this. #>
 function Save-Screen([string] $Machine) {
     powershell.exe -NoProfile -Command {
         param($Machine, $File)
         try {
             $space = 'root\virtualization\v2'
-            $system = Get-CimInstance -Namespace $space -ClassName Msvm_ComputerSystem -Filter "ElementName='$Machine'"
-            $settings = Get-CimAssociatedInstance $system -Association Msvm_SettingsDefineState -ResultClassName Msvm_VirtualSystemSettingData
-            $answer = Get-CimInstance -Namespace $space -ClassName Msvm_VirtualSystemManagementService |
-                Invoke-CimMethod -MethodName GetVirtualSystemThumbnailImage -Arguments @{ TargetSystem = [ref] $settings; WidthPixels = [uint16] 1024; HeightPixels = [uint16] 768 }
+            $id = (Get-WmiObject -Namespace $space -Class Msvm_ComputerSystem -Filter "ElementName='$Machine'").Name
+            $settings = Get-WmiObject -Namespace $space -Class Msvm_VirtualSystemSettingData -Filter "InstanceID='Microsoft:$id'"
+            $answer = (Get-WmiObject -Namespace $space -Class Msvm_VirtualSystemManagementService).GetVirtualSystemThumbnailImage($settings.__PATH, 1024, 768)
 
             Add-Type -AssemblyName System.Drawing
             $picture = New-Object Drawing.Bitmap 1024, 768, ([Drawing.Imaging.PixelFormat]::Format16bppRgb565)
@@ -243,6 +242,7 @@ try {
         if ($download.ExitCode -ne 0) { throw "Windows could not be downloaded (code $($download.ExitCode))." }
     }
     Part 'Disk with Windows' { New-WindowsDisk "$work\base.vhdx" }
+    if ($Scenario -eq 'Router') { Part 'Disk with Windows and its desktop' { New-WindowsDisk "$work\desktop.vhdx" -Image 2 } }
 
     Part 'Networks and machines' {
         foreach ($name in 'lab1', 'lab2', 'wan', 'inet') { New-VMSwitch -Name $name -SwitchType Internal | Out-Null }
@@ -254,7 +254,9 @@ try {
         }
 
         foreach ($name in $machines.Keys) {
-            New-VHD -Path "$work\$name.vhdx" -ParentPath "$work\base.vhdx" -Differencing | Out-Null
+            # Windows without a desktop does not have the commands for NAT that AutomatedLab uses.
+            $parent = if ($Scenario -eq 'Router' -and $name -eq 'lab1-RT1') { 'desktop' } else { 'base' }
+            New-VHD -Path "$work\$name.vhdx" -ParentPath "$work\$parent.vhdx" -Differencing | Out-Null
             # This computer has 13 GB for all of them.
             New-VM -Name $name -Generation 2 -MemoryStartupBytes $(if ($name -in 'lab1-RT1', 'azgw') { 2GB } else { 1.5GB }) -VHDPath "$work\$name.vhdx" | Out-Null
             Set-VM -Name $name -ProcessorCount 2 -StaticMemory -AutomaticCheckpointsEnabled $false
@@ -278,8 +280,8 @@ try {
     }
     Part 'Routing and Remote Access' {
         $features = @{ 'azgw' = @{ Name = 'DirectAccess-VPN', 'Routing', 'RSAT-RemoteAccess-PowerShell' } }
-        # The same features and the same restarts as in Install-LabRouting.
-        if ($Scenario -eq 'Router') { $features['lab1-RT1'] = @{ Name = 'RSAT', 'Routing', 'RSAT-RemoteAccess'; IncludeAllSubFeature = $true } }
+        # The same restarts as in Install-LabRouting, and the same features without the tools for other roles.
+        if ($Scenario -eq 'Router') { $features['lab1-RT1'] = @{ Name = 'Routing', 'RSAT-RemoteAccess'; IncludeAllSubFeature = $true } }
         $jobs = foreach ($name in $features.Keys) {
             Invoke-Command -VMName $name -Credential $account -AsJob -ArgumentList $features[$name] { param($Wanted) "Needs a restart: $((Install-WindowsFeature @Wanted).RestartNeeded)" }
         }
@@ -294,6 +296,9 @@ try {
             $outside = (Get-VMNetworkAdapter -VMName lab1-RT1 | Where-Object SwitchName -EQ inet).MacAddress -replace '(..)(?!$)', '$1:'
             Invoke-Guest lab1-RT1 $becomeRouter $outside | Out-Host
             Restart-Guest lab1-RT1
+            $nat = @(Invoke-Guest lab1-RT1 { netsh.exe routing ip nat dump } | Where-Object { $_ -match 'interface .*mode=full' })
+            if (-not $nat) { throw 'The router has no NAT.' }
+            Write-Host "The NAT of the router: $($nat.Trim() -join '; ')"
         }
     }
 

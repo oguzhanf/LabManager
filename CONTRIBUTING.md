@@ -30,7 +30,7 @@ tools/wait-for-build.ps1   # waits for the last commit, then shows what 'gh run 
 ```
 
 - The annotations at the end have the totals of each test project, and the messages of failed tests and of the compiler.
-- A newer push to the same branch cancels the older build.
+- A newer push to the same branch cancels the older build, unless that one tries a real tunnel (`[tunnel]`).
 - After the build, `tools/verify-app.ps1` starts the app with settings that another program could have made, and checks
   that they do not count. Then it opens the app itself, the one without sample data.
 - More jobs take longer, so they only run when the message of the last commit asks for them:
@@ -42,7 +42,7 @@ tools/wait-for-build.ps1   # waits for the last commit, then shows what 'gh run 
     machine for a while.
   - `[tunnel]` links a lab with a Windows Server that plays the VPN gateway of Azure. `.github/scripts/tunnel.ps1` makes
     the machines, which takes 8 minutes. There are four setups, `Basic`, `Lasting`, `Repairs` and `Router`, and
-    `[tunnel Basic]` runs only one.
+    `[tunnel Basic]` runs only one. A message can have several of these.
   - `[installer]` builds an installer to try out, which GitHub keeps for 14 days, and does with it what a user does.
     `.github/scripts/try-installer.ps1` installs it on a computer without Lab Manager, over version 0.1.0 and below a
     later version, uses the app, uninstalls it and lists what is left. The pictures of that are kept for three days. The

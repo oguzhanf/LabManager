@@ -9,9 +9,10 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same branch replaces the run of the older one.
+# A newer push to the same branch replaces the run of the older one. A run with a real tunnel takes up to two hours, so it
+# goes on next to the newer one.
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ github.ref }}${{ contains(github.event.head_commit.message, '[tunnel') && format('-{0}', github.sha) || '' }}
   cancel-in-progress: true
 
 defaults:
@@ -242,13 +243,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # All of them for [tunnel], and one for [tunnel Basic].
+        # All of them for [tunnel], and one for [tunnel Basic]. A message can name several. The last entry is only there for the
+        # comma before it.
         scenario: >-
-          ${{ fromJSON(contains(github.event.head_commit.message, '[tunnel]') && '["Basic", "Lasting", "Repairs", "Router"]'
-          || contains(github.event.head_commit.message, '[tunnel Lasting]') && '["Lasting"]'
-          || contains(github.event.head_commit.message, '[tunnel Repairs]') && '["Repairs"]'
-          || contains(github.event.head_commit.message, '[tunnel Router]') && '["Router"]'
-          || '["Basic"]') }}
+          ${{ fromJSON(format('[{0}{1}{2}{3}"none"]',
+          (contains(github.event.head_commit.message, '[tunnel]') || contains(github.event.head_commit.message, '[tunnel Basic]')) && '"Basic",' || '',
+          (contains(github.event.head_commit.message, '[tunnel]') || contains(github.event.head_commit.message, '[tunnel Lasting]')) && '"Lasting",' || '',
+          (contains(github.event.head_commit.message, '[tunnel]') || contains(github.event.head_commit.message, '[tunnel Repairs]')) && '"Repairs",' || '',
+          (contains(github.event.head_commit.message, '[tunnel]') || contains(github.event.head_commit.message, '[tunnel Router]')) && '"Router",' || '')) }}
+        exclude:
+          - scenario: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
