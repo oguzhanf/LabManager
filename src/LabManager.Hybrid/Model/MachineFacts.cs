@@ -218,7 +218,7 @@ public sealed record GatewayMachineFacts
 
     /// <summary>
     /// The adapters in these networks that have NAT. AutomatedLab turns it on at the adapter on an external switch, and a router
-    /// in a lab on such a switch may have no other. Packets from Azure then reach the lab with the router as their sender.
+    /// in a lab on such a switch may have no other. Of what comes out of the tunnel, only packets in pieces then reach the lab.
     /// </summary>
     public IEnumerable<MachineAdapterFacts> NatAdaptersIn(IReadOnlyList<Ipv4Prefix> networks) =>
         Adapters.Where(a => a.HasNat && a.Addresses.Any(own => networks.Any(n => n.Contains(own.Address))));

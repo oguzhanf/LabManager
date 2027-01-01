@@ -280,12 +280,12 @@ public sealed class LinkDiagnoser
             evidence: ["All its ports are for clients that dial in. AutomatedLab's role Routing leaves it like that.", .. LastError()]);
         else if (!machine.Service.IsRunning) Problem(id, title, $"The Routing and Remote Access service in '{MachineName}' does not run.", repair, evidence: [$"State: {machine.Service.ServiceState}. Start type: {machine.Service.StartType}."]);
         else if (machine.NatAdaptersIn(_link.HyperV.Networks).FirstOrDefault(a => !machine.NeedsNatOn(a)) is { } useless)
-            Problem(id, title, $"'{MachineName}' has NAT on '{useless.Name}', its adapter in the lab. Packets from Azure reach the lab with the address of '{MachineName}', so no answer fits.",
+            Problem(id, title, $"'{MachineName}' has NAT on '{useless.Name}', its adapter in the lab. That NAT lets almost nothing through between the lab and Azure.",
                 LinkAspects.VpnService, evidence: ["AutomatedLab turns on NAT at the adapter on an external switch."]);
         else if (!machine.Service.StartsByItself) Warning(id, title, $"The Routing and Remote Access service does not start by itself, so the tunnel stays down after a restart of '{MachineName}'.", LinkAspects.VpnService, evidence: [$"Start type: {machine.Service.StartType}."]);
         else if (machine.NatAdaptersIn(_link.HyperV.Networks).FirstOrDefault(HasOtherMachines) is { } needed)
-            Warning(id, title, $"'{MachineName}' has NAT on '{needed.Name}', and the lab needs it for its way to the internet. Machines on the side of '{needed.Name}' get packets from Azure with the address of '{MachineName}', so they do not reach Azure.",
-                advice: $"If they have to: give the router {machine.DefaultGateway} a route to the other networks of the lab through '{MachineName}', and take '{needed.Name}' out of the NAT.");
+            Warning(id, title, $"'{MachineName}' has NAT on '{needed.Name}', and the lab needs it for its way to the internet. It also keeps the machines on the side of '{needed.Name}' and Azure apart.",
+                advice: $"If they have to reach each other: give the router {machine.DefaultGateway} a route to the other networks of the lab through '{MachineName}', and take '{needed.Name}' out of the NAT.");
         else Fine(id, title, "Routing and Remote Access is installed and runs.");
     }
 

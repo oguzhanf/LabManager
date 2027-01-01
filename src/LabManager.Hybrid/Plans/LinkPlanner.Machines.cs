@@ -261,8 +261,8 @@ public sealed partial class LinkPlanner
             _draft.Add($"machine:nat:{adapter.Name.ToLowerInvariant()}", ChangeAction.Update, OnHost("Network adapter", $"{adapter.Name} of {gateway.Name}"),
                 $"Take '{adapter.Name}' out of the NAT of '{gateway.Name}'", new LeaveNat(gateway, adapter.Name),
                 [new("NAT", "on", "off")], TimeSpan.FromSeconds(20), $"Run 'netsh routing ip nat add interface \"{adapter.Name}\" mode=full' in the machine.");
-            _draft.Warn($"'{gateway.Name}' has NAT on '{adapter.Name}', its adapter in the lab. Packets from Azure would reach the lab with the address of '{gateway.Name}', and no answer would fit. " +
-                        $"Without this NAT, machines that go out through '{gateway.Name}' do so with their own addresses.");
+            _draft.Warn($"'{gateway.Name}' has NAT on '{adapter.Name}', its adapter in the lab. That NAT would let almost nothing through between the lab and Azure. " +
+                        $"Without it, machines that go out through '{gateway.Name}' do so with their own addresses.");
         }
     }
 

@@ -95,9 +95,9 @@ Its NAT stays, so the lab has its internet back afterwards. If clients dial in t
 The review says all of this, and the diagnosis finds such a router behind a link that does not connect.
 
 AutomatedLab turns on NAT at the adapter on an external switch. When the lab itself is on that switch and the router has no
-other adapter, packets from Azure would reach the lab with the address of the router, and no answer would fit. So the plan
-takes the adapter out of the NAT. The tunnel looks healthy in such a case, and the diagnosis names the NAT. A NAT that another
-network of the lab needs for its way to the internet stays. The diagnosis then says which machines do not reach Azure.
+other adapter, the NAT lets almost nothing through between the lab and Azure, although the tunnel is connected. So the plan
+takes the adapter out of the NAT, and the diagnosis names it for a link that is there. A NAT that another network of the lab
+needs for its way to the internet stays. The diagnosis then says which side does not reach Azure.
 
 ### What gets through the tunnel
 
