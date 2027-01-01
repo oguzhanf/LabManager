@@ -139,34 +139,23 @@ function Restart-Guest([string[]] $Machines) {
 
 <# What the screen of a machine shows, for when it does not answer. PowerShell 7 does not have the commands for this. #>
 function Save-Screen([string] $Machine) {
-    powershell.exe -NoProfile -Command {
+    Set-Content "$work\screen.ps1" {
         param($Machine, $File)
-        try {
-            $space = 'root\virtualization\v2'
-            $id = (Get-WmiObject -Namespace $space -Class Msvm_ComputerSystem -Filter "ElementName='$Machine'").Name
-            $settings = Get-WmiObject -Namespace $space -Class Msvm_VirtualSystemSettingData -Filter "InstanceID='Microsoft:$id'"
-            $answer = (Get-WmiObject -Namespace $space -Class Msvm_VirtualSystemManagementService).GetVirtualSystemThumbnailImage($settings.__PATH, 1024, 768)
+        $space = 'root\virtualization\v2'
+        $id = (Get-WmiObject -Namespace $space -Class Msvm_ComputerSystem -Filter "ElementName='$Machine'").Name
+        $settings = Get-WmiObject -Namespace $space -Class Msvm_VirtualSystemSettingData -Filter "InstanceID='Microsoft:$id'"
+        $answer = (Get-WmiObject -Namespace $space -Class Msvm_VirtualSystemManagementService).GetVirtualSystemThumbnailImage($settings.__PATH, 1024, 768)
 
-            Add-Type -AssemblyName System.Drawing
-            $picture = New-Object Drawing.Bitmap 1024, 768, ([Drawing.Imaging.PixelFormat]::Format16bppRgb565)
-            $data = $picture.LockBits((New-Object Drawing.Rectangle 0, 0, 1024, 768), 'WriteOnly', $picture.PixelFormat)
-            [Runtime.InteropServices.Marshal]::Copy([byte[]] $answer.ImageData, 0, $data.Scan0, $answer.ImageData.Count)
-            $picture.UnlockBits($data)
-            $picture.Save($File)
-        }
-        catch { "No picture of ${Machine}: $_" }
-    } -args $Machine, (Join-Path $results "$Machine.png") | Out-Host
-}
-
-<# What Windows says about the roles that are installed, for when an installation does not end. #>
-$showInstallation = {
-    "clock $((Get-Date).ToUniversalTime().ToString('HH:mm:ss')), started $((Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('HH:mm:ss'))"
-    Get-WindowsFeature | Where-Object { $_.InstallState -notin 'Available', 'Removed' } | Group-Object InstallState | ForEach-Object { "$($_.Name): $($_.Group.Name -join ', ')" }
-    Get-WinEvent -FilterHashtable @{ LogName = 'Setup' } -MaxEvents 60 -ErrorAction SilentlyContinue | Sort-Object TimeCreated |
-        ForEach-Object { "setup $($_.TimeCreated.ToUniversalTime().ToString('HH:mm:ss')) $($_.Id): $("$($_.Message)" -replace '\s+', ' ')" }
-    Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 12, 13, 41, 1074, 6008 } -MaxEvents 30 -ErrorAction SilentlyContinue | Sort-Object TimeCreated |
-        ForEach-Object { "system $($_.TimeCreated.ToUniversalTime().ToString('HH:mm:ss')) $($_.Id): $("$($_.Message)" -replace '\s+', ' ')" }
-    Select-String C:\Windows\Logs\CBS\CBS.log -Pattern 'Startup:|roll(ing)?.?back|HRESULT = 0x8|Reboot(ing)? |TrustedInstaller' | Select-Object -Last 60 | ForEach-Object { "cbs $($_.Line)" }
+        Add-Type -AssemblyName System.Drawing
+        $picture = New-Object Drawing.Bitmap 1024, 768, ([Drawing.Imaging.PixelFormat]::Format16bppRgb565)
+        $data = $picture.LockBits((New-Object Drawing.Rectangle 0, 0, 1024, 768), 'WriteOnly', $picture.PixelFormat)
+        [Runtime.InteropServices.Marshal]::Copy([byte[]] $answer.ImageData, 0, $data.Scan0, $answer.ImageData.Count)
+        $picture.UnlockBits($data)
+        $picture.Save($File)
+    }
+    $modules, $env:PSModulePath = $env:PSModulePath, $null
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$work\screen.ps1" $Machine (Join-Path $results "$Machine.png") 2>&1 | Out-Host
+    $env:PSModulePath = $modules
 }
 
 <# Gives each adapter of a machine its address. Windows only knows them by their MAC address. #>
@@ -268,71 +257,6 @@ try {
         if ($download.ExitCode -ne 0) { throw "Windows could not be downloaded (code $($download.ExitCode))." }
     }
     Part 'Disk with Windows' { New-WindowsDisk "$work\base.vhdx" }
-
-    if ($Scenario -eq 'Repairs') {
-        # Temporary: finds out whether one session does harm that stays while Windows finishes the installation of a role.
-        $wanted = @{ Name = 'DirectAccess-VPN', 'Routing', 'RSAT-RemoteAccess-PowerShell' }
-        $probes = 1..6 | ForEach-Object { "probe-$_" }
-        function Say([string] $Text) { Write-Host ('{0:mm\:ss}  {1}  {2}' -f $clock.Elapsed, (Get-Date).ToUniversalTime().ToString('HH:mm:ss'), $Text) }
-        function State([string] $Name) { try { Invoke-Guest $Name { param($Wanted) (Get-WindowsFeature $Wanted | ForEach-Object { "$($_.Name) $($_.InstallState)" }) -join ', ' } (, $wanted.Name) } catch { "no answer: $("$_".Split("`n")[0])" } }
-        # A session that meets a machine in the middle of its start can hang for ten minutes.
-        function Ask([string] $Name, [scriptblock] $Do) {
-            $said = Invoke-Command -VMName $Name -Credential $account -ScriptBlock $Do -AsJob | Wait-Job -Timeout 20 | Receive-Job -ErrorAction SilentlyContinue
-            if ($null -eq $said) { 'no answer' } else { "[$said]" }
-        }
-        # The time after the restart from which on somebody asks. With "stays", one session waits in the machine.
-        $kinds = [ordered]@{ 'left alone' = 999; 'one session that stays, at once' = 0; 'one session that stays, at once, too' = 0; 'one session that stays, after 60 s' = 60; 'one session that stays, after 30 s' = 30; 'sessions that come and go' = 0 }
-        $stay = {
-            'connected,'
-            $clock = [Diagnostics.Stopwatch]::StartNew()
-            while ($clock.Elapsed.TotalSeconds -lt 240 -and (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\PackagesPending')) { Start-Sleep -Milliseconds 500 }
-            "ready after $([int]$clock.Elapsed.TotalSeconds) s"
-        }
-
-        foreach ($round in 0..2) {
-            Say "==== round $round"
-            foreach ($name in $probes) {
-                if ($round) { Stop-VM $name -TurnOff -Force; Remove-VM $name -Force; Remove-Item "$work\$name.vhdx" }
-                New-VHD -Path "$work\$name.vhdx" -ParentPath "$work\base.vhdx" -Differencing | Out-Null
-                New-VM -Name $name -Generation 2 -MemoryStartupBytes 1.5GB -VHDPath "$work\$name.vhdx" | Out-Null
-                Set-VM -Name $name -ProcessorCount 2 -StaticMemory -AutomaticCheckpointsEnabled $false
-            }
-            Start-VM -Name $probes
-            foreach ($name in $probes) { Wait-Guest $name }
-            Say 'all answer'
-            $jobs = foreach ($name in $probes) { Invoke-Command -VMName $name -Credential $account -AsJob -ArgumentList $wanted { param($Wanted) "$((Install-WindowsFeature @Wanted -WarningAction SilentlyContinue).ExitCode)" } }
-            foreach ($job in $jobs) { Say "$($job.Location): $($job | Receive-Job -Wait)" }
-            foreach ($name in $probes) { Invoke-Guest $name { shutdown.exe /r /t 1 } }
-            Say 'all restart'
-
-            $kindOf = @{}; foreach ($i in 0..5) { $kindOf[$probes[$i]] = @($kinds.Keys)[($i + $round) % 6] }
-            $start = $clock.Elapsed; $said = @{}; $count = @{}; $session = @{}; $since = @{}
-            while (($clock.Elapsed - $start).TotalSeconds -lt 270) {
-                foreach ($name in $probes) {
-                    $kind = $kindOf[$name]
-                    if (($clock.Elapsed - $start).TotalSeconds -lt $kinds[$kind]) { continue }
-                    if ($kind -match 'stays') {
-                        $now = if ($session[$name]) { "$($session[$name] | Receive-Job -Keep -ErrorAction SilentlyContinue)" }
-                        # It can meet the machine while it stops or starts. Then it ends, or never connects.
-                        if (-not $session[$name] -or ($now -notmatch 'ready' -and $session[$name].State -ne 'Running') -or
-                            ($now -notmatch 'connected' -and ($clock.Elapsed - $since[$name]).TotalSeconds -gt 20)) {
-                            $session[$name] = Invoke-Command -VMName $name -Credential $account -ScriptBlock $stay -AsJob; $since[$name] = $clock.Elapsed; $count[$name]++
-                        }
-                    }
-                    else { $now = Ask $name { 1 }; $count[$name]++ }
-                    if ($now -ne $said[$name]) { Say "$name, ${kind}: $now"; $said[$name] = $now }
-                }
-                Start-Sleep -Milliseconds 500
-            }
-            $lost = @()
-            foreach ($name in $probes) {
-                $state = State $name
-                if ($state -notmatch 'Routing Installed') { $lost += $name }
-                Say "RESULT round ${round}: $(if ($state -match 'Routing Installed') { 'kept' } else { 'LOST' }), $($kindOf[$name]) ($name, $($count[$name]) times, started $((Get-StartOf $name).ToUniversalTime().ToString('HH:mm:ss')))"
-            }
-        }
-        exit 1
-    }
     if ($Scenario -eq 'Router') { Part 'Disk with Windows and its desktop' { New-WindowsDisk "$work\desktop.vhdx" -Image 2 } }
 
     Part 'Networks and machines' {
