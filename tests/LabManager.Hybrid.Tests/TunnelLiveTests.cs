@@ -1,4 +1,6 @@
+using LabManager.HyperV.Guest;
 using LabManager.Hybrid.Diagnosis;
+using LabManager.Hybrid.Machines;
 using LabManager.Hybrid.Model;
 using LabManager.Hybrid.Plans;
 using Xunit.Abstractions;
@@ -62,7 +64,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
         });
 
         await world.TryAsync("No log has a secret", world.AssertNoSecretInLogsAsync);
-        world.AssertAllWorked();
+        await world.FinishAsync();
     }
 
     [TunnelFact("Lasting")]
@@ -108,7 +110,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
             Assert.Equal(AzureMachineAddress, await world.SendFileAsync(AzureMachine, Machine, MachineAddress, megabytes: 1));
         });
 
-        world.AssertAllWorked();
+        await world.FinishAsync();
     }
 
     // ---- repairs ----
@@ -121,6 +123,8 @@ public class TunnelLiveTests(ITestOutputHelper output)
 
     /// <summary>Ends the tunnel from Azure's side. The gateway machine then has to dial again, with what it has by now.</summary>
     private const string HangUp = "Disconnect-VpnS2SInterface -Name lab -Force -ErrorAction SilentlyContinue";
+
+    private const string TurnOffService = "Stop-Service RemoteAccess -Force; Set-Service RemoteAccess -StartupType Disabled";
 
     /// <summary>
     /// The packets do not get from the gateway machine into the switch, so the NAT of this host does not see them. A rule of
@@ -159,7 +163,12 @@ public class TunnelLiveTests(ITestOutputHelper output)
         new("somebody changed the encryption of the VPN interface", "encryption", OnRouter(
             "Set-VpnS2SInterface -Name $i.Name -CustomPolicy -EncryptionMethod AES128 -IntegrityCheckMethod SHA1 -DHGroup Group14 -CipherTransformConstants AES128 -AuthenticationTransformConstants SHA196 -PfsGroup PFS2048 -Force", hangUp: true)),
         BlockedOnThisHost(500), BlockedOnThisHost(4500), BlockedOnTheWay(500), BlockedOnTheWay(4500),
-        new("the VPN service is stopped and turned off", "vpn-service", OnRouter("Stop-Service RemoteAccess -Force; Set-Service RemoteAccess -StartupType Disabled")),
+        new("the VPN service is stopped and turned off", "vpn-service", OnRouter(TurnOffService)),
+        new("the VPN service is stopped and turned off, and Windows crashes during the repair", "vpn-service", world =>
+        {
+            world.CrashesDuring = nameof(MachineScripts.TurnOnSiteToSite);
+            return OnRouter(TurnOffService)(world);
+        }),
         new("the VPN interface is gone", "interface", OnRouter("Disconnect-VpnS2SInterface -Name $i.Name -Force; Remove-VpnS2SInterface -Name $i.Name -Force")),
         new("the VPN interface leads to another address", "interface", OnRouter("Set-VpnS2SInterface -Name $i.Name -Destination 203.0.113.99 -Force", hangUp: true)),
         new("the NAT of this host is gone", "way-out", _ => AskHostAsync("Get-NetNat | Remove-NetNat -Confirm:$false")),
@@ -190,7 +199,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
             if (world.Failures > failures) await world.TryAsync("The link works again for what comes next", () => HealAsync(world), isNeeded: true);
         }
 
-        world.AssertAllWorked();
+        await world.FinishAsync();
     }
 
     private static async Task BreakAndRepairAsync(TunnelWorld world, Breakage broken)
@@ -221,7 +230,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
     /// <summary>Undoes by hand what a repair may have left, and sets up the rest again.</summary>
     private static async Task HealAsync(TunnelWorld world)
     {
-        await AskHostAsync($"if ((Get-VM -Name {Router}).State -ne 'Running') {{ Start-VM -Name {Router}; Start-Sleep -Seconds 60 }}");
+        await AskHostAsync($"if ((Get-VM -Name {Router}).State -ne 'Running') {{ Start-VM -Name {Router} }}; while ((Get-VM -Name {Router}).Uptime.TotalSeconds -lt {GuestPrerequisites.Quiet.TotalSeconds + 10}) {{ Start-Sleep -Seconds 5 }}");
         await AskHostAsync("if (-not (Get-NetNat)) { New-NetNat -Name again -InternalIPInterfaceAddressPrefix 192.168.100.0/24 | Out-Null }");
         await UnblockAsync(world);
         await world.DoAsync(Router, "Set-Service RemoteAccess -StartupType Automatic; Start-Service RemoteAccess");
@@ -295,7 +304,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
         });
 
         await world.TryAsync("No log has a secret", world.AssertNoSecretInLogsAsync);
-        world.AssertAllWorked();
+        await world.FinishAsync();
     }
 
     /// <summary>The names of the internet are not set up in this lab, so it takes an address that has answered for years.</summary>

@@ -124,7 +124,8 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
     });
 
     public Task<StepCheck> CheckAsync(ChangeStep step, PlanContext context, CancellationToken cancellationToken) => GuardAsync(() =>
-        _network?.Handles(step) == true ? CheckHostStepAsync(_network, step, cancellationToken) : CheckAsync(OperationOf(step), cancellationToken));
+        _network?.Handles(step) == true ? CheckHostStepAsync(_network, step, cancellationToken)
+            : OutliveRestartAsync(OperationOf(step), context, () => CheckAsync(OperationOf(step), cancellationToken), cancellationToken));
 
     public Task ApplyAsync(ChangeStep step, StepCheck check, PlanContext context, CancellationToken cancellationToken) => GuardAsync(async () =>
     {
@@ -146,8 +147,11 @@ public sealed partial class LinkPlanExecutor : IPlanExecutor
             if ((await CheckAsync(operation, cancellationToken)).State == StepCheckState.Applied) return true;
         }
 
-        await ApplyAsync(operation, context, cancellationToken);
-        return true;
+        return await OutliveRestartAsync(operation, context, async () =>
+        {
+            await ApplyAsync(operation, context, cancellationToken);
+            return true;
+        }, cancellationToken);
     });
 
     // --- The network of this host ---------------------------------------------------------------

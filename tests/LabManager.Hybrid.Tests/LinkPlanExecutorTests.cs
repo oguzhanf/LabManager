@@ -231,6 +231,61 @@ public class LinkPlanExecutorTests : IDisposable
         Assert.Equal(2, _world.Scripts.Count(s => s == "lab1-GW1 Restart"));
     }
 
+    /// <summary>Windows in the gateway machine crashes when it runs this script, and does not answer for a while.</summary>
+    private void CrashDuring(string script, int times = 1)
+    {
+        var silent = 0;
+        _world.BeforeScript = now =>
+        {
+            if (silent > 0 && silent-- > 0) throw new GuestException(GuestErrorCode.JustStarted, "It has just started.");
+            if (now != $"lab1-GW1 {script}" || times-- <= 0) return;
+            silent = 3;
+            throw new GuestException(GuestErrorCode.ScriptFailed, "A remote session might have ended.");
+        };
+    }
+
+    [Theory]
+    [InlineData("TurnOnSiteToSite")]
+    [InlineData("SetInterface")]
+    [InlineData("ReadGateway")]
+    public async Task AMachineThatCrashesDuringAStep_IsWaitedFor_AndTheStepIsDoneAgain(string during)
+    {
+        var plan = await _world.PlanAsync(Link);
+        var warnings = new List<string>();
+        CrashDuring(during);
+
+        var result = await _world.RunAsync(plan, onEvent: e => { if (e is PlanEvent.Log { Level: PlanLogLevel.Warning } line) warnings.Add(line.Message); });
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal(["'lab1-GW1' stopped answering. The plan goes on when it is back."], warnings);
+        Assert.True(_world.Gateway.Interfaces["Azure-hub"].IsConnected);
+    }
+
+    [Fact]
+    public async Task AMachineThatCrashesEachTime_StopsThePlan()
+    {
+        var plan = await _world.PlanAsync(Link);
+        CrashDuring("TurnOnSiteToSite", times: 2);
+
+        Assert.StartsWith("'lab1-GW1' stopped answering twice during this step.", (await _world.RunAsync(plan)).Error);
+    }
+
+    [Fact]
+    public async Task AMachineThatSomebodyTurnsOffDuringAStep_IsNotWaitedFor()
+    {
+        var plan = await _world.PlanAsync(Link);
+        var isOff = false;
+        _world.BeforeScript = script =>
+        {
+            if (isOff) throw new GuestException(GuestErrorCode.VmNotRunning, "'lab1-GW1' cannot be reached. The VM is Off.");
+            if (script != "lab1-GW1 TurnOnSiteToSite") return;
+            isOff = true;
+            throw new GuestException(GuestErrorCode.ScriptFailed, "A remote session might have ended.");
+        };
+
+        Assert.Equal("'lab1-GW1' cannot be reached. The VM is Off.", (await _world.RunAsync(plan)).Error);
+    }
+
     [Fact]
     public async Task ARouterOfAutomatedLab_IsSetUpForTunnelsFirst()
     {

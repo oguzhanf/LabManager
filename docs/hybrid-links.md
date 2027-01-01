@@ -80,6 +80,9 @@ review, or an entered key cannot be used. You can cancel at any time. Cancelling
 gateway. The link is then in the list as not finished, and "Finish" plans only what is missing. It uses the public
 address of today and waits for a gateway that Azure is still creating.
 
+A machine can stop answering during a step, because Windows crashes or restarts for its updates. The plan then waits for it,
+for up to 20 minutes, and does the step again. If that happens a second time in the same step, the plan fails and says so.
+
 Step 7 can be left for later, because the link works without it: when this host has opened a connection in the meantime
 that the route would cut off, when nobody is connected any more to see whether the route does harm, or when it did and
 was undone. The diagnosis of the link offers it again.

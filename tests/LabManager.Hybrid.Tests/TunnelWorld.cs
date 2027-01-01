@@ -186,7 +186,30 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
 
     public int Failures => _failed.Count;
 
-    public void AssertAllWorked() => Assert.True(_failed.Count == 0, $"{_failed.Count} failed:\n{string.Join("\n\n", _failed)}");
+    /// <summary>The end of a test. It fails if one of the things that were tried did.</summary>
+    public async Task FinishAsync()
+    {
+        // A plan goes on after a crash of Windows, so nobody would notice it.
+        foreach (var machine in (string[])[Router, Machine, AzureGateway, AzureMachine])
+            foreach (var crash in await LinesAsync(machine, ReadCrashes)) Announce("notice", $"Windows in {machine} has crashed. {crash}");
+
+        Assert.True(_failed.Count == 0, $"{_failed.Count} failed:\n{string.Join("\n\n", _failed)}");
+    }
+
+    /// <summary>Lets Windows crash in a machine, as a driver with an error does: it writes its memory to the disk and restarts.</summary>
+    private async Task CrashAsync(string machine)
+    {
+        Log($"      Windows in {machine} crashes now");
+        await AskHostAsync($"Debug-VM -Name {machine} -InjectNonMaskableInterrupt -Force");
+    }
+
+    /// <summary>The script of the app during which Windows crashes in its machine, once.</summary>
+    public string? CrashesDuring { get; set; }
+
+    public const string ReadCrashes = """
+        Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001 } -ErrorAction SilentlyContinue |
+            ForEach-Object { "$($_.TimeCreated.ToString('HH:mm:ss')) $("$($_.Message)" -replace '\s+', ' ')" }
+        """;
 
     /// <summary>Writes down what both ends say, for somebody who only has the log.</summary>
     public async Task DescribeAsync()
@@ -232,6 +255,8 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
         Get-NetRoute -AddressFamily IPv4 | Where-Object { $_.DestinationPrefix -notmatch '^(127|224|255)|/32$' } | ForEach-Object { "route $($_.DestinationPrefix) through $($_.NextHop) on $($_.InterfaceAlias), metric $($_.RouteMetric)" }
         Get-NetIPsecMainModeSA -ErrorAction SilentlyContinue | Format-List LocalEndpoint, RemoteEndpoint, LocalFirstId, RemoteFirstId, CipherAlgorithm, HashAlgorithm, GroupId | Out-String -Width 200
         Get-NetIPsecQuickModeSA -ErrorAction SilentlyContinue | Select-Object -First 2 | Format-List LocalEndpoint, RemoteEndpoint, EncapsulationMode, *Algorithm, *Transform* | Out-String -Width 200
+        Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 41, 1001, 1074, 6008 } -MaxEvents 12 -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'Kernel-Power|WER-System|User32|EventLog' } |
+            ForEach-Object { "restart $($_.TimeCreated.ToString('HH:mm:ss')) $($_.ProviderName) $($_.Id): $(("$($_.Message)" -replace '\s+', ' '))" }
         $start = (Get-Date).AddMinutes(-15)
         foreach ($log in 'System', 'Application') {
             Get-WinEvent -FilterHashtable @{ LogName = $log; StartTime = $start } -MaxEvents 400 -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'RemoteAccess|RasMan|RasClient|RasSstp|IKE' } |
@@ -709,6 +734,8 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
         await TellGatewayAsync(ct);
         var name = typeof(MachineScripts).GetFields().First(f => f.IsLiteral && (string?)f.GetRawConstantValue() == script).Name;
         var start = _clock.Elapsed;
+        var crash = Task.CompletedTask;
+        if (name == CrashesDuring) (crash, CrashesDuring) = (CrashAsync(machine.Name), null);
         try
         {
             var result = await _guests.RunAsync(machine, script, parameters, limit, ct);
@@ -720,6 +747,10 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
         {
             Log($"        {machine.Name} {name}, {(_clock.Elapsed - start).TotalSeconds:0.0} s: {ex.Code} {ex.Message}");
             throw;
+        }
+        finally
+        {
+            await crash;
         }
     }
 

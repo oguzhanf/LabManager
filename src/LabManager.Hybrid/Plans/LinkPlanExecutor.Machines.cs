@@ -1,6 +1,7 @@
 using LabManager.Core.Models;
 using LabManager.Core.Networking;
 using LabManager.Core.Plans;
+using LabManager.HyperV.Guest;
 using LabManager.Hybrid.Diagnosis;
 using LabManager.Hybrid.Machines;
 using LabManager.Hybrid.Model;
@@ -208,7 +209,7 @@ public sealed partial class LinkPlanExecutor
         await RetryAsync(attempts: 12, TimeSpan.FromSeconds(5), async () =>
         {
             var adapter = (await FindAdaptersAsync(add.Machine, add.SwitchId, ct))?.FirstOrDefault(a => a.MacAddress.Any(c => c is not ('0' or '-' or ':')))
-                ?? throw new GuestException(HyperV.Guest.GuestErrorCode.ScriptFailed, $"The new network adapter of '{add.Machine.Name}' has no MAC address yet.");
+                ?? throw new GuestException(GuestErrorCode.ScriptFailed, $"The new network adapter of '{add.Machine.Name}' has no MAC address yet.");
             await _machines.SetAddressAsync(add.Machine, PlainMac(adapter), add.Address.Address, add.Address.Network.Length, ct);
             return true;
         }, ct);
@@ -275,7 +276,7 @@ public sealed partial class LinkPlanExecutor
 
     /// <summary>
     /// Restarts a machine and waits until Windows starts again. Hyper-V tells that. The machine itself still answers for a while
-    /// after the restart was asked for, and nobody may ask it soon after that: see <see cref="HyperV.Guest.GuestPrerequisites.Quiet"/>.
+    /// after the restart was asked for, and nobody may ask it soon after that: see <see cref="GuestPrerequisites.Quiet"/>.
     /// </summary>
     private async Task RestartAsync(MachineRef machine, CancellationToken ct)
     {
@@ -317,6 +318,64 @@ public sealed partial class LinkPlanExecutor
         }
         return true;
     }
+
+    // --- Machines that stop answering --------------------------------------------------------------------
+
+    /// <summary>
+    /// Works in a machine, and does it again if the machine stopped answering meanwhile. Windows Server 2025 sometimes crashes when
+    /// its VPN service stops or starts, and every Windows restarts for its updates. What failed for another reason fails at once.
+    /// </summary>
+    private async Task<T> OutliveRestartAsync<T>(LinkOperation operation, PlanContext context, Func<Task<T>> work, CancellationToken ct)
+    {
+        for (var isAgain = false; ; isAgain = true)
+        {
+            try
+            {
+                return await work();
+            }
+            catch (GuestException ex) when (operation is GuestOperation { Machine: var machine } && CanPass(ex.Code))
+            {
+                if (await AnswersAsync(machine, ct)) throw;
+                if (isAgain)
+                    throw new InvalidOperationException(
+                        $"'{machine.Name}' stopped answering twice during this step. Its System log can say why. Make a new plan when it is running, which continues from there.");
+
+                context.Log($"'{machine.Name}' stopped answering. The plan goes on when it is back.", PlanLogLevel.Warning);
+                await WaitForAnswerAsync(machine, context, ct);
+            }
+        }
+    }
+
+    private async Task WaitForAnswerAsync(MachineRef machine, PlanContext context, CancellationToken ct)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        for (var waited = TimeSpan.Zero; waited < RestartLimit && clock.Elapsed < RestartLimit; waited += Pause)
+        {
+            context.ReportProgress($"Waiting for '{machine.Name}' to answer again");
+            await _services.Delay(Pause, ct);
+            if (await AnswersAsync(machine, ct)) return;
+        }
+
+        throw new TimeoutException($"'{machine.Name}' stopped answering, and was not back after {RestartLimit.TotalMinutes:0} minutes. Make a new plan when it is running, which continues from there.");
+    }
+
+    /// <summary>False while a machine hangs or restarts. When it is turned off or gone, nobody has to wait for it, and the error says so.</summary>
+    private async Task<bool> AnswersAsync(MachineRef machine, CancellationToken ct)
+    {
+        try
+        {
+            await _machines.AnswerAsync(machine, ct);
+            return true;
+        }
+        catch (GuestException ex) when (CanPass(ex.Code) || ex.Code == GuestErrorCode.BadCredential) // Windows can refuse every account while it starts
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Whether a restart can be the reason, so that it goes by.</summary>
+    private static bool CanPass(GuestErrorCode code) =>
+        code is GuestErrorCode.ScriptFailed or GuestErrorCode.Timeout or GuestErrorCode.IntegrationServicesOff or GuestErrorCode.JustStarted;
 
     // --- This host's machines ---------------------------------------------------------------------------
 
