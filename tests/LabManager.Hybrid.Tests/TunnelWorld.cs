@@ -86,6 +86,8 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
         _host = new HostNetworkReader(_inventory, runner: Runner);
 
         Hub.AddNetwork(Arm);
+        Arm.Add("Microsoft.Compute/virtualMachines", AzureMachine, """{ "location": "westeurope", "properties": {} }""");
+        Arm.RunCommand = RunInAzure;
         Arm.Looks = 0;
 
         var state = Path.Combine(Folder, "state");
@@ -276,8 +278,6 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
 
     private NameResolution NamesOf(LabChoice lab)
     {
-        Arm.Add("Microsoft.Compute/virtualMachines", AzureMachine, """{ "location": "westeurope", "properties": {} }""");
-        Arm.RunCommand = RunInAzure;
         return new NameResolution
         {
             Lab = [new LabForwarder(lab.Machines.Single(m => m.Machine.Name == Machine).Machine, AzureZone, [Ipv4Address.Parse(AzureMachineAddress)])],
