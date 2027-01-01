@@ -20,6 +20,13 @@ public class TunnelLiveTests(ITestOutputHelper output)
         await world.TryAsync("This host reaches the machine in Azure", async () =>
             Assert.Equal(4, (await AskHostAsync($"ping.exe -n 4 -w 3000 {AzureMachineAddress}; exit 0")).Count(l => l.Contains("TTL="))));
         await world.TryAsync("Both sides and this host find the names of the other side", () => AssertNamesAsync(world));
+        for (var round = 1; round <= 8; round++) // temporary
+            await world.TryAsync($"Names after restart {round}", async () =>
+            {
+                await AskHostAsync($"Restart-VM -Name {Machine}, {AzureMachine} -Force");
+                await Task.Delay(TimeSpan.FromSeconds(75));
+                await AssertNamesAsync(world);
+            });
         await world.TryAsync("Both ends say that all is well", () => AssertIsHealthyAsync(world));
         await world.TryAsync("How large a packet can be", () => MeasurePacketsAsync(world));
 
@@ -324,10 +331,30 @@ public class TunnelLiveTests(ITestOutputHelper output)
 
     private static async Task AssertNamesAsync(TunnelWorld world)
     {
-        Assert.Equal(AzureMachineAddress, await world.ResolveAsync(Machine, $"server.{AzureZone}", MachineAddress));
-        Assert.Equal(MachineAddress, await world.ResolveAsync(AzureMachine, $"server.{LabZone}", AzureMachineAddress));
-        Assert.Contains(AzureMachineAddress, await AskHostAsync($"Clear-DnsClientCache; (Resolve-DnsName server.{AzureZone} -Type A -DnsOnly).IPAddress"));
+        try
+        {
+            Assert.Equal(AzureMachineAddress, await world.ResolveAsync(Machine, $"server.{AzureZone}", MachineAddress));
+            Assert.Equal(MachineAddress, await world.ResolveAsync(AzureMachine, $"server.{LabZone}", AzureMachineAddress));
+            Assert.Contains(AzureMachineAddress, await AskHostAsync($"Clear-DnsClientCache; (Resolve-DnsName server.{AzureZone} -Type A -DnsOnly).IPAddress"));
+        }
+        catch
+        {
+            foreach (var machine in (string[])[Machine, AzureMachine]) world.Log($"---- Names, seen from {machine}\n{string.Join('\n', await world.LinesAsync(machine, DescribeNames))}");
+            throw;
+        }
     }
+
+    /// <summary>For whoever only has the log: which of the two DNS servers does not answer, and to whom.</summary>
+    private const string DescribeNames = $$"""
+        "Its DNS server listens on $((Get-NetUDPEndpoint -LocalPort 53 -ErrorAction SilentlyContinue).LocalAddress -join ', ')"
+        foreach ($server in '{{MachineAddress}}', '{{AzureMachineAddress}}') {
+            foreach ($name in 'server.{{LabZone}}', 'server.{{AzureZone}}') {
+                $answer = try { (Resolve-DnsName $name -Server $server -Type A -DnsOnly -ErrorAction Stop).IPAddress } catch { "$_" }
+                "$server answers to ${name}: $answer"
+            }
+        }
+        Get-WinEvent -LogName 'DNS Server' -MaxEvents 12 -ErrorAction SilentlyContinue | ForEach-Object { "event $($_.TimeCreated.ToString('HH:mm:ss')) $($_.Id): $("$($_.Message)" -replace '\s+', ' ')" }
+        """;
 
     /// <summary>For the documentation: Azure drops packets in pieces, and this tells which ones fit.</summary>
     private static async Task MeasurePacketsAsync(TunnelWorld world)
