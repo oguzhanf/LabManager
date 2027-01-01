@@ -20,9 +20,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
         await world.TryAsync("This host reaches the machine in Azure", async () =>
             Assert.Equal(4, (await AskHostAsync($"ping.exe -n 4 -w 3000 {AzureMachineAddress}; exit 0")).Count(l => l.Contains("TTL="))));
         await world.TryAsync("Both sides and this host find the names of the other side", () => AssertNamesAsync(world));
-        await world.TryAsync("Who answers to what", async () => world.Log(string.Join('\n', await world.LinesAsync(Machine, ExploreAnswers)))); // temporary
-        world.AssertAllWorked();
-        if (world.Failures == 0) return;
+
         await world.TryAsync("Both ends say that all is well", () => AssertIsHealthyAsync(world));
         await world.TryAsync("How large a packet can be", () => MeasurePacketsAsync(world));
 
@@ -39,9 +37,9 @@ public class TunnelLiveTests(ITestOutputHelper output)
             await world.TryAsync($"Found: the DNS server of {machine} is stopped", async () =>
             {
                 await world.DoAsync(machine, "Stop-Service DNS");
-                Assert.Equal(says, (await world.DiagnoseAsync()).Diagnosis.Cause?.Text);
+                try { Assert.Equal(says, (await world.DiagnoseAsync()).Diagnosis.Cause?.Text); }
+                finally { await world.DoAsync(machine, "Start-Service DNS"); }
 
-                await world.DoAsync(machine, "Start-Service DNS");
                 await AssertNamesAsync(world);
                 Assert.Null((await world.DiagnoseAsync()).Diagnosis.Cause);
             });
@@ -342,42 +340,6 @@ public class TunnelLiveTests(ITestOutputHelper output)
         Assert.True(entry.IsUp);
         Assert.True(entry.Tunnel?.Value is { BytesIn: > 100_000_000, BytesOut: > 100_000_000 }, "The interface has not counted the files.");
     }
-
-    private const string ExploreAnswers = """
-        function Test-Answer($zone, $server, $recurse = 1) {
-            $name = [byte[]]@(foreach ($label in $zone.Split('.')) { [byte]$label.Length; [Text.Encoding]::ASCII.GetBytes($label) }; [byte]0)
-            $question = [byte[]](@(0x4C, 0x4D, $recurse, 0, 0, 1, 0, 0, 0, 0, 0, 0) + $name + @(0, 6, 0, 1))
-            $client = New-Object System.Net.Sockets.UdpClient
-            try {
-                $client.Client.ReceiveTimeout = 2000
-                $client.Connect($server, 53)
-                foreach ($attempt in 1..3) {
-                    $from = New-Object System.Net.IPEndPoint ([System.Net.IPAddress]::Any, 0)
-                    try { [void]$client.Send($question, $question.Length); if ($client.Receive([ref]$from).Length -ge 12) { return $true } } catch { }
-                }
-                return $false
-            } finally { $client.Close() }
-        }
-        function Ask($what, [scriptblock]$do) {
-            $clock = [Diagnostics.Stopwatch]::StartNew()
-            try { $r = & $do; $said = "$(@($r).Count) x $(@($r)[0].GetType().Name) $(@($r)[0])" } catch { $said = "$($_.Exception.NativeErrorCode) $($_.Exception.Message)" }
-            "$what -> $said after $($clock.ElapsedMilliseconds) ms"
-        }
-        pktmon.exe filter remove | Out-Null; pktmon.exe filter add dns -p 53 | Out-Null
-        pktmon.exe start --capture --comp nics --pkt-size 512 --file-name C:\dns.etl | Out-Null
-        foreach ($server in '10.0.1.4', '192.168.100.10') {
-            Ask "$server A" { Resolve-DnsName server.azure.contoso.com -Type A -Server $server -DnsOnly -ErrorAction Stop }
-            Ask "$server A quick" { Resolve-DnsName server.azure.contoso.com -Type A -Server $server -DnsOnly -QuickTimeout -ErrorAction Stop }
-            Ask "$server SOA" { Resolve-DnsName azure.contoso.com -Type SOA -Server $server -DnsOnly -ErrorAction Stop }
-            Ask "$server SOA quick" { Resolve-DnsName azure.contoso.com -Type SOA -Server $server -DnsOnly -QuickTimeout -ErrorAction Stop }
-            Ask "$server SOA quick without recursion" { Resolve-DnsName azure.contoso.com -Type SOA -Server $server -DnsOnly -QuickTimeout -NoRecursion -ErrorAction Stop }
-            Ask "$server SOA over TCP" { Resolve-DnsName azure.contoso.com -Type SOA -Server $server -DnsOnly -TcpOnly -ErrorAction Stop }
-            Ask "$server raw" { Test-Answer azure.contoso.com $server }
-            Ask "$server raw without recursion" { Test-Answer azure.contoso.com $server 0 }
-        }
-        pktmon.exe stop | Out-Null; pktmon.exe etl2txt C:\dns.etl --out C:\dns.txt --verbose 3 | Out-Null
-        Get-Content C:\dns.txt | Where-Object { $_ -match '\.53[: ]' } | Select-Object -First 70 | ForEach-Object { $x = $_.Trim(); $x.Substring(0, [Math]::Min(230, $x.Length)) }
-        """;
 
     private static async Task AssertNamesAsync(TunnelWorld world)
     {

@@ -257,13 +257,24 @@ internal static class MachineScripts
     /// <summary>
     /// A lab machine: all its routes to other networks, and its conditional forwarders if it is a DNS server. A route has
     /// the next hop 0.0.0.0 for a network that the machine is in, and for a tunnel that it ends itself. With zones in
-    /// <c>ask</c>, it asks its own DNS server for what that one knows, and then the servers of the forwarders. That there is
-    /// no such name is an answer too.
+    /// <c>ask</c>, it asks its own DNS server for a zone that each one of Windows has, and then the servers of the forwarders.
     /// </summary>
     public const string ReadMachine = Head + """
-        function Test-Answer($zone, $server, [switch]$Local) {
-            try { Resolve-DnsName -Name $zone -Type SOA -Server $server -DnsOnly -QuickTimeout -NoRecursion:$Local -ErrorAction Stop | Out-Null; $true }
-            catch { $_.Exception.NativeErrorCode -ne 1460 }
+        # Any answer counts. Resolve-DnsName always asks with recursion. A DNS server of Windows then also looks for the host that the
+        # zone names as its primary server, and without a way to the internet it answers later than anybody waits.
+        function Test-Answer([string]$zone, [string]$server) {
+            $name = [byte[]]@(foreach ($label in $zone.Split('.')) { [byte]$label.Length; [Text.Encoding]::ASCII.GetBytes($label) }; [byte]0)
+            $client = New-Object System.Net.Sockets.UdpClient
+            try {
+                $client.Client.ReceiveTimeout = 2000
+                $client.Connect($server, 53)
+                foreach ($recursion in 0, 1, 0, 1) {
+                    $question = [byte[]](@(0x4C, 0x4D, $recursion, 0, 0, 1, 0, 0, 0, 0, 0, 0) + $name + @(0, 6, 0, 1))
+                    $from = New-Object System.Net.IPEndPoint ([System.Net.IPAddress]::Any, 0)
+                    try { [void]$client.Send($question, $question.Length); if ($client.Receive([ref]$from).Length -ge 12) { return $true } } catch { }
+                }
+                return $false
+            } finally { $client.Close() }
         }
 
         $result = [ordered]@{ addresses = @(); gateway = $null; routes = @(); dnsServer = $false; dnsAnswers = $true; forwarders = @() }
@@ -283,9 +294,10 @@ internal static class MachineScripts
 
         if ((Get-Service -Name DNS -ErrorAction SilentlyContinue) -and (Get-Command -Name Get-DnsServerZone -ErrorAction SilentlyContinue)) {
             $result.dnsServer = $true
-            $first = [string]@($Params.ask)[0]
-            if ($first) { $result.dnsAnswers = @($result.addresses | Where-Object { Test-Answer $first ($_ -split '/')[0] -Local }).Count -gt 0 }
-            $result.forwarders = @(Get-DnsServerZone -ErrorAction SilentlyContinue | Where-Object { [string]$_.ZoneType -eq 'Forwarder' } | ForEach-Object {
+            if ($Params.ask) { $result.dnsAnswers = @($result.addresses | Where-Object { Test-Answer '127.in-addr.arpa' ($_ -split '/')[0] }).Count -gt 0 }
+            # Windows cannot list the zones of a server that does not run.
+            $zones = @(try { Get-DnsServerZone } catch { })
+            $result.forwarders = @($zones | Where-Object { [string]$_.ZoneType -eq 'Forwarder' } | ForEach-Object {
                 $zone = [string]$_.ZoneName; $servers = @($_.MasterServers | ForEach-Object { [string]$_ })
                 [ordered]@{ zone = $zone; servers = $servers; silent = @(if (@($Params.ask) -contains $zone) { $servers | Where-Object { -not (Test-Answer $zone $_) } }) }
             })

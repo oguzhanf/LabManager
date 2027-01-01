@@ -185,10 +185,18 @@ public class ReadingScriptTests : ScriptTests
                 [pscustomobject]@{ ZoneName = 'azure.contoso.com'; ZoneType = 'Forwarder'; MasterServers = @([System.Net.IPAddress]'10.0.1.5', [System.Net.IPAddress]'10.0.1.6') }
                 [pscustomobject]@{ ZoneName = 'other.contoso.com'; ZoneType = 'Forwarder'; MasterServers = @([System.Net.IPAddress]'10.0.1.7') }
             }
-            # The first does not answer, and the second says that there is no such name.
-            function Resolve-DnsName($Name, $Type, $Server, [switch]$NoRecursion) {
-                Record "ask $Server$(if ($NoRecursion) { ' for what it knows' })"
-                throw (New-Object System.ComponentModel.Win32Exception $(if ($Server -eq '10.0.1.5') { 1460 } else { 9003 }))
+            function New-Object($TypeName, $ArgumentList) {
+                if ($TypeName -ne 'System.Net.Sockets.UdpClient') { return Microsoft.PowerShell.Utility\New-Object $TypeName $ArgumentList }
+                $client = [pscustomobject]@{ Client = [pscustomobject]@{ ReceiveTimeout = 0 }; Server = '' }
+                $client | Add-Member ScriptMethod Connect { param($server, $port) $this.Server = $server }
+                $client | Add-Member ScriptMethod Send {
+                    param($bytes, $length)
+                    $at = 12; $name = while ($bytes[$at]) { [Text.Encoding]::ASCII.GetString($bytes, $at + 1, $bytes[$at]); $at += $bytes[$at] + 1 }
+                    Record "ask $($this.Server) for $($name -join '.')$(if ($bytes[2]) { ', with recursion' })"
+                }
+                $client | Add-Member ScriptMethod Receive { param($from) if ($this.Server -eq '10.0.1.5') { throw 'No answer.' }; 1..40 }
+                $client | Add-Member ScriptMethod Close { }
+                $client
             }
             """;
 
@@ -203,7 +211,8 @@ public class ReadingScriptTests : ScriptTests
         Assert.Equal(Ipv4Address.Parse("192.168.100.1"), machine.DefaultGateway);
         Assert.True(machine.IsDnsServer);
         Assert.Equal(["azure.contoso.com: 10.0.1.5, 10.0.1.6", "other.contoso.com: 10.0.1.7"], machine.Forwarders.Select(f => $"{f.Zone}: {string.Join(", ", f.Servers)}"));
-        Assert.Equal(["ask 192.168.100.10 for what it knows", "ask 10.0.1.5", "ask 10.0.1.6"], _sandbox.Calls);
+        string[] inTurn = ["ask 10.0.1.5 for azure.contoso.com", "ask 10.0.1.5 for azure.contoso.com, with recursion"];
+        Assert.Equal(["ask 192.168.100.10 for 127.in-addr.arpa", .. inTurn, .. inTurn, "ask 10.0.1.6 for azure.contoso.com"], _sandbox.Calls);
         Assert.False(machine.IsDnsSilent);
         Assert.Equal(["10.0.1.5"], machine.Forwarders.SelectMany(f => f.Silent));
     }
