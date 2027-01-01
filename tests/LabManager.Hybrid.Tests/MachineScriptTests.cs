@@ -30,8 +30,8 @@ public class ReadingScriptTests : ScriptTests
         function Get-DnsClientServerAddress { [pscustomobject]@{ ServerAddresses = @('192.168.100.10') } }
         function Get-NetRoute { [pscustomobject]@{ NextHop = '192.168.100.1'; RouteMetric = 256; InterfaceMetric = 15 } }
         function Get-ScheduledTask($TaskPath, $TaskName) {
-            [pscustomobject]@{ TaskName = 'Lab Manager keeps Azure-hub open'; State = 'Ready'; Actions = @([pscustomobject]@{ Arguments = '-n 22 -w 5000 10.0.0.4' }) }
-            [pscustomobject]@{ TaskName = 'Lab Manager keeps Azure-old open'; State = 'Disabled'; Actions = @([pscustomobject]@{ Arguments = '-n 22 -w 5000 10.0.0.4' }) }
+            [pscustomobject]@{ TaskName = 'Lab Manager keeps Azure-hub open'; State = 'Ready'; Actions = @([pscustomobject]@{ Arguments = '-n 24 -w 5000 10.0.0.4' }) }
+            [pscustomobject]@{ TaskName = 'Lab Manager keeps Azure-old open'; State = 'Disabled'; Actions = @([pscustomobject]@{ Arguments = '-n 24 -w 5000 10.0.0.4' }) }
         }
         """;
 
@@ -258,8 +258,8 @@ public class ChangingScriptTests : ScriptTests
             function New-ScheduledTaskAction($Execute, $Argument) { "ping.exe $Argument" }
             function New-ScheduledTaskTrigger([switch]$Once, $At, $RepetitionInterval) { "every $($RepetitionInterval.TotalMinutes) minutes" }
             function New-ScheduledTaskPrincipal($UserId, $LogonType) { $UserId }
-            function New-ScheduledTaskSettingsSet { }
-            function Register-ScheduledTask($TaskPath, $TaskName, $Description, $Action, $Trigger, $Principal, $Settings, [switch]$Force) { Record "$TaskName`: $Action, $Trigger, $Principal" }
+            function New-ScheduledTaskSettingsSet([switch]$StartWhenAvailable, [switch]$AllowStartIfOnBatteries, [switch]$DontStopIfGoingOnBatteries, $MultipleInstances, $ExecutionTimeLimit) { "$MultipleInstances" }
+            function Register-ScheduledTask($TaskPath, $TaskName, $Description, $Action, $Trigger, $Principal, $Settings, [switch]$Force) { Record "$TaskName`: $Action, $Trigger, $Settings, $Principal" }
             function Get-ScheduledTask($TaskPath, $TaskName) { $TaskName }
             function Unregister-ScheduledTask([Parameter(ValueFromPipeline)]$InputObject, $Confirm) { process { Record "unregister $InputObject" } }
             function Get-VpnS2SInterface { [pscustomobject]@{ Name = 'Azure: hub'; ConnectionState = 'Disconnected' } }
@@ -271,7 +271,7 @@ public class ChangingScriptTests : ScriptTests
 
         Assert.Equal(
         [
-            "Lab Manager keeps Azure_ hub open: ping.exe -n 22 -w 5000 10.0.0.4, every 2 minutes, S-1-5-19",
+            "Lab Manager keeps Azure_ hub open: ping.exe -n 24 -w 5000 10.0.0.4, every 2 minutes, Parallel, S-1-5-19",
             "unregister Lab Manager keeps Azure_ hub open", "remove Azure: hub",
         ], _sandbox.Calls);
     }

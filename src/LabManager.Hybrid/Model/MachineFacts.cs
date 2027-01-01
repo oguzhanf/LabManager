@@ -153,8 +153,8 @@ public sealed record TunnelPing(string Task, Ipv4Address Address)
     /// <summary>Between two starts of the task.</summary>
     public const int Minutes = 2;
 
-    /// <summary>What ping.exe gets. It is done shortly before the next start, which would not happen while it runs.</summary>
-    public static string ArgumentsFor(Ipv4Address address) => $"-n {(Minutes * 60 - 10) / Seconds} -w {Seconds * 1000} {address}";
+    /// <summary>What ping.exe gets. Without answers, it still runs when the task starts again, so there is no pause.</summary>
+    public static string ArgumentsFor(Ipv4Address address) => $"-n {Minutes * 60 / Seconds} -w {Seconds * 1000} {address}";
 
     /// <summary>The name of the task for a VPN interface. It cannot have every character that an interface can have.</summary>
     public static string TaskOf(string interfaceName) =>

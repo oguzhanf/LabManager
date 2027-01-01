@@ -471,8 +471,8 @@ internal static class MachineScripts
         $action = New-ScheduledTaskAction -Execute (Join-Path $env:windir 'System32\ping.exe') -Argument $Params.arguments
         $trigger = New-ScheduledTaskTrigger -Once -At ([datetime]'2020-01-01') -RepetitionInterval (New-TimeSpan -Minutes $Params.minutes) # it has begun, whatever the clock says
         $account = New-ScheduledTaskPrincipal -UserId 'S-1-5-19' -LogonType ServiceAccount
-        # A machine on a portable computer sees its battery, and a task does not start then by itself.
-        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+        # A machine on a portable computer sees its battery, and a task does not start then by itself. Each run overlaps with the next.
+        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances Parallel -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
         Register-ScheduledTask -TaskPath '\' -TaskName $Params.task -Description $Params.description -Action $action -Trigger $trigger -Principal $account -Settings $settings -Force | Out-Null
         Write-Result ([ordered]@{ set = $true })
         """;
