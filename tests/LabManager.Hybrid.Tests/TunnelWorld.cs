@@ -541,6 +541,85 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
         Write-Result @{ state = "$($i.ConnectionState)"; error = [long]$i.LastError }
         """;
 
+    // ---- temporary: does the ping make Windows crash? ----
+
+    private static async Task<double> UptimeAsync() =>
+        double.Parse((await AskHostAsync($"(Get-VM -Name {Router}).Uptime.TotalSeconds.ToString([cultureinfo]::InvariantCulture)"))[0], System.Globalization.CultureInfo.InvariantCulture);
+
+    public async Task ExploreCrashesAsync(int minutes, bool withPing, bool withLooks)
+    {
+        var gateway = (await FindLinkAsync()).Link.HyperV.Gateway!;
+        if (!withPing)
+            await DoAsync(Router, """
+                Get-ScheduledTask -TaskPath '\' -TaskName 'Lab Manager keeps * open' | Disable-ScheduledTask | Stop-ScheduledTask
+                Get-Process ping -ErrorAction SilentlyContinue | Stop-Process -Force
+                """);
+
+        // The service of a machine that has just started needs a moment.
+        async Task AnswerAsync()
+        {
+            for (var i = 0; i < 40; i++)
+            {
+                try { await DoAsync(Router, "Get-VpnS2SInterface -ErrorAction Stop | Out-Null"); return; }
+                catch (GuestException) { await Task.Delay(10_000); }
+            }
+        }
+
+        var start = _clock.Elapsed;
+        var (rounds, crashes) = (0, 0);
+        while (_clock.Elapsed - start < TimeSpan.FromMinutes(minutes))
+        {
+            rounds++;
+            var (before, began, said) = (await UptimeAsync(), _clock.Elapsed, "");
+            async Task TryPartAsync(string part, Func<Task> work)
+            {
+                try { await work(); }
+                catch (Exception ex) { said += $"{part}: {ex.Message} "; }
+            }
+
+            await TryPartAsync("other address", () => DoAsync(Router, "$i = @(Get-VpnS2SInterface)[0]; Set-VpnS2SInterface -Name $i.Name -Destination 203.0.113.99 -Force"));
+            await TryPartAsync("hang up", () => DoAsync(AzureGateway, "Disconnect-VpnS2SInterface -Name lab -Force -ErrorAction SilentlyContinue"));
+            var broken = _clock.Elapsed;
+            while (_clock.Elapsed - broken < TimeSpan.FromSeconds(60))
+            {
+                if (withLooks) await TryPartAsync("look", () => _guests.RunAsync(gateway, MachineScripts.ReadGateway, new Dictionary<string, object?> { ["remote"] = AzureAddress }, TimeSpan.FromMinutes(2), default));
+                await Task.Delay(5000);
+            }
+            await AnswerAsync();
+            await TryPartAsync("back", () => DoAsync(Router, "$i = @(Get-VpnS2SInterface)[0]; Set-VpnS2SInterface -Name $i.Name -Destination 203.0.113.100 -Force; Connect-VpnS2SInterface -Name $i.Name -AsJob | Wait-Job -Timeout 20 | Out-Null"));
+            await TryPartAsync("connect", () => WaitForTunnelAsync(isUp: true, minutes: 5));
+            await TryPartAsync("traffic", async () => Assert.Equal(4, await PingAsync(Machine, AzureMachineAddress)));
+            await AnswerAsync();
+            var isCrash = await UptimeAsync() < before;
+            if (isCrash) crashes++;
+            Log($"  Round {rounds} after {(_clock.Elapsed - began).TotalSeconds:0} s: {(isCrash ? "CRASH" : "fine")} {said}");
+            if (isCrash && crashes <= 4) { await Task.Delay(45_000); await AnalyzeAsync(crashes); }
+        }
+        Announce("notice", $"ping {withPing}, looks {withLooks}: {crashes} crashes in {rounds} rounds");
+    }
+
+    private async Task AnalyzeAsync(int number)
+    {
+        try
+        {
+            var lines = await AskHostAsync($$"""
+                $session = New-PSSession -VMName {{Router}} -Credential (New-Object pscredential 'Administrator', (ConvertTo-SecureString $env:LABMANAGER_TUNNEL_PASSWORD -AsPlainText -Force))
+                $folder = (New-Item D:\live\dumps\{{number}} -ItemType Directory -Force).FullName
+                $small = Invoke-Command -Session $session { (Get-ChildItem C:\Windows\Minidump\*.dmp | Sort-Object LastWriteTime | Select-Object -Last 1).FullName }
+                Copy-Item -FromSession $session -Path $small -Destination $folder
+                Remove-PSSession $session
+                $symbols = 'srv*D:\live\symbols*https://msdl.microsoft.com/download/symbols'
+                & 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\kd.exe' -z (Get-ChildItem $folder | Select-Object -First 1).FullName -y $symbols -i $symbols -logo "$folder\kd.txt" -c '!analyze -v; q' | Out-Null
+                $text = Get-Content "$folder\kd.txt"
+                $text | Where-Object { $_ -match '^(BUGCHECK_|PROCESS_NAME|SYMBOL_NAME|IMAGE_NAME|FAILURE_BUCKET_ID)' }
+                $from = ($text | Select-String '^STACK_TEXT' | Select-Object -First 1).LineNumber
+                $text | Select-Object -Skip $from -First 32 | ForEach-Object { ($_ -split ' : ')[-1] } | Where-Object { $_.Trim() }
+                """);
+            Log($"---- the crash\n{string.Join('\n', lines)}");
+        }
+        catch (Exception ex) { Log($"  The crash was not analyzed: {ex.Message}"); }
+    }
+
     // ---- traffic ----
 
     /// <summary>How many of four pings come back.</summary>
