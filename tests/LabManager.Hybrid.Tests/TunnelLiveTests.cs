@@ -18,6 +18,9 @@ public class TunnelLiveTests(ITestOutputHelper output)
         var before = await world.ReadTracesAsync();
 
         await LinkAsync(world, "A new link with a gateway of the size Basic, in a lab without a way out", GatewaySizes.Basic, hostUsesLink: true, withNames: true);
+        await world.TryAsync("What makes Windows crash, without NAT", () => world.ExploreCrashesAsync(80, "pause", "restart", "hang up first")); // temporary
+        await world.FinishAsync();
+        if (world.Failures == 0) return;
         await world.TryAsync("A file gets to the other side, both ways", () => AssertFilesAsync(world));
         await world.TryAsync("This host reaches the machine in Azure", async () =>
             Assert.Equal(4, (await AskHostAsync($"ping.exe -n 4 -w 3000 {AzureMachineAddress}; exit 0")).Count(l => l.Contains("TTL="))));
@@ -249,6 +252,9 @@ public class TunnelLiveTests(ITestOutputHelper output)
         var before = await world.ReadTracesAsync();
 
         await LinkAsync(world, "A new link with a gateway of the size VpnGw1AZ, on the router of the lab", GatewaySizes.VpnGw1AZ);
+        await world.TryAsync("What makes Windows crash, with the NAT of AutomatedLab", () => world.ExploreCrashesAsync(80, "restart", "hang up first", "pause")); // temporary
+        await world.FinishAsync();
+        if (world.Failures == 0) return;
         await world.TryAsync("The lab still reaches the internet", () => AssertInternetAsync(world));
         await world.TryAsync("A file gets to the other side, both ways", () => AssertFilesAsync(world));
         await world.TryAsync("Both ends say that all is well", () => AssertIsHealthyAsync(world));

@@ -504,6 +504,74 @@ internal sealed partial class TunnelWorld : IGuestRunner, IAccessPolicy, IHostPr
         Write-Result @{ state = "$($i.ConnectionState)"; error = [long]$i.LastError }
         """;
 
+    // ---- temporary: what makes Windows crash ----
+
+    private static async Task<double> UptimeAsync() =>
+        double.Parse((await AskHostAsync($"(Get-VM -Name {Router}).Uptime.TotalSeconds.ToString([cultureinfo]::InvariantCulture)"))[0], System.Globalization.CultureInfo.InvariantCulture);
+
+    public async Task ExploreCrashesAsync(int minutes, params string[] order)
+    {
+        var ways = new Dictionary<string, string>
+        {
+            ["restart"] = "Restart-Service RemoteAccess -Force",
+            ["pause"] = "Stop-Service RemoteAccess -Force; Start-Sleep -Seconds 60; Start-Service RemoteAccess",
+            ["hang up first"] = "Get-VpnS2SInterface | Where-Object { \"$($_.ConnectionState)\" -eq 'Connected' } | ForEach-Object { Disconnect-VpnS2SInterface -Name $_.Name -Force }; Start-Sleep -Seconds 2; Restart-Service RemoteAccess -Force",
+        };
+        var start = _clock.Elapsed;
+        var analyzed = 0;
+        foreach (var way in order)
+        {
+            var (rounds, crashes) = (0, 0);
+            while (rounds < 12 && crashes < 5 && _clock.Elapsed - start < TimeSpan.FromMinutes(minutes))
+            {
+                rounds++;
+                var (before, began, said) = (await UptimeAsync(), _clock.Elapsed, "");
+                try { await DoAsync(Router, ways[way]); } catch (Exception ex) { said += $"during the script: {ex.Message} "; }
+                try { await WaitForTunnelAsync(isUp: true, minutes: 5); await PingAsync(Machine, AzureMachineAddress); await PingAsync(AzureMachine, MachineAddress); await Task.Delay(10_000); } catch (Exception ex) { said += $"while it connects: {ex.Message} "; }
+
+                // A machine that writes down its memory still has its old uptime.
+                for (var i = 0; i < 30; i++)
+                {
+                    try { await DoAsync(Router, "Get-Service RemoteAccess | Out-Null"); break; }
+                    catch (GuestException ex) { if (i == 0) said += $"afterwards: {ex.Message} "; await Task.Delay(10_000); }
+                }
+                var isCrash = await UptimeAsync() < before;
+                if (isCrash) crashes++;
+                Log($"  {way}, round {rounds} after {(_clock.Elapsed - began).TotalSeconds:0} s: {(isCrash ? "CRASH" : "fine")} {said}");
+                if (isCrash && analyzed < 3) { analyzed++; await Task.Delay(60_000); await AnalyzeAsync(analyzed); }
+            }
+            Announce("notice", $"{way}: {crashes} crashes in {rounds} rounds");
+        }
+        Log($"---- crashes\n{string.Join('\n', await LinesAsync(Router, ReadCrashes))}");
+        Log($"---- {Router}\n{string.Join('\n', await LinesAsync(Router, "\"Windows $((Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion').CurrentBuild).$((Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion').UBR)\""))}");
+    }
+
+    private async Task AnalyzeAsync(int number)
+    {
+        try
+        {
+            Log($"---- the crash\n{string.Join('\n', await AskHostAsync($$"""
+                $session = New-PSSession -VMName {{Router}} -Credential (New-Object pscredential 'Administrator', (ConvertTo-SecureString $env:LABMANAGER_TUNNEL_PASSWORD -AsPlainText -Force))
+                $folder = (New-Item D:\live\dumps\{{number}} -ItemType Directory -Force).FullName
+                Invoke-Command -Session $session { Get-ChildItem C:\Windows\MEMORY.DMP, C:\Windows\Minidump\* -ErrorAction SilentlyContinue | ForEach-Object { "$($_.FullName) $([int]($_.Length / 1KB)) KB $($_.LastWriteTime.ToString('HH:mm:ss'))" } }
+                $small = Invoke-Command -Session $session { (Get-ChildItem C:\Windows\Minidump\*.dmp -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1).FullName }
+                Copy-Item -FromSession $session -Path $(if ($small) { $small } else { 'C:\Windows\MEMORY.DMP' }) -Destination $folder
+                Remove-PSSession $session
+
+                $kd = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\kd.exe'
+                if (-not (Test-Path $kd)) {
+                    $sdk = Get-ItemProperty HKLM:\Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall\* | Where-Object { $_.DisplayName -match 'Windows Software Development Kit' } | Sort-Object DisplayVersion -Descending | Select-Object -First 1
+                    "The debugger is not there, so the SDK $($sdk.DisplayVersion) adds it: $((Start-Process $sdk.BundleCachePath -ArgumentList '/features', 'OptionId.WindowsDesktopDebuggers', '/q' -Wait -PassThru).ExitCode)"
+                }
+                $symbols = 'srv*D:\live\symbols*https://msdl.microsoft.com/download/symbols'
+                $dump = (Get-ChildItem $folder | Select-Object -First 1).FullName
+                & $kd -z $dump -y $symbols -i $symbols -logo "$folder\kd.txt" -c '!analyze -v; .echo ==== stack; kn 40; .echo ==== registers; .trap; q' | Out-Null
+                Get-Content "$folder\kd.txt" | Where-Object { $_.Trim() } | Select-Object -First 230 | ForEach-Object { $_.Substring(0, [Math]::Min(200, $_.Length)) }
+                """))}");
+        }
+        catch (Exception ex) { Log($"  The crash was not analyzed: {ex.Message}"); }
+    }
+
     // ---- traffic ----
 
     /// <summary>How many of four pings come back.</summary>
