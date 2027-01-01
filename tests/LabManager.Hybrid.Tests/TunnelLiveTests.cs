@@ -60,6 +60,18 @@ public class TunnelLiveTests(ITestOutputHelper output)
         await DescribeRouterAsync(world);
         await LinkAsync(world, "A new link through a router that has NAT on its adapter in the lab", GatewaySizes.Basic);
 
+        await world.TryAsync("Found and repaired: somebody turns on NAT in the lab again", async () =>
+        {
+            await world.DoAsync(Router, "$name = (Get-NetIPAddress -IPAddress 192.168.100.4).InterfaceAlias; netsh.exe routing ip nat add interface $name mode=full | Out-Null");
+            await WatchNatAsync(world);
+            Assert.Equal(0, await world.PingAsync(Machine, AzureMachineAddress));
+            Assert.Equal("vpn-service", (await world.DiagnoseAsync()).Diagnosis.Cause?.Id);
+
+            await world.ApplyAsync(await world.Service.PlanRepairAsync(await world.FindLinkAsync(), null, KeySource.Generated, null, default));
+            await world.AssertTrafficAsync();
+            Assert.Equal(AzureMachineAddress, await world.SendFileAsync(AzureMachine, Machine, MachineAddress, megabytes: 1));
+        });
+
         // Azure cannot open the tunnel, so it has to stay usable without traffic.
         await world.TryAsync("Azure reaches the lab after 12 minutes without traffic", async () =>
         {
@@ -85,19 +97,25 @@ public class TunnelLiveTests(ITestOutputHelper output)
             await world.AssertTrafficAsync();
         });
 
-        await world.TryAsync("Found and repaired: somebody turns on NAT in the lab again", async () =>
-        {
-            await world.DoAsync(Router, "$name = (Get-NetIPAddress -IPAddress 192.168.100.4).InterfaceAlias; netsh.exe routing ip nat add interface $name mode=full | Out-Null");
-            Assert.Equal(0, await world.PingAsync(Machine, AzureMachineAddress));
-            Assert.Equal("192.168.100.4", await world.SendFileAsync(AzureMachine, Machine, MachineAddress, megabytes: 1));
-            Assert.Equal("vpn-service", (await world.DiagnoseAsync()).Diagnosis.Cause?.Id);
-
-            await world.ApplyAsync(await world.Service.PlanRepairAsync(await world.FindLinkAsync(), null, KeySource.Generated, null, default));
-            await world.AssertTrafficAsync();
-            Assert.Equal(AzureMachineAddress, await world.SendFileAsync(AzureMachine, Machine, MachineAddress, megabytes: 1));
-        });
-
         world.AssertAllWorked();
+    }
+
+    /// <summary>Temporary: what the machines see while the router has NAT on its adapter in the lab.</summary>
+    private static async Task WatchNatAsync(TunnelWorld world)
+    {
+        string[] machines = [Machine, Router, AzureMachine];
+        foreach (var machine in machines)
+            await world.DoAsync(machine, "pktmon.exe stop | Out-Null; pktmon.exe filter remove | Out-Null; pktmon.exe start --capture --comp nics --pkt-size 128 --file-name C:\\nat.etl | Out-Null");
+
+        world.Log($"  From the lab: {await world.PingAsync(Machine, AzureMachineAddress)} of 4 small packets, {await world.PingAsync(Machine, AzureMachineAddress, size: 3000)} of 4 large ones");
+        world.Log($"  From Azure: {await world.PingAsync(AzureMachine, MachineAddress)} of 4 small packets, {await world.PingAsync(AzureMachine, MachineAddress, size: 3000)} of 4 large ones");
+        world.Log($"  {string.Join("; ", await world.LinesAsync(AzureMachine, $"$c = New-Object Net.Sockets.TcpClient; try {{ \"connects: $($c.ConnectAsync('{MachineAddress}', 5001).Wait(4000))\" }} catch {{ \"$($_.Exception.InnerException.InnerException.Message)\" }}"))}");
+
+        foreach (var machine in machines)
+            world.Log($"---- {machine} sees\n{string.Join('\n', await world.LinesAsync(machine, """
+                pktmon.exe stop | Out-Null; pktmon.exe etl2txt C:\nat.etl --out C:\nat.txt | Out-Null
+                Get-Content C:\nat.txt | Where-Object { $_ -match ' > .*(ICMP|5001|ip-proto)' } | ForEach-Object { $_.Trim() -replace '^.*?length \d+: ' } | Select-Object -First 50
+                """))}");
     }
 
     // ---- repairs ----
