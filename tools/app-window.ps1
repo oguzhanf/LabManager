@@ -32,8 +32,16 @@ function Get-Elements([string[]] $Kinds, $Inside = $window) {
     $wanted = foreach ($kind in $Kinds) {
         [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::$kind)
     }
-    $condition = if (@($wanted).Count -eq 1) { $wanted } else { [Windows.Automation.OrCondition]::new([Windows.Automation.Condition[]] $wanted) }
-    $Inside.FindAll('Descendants', $condition)
+    Find-All $(if (@($wanted).Count -eq 1) { $wanted } else { [Windows.Automation.OrCondition]::new([Windows.Automation.Condition[]] $wanted) }) $Inside
+}
+
+<# Searches again when the window changes meanwhile. #>
+function Find-All($Condition, $Inside = $window) {
+    for ($try = 1; ; $try++) {
+        try { return $Inside.FindAll('Descendants', $Condition) }
+        catch { if ($try -eq 5 -or $_.Exception.GetBaseException() -isnot [Windows.Automation.ElementNotAvailableException]) { throw } }
+        Start-Sleep -Milliseconds 300
+    }
 }
 
 function Get-Name($Element) { "$($Element.Current.Name)".TrimEnd([char] 0x2026) } # some have no name for a moment
@@ -90,7 +98,8 @@ function Set-Field([string] $Name, $Value) {
 
 <# Everything the window has, one line each. For when something was not found. #>
 function Get-Contents {
-    foreach ($e in $window.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)) {
-        "$(Get-Kind $e) '$($e.Current.Name)' [$($e.Current.AutomationId)]$(if (-not $e.Current.IsEnabled) { ' off' })"
+    foreach ($e in Find-All ([Windows.Automation.Condition]::TrueCondition)) {
+        try { "$(Get-Kind $e) '$($e.Current.Name)' [$($e.Current.AutomationId)]$(if (-not $e.Current.IsEnabled) { ' off' })" }
+        catch { if ($_.Exception.GetBaseException() -isnot [Windows.Automation.ElementNotAvailableException]) { throw } } # gone meanwhile
     }
 }
