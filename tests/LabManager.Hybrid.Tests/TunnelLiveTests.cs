@@ -195,6 +195,13 @@ public class TunnelLiveTests(ITestOutputHelper output)
         await world.WaitForSilenceAsync();
 
         var report = await world.DiagnoseAsync();
+        if (report.Diagnosis is { IsConnected: true } early && !early.Problems.Any())
+        {
+            // Windows takes a while to notice that nothing comes back. The address is known before that.
+            if (broken.Cause == "public-address") Assert.Contains(early.Checks, c => c.Id == broken.Cause && c.Result == CheckResult.Warning && c.Repair == LinkAspects.LocalGateway);
+            await world.WaitForTunnelAsync(isUp: false, minutes: 10);
+            report = await world.DiagnoseAsync();
+        }
         Assert.Equal([broken.Cause], report.Diagnosis.Problems.Select(p => p.Id).Where(id => id != LinkDiagnosis.TunnelId));
         Assert.Contains(broken.Says, $"{report.Diagnosis.Cause!.Text} {report.Diagnosis.Cause.Advice}");
 

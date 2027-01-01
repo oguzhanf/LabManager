@@ -162,6 +162,20 @@ public class LinkDiagnoserTests
     }
 
     [Fact]
+    public void AnAddressThatChangesUnderATunnel_IsNamedBeforeWindowsNoticesIt_UnlessTheUserEnteredIt()
+    {
+        var facts = Healthy with { PublicAddress = Reading.Of(new PublicAddressFacts { Addresses = [A("198.51.100.20")], Source = PublicAddressSource.Machine }) };
+        var diagnosis = LinkDiagnoser.Diagnose(Link, facts);
+        var check = diagnosis.Checks.Single(c => c.Id == "public-address");
+
+        Assert.Equal((CheckResult.Warning, LinkAspects.LocalGateway), (check.Result, check.Repair));
+        Assert.Equal(A("198.51.100.20"), diagnosis.Wanted.HyperV.PublicEndpoint.Address);
+
+        var entered = Link with { HyperV = Link.HyperV with { PublicEndpoint = new PublicEndpoint { Address = A("198.51.100.7"), Source = PublicAddressSource.Entered } } };
+        Assert.Equal(CheckResult.Fine, Check(facts, "public-address", entered).Result);
+    }
+
+    [Fact]
     public void ADnsNameThatLeadsElsewhere_IsNamed()
     {
         var facts = Down(Healthy).With((LocalGatewayFacts l) => l with { Address = null, DnsName = "lab.contoso.com" }) with

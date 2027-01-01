@@ -229,7 +229,13 @@ public sealed class LinkDiagnoser
         if (_facts.PublicAddress.Value is { } address)
             evidence.Add($"{(address.Source == PublicAddressSource.Machine ? $"'{MachineName}'" : "This host")} is seen as {string.Join(", ", address.Addresses)}.");
 
-        if (_isConnected)
+        if (_isConnected && localGateway.DnsName is null && _link.HyperV.PublicEndpoint is not { Source: PublicAddressSource.Entered }
+            && _facts.PublicAddress.Value is { Source: PublicAddressSource.Machine, Single: { } moved } && moved.ToString() != expected)
+        {
+            Correct(l => l with { HyperV = l.HyperV with { PublicEndpoint = new PublicEndpoint { Address = moved, Source = PublicAddressSource.Machine } } });
+            Warning(id, title, $"'{MachineName}' is seen on the internet as {moved} now, and Azure still expects {expected}. Windows shows the tunnel as connected, but it notices such a change only after some minutes.", LinkAspects.LocalGateway, evidence: evidence);
+        }
+        else if (_isConnected)
             Fine(id, title, "The tunnel is up, so Azure expects the right address.", [evidence[0]]);
         else if (_facts.PublicAddress.Value is not { } seen)
             NotChecked(id, title, _facts.PublicAddress.Problem ?? $"{PublicAddressService.Host} did not answer, so the public address is not known.", evidence);

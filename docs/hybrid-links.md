@@ -183,7 +183,7 @@ that moment, it waits up to two minutes for the result, because only that tells 
 | GatewaySubnet | A security group or an unsupported route table on it | Yes |
 | Gateway machine | It is off, gone, or has no address in a linked lab network | The last one |
 | Way to the internet | No default gateway, no NAT for the lab, no address of this host in the lab, an external switch in Azure | The first three |
-| Public address | It changed since Azure was told, changes all the time, or a DNS name leads elsewhere | The first one |
+| Public address | It changed since Azure was told, also while Windows still shows the tunnel as connected, changes all the time, or a DNS name leads elsewhere | The first one |
 | VPN service | Routing and Remote Access is missing, off, stopped, was never set up for tunnels, has NAT on the adapter in the lab, or does not start by itself | Yes |
 | VPN interface | It is missing, disabled, connects to another address, disconnects without traffic, or nothing keeps it open | Yes |
 | Connection settings | IKEv1, only Azure may start the tunnel, policy-based traffic selectors | Yes |
