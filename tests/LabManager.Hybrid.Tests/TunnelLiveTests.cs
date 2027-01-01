@@ -17,9 +17,6 @@ public class TunnelLiveTests(ITestOutputHelper output)
         var before = await world.ReadTracesAsync();
 
         await LinkAsync(world, "A new link with a gateway of the size Basic, in a lab without a way out", GatewaySizes.Basic, hostUsesLink: true, withNames: true);
-        await world.TryAsync("Crashes after a careful removal of the interface", () => world.ExploreCrashesAsync(115, withRestart: true, isCareful: true)); // temporary
-        await world.FinishAsync();
-        if (world.Failures == 0) return;
         await world.TryAsync("A file gets to the other side, both ways", () => AssertFilesAsync(world));
         await world.TryAsync("This host reaches the machine in Azure", async () =>
             Assert.Equal(4, (await AskHostAsync($"ping.exe -n 4 -w 3000 {AzureMachineAddress}; exit 0")).Count(l => l.Contains("TTL="))));
@@ -76,9 +73,6 @@ public class TunnelLiveTests(ITestOutputHelper output)
         await DescribeRouterAsync(world);
         await LinkAsync(world, "A new link through a router that has NAT on its adapter in the lab", GatewaySizes.Basic);
 
-        await world.TryAsync("Crashes after the removal of the interface, without a restart", () => world.ExploreCrashesAsync(115, withRestart: false, isCareful: false)); // temporary
-        await world.FinishAsync();
-        if (world.Failures == 0) return;
         // Azure cannot open the tunnel, so it has to stay usable without traffic.
         await world.TryAsync("Azure reaches the lab after 12 minutes without traffic", async () =>
         {
@@ -196,9 +190,6 @@ public class TunnelLiveTests(ITestOutputHelper output)
     {
         var world = new TunnelWorld(output);
         await LinkAsync(world, "A new link", GatewaySizes.Basic);
-        await world.TryAsync("Crashes after the removal of the interface", () => world.ExploreCrashesAsync(115, withRestart: true, isCareful: false)); // temporary
-        await world.FinishAsync();
-        if (world.Failures == 0) return;
 
         foreach (var broken in Breakages)
         {

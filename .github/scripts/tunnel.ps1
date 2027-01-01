@@ -301,7 +301,7 @@ try {
     Part 'Routing and Remote Access' {
         $features = @{ 'azgw' = @{ Name = 'DirectAccess-VPN', 'Routing', 'RSAT-RemoteAccess-PowerShell' } }
         # The same restarts as in Install-LabRouting, and the same features without the tools for other roles.
-        if ($Scenario -in 'Router') { $features['lab1-RT1'] = @{ Name = 'Routing', 'RSAT-RemoteAccess'; IncludeAllSubFeature = $true } }
+        if ($Scenario -in 'Router', 'Lasting') { $features['lab1-RT1'] = @{ Name = 'Routing', 'RSAT-RemoteAccess'; IncludeAllSubFeature = $true } }
         $zones = if ($Scenario -eq 'Basic') { @{ 'lab1-M1' = 'lab1.contoso.com', '192.168.100.10'; 'azm1' = 'azure.contoso.com', '10.0.1.4' } } else { @{} }
         foreach ($name in $zones.Keys) { $features[$name] = @{ Name = 'DNS', 'RSAT-DNS-Server' } }
         $jobs = foreach ($name in $features.Keys) {
