@@ -257,7 +257,6 @@ try {
         if ($download.ExitCode -ne 0) { throw "Windows could not be downloaded (code $($download.ExitCode))." }
     }
     Part 'Disk with Windows' { New-WindowsDisk "$work\base.vhdx" }
-    if ($Scenario -eq 'Router') { Part 'Disk with Windows and its desktop' { New-WindowsDisk "$work\desktop.vhdx" -Image 2 } }
 
     Part 'Networks and machines' {
         foreach ($name in 'lab1', 'lab2', 'wan', 'inet') { New-VMSwitch -Name $name -SwitchType Internal | Out-Null }
@@ -270,7 +269,7 @@ try {
 
         foreach ($name in $machines.Keys) {
             # Most routers of AutomatedLab have a desktop. The one in the setup Lasting does not.
-            $parent = if ($Scenario -eq 'Router' -and $name -eq 'lab1-RT1') { 'desktop' } else { 'base' }
+            $parent = 'base'
             New-VHD -Path "$work\$name.vhdx" -ParentPath "$work\$parent.vhdx" -Differencing | Out-Null
             # This computer has 13 GB for all of them.
             New-VM -Name $name -Generation 2 -MemoryStartupBytes $(if ($name -in 'lab1-RT1', 'azgw') { 2GB } else { 1.5GB }) -VHDPath "$work\$name.vhdx" | Out-Null
