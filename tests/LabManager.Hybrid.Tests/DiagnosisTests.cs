@@ -289,6 +289,17 @@ public class LinkDiagnoserTests
     }
 
     [Fact]
+    public void AMachineThatCannotBeLookedAt_LeavesTheCauseOpen()
+    {
+        var facts = Down(Healthy) with { Machine = Reading.Unknown<GatewayMachineFacts>("'lab1-GW1' cannot be reached. It has just started.") };
+
+        var cause = LinkDiagnoser.Diagnose(Link, facts).Cause!;
+
+        Assert.Equal((LinkDiagnosis.TunnelId, "The tunnel is down. The cause is not known, because 'lab1-GW1' could not be looked at."), (cause.Id, cause.Text));
+        Assert.Contains("'lab1-GW1' cannot be reached. It has just started.", cause.Evidence);
+    }
+
+    [Fact]
     public void AMachineThatAzureAnswers_HasAWayOut_AlsoWhenTheAddressServiceIsBlocked()
     {
         var facts = Healthy with { PublicAddress = Reading.Of(new PublicAddressFacts { Addresses = [A("198.51.100.7")], Source = PublicAddressSource.Host, MachineProblem = "The operation has timed out." }) };

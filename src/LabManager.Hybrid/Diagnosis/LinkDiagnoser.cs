@@ -794,13 +794,16 @@ public sealed class LinkDiagnoser
             var isExplained = _checks.Any(c => c.Result == CheckResult.Problem);
             var isTrying = _interface is { IsTrying: true };
             if (!isExplained && _machine is not null) evidence.AddRange(_machine.Events.Take(3).Select(Describe));
+            if (!isExplained && _facts.Machine.Problem is { } unread) evidence.Add(unread);
 
             Problem(LinkDiagnosis.TunnelId, title,
                 isExplained ? "The tunnel is down. The problems above explain it."
                     : !HasMachine ? "The tunnel is down. Azure alone does not tell why."
+                    : _machine is null ? $"The tunnel is down. The cause is not known, because '{MachineName}' could not be looked at."
                     : isTrying ? "The tunnel is down, and Windows is still trying to connect." : "The tunnel is down, and no check explains it.",
                 HasMachine && _machine is not null ? LinkAspects.VpnService | LinkAspects.Interface : LinkAspects.None,
                 advice: !HasMachine ? "Compare the settings of your router with the exported ones." : isExplained ? null
+                    : _machine is null ? "Check the link again when the machine can be reached."
                     : isTrying ? "Check it again in a minute. When the attempt has ended, Windows tells why it failed." : "Connect it again. If it stays down, give both ends a new key.",
                 evidence: evidence);
         }

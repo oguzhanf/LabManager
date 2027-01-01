@@ -4,7 +4,9 @@ using LabManager.Core.Models;
 using LabManager.Core.Networking;
 using LabManager.Core.Tests;
 using LabManager.Azure.Tests;
+using LabManager.HyperV.Guest;
 using LabManager.Hybrid.Diagnosis;
+using LabManager.Hybrid.Machines;
 using LabManager.Hybrid.Model;
 using LabManager.Hybrid.Plans;
 using LabManager.Hybrid.Storage;
@@ -168,6 +170,21 @@ public class LinkServiceTests : IDisposable
 
         Assert.Contains("no longer certain", (await Assert.ThrowsAsync<InvalidOperationException>(() => _world.Service.PlanRemovalAsync(entry, null, default))).Message);
         Assert.Contains("no longer certain", (await Assert.ThrowsAsync<InvalidOperationException>(() => _world.Service.PlanRepairAsync(entry, null, KeySource.Generated, null, default))).Message);
+    }
+
+    [Fact]
+    public async Task AMachineThatCrashesWhileItIsLookedAt_IsLookedAtOnceMore()
+    {
+        var (looks, failures) = (0, 1);
+        _world.BeforeScript = script =>
+        {
+            if (script != "lab1-GW1 ReadGateway" || ++looks > failures) return;
+            throw looks == 1 ? new GuestException(GuestErrorCode.ScriptFailed, "A remote session might have ended.") : new GuestException(GuestErrorCode.JustStarted, "It has just started.");
+        };
+        Assert.NotNull((await _world.ReadAsync(Link)).Machine.Value);
+
+        (looks, failures) = (0, 2);
+        Assert.Equal("It has just started.", (await _world.ReadAsync(Link)).Machine.Problem);
     }
 
     [Fact]

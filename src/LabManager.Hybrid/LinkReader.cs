@@ -6,6 +6,7 @@ using LabManager.Core.LabStore;
 using LabManager.Core.Models;
 using LabManager.Core.Networking;
 using LabManager.HyperV;
+using LabManager.HyperV.Guest;
 using LabManager.Hybrid.Cloud;
 using LabManager.Hybrid.Machines;
 using LabManager.Hybrid.Model;
@@ -298,7 +299,17 @@ public sealed class LinkReader(LinkSources sources)
 
         return await Reading.TryAsync(async () =>
         {
-            var facts = await _machines.ReadGatewayAsync(gateway, azureGateway, ct);
+            GatewayMachineFacts facts;
+            try
+            {
+                facts = await _machines.ReadGatewayAsync(gateway, azureGateway, ct);
+            }
+            catch (GuestException ex) when (ex.Code == GuestErrorCode.ScriptFailed)
+            {
+                // When Windows crashes, this only tells that the session has ended. The next look tells that the machine starts.
+                await sources.Delay(TimeSpan.FromSeconds(10), ct);
+                facts = await _machines.ReadGatewayAsync(gateway, azureGateway, ct);
+            }
 
             // Windows knows its adapters by MAC address, Hyper-V knows which switch each is on.
             return (GatewayMachineFacts?)(facts with
