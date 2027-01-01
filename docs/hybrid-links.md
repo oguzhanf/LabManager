@@ -96,7 +96,8 @@ The review says all of this, and the diagnosis finds such a router behind a link
 
 AutomatedLab turns on NAT at the adapter on an external switch. When the lab itself is on that switch and the router has no
 other adapter, packets from Azure would reach the lab with the address of the router, and no answer would fit. So the plan
-takes an adapter in a linked lab out of the NAT. The tunnel looks healthy in such a case, and the diagnosis names the NAT.
+takes the adapter out of the NAT. The tunnel looks healthy in such a case, and the diagnosis names the NAT. A NAT that another
+network of the lab needs for its way to the internet stays. The diagnosis then says which machines do not reach Azure.
 
 ### What gets through the tunnel
 
@@ -239,7 +240,8 @@ link to confirm.
   Lab Manager uses it, it belongs to that link from then on. If it stays, the plan says what it keeps costing.
 - Routes, forwarders and DNS settings that someone changed after the link was made stay as they are. A route of this host
   into the tunnel that the link did not make stays too, and the plan names it.
-- Routing and Remote Access stays installed, because other machines can use it.
+- Routing and Remote Access stays installed, because other machines can use it. An adapter that was taken out of its NAT stays
+  out.
 - If the link has set up the way to the internet for the gateway machine, that stays too. The plan says so, and names what to
   delete when nothing else needs it: the address and the NAT of this host, and the default gateway in the machine. If another
   link in Lab Manager needs it, it belongs to that link from then on.

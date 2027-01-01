@@ -267,6 +267,10 @@ public sealed class LinkDiagnoser
         const string id = "vpn-service", title = "VPN service in the gateway machine";
         const LinkAspects repair = LinkAspects.VpnService | LinkAspects.Interface;
 
+        // Nobody misses an answer in a network where the gateway machine is alone.
+        bool HasOtherMachines(MachineAdapterFacts adapter) => _facts.LabMachines.Any(m => m.Machine.Id != _link.HyperV.Gateway?.Id
+            && m.Addresses.Any(a => adapter.Addresses.Any(own => own.Network.Contains(a.Address))));
+
         if (_machine is not { } machine) NotChecked(id, title, "The gateway machine was not looked at.");
         else if (!machine.IsWindowsServer) Problem(id, title, $"'{MachineName}' runs {machine.OperatingSystem}. Routing and Remote Access needs Windows Server.", advice: "Change the link and choose another machine.");
         else if (machine.Service.MissingFeatures.Count > 0) Problem(id, title, $"Routing and Remote Access is not installed in '{MachineName}'.", repair, evidence: [$"Missing Windows features: {string.Join(", ", machine.Service.MissingFeatures)}."]);
@@ -275,9 +279,13 @@ public sealed class LinkDiagnoser
         else if (machine.Service.LacksTunnelPorts) Problem(id, title, $"Routing and Remote Access in '{MachineName}' runs, but it was never set up for tunnels.", repair,
             evidence: ["All its ports are for clients that dial in. AutomatedLab's role Routing leaves it like that.", .. LastError()]);
         else if (!machine.Service.IsRunning) Problem(id, title, $"The Routing and Remote Access service in '{MachineName}' does not run.", repair, evidence: [$"State: {machine.Service.ServiceState}. Start type: {machine.Service.StartType}."]);
-        else if (machine.NatAdaptersIn(_link.HyperV.Networks) is [var inLab, ..]) Problem(id, title, $"'{MachineName}' has NAT on '{inLab.Name}', its adapter in the lab. Packets from Azure reach the lab with the address of '{MachineName}', so no answer fits.",
-            LinkAspects.VpnService, evidence: ["AutomatedLab turns on NAT at the adapter on an external switch."]);
+        else if (machine.NatAdaptersIn(_link.HyperV.Networks).FirstOrDefault(a => !machine.NeedsNatOn(a)) is { } useless)
+            Problem(id, title, $"'{MachineName}' has NAT on '{useless.Name}', its adapter in the lab. Packets from Azure reach the lab with the address of '{MachineName}', so no answer fits.",
+                LinkAspects.VpnService, evidence: ["AutomatedLab turns on NAT at the adapter on an external switch."]);
         else if (!machine.Service.StartsByItself) Warning(id, title, $"The Routing and Remote Access service does not start by itself, so the tunnel stays down after a restart of '{MachineName}'.", LinkAspects.VpnService, evidence: [$"Start type: {machine.Service.StartType}."]);
+        else if (machine.NatAdaptersIn(_link.HyperV.Networks).FirstOrDefault(HasOtherMachines) is { } needed)
+            Warning(id, title, $"'{MachineName}' has NAT on '{needed.Name}', and the lab needs it for its way to the internet. Machines on the side of '{needed.Name}' get packets from Azure with the address of '{MachineName}', so they do not reach Azure.",
+                advice: $"If they have to: give the router {machine.DefaultGateway} a route to the other networks of the lab through '{MachineName}', and take '{needed.Name}' out of the NAT.");
         else Fine(id, title, "Routing and Remote Access is installed and runs.");
     }
 

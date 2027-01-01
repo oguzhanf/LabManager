@@ -254,7 +254,7 @@ public sealed partial class LinkPlanner
 
     private void PlanNat(MachineRef gateway, GatewayMachineFacts machine)
     {
-        foreach (var adapter in machine.NatAdaptersIn(_link.HyperV.Networks))
+        foreach (var adapter in machine.NatAdaptersIn(_link.HyperV.Networks).Where(a => !machine.NeedsNatOn(a)))
         {
             _draft.Add($"machine:nat:{adapter.Name.ToLowerInvariant()}", ChangeAction.Update, OnHost("Network adapter", $"{adapter.Name} of {gateway.Name}"),
                 $"Take '{adapter.Name}' out of the NAT of '{gateway.Name}'", new LeaveNat(gateway, adapter.Name),

@@ -280,12 +280,20 @@ public class LinkDiagnoserTests
         Assert.StartsWith("Nothing keeps 'Azure-hub' open.", check.Text);
     }
 
-    [Fact]
-    public void ANatToTheOutside_IsNormal()
+    /// <param name="isLinked">The lab lists the network to the outside with its range, so the link has it too.</param>
+    [Theory]
+    [InlineData(false, true, CheckResult.Fine)]
+    [InlineData(true, false, CheckResult.Fine)]
+    [InlineData(true, true, CheckResult.Warning)]
+    public void ANatThatTheLabNeedsForTheInternet_Stays(bool isLinked, bool hasOtherMachines, CheckResult expected)
     {
-        var outside = new MachineAdapterFacts { Name = "Ethernet 2", Index = 9, Addresses = [Ipv4HostAddress.Parse("10.20.0.4/24")], HasNat = true };
+        var link = isLinked ? Link with { HyperV = Link.HyperV with { Networks = [LabRange, P("192.168.1.0/24")] } } : Link;
+        var outside = new MachineAdapterFacts { Name = "External", Index = 9, Addresses = [Ipv4HostAddress.Parse("192.168.1.60/24")], HasNat = true };
+        var facts = Healthy.With((GatewayMachineFacts m) => m with { Adapters = [.. m.Adapters, outside], DefaultGateway = A("192.168.1.1") });
+        if (hasOtherMachines) facts = facts with { LabMachines = [.. facts.LabMachines, new LabMachineFacts { Machine = new(Guid.NewGuid(), "lab1-SRV1", "lab1"), Addresses = [Ipv4HostAddress.Parse("192.168.1.70/24")] }] };
 
-        Assert.Equal(CheckResult.Fine, Check(Healthy.With((GatewayMachineFacts m) => m with { Adapters = [.. m.Adapters, outside] }), "vpn-service").Result);
+        Assert.Equal(expected, Check(facts, "vpn-service", link).Result);
+        Assert.DoesNotContain(LinkPlanner.Plan(Request(facts, KnownLink, link)).Steps, s => s.Id.StartsWith("machine:nat", StringComparison.Ordinal));
     }
 
     [Fact]

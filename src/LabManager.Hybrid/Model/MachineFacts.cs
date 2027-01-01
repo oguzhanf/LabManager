@@ -220,8 +220,12 @@ public sealed record GatewayMachineFacts
     /// The adapters in these networks that have NAT. AutomatedLab turns it on at the adapter on an external switch, and a router
     /// in a lab on such a switch may have no other. Packets from Azure then reach the lab with the router as their sender.
     /// </summary>
-    public IReadOnlyList<MachineAdapterFacts> NatAdaptersIn(IReadOnlyList<Ipv4Prefix> networks) =>
-        Adapters.Where(a => a.HasNat && a.Addresses.Any(own => networks.Any(n => n.Contains(own.Address)))).ToList();
+    public IEnumerable<MachineAdapterFacts> NatAdaptersIn(IReadOnlyList<Ipv4Prefix> networks) =>
+        Adapters.Where(a => a.HasNat && a.Addresses.Any(own => networks.Any(n => n.Contains(own.Address))));
+
+    /// <summary>True when other networks of the machine reach the internet through the NAT of this adapter.</summary>
+    public bool NeedsNatOn(MachineAdapterFacts adapter) =>
+        DefaultGateway is { } router && adapter.Addresses.Any(a => a.Network.Contains(router)) && Adapters.Any(a => !a.HasNat && a.Addresses.Count > 0);
 }
 
 /// <summary>A conditional forwarder on a DNS server.</summary>
