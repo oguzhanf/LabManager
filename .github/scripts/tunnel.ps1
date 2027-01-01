@@ -76,7 +76,10 @@ function Wait-Until([string] $What, [int] $Minutes, [scriptblock] $Condition) {
 
 <# A disk on which Windows is ready to start for the first time. #>
 function New-WindowsDisk([string] $Path, [int] $Image = 1) {
-    $media = (Mount-DiskImage $iso -PassThru | Get-Volume).DriveLetter
+    # Windows gives the drive its letter some time after it has appeared.
+    Mount-DiskImage $iso | Out-Null
+    Wait-Until 'A drive letter for the ISO file' 1 { "$((Get-DiskImage $iso | Get-Volume).DriveLetter)" -match '[A-Z]' }
+    $media = (Get-DiskImage $iso | Get-Volume).DriveLetter
     $disk = New-VHD -Path $Path -SizeBytes 40GB -Dynamic | Mount-VHD -Passthru | Initialize-Disk -PartitionStyle GPT -PassThru
     try {
         $disk | New-Partition -Size 260MB -DriveLetter S | Format-Volume -FileSystem FAT32 -Force | Out-Null
@@ -363,7 +366,7 @@ try {
     exit $code
 }
 catch {
-    $machines.Keys | ForEach-Object { Save-Screen $_ }
+    Get-VM | ForEach-Object { Save-Screen $_.Name }
     Get-VM | Format-Table Name, State, Status, Heartbeat, Uptime, MemoryAssigned | Out-Host
     Write-Host $_.ScriptStackTrace
     Write-Host "::error::$("$_".Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A'))"
