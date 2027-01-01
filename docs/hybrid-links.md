@@ -121,6 +121,16 @@ That is why the gateway machine sends a ping to the gateway in Azure every five 
 the next ping opens it again. The task goes when the link is removed. For a link that something else made, the diagnosis says
 when nothing keeps it open, and a repair adds the task.
 
+### When Windows crashes in the gateway machine
+
+Now and then, Windows Server 2025 crashes when the tunnel comes up again, for example after a start of its VPN service or a
+change of its interface. The error is in its driver `wanarp.sys`, which carries the traffic of such interfaces (stop code 0x50).
+In a test, this happened once in 48 restarts of the service. Windows restarts by itself, and the tunnel is back after two to
+three minutes. A plan waits for the machine and goes on, and the diagnosis says that the machine could not be looked at.
+
+The machines of the test had the version of the evaluation ISO (26100.1742) without updates. Whether updates or another version
+of Windows Server avoid it was not tried.
+
 ### Networks that share the gateway
 
 A virtual network can share its gateway with networks that are peered with it, such as the one of a lab in Azure. The link

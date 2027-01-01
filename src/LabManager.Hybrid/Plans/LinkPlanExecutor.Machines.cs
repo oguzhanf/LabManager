@@ -323,7 +323,7 @@ public sealed partial class LinkPlanExecutor
 
     /// <summary>
     /// Works in a machine, and does it again if the machine stopped answering meanwhile. Windows Server 2025 sometimes crashes when
-    /// its VPN service stops or starts, and every Windows restarts for its updates. What failed for another reason fails at once.
+    /// a tunnel comes up again (wanarp.sys), and every Windows restarts for its updates. What failed for another reason fails at once.
     /// </summary>
     private async Task<T> OutliveRestartAsync<T>(LinkOperation operation, PlanContext context, Func<Task<T>> work, CancellationToken ct)
     {

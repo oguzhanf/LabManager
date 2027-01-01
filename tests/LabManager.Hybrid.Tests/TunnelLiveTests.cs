@@ -1,4 +1,3 @@
-using LabManager.HyperV.Guest;
 using LabManager.Hybrid.Diagnosis;
 using LabManager.Hybrid.Machines;
 using LabManager.Hybrid.Model;
@@ -18,9 +17,6 @@ public class TunnelLiveTests(ITestOutputHelper output)
         var before = await world.ReadTracesAsync();
 
         await LinkAsync(world, "A new link with a gateway of the size Basic, in a lab without a way out", GatewaySizes.Basic, hostUsesLink: true, withNames: true);
-        await world.TryAsync("What makes Windows crash, without NAT", () => world.ExploreCrashesAsync(80, "pause", "restart", "hang up first")); // temporary
-        await world.FinishAsync();
-        if (world.Failures == 0) return;
         await world.TryAsync("A file gets to the other side, both ways", () => AssertFilesAsync(world));
         await world.TryAsync("This host reaches the machine in Azure", async () =>
             Assert.Equal(4, (await AskHostAsync($"ping.exe -n 4 -w 3000 {AzureMachineAddress}; exit 0")).Count(l => l.Contains("TTL="))));
@@ -34,7 +30,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
             await world.DoAsync(Machine, $"Remove-DnsServerZone -Name {AzureZone} -Force; Clear-DnsServerCache -Force");
             Assert.Equal("names", (await world.DiagnoseAsync()).Diagnosis.Cause?.Id);
 
-            await world.ApplyAsync(await world.Service.PlanRepairAsync(await world.FindLinkAsync(), null, KeySource.Generated, null, default));
+            await world.ApplyAsync(await world.PlanRepairAsync());
             await AssertNamesAsync(world);
         });
 
@@ -108,7 +104,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
             Assert.Equal(0, await world.PingAsync(Machine, AzureMachineAddress));
             Assert.Equal("vpn-service", (await world.DiagnoseAsync()).Diagnosis.Cause?.Id);
 
-            await world.ApplyAsync(await world.Service.PlanRepairAsync(await world.FindLinkAsync(), null, KeySource.Generated, null, default));
+            await world.ApplyAsync(await world.PlanRepairAsync());
             await world.AssertTrafficAsync();
             Assert.Equal(AzureMachineAddress, await world.SendFileAsync(AzureMachine, Machine, MachineAddress, megabytes: 1));
         });
@@ -223,7 +219,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
         Assert.Contains(broken.Says, $"{report.Diagnosis.Cause!.Text} {report.Diagnosis.Cause.Advice}");
 
         if (broken.ByHand is { } solve) await solve(world);
-        else await world.ApplyAsync(await world.Service.PlanRepairAsync(await world.FindLinkAsync(), null, KeySource.Generated, null, default));
+        else await world.ApplyAsync(await world.PlanRepairAsync());
 
         await world.WaitForTunnelAsync(isUp: true, minutes: 10);
         await world.AssertTrafficAsync();
@@ -233,11 +229,12 @@ public class TunnelLiveTests(ITestOutputHelper output)
     /// <summary>Undoes by hand what a repair may have left, and sets up the rest again.</summary>
     private static async Task HealAsync(TunnelWorld world)
     {
-        await AskHostAsync($"if ((Get-VM -Name {Router}).State -ne 'Running') {{ Start-VM -Name {Router} }}; while ((Get-VM -Name {Router}).Uptime.TotalSeconds -lt {GuestPrerequisites.Quiet.TotalSeconds + 10}) {{ Start-Sleep -Seconds 5 }}");
+        await AskHostAsync($"if ((Get-VM -Name {Router}).State -ne 'Running') {{ Start-VM -Name {Router} }}");
+        await world.WaitUntilReadyAsync();
         await AskHostAsync("if (-not (Get-NetNat)) { New-NetNat -Name again -InternalIPInterfaceAddressPrefix 192.168.100.0/24 | Out-Null }");
         await UnblockAsync(world);
         await world.DoAsync(Router, "Set-Service RemoteAccess -StartupType Automatic; Start-Service RemoteAccess");
-        await world.ApplyAsync(await world.Service.PlanRepairAsync(await world.FindLinkAsync(), LinkAspects.Link | LinkAspects.Key, KeySource.Generated, null, default));
+        await world.ApplyAsync(await world.PlanRepairAsync(LinkAspects.Link | LinkAspects.Key));
         await world.WaitForTunnelAsync(isUp: true);
     }
 
@@ -252,9 +249,6 @@ public class TunnelLiveTests(ITestOutputHelper output)
         var before = await world.ReadTracesAsync();
 
         await LinkAsync(world, "A new link with a gateway of the size VpnGw1AZ, on the router of the lab", GatewaySizes.VpnGw1AZ);
-        await world.TryAsync("What makes Windows crash, with the NAT of AutomatedLab", () => world.ExploreCrashesAsync(80, "restart", "hang up first", "pause")); // temporary
-        await world.FinishAsync();
-        if (world.Failures == 0) return;
         await world.TryAsync("The lab still reaches the internet", () => AssertInternetAsync(world));
         await world.TryAsync("A file gets to the other side, both ways", () => AssertFilesAsync(world));
         await world.TryAsync("Both ends say that all is well", () => AssertIsHealthyAsync(world));
@@ -277,7 +271,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
         await world.TryAsync("A new shared key that the user has entered", async () =>
         {
             var key = SharedKeys.Generate();
-            await world.ApplyAsync(await world.Service.PlanRepairAsync(await world.FindLinkAsync(), LinkAspects.Key, KeySource.Entered, null, default), key);
+            await world.ApplyAsync(await world.PlanRepairAsync(LinkAspects.Key, KeySource.Entered), key);
             Assert.Equal(key, world.Arm.Keys[world.ConnectionId]);
             await world.WaitForTunnelAsync(isUp: true);
             await world.AssertTrafficAsync();
