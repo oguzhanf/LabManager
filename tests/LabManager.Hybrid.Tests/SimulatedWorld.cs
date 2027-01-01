@@ -54,6 +54,9 @@ internal sealed class SimulatedMachine(MachineRef machine, string? switchId, str
     /// <summary>True for a router of AutomatedLab: its service was started and never set up.</summary>
     public bool LacksTunnelPorts { get; set; }
 
+    /// <summary>The names of the adapters with NAT.</summary>
+    public HashSet<string> NatAdapters { get; } = [];
+
     public bool IsServiceStopped { get; set; }
     public bool IsDnsServer { get; init; }
 
@@ -239,6 +242,9 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
                 m.IsServiceStopped = false;
                 return new { restoredNat = false };
 
+            case MachineScripts.LeaveNat:
+                return new { left = m.NatAdapters.Remove(Text("adapter")) };
+
             case MachineScripts.NewKeyPair:
                 m.KeyPair = RSA.Create(2048);
                 var key = m.KeyPair.ExportParameters(false);
@@ -327,7 +333,7 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
             os = "Microsoft Windows Server 2022 Datacenter", build = 20348, isServer = true,
             adapters = m.Adapters.Select((a, i) => new { name = i == 0 ? "Ethernet" : $"Ethernet {i + 1}", index = 5 + i, mac = a.Mac, addresses = a.Addresses, dns = Array.Empty<string>() }),
             gateway = m.DefaultGateway, missing = m.HasVpnRole ? [] : new[] { "DirectAccess-VPN", "Routing" }, needsRestart = m.WaitsForRestart,
-            siteToSite = m.HasSiteToSite, tunnelPorts = !m.LacksTunnelPorts, service = m.HasVpnRole ? runs ? "Running" : "Stopped" : null, startType = m.HasVpnRole ? runs ? "Automatic" : "Disabled" : null,
+            siteToSite = m.HasSiteToSite, tunnelPorts = !m.LacksTunnelPorts, nat = m.NatAdapters, service = m.HasVpnRole ? runs ? "Running" : "Stopped" : null, startType = m.HasVpnRole ? runs ? "Automatic" : "Disabled" : null,
             interfaces = !runs ? [] : m.Interfaces.Select(i => (i.Key, i.Value, IsTrying: i.Value.LooksUntilResult-- > 0)).Select(i => new
             {
                 name = i.Key, destinations = new[] { i.Value.Destination }, enabled = true, state = i.IsTrying ? "Connecting" : i.Value.IsConnected ? "Connected" : "Disconnected",

@@ -281,6 +281,14 @@ public class LinkDiagnoserTests
     }
 
     [Fact]
+    public void ANatToTheOutside_IsNormal()
+    {
+        var outside = new MachineAdapterFacts { Name = "Ethernet 2", Index = 9, Addresses = [Ipv4HostAddress.Parse("10.20.0.4/24")], HasNat = true };
+
+        Assert.Equal(CheckResult.Fine, Check(Healthy.With((GatewayMachineFacts m) => m with { Adapters = [.. m.Adapters, outside] }), "vpn-service").Result);
+    }
+
+    [Fact]
     public void ARepair_KeepsWhatSomeoneChangedInAzure()
     {
         // Someone resized the gateway and added a range since the link was made.
@@ -310,6 +318,7 @@ public class LinkRepairTests : IDisposable
         { "the VPN role is gone", "vpn-service" },
         { "the service is stopped", "vpn-service" },
         { "the service was never set up", "vpn-service" },
+        { "the router has NAT on its adapter in the lab", "vpn-service" },
         { "the interface is gone", "interface" },
         { "the interface connects to another address", "interface" },
         { "a lab network is missing in Azure", "ranges" },
@@ -344,6 +353,7 @@ public class LinkRepairTests : IDisposable
             case "the VPN role is gone": _world.Gateway.HasVpnRole = _world.Gateway.HasSiteToSite = false; _world.Gateway.Interfaces.Clear(); break;
             case "the service is stopped": _world.Gateway.IsServiceStopped = true; break;
             case "the service was never set up": _world.Gateway.LacksTunnelPorts = true; break;
+            case "the router has NAT on its adapter in the lab": _world.Gateway.NatAdapters.Add("Ethernet"); break;
             case "the interface is gone": _world.Gateway.Interfaces.Clear(); break;
             case "the interface connects to another address": Tunnel.Destination = "203.0.113.250"; break;
             case "a lab network is missing in Azure": Properties(Hub.LocalGateway)["localNetworkAddressSpace"]!["addressPrefixes"] = new JsonArray("192.168.77.0/24"); break;

@@ -81,6 +81,7 @@ public class ReadingScriptTests : ScriptTests
                 [pscustomobject]@{ Id = 20138; TimeCreated = [datetime]'2026-12-29T10:00:00Z'; Message = 'A demand dial connection failed.' }
             }
             function netsh.exe {
+                if ("$args" -eq 'routing ip nat dump') { '# NAT'; 'install'; 'add interface name="Ethernet" mode=FULL'; 'add interface name="Ethernet 2" mode=PRIVATE'; return }
                 Record "netsh $args"
                 $file = @($args | Where-Object { $_ -like 'file=*' })[0].Substring(5)
                 Set-Content -LiteralPath $file -Value '<netEvents><item><header><timeStamp>2026-12-29T10:00:01Z</timeStamp></header><type>FWPM_NET_EVENT_TYPE_IKEEXT_MM_FAILURE</type><ikeMmFailure><failureErrorCode>ERROR_IPSEC_IKE_TIMED_OUT</failureErrorCode><mmState>IKEEXT_MM_SA_STATE_SA_SENT</mmState></ikeMmFailure></item></netEvents>'
@@ -97,6 +98,7 @@ public class ReadingScriptTests : ScriptTests
         Assert.Null(machine.PingOf("Azure-old"));
         Assert.Equal(AttemptProgress.NoAnswerOn500, machine.LastAttempt);
         Assert.Equal(20138, Assert.Single(machine.Events).Id);
+        Assert.True(Assert.Single(machine.Adapters).HasNat);
         Assert.Contains("remoteaddr=203.0.113.10", Assert.Single(_sandbox.Calls));
     }
 
@@ -356,6 +358,27 @@ public class ChangingScriptTests : ScriptTests
             "install VpnS2S", "set RemoteAccess Automatic", "start RemoteAccess", "not ready",
             "netsh pushd routing ip nat; install; add interface name=\"External\" mode=FULL; popd",
         ], _sandbox.Calls);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAdapterLeavesTheNat_OrTheScriptFails(bool isAccepted)
+    {
+        _sandbox.StandIns = $$"""
+            $script:nat = 'add interface name="Ethernet 2" mode=FULL', 'add interface name="Ethernet" mode=FULL'
+            function netsh.exe {
+                if ("$args" -eq 'routing ip nat dump') { $script:nat; return }
+                Record "netsh $args"
+                if (${{isAccepted}}) { $script:nat = $script:nat[1] }
+            }
+            """;
+
+        var leaving = Machines.LeaveNatAsync(ScriptSandbox.Machine, "Ethernet 2", default);
+
+        if (isAccepted) await leaving;
+        else await Assert.ThrowsAsync<GuestException>(() => leaving);
+        Assert.Equal(["netsh routing ip nat delete interface name=Ethernet 2"], _sandbox.Calls);
     }
 
     [Fact]

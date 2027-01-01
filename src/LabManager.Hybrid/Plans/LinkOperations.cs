@@ -53,6 +53,7 @@ public sealed record LinkPlanPayload
 [JsonDerivedType(typeof(OpenWayOut), "openWayOut")]
 [JsonDerivedType(typeof(InstallVpnRole), "installVpnRole")]
 [JsonDerivedType(typeof(TurnOnVpn), "turnOnVpn")]
+[JsonDerivedType(typeof(LeaveNat), "leaveNat")]
 [JsonDerivedType(typeof(SetVpnInterface), "setVpnInterface")]
 [JsonDerivedType(typeof(KeepTunnelOpen), "keepTunnelOpen")]
 [JsonDerivedType(typeof(ConnectTunnel), "connectTunnel")]
@@ -211,6 +212,9 @@ public sealed record OpenWayOut(MachineRef Machine, Ipv4Address? Router, Ipv4Add
 public sealed record InstallVpnRole(MachineRef Machine) : GuestOperation(Machine);
 
 public sealed record TurnOnVpn(MachineRef Machine) : GuestOperation(Machine);
+
+/// <summary>Takes an adapter out of the NAT of Routing and Remote Access. See <see cref="GatewayMachineFacts.NatAdaptersIn"/>.</summary>
+public sealed record LeaveNat(MachineRef Machine, string Adapter) : GuestOperation(Machine);
 
 public sealed record SetVpnInterface(MachineRef Machine) : GuestOperation(Machine)
 {

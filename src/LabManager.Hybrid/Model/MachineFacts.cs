@@ -19,6 +19,9 @@ public sealed record MachineAdapterFacts
 
     /// <summary>The id of the switch it is connected to, or null when it is not known.</summary>
     public string? SwitchId { get; init; }
+
+    /// <summary>True when the NAT of Routing and Remote Access gives what leaves through it the address of this adapter.</summary>
+    public bool HasNat { get; init; }
 }
 
 /// <param name="NextHop">Null for a network the machine is in itself.</param>
@@ -33,7 +36,6 @@ public sealed record VpnServiceFacts
 
     /// <summary>True when Windows waits for a restart to finish installing.</summary>
     public bool NeedsRestart { get; init; }
-
 
     /// <summary>True when site-to-site VPN is turned on.</summary>
     public bool IsSiteToSiteOn { get; init; }
@@ -213,6 +215,13 @@ public sealed record GatewayMachineFacts
     /// <summary>The address other machines in this network can use as next hop, or null when it has none there.</summary>
     public Ipv4Address? AddressIn(Ipv4Prefix network) =>
         Addresses.Where(a => network.Contains(a.Address)).Select(a => (Ipv4Address?)a.Address).FirstOrDefault();
+
+    /// <summary>
+    /// The adapters in these networks that have NAT. AutomatedLab turns it on at the adapter on an external switch, and a router
+    /// in a lab on such a switch may have no other. Packets from Azure then reach the lab with the router as their sender.
+    /// </summary>
+    public IReadOnlyList<MachineAdapterFacts> NatAdaptersIn(IReadOnlyList<Ipv4Prefix> networks) =>
+        Adapters.Where(a => a.HasNat && a.Addresses.Any(own => networks.Any(n => n.Contains(own.Address)))).ToList();
 }
 
 /// <summary>A conditional forwarder on a DNS server.</summary>

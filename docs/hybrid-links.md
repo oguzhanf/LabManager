@@ -94,6 +94,10 @@ So the plan sets the service up again. This takes up to five minutes, and nothin
 Its NAT stays, so the lab has its internet back afterwards. If clients dial in to the machine, that has to be set up again.
 The review says all of this, and the diagnosis finds such a router behind a link that does not connect.
 
+AutomatedLab turns on NAT at the adapter on an external switch. When the lab itself is on that switch and the router has no
+other adapter, packets from Azure would reach the lab with the address of the router, and no answer would fit. So the plan
+takes an adapter in a linked lab out of the NAT. The tunnel looks healthy in such a case, and the diagnosis names the NAT.
+
 ### What gets through the tunnel
 
 Nothing on the way changes an address: a machine in the lab sees the address that a machine in Azure really has, and the
@@ -179,7 +183,7 @@ that moment, it waits up to two minutes for the result, because only that tells 
 | Gateway machine | It is off, gone, or has no address in a linked lab network | The last one |
 | Way to the internet | No default gateway, no NAT for the lab, no address of this host in the lab, an external switch in Azure | The first three |
 | Public address | It changed since Azure was told, changes all the time, or a DNS name leads elsewhere | The first one |
-| VPN service | Routing and Remote Access is missing, off, stopped, was never set up for tunnels, or does not start by itself | Yes |
+| VPN service | Routing and Remote Access is missing, off, stopped, was never set up for tunnels, has NAT on the adapter in the lab, or does not start by itself | Yes |
 | VPN interface | It is missing, disabled, connects to another address, disconnects without traffic, or nothing keeps it open | Yes |
 | Connection settings | IKEv1, only Azure may start the tunnel, policy-based traffic selectors | Yes |
 | UDP 500 and 4500 | No answer from Azure, and where the packets stop: in the machine or on this host, in this host's network in Azure, or behind it | No |
@@ -196,7 +200,7 @@ that moment, it waits up to two minutes for the result, because only that tells 
 | DNS servers of the virtual network | A virtual network that only asks the lab. Azure then cannot maintain the gateway when the tunnel is down | No |
 | This host's own way to Azure | A route or name rule that is missing on this host | Yes |
 
-NAT is normal and never a finding. A tunnel that is up proves that the ports, the keys and the encryption settings fit.
+NAT on the way out is normal and never a finding. A tunnel that is up proves that the ports, the keys and the encryption settings fit.
 What could not be looked at is listed with the reason. The diagnosis never says "no problem" without saying that.
 
 A repair starts from what is really there. If someone resized the gateway or added a range in Azure, a repair of

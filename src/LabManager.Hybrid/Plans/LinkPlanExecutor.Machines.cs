@@ -44,6 +44,9 @@ public sealed partial class LinkPlanExecutor
                 // Another version of Windows may write its ports down in another way. Whether they are there shows when the tunnel connects.
                 return Judge((await ReadServiceAsync(operation, ct)) is { IsSiteToSiteOn: true, IsRunning: true, StartsByItself: true } now && (_isVpnSetUp || !now.LacksTunnelPorts));
 
+            case LeaveNat leave:
+                return Judge(!(await _machines.ReadGatewayAsync(leave.Machine, null, ct)).Adapters.Any(a => a.HasNat && a.Name.Equals(leave.Adapter, StringComparison.OrdinalIgnoreCase)));
+
             case SetVpnInterface set:
                 return await CheckInterfaceAsync(set, ct);
 
@@ -149,6 +152,10 @@ public sealed partial class LinkPlanExecutor
                     context.Log($"Turning on site-to-site VPN had removed NAT settings of '{turnOn.Machine.Name}'. They were put back.");
                 _isVpnSetUp = true;
                 _mustReconnect = true;
+                break;
+
+            case LeaveNat leave:
+                await _machines.LeaveNatAsync(leave.Machine, leave.Adapter, ct);
                 break;
 
             case SetVpnInterface set:

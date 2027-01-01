@@ -275,6 +275,8 @@ public sealed class LinkDiagnoser
         else if (machine.Service.LacksTunnelPorts) Problem(id, title, $"Routing and Remote Access in '{MachineName}' runs, but it was never set up for tunnels.", repair,
             evidence: ["All its ports are for clients that dial in. AutomatedLab's role Routing leaves it like that.", .. LastError()]);
         else if (!machine.Service.IsRunning) Problem(id, title, $"The Routing and Remote Access service in '{MachineName}' does not run.", repair, evidence: [$"State: {machine.Service.ServiceState}. Start type: {machine.Service.StartType}."]);
+        else if (machine.NatAdaptersIn(_link.HyperV.Networks) is [var inLab, ..]) Problem(id, title, $"'{MachineName}' has NAT on '{inLab.Name}', its adapter in the lab. Packets from Azure reach the lab with the address of '{MachineName}', so no answer fits.",
+            LinkAspects.VpnService, evidence: ["AutomatedLab turns on NAT at the adapter on an external switch."]);
         else if (!machine.Service.StartsByItself) Warning(id, title, $"The Routing and Remote Access service does not start by itself, so the tunnel stays down after a restart of '{MachineName}'.", LinkAspects.VpnService, evidence: [$"Start type: {machine.Service.StartType}."]);
         else Fine(id, title, "Routing and Remote Access is installed and runs.");
     }

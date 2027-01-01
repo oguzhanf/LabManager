@@ -42,7 +42,11 @@ public sealed partial class LinkPlanner
 
         if (Allows(LinkAspects.Interface)) PlanAdapters(gateway, machine);
         if (Allows(LinkAspects.WayOut)) PlanWayOut(gateway, machine);
-        if (Allows(LinkAspects.VpnService)) PlanVpnService(gateway, machine);
+        if (Allows(LinkAspects.VpnService))
+        {
+            PlanVpnService(gateway, machine);
+            PlanNat(gateway, machine);
+        }
     }
 
     /// <summary>The machine needs an address in every linked lab network, or the lab's machines cannot use it.</summary>
@@ -246,6 +250,18 @@ public sealed partial class LinkPlanner
         if (service.LacksTunnelPorts)
             _draft.Warn($"Routing and Remote Access in '{gateway.Name}' runs, but it was never set up for tunnels. AutomatedLab's role Routing leaves it like that. Setting it up takes up to five minutes, " +
                         "and nothing gets through this machine during that time. Its NAT stays. If clients dial in to it, that has to be set up again.");
+    }
+
+    private void PlanNat(MachineRef gateway, GatewayMachineFacts machine)
+    {
+        foreach (var adapter in machine.NatAdaptersIn(_link.HyperV.Networks))
+        {
+            _draft.Add($"machine:nat:{adapter.Name.ToLowerInvariant()}", ChangeAction.Update, OnHost("Network adapter", $"{adapter.Name} of {gateway.Name}"),
+                $"Take '{adapter.Name}' out of the NAT of '{gateway.Name}'", new LeaveNat(gateway, adapter.Name),
+                [new("NAT", "on", "off")], TimeSpan.FromSeconds(20), $"Run 'netsh routing ip nat add interface \"{adapter.Name}\" mode=full' in the machine.");
+            _draft.Warn($"'{gateway.Name}' has NAT on '{adapter.Name}', its adapter in the lab. Packets from Azure would reach the lab with the address of '{gateway.Name}', and no answer would fit. " +
+                        $"Without this NAT, machines that go out through '{gateway.Name}' do so with their own addresses.");
+        }
     }
 
     // --- The tunnel --------------------------------------------------------------------------------------

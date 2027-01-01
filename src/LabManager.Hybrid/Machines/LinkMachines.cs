@@ -50,6 +50,7 @@ internal sealed class LinkMachines(IGuestRunner guests)
             Adapters = reply.Adapters.Select(a => new MachineAdapterFacts
             {
                 Name = a.Name, Index = a.Index, MacAddress = a.Mac.ToUpperInvariant(), DnsServers = a.Dns, Addresses = Addresses(a.Addresses),
+                HasNat = reply.Nat.Contains(a.Name, StringComparer.OrdinalIgnoreCase),
             }).ToList(),
             DefaultGateway = Address(reply.Gateway),
             Service = new VpnServiceFacts
@@ -125,6 +126,10 @@ internal sealed class LinkMachines(IGuestRunner guests)
     /// <summary>Returns true when NAT settings had to be put back.</summary>
     public async Task<bool> TurnOnSiteToSiteAsync(MachineRef machine, CancellationToken ct) =>
         (await RunAsync<SiteToSiteReply>(machine, MachineScripts.TurnOnSiteToSite, Slow, ct)).RestoredNat;
+
+    /// <param name="adapter">Its name in Windows.</param>
+    public Task LeaveNatAsync(MachineRef machine, string adapter, CancellationToken ct) =>
+        RunAsync<JsonElement>(machine, MachineScripts.LeaveNat, Quick, ct, ("adapter", adapter));
 
     // --- The VPN interface ---------------------------------------------------------------------
 
@@ -312,6 +317,7 @@ internal sealed class LinkMachines(IGuestRunner guests)
         public bool NeedsRestart { get; init; }
         public bool SiteToSite { get; init; }
         public bool TunnelPorts { get; init; } = true;
+        public List<string> Nat { get; init; } = [];
         public string? Service { get; init; }
         public string? StartType { get; init; }
         public List<InterfaceReply> Interfaces { get; init; } = [];

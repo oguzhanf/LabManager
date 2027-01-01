@@ -22,9 +22,10 @@
 param(
     # Basic: a gateway of the size Basic, and a lab that has no way out yet. Creates, uses and removes the link. Each side has
     #   a DNS server that asks the other one.
-    # Lasting: the same link, over a restart, an outage and some minutes without traffic.
+    # Lasting: the same link, over a restart, an outage and some minutes without traffic. The machine is a router of AutomatedLab
+    #   with one adapter, as in a lab on an external switch. So AutomatedLab's NAT is on its adapter in the lab.
     # Repairs: the same link, broken in every way that the diagnosis knows.
-    # Router: VpnGw1AZ, and a machine that is also the router of the lab, with AutomatedLab's NAT.
+    # Router: VpnGw1AZ, and a router of AutomatedLab that is the way to the internet for its lab, with NAT to the outside.
     [Parameter(Mandatory)] [ValidateSet('Basic', 'Lasting', 'Repairs', 'Router')] [string] $Scenario
 )
 $ErrorActionPreference = 'Stop'
@@ -233,42 +234,15 @@ $becomeAzure = {
 <# What AutomatedLab 5.61.0 does for the role Routing, in Install-LabRouting: NAT on the adapter to the outside. #>
 $becomeRouter = {
     param($Outside)
-    & C:\show.ps1 'After the installation'
     Set-Service -Name RemoteAccess -StartupType Automatic
     Start-Service -Name RemoteAccess
-    & C:\show.ps1 'After the first start'
     $externalAdapter = Get-CimInstance -Class Win32_NetworkAdapter -Filter ('MACAddress = "{0}"' -f $Outside) | Select-Object -ExpandProperty NetConnectionID
     netsh.exe routing ip nat install
     netsh.exe routing ip nat add interface $externalAdapter
     netsh.exe routing ip nat set interface $externalAdapter mode=full
     netsh.exe ras set conf confstate = enabled
-    & C:\show.ps1 'After confstate = enabled'
     netsh.exe routing ip dnsproxy install
     Restart-Service -Name RemoteAccess
-    & C:\show.ps1 'After the restart of the service'
-}
-
-<# Temporary: how Routing and Remote Access is set up, and whether its NAT runs. #>
-$show = {
-    param($When)
-    "---- ${When}: IPNAT $((Get-CimInstance Win32_SystemDriver -Filter "Name='IPNAT'").State), RemoteAccess $((Get-Service RemoteAccess).Status)"
-    $root = Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Services\RemoteAccess'
-    foreach ($key in @($root) + @(Get-ChildItem $root.PSPath -Recurse)) {
-        $where = $key.Name -replace '.*\\RemoteAccess'
-        if ($where -match 'Policy|Accounting|Performance|TrafficSelectors|Certificates|Enum|Security|TriggerInfo') { continue }
-        foreach ($name in $key.GetValueNames()) {
-            $value = $key.GetValue($name)
-            if ($name -in 'GlobalInfo', 'InterfaceInfo') {
-                $parts = for ($i = 0; $i -lt [BitConverter]::ToUInt32($value, 8); $i++) {
-                    $type, $size, $count, $offset = 0..3 | ForEach-Object { [BitConverter]::ToUInt32($value, 12 + 16 * $i + 4 * $_) }
-                    '{0:X8} {1}x{2} {3}' -f $type, $count, $size, $(if ($size * $count) { [BitConverter]::ToString($value, $offset, $size * $count) -replace '-' })
-                }
-                "$where ${name}: $($parts -join ' | ')"
-            }
-            elseif ($value -is [byte[]]) { "$where ${name}: $($value.Length) bytes" }
-            else { "$where ${name}: $value" }
-        }
-    }
 }
 
 try {
@@ -295,7 +269,7 @@ try {
         }
 
         foreach ($name in $machines.Keys) {
-            # Windows without a desktop does not have the commands for NAT that AutomatedLab uses.
+            # Most routers of AutomatedLab have a desktop. The one in the setup Lasting does not.
             $parent = if ($Scenario -eq 'Router' -and $name -eq 'lab1-RT1') { 'desktop' } else { 'base' }
             New-VHD -Path "$work\$name.vhdx" -ParentPath "$work\$parent.vhdx" -Differencing | Out-Null
             # This computer has 13 GB for all of them.
@@ -324,7 +298,7 @@ try {
     Part 'Routing and Remote Access' {
         $features = @{ 'azgw' = @{ Name = 'DirectAccess-VPN', 'Routing', 'RSAT-RemoteAccess-PowerShell' } }
         # The same restarts as in Install-LabRouting, and the same features without the tools for other roles.
-        if ($Scenario -in 'Router', 'Repairs') { $features['lab1-RT1'] = @{ Name = 'Routing', 'RSAT-RemoteAccess'; IncludeAllSubFeature = $true } }
+        if ($Scenario -in 'Router', 'Lasting') { $features['lab1-RT1'] = @{ Name = 'Routing', 'RSAT-RemoteAccess'; IncludeAllSubFeature = $true } }
         $zones = if ($Scenario -eq 'Basic') { @{ 'lab1-M1' = 'lab1.contoso.com', '192.168.100.10'; 'azm1' = 'azure.contoso.com', '10.0.1.4' } } else { @{} }
         foreach ($name in $zones.Keys) { $features[$name] = @{ Name = 'DNS', 'RSAT-DNS-Server' } }
         $jobs = foreach ($name in $features.Keys) {
@@ -359,10 +333,8 @@ try {
             "$(curl.exe --silent --insecure --max-time 5 --resolve api.ipify.org:443:203.0.113.100 https://api.ipify.org/)" -eq '203.0.113.1'
         }
         if ($features['lab1-RT1']) {
-            Invoke-Guest lab1-RT1 { param($Text) Set-Content C:\show.ps1 $Text } $show.ToString()
             $outside = (Get-VMNetworkAdapter -VMName lab1-RT1 | Sort-Object { $_.SwitchName -ne 'inet' } | Select-Object -First 1).MacAddress -replace '(..)(?!$)', '$1:'
             Invoke-Guest lab1-RT1 $becomeRouter $outside | Out-Host
-            Restart-Guest lab1-RT1
         }
         if ($Scenario -eq 'Router') {
             $nat = @(Invoke-Guest lab1-RT1 { netsh.exe routing ip nat dump } | Where-Object { $_ -match 'interface .*mode=full' })

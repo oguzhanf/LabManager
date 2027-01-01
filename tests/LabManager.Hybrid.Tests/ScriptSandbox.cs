@@ -30,6 +30,7 @@ internal sealed class ScriptSandbox : IGuestRunner, IDisposable
         function Start-Sleep { }
         function Import-Module { }
         function Get-Item { }
+        function netsh.exe { }
         function Get-ItemProperty { [pscustomobject]@{ VirtualMachineId = $sandboxInput.ownId } }
 
         try {

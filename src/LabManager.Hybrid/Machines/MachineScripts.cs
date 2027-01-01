@@ -109,18 +109,28 @@ internal static class MachineScripts
 
         """;
 
+    /// <summary>
+    /// The NAT of Routing and Remote Access, as commands for netsh. Without the tools for the service, netsh does not know these
+    /// commands, and there is nothing to read.
+    /// </summary>
+    private const string Nat = """
+        function Read-Nat { & netsh.exe routing ip nat dump 2>$null | Where-Object { $_ -match '^\s*(add|set) ' } | ForEach-Object { ([string]$_).Trim() } }
+        function Get-NatAdapters { Read-Nat | ForEach-Object { if ($_ -match '^add interface name="(.+)" mode=(?!PRIVATE)') { $Matches[1] } } }
+
+        """;
+
     // --- Reading ---------------------------------------------------------------------
 
     /// <summary>
     /// The gateway machine: Windows, adapters, Routing and Remote Access and its VPN interfaces. With
     /// <c>remote</c>, the address of the Azure gateway, also what Windows recorded about failed attempts.
     /// </summary>
-    public const string ReadGateway = Head + PhoneBook + WaitForRemoteAccess + TunnelPorts + $$"""
+    public const string ReadGateway = Head + PhoneBook + WaitForRemoteAccess + TunnelPorts + Nat + $$"""
         $os = Get-CimInstance -ClassName Win32_OperatingSystem
         $result = [ordered]@{
             os = [string]$os.Caption; build = [int]$os.BuildNumber; isServer = ($os.ProductType -ne 1)
             adapters = @(); gateway = $null
-            missing = @(); needsRestart = $false; siteToSite = $false; tunnelPorts = $true; service = $null; startType = $null
+            missing = @(); needsRestart = $false; siteToSite = $false; tunnelPorts = $true; nat = @(); service = $null; startType = $null
             interfaces = @(); saved = @(); pings = @(); attempts = $null; events = @()
         }
 
@@ -135,7 +145,6 @@ internal static class MachineScripts
             Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
         if ($default -and $default.NextHop -ne '0.0.0.0') { $result.gateway = [string]$default.NextHop }
 
-
         if ($result.isServer) {
             $features = @(Get-WindowsFeature -Name {{Features}})
             $result.missing = @($features | Where-Object { [string]$_.InstallState -notin 'Installed', 'InstallPending' } | ForEach-Object { [string]$_.Name })
@@ -148,6 +157,7 @@ internal static class MachineScripts
         if (Get-Command -Name Get-VpnS2SInterface -ErrorAction SilentlyContinue) {
             try { $result.siteToSite = [string](Get-RemoteAccess).VpnS2SStatus -eq 'Installed' } catch { }
             $result.tunnelPorts = [bool](Test-TunnelPorts)
+            $result.nat = @(Get-NatAdapters)
 
             if ($result.siteToSite -and $result.service -eq 'Running') {
                 Wait-RemoteAccess
@@ -299,9 +309,8 @@ internal static class MachineScripts
     /// also gives the lab its internet access, so its NAT settings are put back if they were lost. netsh does not say
     /// whether that worked, so the script looks again.
     /// </summary>
-    public const string TurnOnSiteToSite = Head + WaitForRemoteAccess + TunnelPorts + """
+    public const string TurnOnSiteToSite = Head + WaitForRemoteAccess + TunnelPorts + Nat + """
         Import-Module -Name RemoteAccess
-        function Read-Nat { & netsh.exe routing ip nat dump 2>$null | Where-Object { $_ -match '^\s*(add|set) ' } | ForEach-Object { ([string]$_).Trim() } }
         function Test-SiteToSite { try { [string](Get-RemoteAccess).VpnS2SStatus -eq 'Installed' } catch { $false } }
         $before = @(Read-Nat)
 
@@ -340,6 +349,13 @@ internal static class MachineScripts
             }
         }
         Write-Result ([ordered]@{ restoredNat = ($lost.Count -gt 0) })
+        """;
+
+    /// <summary>Takes an adapter out of the NAT. netsh does not say whether that worked, so the script looks again.</summary>
+    public const string LeaveNat = Head + Nat + """
+        & netsh.exe routing ip nat delete interface "name=$($Params.adapter)" | Out-Null
+        if (@(Get-NatAdapters) -contains $Params.adapter) { throw "'$($Params.adapter)' is still part of the NAT of this machine." }
+        Write-Result ([ordered]@{ left = $true })
         """;
 
     // --- The VPN interface ----------------------------------------------------------------

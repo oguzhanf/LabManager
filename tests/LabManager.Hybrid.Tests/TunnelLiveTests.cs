@@ -57,7 +57,8 @@ public class TunnelLiveTests(ITestOutputHelper output)
     public async Task ALink_StaysUp_AndComesBackByItself()
     {
         var world = new TunnelWorld(output);
-        await LinkAsync(world, "A new link", GatewaySizes.Basic);
+        await DescribeRouterAsync(world);
+        await LinkAsync(world, "A new link through a router that has NAT on its adapter in the lab", GatewaySizes.Basic);
 
         // Azure cannot open the tunnel, so it has to stay usable without traffic.
         await world.TryAsync("Azure reaches the lab after 12 minutes without traffic", async () =>
@@ -82,6 +83,18 @@ public class TunnelLiveTests(ITestOutputHelper output)
             await AskHostAsync("Get-VMNetworkAdapter -VMName azgw | Where-Object { -not $_.SwitchName } | Connect-VMNetworkAdapter -SwitchName wan");
             await world.WaitForTrafficAsync(minutes: 10);
             await world.AssertTrafficAsync();
+        });
+
+        await world.TryAsync("Found and repaired: somebody turns on NAT in the lab again", async () =>
+        {
+            await world.DoAsync(Router, "$name = (Get-NetIPAddress -IPAddress 192.168.100.4).InterfaceAlias; netsh.exe routing ip nat add interface $name mode=full | Out-Null");
+            Assert.Equal(0, await world.PingAsync(Machine, AzureMachineAddress));
+            Assert.Equal("192.168.100.4", await world.SendFileAsync(AzureMachine, Machine, MachineAddress, megabytes: 1));
+            Assert.Equal("vpn-service", (await world.DiagnoseAsync()).Diagnosis.Cause?.Id);
+
+            await world.ApplyAsync(await world.Service.PlanRepairAsync(await world.FindLinkAsync(), null, KeySource.Generated, null, default));
+            await world.AssertTrafficAsync();
+            Assert.Equal(AzureMachineAddress, await world.SendFileAsync(AzureMachine, Machine, MachineAddress, megabytes: 1));
         });
 
         world.AssertAllWorked();
@@ -157,14 +170,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
     public async Task ABrokenLink_IsDiagnosedAndRepaired_WhateverBrokeIt()
     {
         var world = new TunnelWorld(output);
-        await world.TryAsync("A new link", async () =>
-        {
-            await world.ApplyAsync(await world.PlanNewAsync(GatewaySizes.Basic, hostUsesLink: false, withNames: false));
-            await world.WaitForTunnelAsync(isUp: true);
-        }, isNeeded: true);
-        await world.TryAsync("What starts the NAT that nobody has set up, and what ends it", () => ExploreNatAsync(world));
-        world.AssertAllWorked();
-        if (world.Failures == 0) return;
+        await LinkAsync(world, "A new link", GatewaySizes.Basic);
 
         foreach (var broken in Breakages)
         {
@@ -174,80 +180,6 @@ public class TunnelLiveTests(ITestOutputHelper output)
         }
 
         world.AssertAllWorked();
-    }
-
-    /// <summary>Temporary: on a router of AutomatedLab without a desktop, a NAT that nobody has set up drops what comes out of the tunnel.</summary>
-    private static async Task ExploreNatAsync(TunnelWorld world)
-    {
-        async Task<bool> WorksAsync(string when, bool isShown = true)
-        {
-            await world.WaitForTunnelAsync(isUp: true, minutes: 10);
-            var (small, large) = (await world.PingAsync(Machine, AzureMachineAddress), await world.PingAsync(Machine, AzureMachineAddress, size: 6000));
-            world.Log($"---- {when}: {small} of 4 small packets, {large} of 4 large ones");
-            if (isShown) world.Log(string.Join('\n', await world.LinesAsync(Router, $"& C:\\show.ps1 '{when}'")));
-            return small == 4;
-        }
-
-        async Task TellAsync(string what, string script) => world.Log($"---- {what}\n{string.Join('\n', await world.LinesAsync(Router, script))}");
-
-        try
-        {
-            if (await WorksAsync("As the plan leaves it")) return;
-
-            await TellAsync("The driver is stopped and the service starts again", """
-                Stop-Service RemoteAccess -Force -WarningAction SilentlyContinue
-                sc.exe stop IPNAT; Start-Sleep -Seconds 5; sc.exe query IPNAT
-                Start-Service RemoteAccess -WarningAction SilentlyContinue
-                """);
-            await WorksAsync("After a restart without the driver", isShown: false);
-
-            // What the setup of the router says about its protocols is a list, and the ones of other makers have numbers below 0xFFFF0000.
-            await TellAsync("Only the NAT is taken out of the setup", """
-                Stop-Service RemoteAccess -Force -WarningAction SilentlyContinue
-                $path = 'HKLM:\SYSTEM\CurrentControlSet\Services\RemoteAccess\RouterManagers\Ip'
-                $value = [byte[]](Get-ItemProperty $path).GlobalInfo
-                [IO.File]::WriteAllBytes('C:\global.bin', $value)
-                $keep = @(for ($i = 0; $i -lt [BitConverter]::ToUInt32($value, 8); $i++) {
-                    $type, $size, $count, $offset = 0..3 | ForEach-Object { [BitConverter]::ToUInt32($value, 12 + 16 * $i + 4 * $_) }
-                    if ($type -ge 4294901760) { @{ Type = $type; Size = $size; Count = $count; Data = [byte[]]$value[$offset..($offset + $size * $count - 1)] } }
-                })
-                $at = [int][Math]::Ceiling((12 + 16 * $keep.Count) / 8) * 8
-                $new = New-Object byte[] ($at + ($keep | ForEach-Object { [int][Math]::Ceiling($_.Data.Count / 8) * 8 } | Measure-Object -Sum).Sum)
-                [BitConverter]::GetBytes([uint32]1).CopyTo($new, 0); [BitConverter]::GetBytes([uint32]$new.Count).CopyTo($new, 4); [BitConverter]::GetBytes([uint32]$keep.Count).CopyTo($new, 8)
-                for ($i = 0; $i -lt $keep.Count; $i++) {
-                    $n = 0; foreach ($v in $keep[$i].Type, $keep[$i].Size, $keep[$i].Count, $at) { [BitConverter]::GetBytes([uint32]$v).CopyTo($new, 12 + 16 * $i + 4 * $n++) }
-                    $keep[$i].Data.CopyTo($new, $at); $at += [int][Math]::Ceiling($keep[$i].Data.Count / 8) * 8
-                }
-                Set-ItemProperty $path -Name GlobalInfo -Value $new
-                "before: $($value.Count) bytes, now: $($new.Count) bytes"
-                Start-Service RemoteAccess -WarningAction SilentlyContinue
-                """);
-            await WorksAsync("Without the NAT");
-
-            await TellAsync("The NAT is put back", """
-                Stop-Service RemoteAccess -Force -WarningAction SilentlyContinue
-                Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\RemoteAccess\RouterManagers\Ip' -Name GlobalInfo -Value ([IO.File]::ReadAllBytes('C:\global.bin'))
-                Start-Service RemoteAccess -WarningAction SilentlyContinue
-                """);
-            await WorksAsync("With the NAT again", isShown: false);
-
-            await TellAsync("The whole setup is taken back", """
-                try { Uninstall-RemoteAccess -Force } catch { "$_" }
-                for ($i = 0; $i -lt 150 -and (Get-Service RemoteAccess).Status -ne 'Stopped'; $i++) { Start-Sleep -Seconds 2 }
-                & C:\show.ps1 'After Uninstall-RemoteAccess'
-                netsh.exe ras set conf confstate = disabled
-                & C:\show.ps1 'After confstate = disabled'
-                """);
-            await world.ApplyAsync(await world.Service.PlanRepairAsync(await world.FindLinkAsync(), LinkAspects.Link | LinkAspects.Key, KeySource.Generated, null, default));
-            await WorksAsync("After confstate = disabled and a new setup");
-        }
-        finally
-        {
-            await TellAsync("Why the machine has started", """
-                Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 12, 13, 41, 109, 1001, 1074, 6008 } -MaxEvents 30 -ErrorAction SilentlyContinue |
-                    ForEach-Object { $text = "$($_.Message)" -replace '\s+', ' '; "$($_.TimeCreated.ToString('HH:mm:ss')) $($_.ProviderName) $($_.Id): $($text.Substring(0, [Math]::Min(220, $text.Length)))" }
-                """);
-        }
     }
 
     private static async Task BreakAndRepairAsync(TunnelWorld world, Breakage broken)
