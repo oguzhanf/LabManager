@@ -22,8 +22,7 @@
 param(
     # Basic: a gateway of the size Basic, and a lab that has no way out yet. Creates, uses and removes the link. Each side has
     #   a DNS server that asks the other one.
-    # Lasting: the same link, over a restart, an outage and some minutes without traffic. The machine is set up like
-    #   AutomatedLab's role Routing. It has no desktop, so AutomatedLab's NAT does not work there.
+    # Lasting: the same link, over a restart, an outage and some minutes without traffic.
     # Repairs: the same link, broken in every way that the diagnosis knows.
     # Router: VpnGw1AZ, and a machine that is also the router of the lab, with AutomatedLab's NAT.
     [Parameter(Mandatory)] [ValidateSet('Basic', 'Lasting', 'Repairs', 'Router')] [string] $Scenario
@@ -298,7 +297,7 @@ try {
     Part 'Routing and Remote Access' {
         $features = @{ 'azgw' = @{ Name = 'DirectAccess-VPN', 'Routing', 'RSAT-RemoteAccess-PowerShell' } }
         # The same restarts as in Install-LabRouting, and the same features without the tools for other roles.
-        if ($Scenario -in 'Router', 'Lasting') { $features['lab1-RT1'] = @{ Name = 'Routing', 'RSAT-RemoteAccess'; IncludeAllSubFeature = $true } }
+        if ($Scenario -eq 'Router') { $features['lab1-RT1'] = @{ Name = 'Routing', 'RSAT-RemoteAccess'; IncludeAllSubFeature = $true } }
         $zones = if ($Scenario -eq 'Basic') { @{ 'lab1-M1' = 'lab1.contoso.com', '192.168.100.10'; 'azm1' = 'azure.contoso.com', '10.0.1.4' } } else { @{} }
         foreach ($name in $zones.Keys) { $features[$name] = @{ Name = 'DNS', 'RSAT-DNS-Server' } }
         $jobs = foreach ($name in $features.Keys) {

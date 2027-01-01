@@ -57,14 +57,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
     public async Task ALink_StaysUp_AndComesBackByItself()
     {
         var world = new TunnelWorld(output);
-        await DescribeRouterAsync(world);
-        await world.TryAsync("A new link", async () =>
-        {
-            await world.ApplyAsync(await world.PlanNewAsync(GatewaySizes.Basic, hostUsesLink: false, withNames: false));
-            await world.WaitForTunnelAsync(isUp: true);
-        }, isNeeded: true);
-        if (await world.PingAsync(Machine, AzureMachineAddress) == 0) await world.TryAsync("Where the packets get lost", () => ExploreLossAsync(world));
-        await world.TryAsync("Machines on both sides reach each other", () => world.AssertTrafficAsync(), isNeeded: true);
+        await LinkAsync(world, "A new link", GatewaySizes.Basic);
 
         // Azure cannot open the tunnel, so it has to stay usable without traffic.
         await world.TryAsync("Azure reaches the lab after 12 minutes without traffic", async () =>
@@ -92,55 +85,6 @@ public class TunnelLiveTests(ITestOutputHelper output)
         });
 
         world.AssertAllWorked();
-    }
-
-    /// <summary>Temporary, for whoever looks for the cause: on a router of AutomatedLab without a desktop, small packets from the tunnel vanish in it.</summary>
-    private static async Task ExploreLossAsync(TunnelWorld world)
-    {
-        // What is the same in two machines drops out of the comparison, so ids and addresses are left out.
-        const string list = """
-            Get-NetNat -ErrorAction SilentlyContinue | ForEach-Object { "nat $($_.Name) $($_.InternalIPInterfaceAddressPrefix) $($_.ExternalIPInterfaceAddressPrefix)" }
-            Get-CimInstance Win32_SystemDriver | Where-Object { $_.Name -match 'nat|filt|fw|ipsec|agile|rras|ndiswan' } | ForEach-Object { "driver $($_.Name) $($_.State) $($_.StartMode)" }
-            Get-Service | Where-Object { $_.Name -match 'RemoteAccess|RasMan|SharedAccess|WinNat|IKEEXT|RaMgmt|GatewayService|hns|SstpSvc|iphlpsvc|W3SVC|MSSQL' } | ForEach-Object { "service $($_.Name) $($_.Status) $($_.StartType)" }
-            Get-NetIPsecRule -PolicyStore ActiveStore -ErrorAction SilentlyContinue | ForEach-Object { "security rule $($_.DisplayName) $($_.Enabled)" }
-            Get-NetFirewallRule -Enabled True -ErrorAction SilentlyContinue | ForEach-Object { "firewall rule $($_.DisplayName) $($_.Direction) $($_.Action)" }
-            netsh.exe wfp show filters file=C:\filters.xml | Out-Null
-            $filters = New-Object Xml.XmlDocument; $filters.Load('C:\filters.xml')
-            $filters.SelectNodes('//item[filterKey]') | ForEach-Object { "filter $($_.displayData.name) | $($_.layerKey) | $($_.SelectSingleNode('action/type').InnerText)" } | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" }
-            reg.exe query HKLM\SYSTEM\CurrentControlSet\Services\RemoteAccess /s | ForEach-Object { if ($_ -match '^HKEY') { $key = $_ -replace '.*RemoteAccess' } elseif ($_.Trim()) { "registry $key $($_.Trim() -replace '\s+', ' ')" } } | ForEach-Object { $_.Substring(0, [Math]::Min(230, $_.Length)) }
-            """;
-        const string drops = """
-            pktmon.exe stop | Out-Null; pktmon.exe filter remove | Out-Null
-            pktmon.exe start --capture --type drop --file-name C:\loss.etl
-            "own ping: $(@(ping.exe -n 6 -w 1500 10.0.1.4 | Where-Object { $_ -match 'TTL=' }).Count) of 6, large: $(@(ping.exe -n 2 -l 6000 -w 1500 10.0.1.4 | Where-Object { $_ -match 'TTL=' }).Count) of 2"
-            pktmon.exe counters --type drop --drop-reason --include-hidden
-            pktmon.exe stop | Out-Null
-            pktmon.exe etl2txt C:\loss.etl --out C:\loss.txt | Out-Null
-            Get-Content C:\loss.txt | Where-Object { $_ -match 'DropReason|ICMP|10\.0\.1\.4' } | Select-Object -Last 30 | ForEach-Object { "pkt $($_.Substring(0, [Math]::Min(330, $_.Length)))" }
-            """;
-
-        async Task CompareAsync(string when)
-        {
-            var (bad, good) = (await world.LinesAsync(Router, list), await world.LinesAsync(AzureGateway, list));
-            world.Log($"---- {when}: only in {Router}\n{string.Join('\n', bad.Except(good).Take(120))}\n---- {when}: only in {AzureGateway}\n{string.Join('\n', good.Except(bad).Take(120))}");
-        }
-
-        async Task<bool> IsLostAsync(string when)
-        {
-            var (small, large) = (await world.PingAsync(Machine, AzureMachineAddress), await world.PingAsync(Machine, AzureMachineAddress, size: 6000));
-            world.Log($"---- {when}: {small} of 4 small packets, {large} of 4 large ones");
-            return small == 0;
-        }
-
-        if (!await IsLostAsync("Before anything is tried")) return;
-        world.Log($"---- What gets dropped\n{string.Join('\n', await world.LinesAsync(Router, drops))}");
-        await CompareAsync("As it is");
-
-        // The same again, now that nothing of AutomatedLab is left.
-        await world.DoAsync(Router, "try { Uninstall-RemoteAccess -Force } catch { }; for ($i = 0; $i -lt 150 -and (Get-Service RemoteAccess).Status -ne 'Stopped'; $i++) { Start-Sleep -Seconds 2 }");
-        await world.ApplyAsync(await world.Service.PlanRepairAsync(await world.FindLinkAsync(), LinkAspects.Link | LinkAspects.Key, KeySource.Generated, null, default));
-        await world.WaitForTunnelAsync(isUp: true, minutes: 10);
-        if (await IsLostAsync("After a second setup")) await CompareAsync("After a second setup");
     }
 
     // ---- repairs ----
