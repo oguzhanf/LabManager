@@ -167,20 +167,24 @@ public sealed class WorkerHostLabTests : IClassFixture<WorkerFunctions>, IDispos
         Assert.Contains(calls, c => c.StartsWith("in lab1-SQL1, lab1-RTR1: ", StringComparison.Ordinal) && c.Contains("PasswordExpires = $false", StringComparison.Ordinal));
     }
 
-    /// <summary>A question for its roles, or through WMI, can make Windows take back a role that it sets up after a restart.</summary>
+    /// <summary>
+    /// The end of a session can make Windows take back a role that it sets up after a restart. AutomatedLab connects in a
+    /// process that ends at once. In the job, it uses one session until Windows has finished, and only then its own way.
+    /// </summary>
     [Fact]
-    public async Task AMachine_IsLeftAlone_UntilWindowsHasFinishedItsRole()
+    public async Task AfterARestart_OneSessionStays_UntilWindowsHasFinishedTheRoles()
     {
         if (!OperatingSystem.IsWindows()) return;
 
         var output = await RunAsync(Deployed + """
+            Use-QuietRestart; Use-QuietRestart
             function global:Start-Sleep { Note 'wait' }
             $global:Calls.Clear(); $global:Busy = 2
-            Add-Machines 'lab1-RTR1 -Role Routing'
+            & (Get-Module AutomatedLabCore) { Restart-LabVM -ComputerName 'lab1-DC1' -Wait; Note 'the other way'; Restart-LabVM 'lab1-DC1' }
             """);
 
-        string[] calls = [.. output.Where(l => l.StartsWith("CALL ", StringComparison.Ordinal)).Select(l => l.Contains("Component Based Servicing", StringComparison.Ordinal) ? "look" : l)];
-        Assert.Equal(["look", "wait", "look", "wait", "look", "wait"], calls.SkipWhile(c => c != "CALL Install-Lab AdTrusts, DHCP, Domains, Routing").Skip(1).Take(6).Select(c => c.Replace("CALL ", "")));
+        Assert.Equal(["Restart-LabVM lab1-DC1", "look", "wait", "look", "wait", "look", "Wait-LabVM lab1-DC1", "the other way", "Restart-LabVM lab1-DC1"],
+            output.Where(l => l.StartsWith("CALL ", StringComparison.Ordinal)).Select(l => l.Contains("Component Based Servicing", StringComparison.Ordinal) ? "look" : l["CALL ".Length..]));
     }
 
     /// <summary>Windows can take a role back when it finishes it after a restart, and AutomatedLab does not look whether it is there.</summary>

@@ -601,6 +601,8 @@ function Import-AutomatedLab {
     # minutes, no lab needs them, and no review says so.
     Set-PSFConfig -Module AutomatedLab -Name SkipSysInternals -Value $true
 
+    Use-QuietRestart
+
     # AutomatedLab's tests of a deployment have empty lists for roles that a lab does not have. Pester 6 takes these for
     # mistakes, and AutomatedLab then says that the deployment has failed.
     foreach ($module in Get-Module -All -Name AutomatedLabTest) {
@@ -611,6 +613,73 @@ function Import-AutomatedLab {
                 Pester\Invoke-Pester -Configuration $Configuration
             }
         }
+    }
+}
+
+$script:RestartLabVM = 'Restart-LabVM'   # that of AutomatedLab
+
+function Use-QuietRestart {
+    <#
+    .SYNOPSIS
+        Makes AutomatedLab restart machines with Restart-Machines.
+    #>
+    $core = Get-Module -Name AutomatedLabCore | Select-Object -First 1
+    $isDone = $script:RestartLabVM -isnot [string]
+    if ($isDone -or -not $core -or -not (& $core { Test-Path -Path function:Restart-LabVM })) { return }
+
+    $script:RestartLabVM = & $core { ${function:Restart-LabVM} }
+    & $core { param($Value) Set-Item -Path function:script:Restart-LabVM -Value $Value } ${function:Restart-Machines}
+}
+
+function Restart-Machines {
+    <#
+    .SYNOPSIS
+        Restarts machines of the lab, and lets Windows finish the roles that it sets up after a restart.
+    .DESCRIPTION
+        One of its installers opens the registry of every user then. A session closes that of its account when it ends, and
+        at the wrong moment the installer fails (0x800f0922). Windows takes back every role that it was setting up, and
+        restarts once more. AutomatedLab connects as soon as it can, in a process that ends at once. Here it is one session
+        that stays open until Windows has finished: AutomatedLab uses a session again for the next command.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory, Position = 0, ValueFromPipeline, ValueFromPipelineByPropertyName)]
+        [string[]]$ComputerName,
+        [switch]$Wait,
+        [double]$ShutdownTimeoutInMinutes,
+        [int]$ProgressIndicator,
+        [switch]$NoDisplay,
+        [switch]$NoNewLine
+    )
+
+    process {
+        $given = @{}
+        foreach ($key in $PSBoundParameters.Keys | Where-Object { $_ -ne 'Wait' }) { $given[$key] = $PSBoundParameters[$key] }
+        & $script:RestartLabVM @given
+        if (-not $Wait) { return }
+
+        foreach ($machine in @(Get-LabVM -ComputerName $ComputerName | Where-Object { -not $_.SkipDeployment } | ForEach-Object { "$($_.Name)" })) {
+            $until = (Get-Date).AddMinutes(20)
+            while ($true) {
+                # Without IgnoreAzureLabSources, AutomatedLab closes each session to Azure again. And it says on the screen
+                # that it cannot connect, as long as the machine starts.
+                $state = try {
+                    Invoke-LabCommand -ComputerName $machine -ActivityName 'Looking whether Windows has finished its roles' -UseLocalCredential -IgnoreAzureLabSources -NoDisplay -PassThru -ErrorAction SilentlyContinue -ScriptBlock {
+                        $servicing = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing'
+                        # With RebootPending, Windows waits for a restart.
+                        if ((Test-Path "$servicing\PackagesPending") -and -not (Test-Path "$servicing\RebootPending")) { 'busy' } else { 'done' }
+                    } 6>$null
+                }
+                catch { }   # it does not answer yet
+                if ($state -eq 'done') { break }
+                if ((Get-Date) -gt $until) {
+                    Send-Log -Level 'Warning' -Message "After 20 minutes, '$machine' has still not finished its restart."
+                    break
+                }
+                Start-Sleep -Seconds 5
+            }
+        }
+        Wait-LabVM -ComputerName $ComputerName -NoNewLine
     }
 }
 
@@ -791,16 +860,14 @@ function Invoke-GetHostVirtualSwitchesCommand {
 #
 # Roles lets a stage be skipped when the lab has no machine for it (each
 # Install-Lab call has fixed overhead). A stage without Roles always runs.
-#
-# Restarts names the switches for roles that Windows only finishes after a restart, see Wait-RoleSetup.
 $script:InstallPhases = @(
     @{ Name = 'NetworkSwitches'; Switches = @('NetworkSwitches'); Label = 'Creating virtual switches' }
     @{ Name = 'BaseImages'; Switches = @('BaseImages'); Label = 'Preparing base images' }
     @{ Name = 'VMs'; Switches = @('VMs'); Label = 'Creating virtual machines' }
-    @{ Name = 'Domains'; Switches = @('Domains', 'Routing', 'DHCP', 'AdTrusts'); Label = 'Installing domains, routing and DHCP'; Restarts = @('Routing') }
+    @{ Name = 'Domains'; Switches = @('Domains', 'Routing', 'DHCP', 'AdTrusts'); Label = 'Installing domains, routing and DHCP' }
     @{ Name = 'FileServer'; Switches = @('FileServer'); Label = 'Installing file servers'; Roles = @('FileServer') }
     @{ Name = 'CA'; Switches = @('CA'); Label = 'Installing certificate authorities'; Roles = @('CaRoot', 'CaSubordinate') }
-    @{ Name = 'HyperV'; Switches = @('HyperV'); Label = 'Installing Hyper-V hosts'; Roles = @('HyperV'); Restarts = @('HyperV') }
+    @{ Name = 'HyperV'; Switches = @('HyperV'); Label = 'Installing Hyper-V hosts'; Roles = @('HyperV') }
     @{ Name = 'FailoverStorage'; Switches = @('FailoverStorage'); Label = 'Installing failover storage'; Roles = @('FailoverStorage') }
     @{ Name = 'FailoverCluster'; Switches = @('FailoverCluster'); Label = 'Installing failover clusters'; Roles = @('FailoverNode', 'FailoverStorage') }
     @{ Name = 'SQLServers'; Switches = @('SQLServers'); Label = 'Installing SQL Server'; Roles = @('SQLServer') }
@@ -852,57 +919,16 @@ function Test-PhaseNeeded {
     catch { return $true }  # Cannot tell: run the stage, Install-Lab decides.
 }
 
-function Wait-RoleSetup {
-    <#
-    .SYNOPSIS
-        Waits until Windows has finished the roles that it sets up in machines after a restart.
-    .DESCRIPTION
-        Until then, nothing else should run there. After a question for its roles, or one through WMI, an installer of
-        Windows can fail (0x800f0922). Windows then takes back every role that it was setting up, and restarts once more.
-        AutomatedLab only opens sessions at that time, and so does this.
-    #>
-    param([string[]]$Machines)
-
-    foreach ($machine in $Machines) {
-        $until = (Get-Date).AddMinutes(20)
-        $isSaid = $false
-        while ($true) {
-            $state = try {
-                Invoke-LabCommand -ComputerName $machine -ActivityName 'Looking whether Windows has finished its roles' -NoDisplay -PassThru -ErrorAction SilentlyContinue -ScriptBlock {
-                    $servicing = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing'
-                    # With RebootPending, Windows waits for a restart.
-                    if ((Test-Path "$servicing\PackagesPending") -and -not (Test-Path "$servicing\RebootPending")) { 'busy' } else { 'done' }
-                }
-            }
-            catch { }   # no answer: it restarts
-            if ($state -eq 'done') { break }
-            if ((Get-Date) -gt $until) {
-                Send-Log -Level 'Warning' -Message "After 20 minutes, Windows has still not finished the roles in '$machine'."
-                break
-            }
-            if (-not $isSaid) { Send-Log -Message "Windows finishes the roles in '$machine'."; $isSaid = $true }
-            Start-Sleep -Seconds 10
-        }
-        if ($isSaid) { Start-Sleep -Seconds 15 }   # for its last steps
-    }
-}
-
 function Invoke-InstallPhase {
     <#
     .SYNOPSIS
-        Runs one stage of Install-Lab. The next one may ask the machines something, so they have to be ready for that.
+        Runs one stage of Install-Lab.
     #>
     param([hashtable]$Phase, [string[]]$Without)
 
     $splat = @{}
     foreach ($switch in $Phase.Switches | Where-Object { $Without -notcontains $_ }) { $splat[$switch] = $true }
     $null = Install-Lab @splat
-
-    $restarted = @($Phase['Restarts'] | Where-Object { $_ -and $splat.ContainsKey($_) })
-    if ($restarted) {
-        $installed = Get-InstalledMachineNames
-        Wait-RoleSetup -Machines @(Get-LabVM -Role $restarted | ForEach-Object { "$($_.Name)" } | Where-Object { $installed -contains $_ })
-    }
 }
 
 function Invoke-InstallPhases {
@@ -1011,7 +1037,7 @@ $script:RoleFeatures = @{ Routing = 'Routing'; WebServer = 'Web-Server'; FileSer
 function Find-MissingFeatures {
     <#
     .SYNOPSIS
-        The features that a machine does not have. After a restart, call Wait-RoleSetup first.
+        The features that a machine does not have.
     #>
     param([string]$Machine, [string[]]$Names)
 
@@ -1025,8 +1051,8 @@ function Assert-RoleFeatures {
     .SYNOPSIS
         Makes sure that machines have the Windows features of their roles, or stops and says what Windows says.
     .DESCRIPTION
-        Windows can take a role back that it sets up after a restart, see Wait-RoleSetup. The machine is then there without
-        its role, and AutomatedLab does not say so.
+        Windows can take a role back that it sets up after a restart, see Restart-Machines. The machine is then there
+        without its role, and AutomatedLab does not say so.
     #>
     param([string[]]$Machines)
 
@@ -1040,8 +1066,7 @@ function Assert-RoleFeatures {
         $said = Invoke-LabCommand -ComputerName $machine.Name -ActivityName 'Installing the features of its roles' -NoDisplay -PassThru -ArgumentList (, $missing) -ScriptBlock {
             try { $null = Install-WindowsFeature -Name $args[0] -IncludeAllSubFeature -IncludeManagementTools -WarningAction SilentlyContinue -ErrorAction Stop } catch { "$_" }
         }
-        $null = Restart-LabVM -ComputerName $machine.Name -Wait
-        Wait-RoleSetup -Machines $machine.Name
+        $null = Restart-Machines -ComputerName $machine.Name -Wait
         $missing = [string[]]@(Find-MissingFeatures -Machine $machine.Name -Names $missing)
         if ($missing) { throw "'$($machine.Name)' is there, but Windows does not install $($missing -join ', ') in it. $said".Trim() }
 

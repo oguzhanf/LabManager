@@ -200,8 +200,9 @@ $null = New-Module -Name AutomatedLabCore -ScriptBlock {
         $wanted = @($Role | ForEach-Object { if ($_ -eq 'SQLServer') { 'SQLServer2019', 'SQLServer2022' } else { $_ } })   # some roles stand for several
         $global:Machines | Where-Object { (-not $ComputerName -or $ComputerName -contains $_.Name) -and (-not $Role -or @($_.Roles | Where-Object { $_ -and $wanted -contains $_.Name }).Count) } }
     function Start-LabVM { [CmdletBinding()] param([string[]]$ComputerName, [switch]$All, [switch]$Wait) Note "Start-LabVM $($ComputerName -join ', ')" }
-    function Restart-LabVM { [CmdletBinding()] param([string[]]$ComputerName, [switch]$Wait) Note "Restart-LabVM $($ComputerName -join ', ')" }
-    function Invoke-LabCommand { [CmdletBinding()] param([string[]]$ComputerName, $ActivityName, [scriptblock]$ScriptBlock, [object[]]$ArgumentList, [switch]$NoDisplay, [switch]$PassThru)
+    function Restart-LabVM { [CmdletBinding()] param([string[]]$ComputerName, [switch]$Wait) Note "Restart-LabVM $($ComputerName -join ', ')$(if ($Wait) { ' -Wait' })" }
+    function Wait-LabVM { param([string[]]$ComputerName, [switch]$NoNewLine) Note "Wait-LabVM $($ComputerName -join ', ')" }
+    function Invoke-LabCommand { [CmdletBinding()] param([string[]]$ComputerName, $ActivityName, [scriptblock]$ScriptBlock, [object[]]$ArgumentList, [switch]$UseLocalCredential, [switch]$IgnoreAzureLabSources, [switch]$NoDisplay, [switch]$PassThru)
         Note "in $($ComputerName -join ', '): $("$ScriptBlock".Trim())"
         if ("$ScriptBlock" -like '*PackagesPending*') { if ($global:Busy -gt 0) { $global:Busy--; 'busy' } else { 'done' } }
         elseif ($PassThru -and $global:Answers.Count) { $global:Answers[0]; $global:Answers.RemoveAt(0) } }

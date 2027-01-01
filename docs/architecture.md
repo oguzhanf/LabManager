@@ -250,9 +250,10 @@ that AutomatedLab leaves:
   a job for machines that are added to one.
 - For some roles, AutomatedLab installs Windows features in the background, and does not look at what comes out. A job
   looks into the machines, installs what is missing, and fails with the answer of Windows when that does not work.
-- Windows finishes some roles after a restart, such as Routing. When something asks the machine for its roles then, or
-  uses WMI in it, an installer of Windows can fail with 0x800f0922. Windows takes the role back and restarts once more. So
-  a job only reads the registry until Windows has finished (`Wait-RoleSetup`).
+- Windows finishes some roles after a restart, such as Routing. One of its installers opens the registry of every user
+  then, and fails with 0x800f0922 when a session ends at that moment, because this closes the registry of its account.
+  Windows takes the role back and restarts once more. AutomatedLab connects in a process that ends at once. So
+  `worker.ps1` gives it another `Restart-LabVM`, where the first session stays until Windows has finished.
 - When a machine is added, AutomatedLab sets up all machines with the same role together, and restarts them. The review
   names them (`LabModifyPlanner`). A job leaves out routing unless a new machine is a router.
 - `Remove-Lab` reports errors on its way and counts on going on. So the job lets it, and then looks whether the machines
