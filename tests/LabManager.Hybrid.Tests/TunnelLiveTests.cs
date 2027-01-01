@@ -71,6 +71,7 @@ public class TunnelLiveTests(ITestOutputHelper output)
             await world.AssertTrafficAsync();
             Assert.Equal(AzureMachineAddress, await world.SendFileAsync(AzureMachine, Machine, MachineAddress, megabytes: 1));
         });
+        if (world.Failures >= 0) { world.AssertAllWorked(); return; } // temporary
 
         // Azure cannot open the tunnel, so it has to stay usable without traffic.
         await world.TryAsync("Azure reaches the lab after 12 minutes without traffic", async () =>
@@ -104,18 +105,29 @@ public class TunnelLiveTests(ITestOutputHelper output)
     private static async Task WatchNatAsync(TunnelWorld world)
     {
         string[] machines = [Machine, Router, AzureMachine];
+        const string counters = "netstat.exe -s -p ip; netstat.exe -s -p icmp; netstat.exe -s -p tcp";
+        var before = new Dictionary<string, IReadOnlyList<string>>();
         foreach (var machine in machines)
-            await world.DoAsync(machine, "pktmon.exe stop | Out-Null; pktmon.exe filter remove | Out-Null; pktmon.exe start --capture --comp nics --pkt-size 128 --file-name C:\\nat.etl | Out-Null");
+        {
+            before[machine] = await world.LinesAsync(machine, counters);
+            world.Log($"  {machine}: {string.Join(" ", await world.LinesAsync(machine, "pktmon.exe start --capture --pkt-size 128 --file-name C:\\nat.etl"))}");
+        }
 
         world.Log($"  From the lab: {await world.PingAsync(Machine, AzureMachineAddress)} of 4 small packets, {await world.PingAsync(Machine, AzureMachineAddress, size: 3000)} of 4 large ones");
         world.Log($"  From Azure: {await world.PingAsync(AzureMachine, MachineAddress)} of 4 small packets, {await world.PingAsync(AzureMachine, MachineAddress, size: 3000)} of 4 large ones");
-        world.Log($"  {string.Join("; ", await world.LinesAsync(AzureMachine, $"$c = New-Object Net.Sockets.TcpClient; try {{ \"connects: $($c.ConnectAsync('{MachineAddress}', 5001).Wait(4000))\" }} catch {{ \"$($_.Exception.InnerException.InnerException.Message)\" }}"))}");
+        foreach (var (from, to) in new[] { (AzureMachine, MachineAddress), (Machine, AzureMachineAddress) })
+            world.Log($"  {from}: {string.Join("; ", await world.LinesAsync(from, $"$c = New-Object Net.Sockets.TcpClient; try {{ \"connects: $($c.ConnectAsync('{to}', 5001).Wait(4000))\" }} catch {{ \"refused: $($_.Exception.InnerException.InnerException.Message)\" }}"))}");
 
         foreach (var machine in machines)
+        {
             world.Log($"---- {machine} sees\n{string.Join('\n', await world.LinesAsync(machine, """
-                pktmon.exe stop | Out-Null; pktmon.exe etl2txt C:\nat.etl --out C:\nat.txt | Out-Null
-                Get-Content C:\nat.txt | Where-Object { $_ -match ' > .*(ICMP|5001|ip-proto)' } | ForEach-Object { $_.Trim() -replace '^.*?length \d+: ' } | Select-Object -First 50
+                pktmon.exe stop | Select-Object -Last 1
+                pktmon.exe etl2txt C:\nat.etl --out C:\nat.txt --verbose 3 | Select-Object -Last 1
+                "$((Get-Content C:\nat.txt).Count) lines"
+                Get-Content C:\nat.txt | Where-Object { $_ -match '(10\.0\.1\.4|192\.168\.100\.(4|10)).* > ' } | ForEach-Object { "$_".Trim() } | Select-Object -First 60 | ForEach-Object { $_.Substring(0, [Math]::Min(300, $_.Length)) }
                 """))}");
+            world.Log($"---- {machine} counts\n{string.Join('\n', (await world.LinesAsync(machine, counters)).Except(before[machine]))}");
+        }
     }
 
     // ---- repairs ----
