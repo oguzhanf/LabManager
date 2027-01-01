@@ -124,7 +124,10 @@ public class TunnelLiveTests(ITestOutputHelper output)
                 pktmon.exe stop | Select-Object -Last 1
                 pktmon.exe etl2txt C:\nat.etl --out C:\nat.txt --verbose 3 | Select-Object -Last 1
                 "$((Get-Content C:\nat.txt).Count) lines"
-                Get-Content C:\nat.txt | Where-Object { $_ -match '(10\.0\.1\.4|192\.168\.100\.(4|10)).* > ' } | ForEach-Object { "$_".Trim() } | Select-Object -First 60 | ForEach-Object { $_.Substring(0, [Math]::Min(300, $_.Length)) }
+                $packets = @(Get-Content C:\nat.txt | Where-Object { $_ -match '\d > \d' })
+                $packets | Select-Object -First 3 | ForEach-Object { "raw: $($_.Trim())" }
+                # The same packet passes several parts of Windows.
+                $packets | ForEach-Object { $_ -replace '^.*?(\d+\.\d+\.\d+\.\d+(\.\d+)? > )', '$1' } | Group-Object | Select-Object -First 90 | ForEach-Object { "$($_.Count) x $($_.Name.Substring(0, [Math]::Min(220, $_.Name.Length)))" }
                 """))}");
             world.Log($"---- {machine} counts\n{string.Join('\n', (await world.LinesAsync(machine, counters)).Except(before[machine]))}");
         }
