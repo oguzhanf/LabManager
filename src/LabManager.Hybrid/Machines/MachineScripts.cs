@@ -334,7 +334,15 @@ internal static class MachineScripts
     public const string TurnOnSiteToSite = Head + WaitForRemoteAccess + TunnelPorts + Nat + """
         Import-Module -Name RemoteAccess
         function Test-SiteToSite { try { [string](Get-RemoteAccess).VpnS2SStatus -eq 'Installed' } catch { $false } }
-        $before = @(Read-Nat)
+
+        # The NAT is written down until it is back: Windows can crash meanwhile, and the next run has to know it. Only administrators write there.
+        $note = Join-Path $env:windir 'LabManager-nat.txt'
+        $before = @(@(Read-Nat) + @(if (Test-Path -LiteralPath $note) { Get-Content -LiteralPath $note }) | Select-Object -Unique)
+        if ($before.Count) {
+            [IO.File]::WriteAllLines($note, [string[]]$before, [Text.Encoding]::UTF8)
+            $file = [IO.File]::OpenWrite($note)
+            try { $file.Flush($true) } finally { $file.Close() }
+        }
 
         # Only a new setup of all of it gives it ports for tunnels. The service takes up to some minutes to stop before that.
         if ((Test-SiteToSite) -and -not (Test-TunnelPorts)) {
@@ -370,6 +378,7 @@ internal static class MachineScripts
                 throw "Site-to-site VPN is on, but turning it on removed NAT settings of this machine, and they could not be put back. Set them again with 'netsh routing ip nat': $($missing -join '; ')"
             }
         }
+        Remove-Item -LiteralPath $note -Force -ErrorAction SilentlyContinue
         Write-Result ([ordered]@{ restoredNat = ($lost.Count -gt 0) })
         """;
 

@@ -378,6 +378,31 @@ public class ChangingScriptTests : ScriptTests
         ], _sandbox.Calls);
     }
 
+    [Fact]
+    public async Task NatSettings_OutliveACrashWhileTheServiceIsSetUp()
+    {
+        const string windows = """
+            function Get-RemoteAccess { [pscustomobject]@{ VpnS2SStatus = if ($script:installed) { 'Installed' } } }
+            function Set-Service { }
+            function Get-Service { [pscustomobject]@{ Status = 'Running' } }
+            function Get-VpnS2SInterface { }
+            function netsh.exe {
+                if ($args[0] -eq '-f') { Record "netsh $((Get-Content -LiteralPath $args[1]) -join '; ')"; $script:hasNat = $true }
+                elseif ($script:hasNat) { 'add interface name="Büro" mode=FULL' }
+            }
+
+            """;
+        _sandbox.StandIns = windows + "$script:hasNat = $true; function Install-RemoteAccess { [Environment]::Exit(1) }";
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Machines.TurnOnSiteToSiteAsync(ScriptSandbox.Machine, default));
+
+        _sandbox.StandIns = windows + "function Install-RemoteAccess { $script:installed = $true }";
+        Assert.True(await Machines.TurnOnSiteToSiteAsync(ScriptSandbox.Machine, default));
+        Assert.Equal(["netsh pushd routing ip nat; install; add interface name=\"Büro\" mode=FULL; popd"], _sandbox.Calls);
+
+        // Once it is back, nobody brings it back again.
+        Assert.False(await Machines.TurnOnSiteToSiteAsync(ScriptSandbox.Machine, default));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
