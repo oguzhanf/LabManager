@@ -175,7 +175,7 @@ internal sealed class SampleLinkScripts : IGuestRunner
                     bytesIn = isUp ? 1_842_000_000L : 0L, bytesOut = isUp ? 412_000_000L : 0L,
                 },
             },
-            pings = new[] { new { task = TunnelPing.TaskOf(isUp ? "Azure-hub" : "Azure-vnet-branch"), arguments = $"-n 1 -w 1000 {Ipv4Prefix.Parse(isUp ? SampleLinkAzure.HubRanges[0] : SampleLinkAzure.BranchRange).AddressAt(4)}" } },
+            pings = new[] { new { task = TunnelPing.TaskOf(isUp ? "Azure-hub" : "Azure-vnet-branch"), arguments = TunnelPing.ArgumentsFor(Ipv4Prefix.Parse(isUp ? SampleLinkAzure.HubRanges[0] : SampleLinkAzure.BranchRange).AddressAt(4)) } },
             events = isUp ? [] : new[] { new { id = 20271, time = DateTimeOffset.UtcNow.AddMinutes(-4).ToString("o"), message = "The connection to the remote computer could not be established, because the remote server did not respond." } },
         };
     }

@@ -139,14 +139,20 @@ public sealed record PublicAddressFacts
 }
 
 /// <summary>
-/// A scheduled task in the gateway machine that sends a ping into a tunnel. After five minutes without traffic, Windows closes
-/// the encrypted channel, and says all the same that the tunnel is connected. Machines in Azure then do not reach the lab until
-/// something there sends first.
+/// A scheduled task in the gateway machine that sends pings into a tunnel. Five minutes after the last packet from the other
+/// side, Windows closes the encrypted channel, and says all the same that the tunnel is connected. Machines in Azure then do
+/// not reach the lab until something there sends first. Nobody may answer the pings, but the next one opens the channel again.
 /// </summary>
 public sealed record TunnelPing(string Task, Ipv4Address Address)
 {
-    /// <summary>One can get lost, and the next still comes in time.</summary>
+    /// <summary>Between two pings without an answer. About as long, the channel can be closed.</summary>
+    public const int Seconds = 5;
+
+    /// <summary>Between two starts of the task.</summary>
     public const int Minutes = 2;
+
+    /// <summary>What ping.exe gets. It is done shortly before the next start, which would not happen while it runs.</summary>
+    public static string ArgumentsFor(Ipv4Address address) => $"-n {(Minutes * 60 - 10) / Seconds} -w {Seconds * 1000} {address}";
 
     /// <summary>The name of the task for a VPN interface. It cannot have every character that an interface can have.</summary>
     public static string TaskOf(string interfaceName) =>

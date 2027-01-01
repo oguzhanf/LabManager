@@ -344,7 +344,7 @@ public sealed partial class LinkPlanner
         // Azure keeps the first four addresses of each subnet for itself.
         var target = range.AddressAt(4);
         _draft.Add("machine:keep-open", now is null ? ChangeAction.Create : ChangeAction.Update, OnHost("Scheduled task", $"{TunnelPing.TaskOf(name)}, in {gateway.Name}"),
-            $"Let '{gateway.Name}' send a ping to Azure every {TunnelPing.Minutes} minutes, so that the tunnel stays open",
+            $"Let '{gateway.Name}' send a ping to Azure every {TunnelPing.Seconds} seconds, so that the tunnel stays open",
             new KeepTunnelOpen(gateway, name, target), [new("Ping to", now?.ToString(), target.ToString())], TimeSpan.FromSeconds(20), "Remove the link.");
     }
 

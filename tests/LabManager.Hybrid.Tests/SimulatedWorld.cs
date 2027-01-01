@@ -67,7 +67,7 @@ internal sealed class SimulatedMachine(MachineRef machine, string? switchId, str
     public TimeSpan Uptime { get; set; } = TimeSpan.FromHours(5);
     public Dictionary<string, SimulatedInterface> Interfaces { get; } = [];
 
-    /// <summary>The addresses that scheduled tasks ping, by the name of the task.</summary>
+    /// <summary>What ping.exe gets from scheduled tasks, by the name of the task.</summary>
     public Dictionary<string, string> Pings { get; } = [];
 
     /// <summary>The addresses of adapters that are gone. Windows does not forget them by itself.</summary>
@@ -260,7 +260,7 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
                 return new { state = tunnel.IsConnected ? "Connected" : "Disconnected", lastError = tunnel.LastError, problem = (string?)null };
 
             case MachineScripts.KeepOpen:
-                m.Pings[Text("task")] = Text("address");
+                m.Pings[Text("task")] = Text("arguments");
                 return new { set = true };
 
             case MachineScripts.RemoveInterface:
@@ -338,7 +338,7 @@ internal sealed class SimulatedWorld : IGuestRunner, IHostNetworkReader, IHyperV
                 pfsGroup = Setting(i.Value, "PfsGroup"), lifetimeSeconds = 27000, lifetimeKilobytes = 102400000, bytesIn = 10, bytesOut = 20,
             }).ToArray<object>(),
             saved = m.Interfaces.Select(i => new { name = i.Key, destination = i.Value.Destination }),
-            pings = m.Pings.Select(p => new { task = p.Key, arguments = $"-n 1 -w 1000 {p.Value}" }),
+            pings = m.Pings.Select(p => new { task = p.Key, arguments = p.Value }),
         };
 
         static string Setting(SimulatedInterface i, string name) => i.Encryption?.GetProperty(name).GetString() ?? "";

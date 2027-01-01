@@ -150,11 +150,11 @@ internal sealed class LinkMachines(IGuestRunner guests)
         RunAsync<ConnectResult>(machine, MachineScripts.Connect, TimeSpan.FromMinutes(5), ct,
             ("name", interfaceName), ("reconnect", reconnect), ("wait", 45));
 
-    /// <summary>Sends a ping to an address in Azure every few minutes, from now on and after each restart.</summary>
+    /// <summary>Sends pings to an address in Azure, from now on and after each restart.</summary>
     public Task KeepOpenAsync(MachineRef machine, string interfaceName, Ipv4Address address, CancellationToken ct) =>
         RunAsync<JsonElement>(machine, MachineScripts.KeepOpen, Quick, ct,
-            ("task", TunnelPing.TaskOf(interfaceName)), ("address", address.ToString()), ("minutes", TunnelPing.Minutes),
-            ("description", "Without traffic, Windows closes the tunnel to Azure after five minutes, and machines in Azure no longer reach the lab. This sends a ping into it. Removing the link in Lab Manager removes the task."));
+            ("task", TunnelPing.TaskOf(interfaceName)), ("arguments", TunnelPing.ArgumentsFor(address)), ("minutes", TunnelPing.Minutes),
+            ("description", "Without traffic, Windows closes the tunnel to Azure after five minutes, and machines in Azure no longer reach the lab. This sends pings into it. Removing the link in Lab Manager removes the task."));
 
     /// <summary>With the task that keeps it open.</summary>
     public Task RemoveInterfaceAsync(MachineRef machine, string interfaceName, CancellationToken ct) =>

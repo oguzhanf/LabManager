@@ -231,7 +231,7 @@ public sealed record SetVpnInterface(MachineRef Machine) : GuestOperation(Machin
     public bool Replace { get; init; }
 }
 
-/// <summary>Lets the machine send a ping to this address every few minutes. See <see cref="TunnelPing"/>.</summary>
+/// <summary>Lets the machine send pings to this address. See <see cref="TunnelPing"/>.</summary>
 public sealed record KeepTunnelOpen(MachineRef Machine, string InterfaceName, Ipv4Address Address) : GuestOperation(Machine);
 
 public sealed record ConnectTunnel(MachineRef Machine, string InterfaceName) : GuestOperation(Machine);

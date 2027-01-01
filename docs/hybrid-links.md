@@ -103,13 +103,15 @@ pieces, and according to Microsoft, Azure's gateway does not support those. So a
 
 ### What keeps the tunnel open
 
-The tunnel stays up without traffic, and comes back by itself after a restart of the gateway machine or an outage. But after
-five minutes without traffic, Windows closes the encrypted channel inside it, and still shows the tunnel as connected. The next
-packet from the lab opens it again at once. One from Azure may not, so a machine in Azure could no longer reach the lab.
+The tunnel stays up without traffic, and comes back by itself after a restart of the gateway machine or an outage. But five
+minutes after the last packet from Azure, Windows closes the encrypted channel inside it, and still shows the tunnel as
+connected. The next packet from the lab opens it again at once. One from Azure may not, so a machine in Azure could no longer
+reach the lab.
 
-That is why the gateway machine sends a ping to the gateway in Azure every two minutes, with a scheduled task such as
-"Lab Manager keeps Azure-vnet-hub open". It does not matter whether Azure answers. The task goes when the link is removed. For
-a link that something else made, the diagnosis says when nothing keeps it open, and a repair adds the task.
+That is why the gateway machine sends a ping to the gateway in Azure every five seconds, with a scheduled task such as
+"Lab Manager keeps Azure-vnet-hub open". Azure does not have to answer. Without an answer, Windows still closes the channel, and
+the next ping opens it again. The task goes when the link is removed. For a link that something else made, the diagnosis says
+when nothing keeps it open, and a repair adds the task.
 
 ### Networks that share the gateway
 

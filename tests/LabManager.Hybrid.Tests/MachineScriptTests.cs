@@ -30,8 +30,8 @@ public class ReadingScriptTests : ScriptTests
         function Get-DnsClientServerAddress { [pscustomobject]@{ ServerAddresses = @('192.168.100.10') } }
         function Get-NetRoute { [pscustomobject]@{ NextHop = '192.168.100.1'; RouteMetric = 256; InterfaceMetric = 15 } }
         function Get-ScheduledTask($TaskPath, $TaskName) {
-            [pscustomobject]@{ TaskName = 'Lab Manager keeps Azure-hub open'; State = 'Ready'; Actions = @([pscustomobject]@{ Arguments = '-n 1 -w 1000 10.0.0.4' }) }
-            [pscustomobject]@{ TaskName = 'Lab Manager keeps Azure-old open'; State = 'Disabled'; Actions = @([pscustomobject]@{ Arguments = '-n 1 -w 1000 10.0.0.4' }) }
+            [pscustomobject]@{ TaskName = 'Lab Manager keeps Azure-hub open'; State = 'Ready'; Actions = @([pscustomobject]@{ Arguments = '-n 22 -w 5000 10.0.0.4' }) }
+            [pscustomobject]@{ TaskName = 'Lab Manager keeps Azure-old open'; State = 'Disabled'; Actions = @([pscustomobject]@{ Arguments = '-n 22 -w 5000 10.0.0.4' }) }
         }
         """;
 
@@ -269,7 +269,7 @@ public class ChangingScriptTests : ScriptTests
 
         Assert.Equal(
         [
-            "Lab Manager keeps Azure_ hub open: ping.exe -n 1 -w 1000 10.0.0.4, every 2 minutes, S-1-5-19",
+            "Lab Manager keeps Azure_ hub open: ping.exe -n 22 -w 5000 10.0.0.4, every 2 minutes, S-1-5-19",
             "unregister Lab Manager keeps Azure_ hub open", "remove Azure: hub",
         ], _sandbox.Calls);
     }

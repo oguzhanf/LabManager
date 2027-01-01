@@ -450,13 +450,13 @@ internal static class MachineScripts
         Write-Result ([ordered]@{ state = [string]$now.ConnectionState; lastError = [long]$now.LastError; problem = $problem })
         """;
 
-    /// <summary>Lets Windows send a ping into the tunnel every few minutes, with an account that has few rights.</summary>
+    /// <summary>Lets Windows send pings into the tunnel, with an account that has few rights.</summary>
     public const string KeepOpen = Head + """
-        $action = New-ScheduledTaskAction -Execute (Join-Path $env:windir 'System32\ping.exe') -Argument "-n 1 -w 1000 $($Params.address)"
+        $action = New-ScheduledTaskAction -Execute (Join-Path $env:windir 'System32\ping.exe') -Argument $Params.arguments
         $trigger = New-ScheduledTaskTrigger -Once -At ([datetime]'2020-01-01') -RepetitionInterval (New-TimeSpan -Minutes $Params.minutes) # it has begun, whatever the clock says
         $account = New-ScheduledTaskPrincipal -UserId 'S-1-5-19' -LogonType ServiceAccount
         # A machine on a portable computer sees its battery, and a task does not start then by itself.
-        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 1)
+        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
         Register-ScheduledTask -TaskPath '\' -TaskName $Params.task -Description $Params.description -Action $action -Trigger $trigger -Principal $account -Settings $settings -Force | Out-Null
         Write-Result ([ordered]@{ set = $true })
         """;
