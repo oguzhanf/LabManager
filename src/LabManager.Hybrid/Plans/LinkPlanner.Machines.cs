@@ -249,12 +249,14 @@ public sealed partial class LinkPlanner
 
         if (service.LacksTunnelPorts)
             _draft.Warn($"Routing and Remote Access in '{gateway.Name}' runs, but it was never set up for tunnels. AutomatedLab's role Routing leaves it like that. Setting it up takes up to five minutes, " +
-                        "and nothing gets through this machine during that time. Its NAT stays. If clients dial in to it, that has to be set up again.");
+                        $"and nothing gets through this machine during that time. {(FindUselessNat(machine).Any() ? "" : "Its NAT stays. ")}If clients dial in to it, that has to be set up again.");
     }
+
+    private IEnumerable<MachineAdapterFacts> FindUselessNat(GatewayMachineFacts machine) => machine.NatAdaptersIn(_link.HyperV.Networks).Where(a => !machine.NeedsNatOn(a));
 
     private void PlanNat(MachineRef gateway, GatewayMachineFacts machine)
     {
-        foreach (var adapter in machine.NatAdaptersIn(_link.HyperV.Networks).Where(a => !machine.NeedsNatOn(a)))
+        foreach (var adapter in FindUselessNat(machine))
         {
             _draft.Add($"machine:nat:{adapter.Name.ToLowerInvariant()}", ChangeAction.Update, OnHost("Network adapter", $"{adapter.Name} of {gateway.Name}"),
                 $"Take '{adapter.Name}' out of the NAT of '{gateway.Name}'", new LeaveNat(gateway, adapter.Name),
