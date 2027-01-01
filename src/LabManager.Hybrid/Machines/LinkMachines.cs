@@ -85,9 +85,10 @@ internal sealed class LinkMachines(IGuestRunner guests)
         return (service.Judge(reply.Answers.Select(a => (a.Address, a.Certificates)).ToList(), PublicAddressSource.Machine), reply.Problem);
     }
 
-    public async Task<LabMachineFacts> ReadMachineAsync(MachineRef machine, CancellationToken ct)
+    /// <param name="ask">Zones with a forwarder on this machine. It asks the servers of the forwarder whether they answer.</param>
+    public async Task<LabMachineFacts> ReadMachineAsync(MachineRef machine, CancellationToken ct, IReadOnlyList<string>? ask = null)
     {
-        var reply = await RunAsync<MachineReply>(machine, MachineScripts.ReadMachine, Quick, ct);
+        var reply = await RunAsync<MachineReply>(machine, MachineScripts.ReadMachine, Quick, ct, ("ask", ask ?? []));
 
         return new LabMachineFacts
         {
@@ -99,7 +100,7 @@ internal sealed class LinkMachines(IGuestRunner guests)
                 .Select(r => new MachineRouteFacts(Ipv4Prefix.Parse(r.Prefix), NextHop(r.NextHop), r.Persistent, r.Metric))
                 .ToList(),
             IsDnsServer = reply.DnsServer,
-            Forwarders = reply.Forwarders.Select(f => new ForwarderFacts(f.Zone, f.Servers)).ToList(),
+            Forwarders = reply.Forwarders.Select(f => new ForwarderFacts(f.Zone, f.Servers) { Silent = f.Silent ?? [] }).ToList(),
         };
     }
 
@@ -374,7 +375,7 @@ internal sealed class LinkMachines(IGuestRunner guests)
     private sealed record AnswerReply(string Address, List<string> Certificates);
     private sealed record SavedReply(string Name, string Destination);
     private sealed record RouteReply(string Prefix, string? NextHop, bool Persistent, int Metric);
-    private sealed record ForwarderZoneReply(string Zone, List<string> Servers);
+    private sealed record ForwarderZoneReply(string Zone, List<string> Servers, List<string>? Silent = null);
     private sealed record ForwarderReply(List<string> Servers);
     private sealed record RoleReply(bool NeedsRestart);
     private sealed record SiteToSiteReply(bool RestoredNat);

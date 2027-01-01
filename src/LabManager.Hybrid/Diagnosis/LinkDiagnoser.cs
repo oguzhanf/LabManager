@@ -670,6 +670,8 @@ public sealed class LinkDiagnoser
 
         foreach (var wanted in names.Lab)
         {
+            IReadOnlyList<string> silent = [];
+
             if (_facts.LabMachines.FirstOrDefault(m => m.Machine.Id == wanted.Server.Id) is not { NotRead: null } server)
                 unread.Add($"'{wanted.Server.Name}' was not looked at.{Because(_facts.LabMachines.FirstOrDefault(m => m.Machine.Id == wanted.Server.Id)?.NotRead)}");
             else if (!server.IsDnsServer)
@@ -678,9 +680,12 @@ public sealed class LinkDiagnoser
                 problems.Add($"'{wanted.Server.Name}' does not forward names in {wanted.Zone}.");
             else if (!current.Servers.SequenceEqual(wanted.Servers.Select(s => s.ToString())))
                 problems.Add($"'{wanted.Server.Name}' forwards names in {wanted.Zone} to {string.Join(", ", current.Servers)} instead of {string.Join(", ", wanted.Servers)}.");
+            else if (_isConnected)
+                silent = current.Silent;
 
             foreach (var target in wanted.Servers)
                 if (WhyUnreachable(target) is { } reason) needsUser.Add(reason);
+                else if (silent.Contains(target.ToString())) needsUser.Add($"The DNS server {target} in Azure does not answer '{wanted.Server.Name}'.");
         }
 
         foreach (var wanted in names.Azure)

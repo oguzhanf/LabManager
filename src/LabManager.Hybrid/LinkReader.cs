@@ -356,7 +356,7 @@ public sealed class LinkReader(LinkSources sources)
             await slots.WaitAsync(ct);
             try
             {
-                return await _machines.ReadMachineAsync(machine, ct);
+                return await _machines.ReadMachineAsync(machine, ct, [.. link.Names.Lab.Where(f => f.Server.Id == machine.Id).Select(f => f.Zone)]);
             }
             catch (Exception ex) when (ex is GuestException or AccessDeniedException)
             {

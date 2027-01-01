@@ -197,7 +197,7 @@ that moment, it waits up to two minutes for the result, because only that tells 
 | Networks that share the gateway | A peered network that is allowed to use the gateway and does not | No. The other side of the peering has to change |
 | Routes of the lab machines | Machines that send traffic for Azure elsewhere | Yes |
 | Routes and rules in Azure | A route table or security group that keeps the two sides apart | Yes. It can be there on purpose, so look at the plan |
-| Name resolution | A forwarder that is missing or wrong, a DNS server that is off or blocked | The first two |
+| Name resolution | A forwarder that is missing or wrong, a DNS server that is off, blocked or does not answer | The first two |
 | DNS servers of the virtual network | A virtual network that only asks the lab. Azure then cannot maintain the gateway when the tunnel is down | No |
 | This host's own way to Azure | A route or name rule that is missing on this host | Yes |
 

@@ -229,7 +229,11 @@ public sealed record GatewayMachineFacts
 }
 
 /// <summary>A conditional forwarder on a DNS server.</summary>
-public sealed record ForwarderFacts(string Zone, IReadOnlyList<string> Servers);
+public sealed record ForwarderFacts(string Zone, IReadOnlyList<string> Servers)
+{
+    /// <summary>Those that gave no answer when this DNS server asked them for the zone. It only asks for zones of a link.</summary>
+    public IReadOnlyList<string> Silent { get; init; } = [];
+}
 
 /// <summary>A machine of a linked lab. The gateway machine is only one of them when it is also a DNS server of the link.</summary>
 public sealed record LabMachineFacts

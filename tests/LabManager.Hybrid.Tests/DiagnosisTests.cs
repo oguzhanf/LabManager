@@ -246,6 +246,17 @@ public class LinkDiagnoserTests
     }
 
     [Fact]
+    public void ADnsServerInAzureThatGivesNoAnswer_IsNamed_WhileTheTunnelIsUp()
+    {
+        var link = Link with { Names = new NameResolution { Lab = [new LabForwarder(Dc, "azure.contoso.com", [A("10.0.1.5")])] } };
+        var facts = Healthy with { LabMachines = [DcFacts with { Forwarders = [new ForwarderFacts("azure.contoso.com", ["10.0.1.5"]) { Silent = ["10.0.1.5"] }] }] };
+
+        var check = Check(facts, "names", link);
+        Assert.Equal((CheckResult.Problem, LinkAspects.None, "The DNS server 10.0.1.5 in Azure does not answer 'lab1-DC1'."), (check.Result, check.Repair, check.Text));
+        Assert.NotEqual(CheckResult.Problem, Check(Down(facts), "names", link).Result);
+    }
+
+    [Fact]
     public void AUsersOwnRouter_IsJudgedByWhatAzureKnows()
     {
         var link = Link with { HyperV = Link.HyperV with { Gateway = null } };

@@ -182,11 +182,14 @@ public class ReadingScriptTests : ScriptTests
             function Get-Service { [pscustomobject]@{ Status = 'Running' } }
             function Get-DnsServerZone {
                 [pscustomobject]@{ ZoneName = 'contoso.com'; ZoneType = 'Primary' }
-                [pscustomobject]@{ ZoneName = 'azure.contoso.com'; ZoneType = 'Forwarder'; MasterServers = @([System.Net.IPAddress]'10.0.1.5') }
+                [pscustomobject]@{ ZoneName = 'azure.contoso.com'; ZoneType = 'Forwarder'; MasterServers = @([System.Net.IPAddress]'10.0.1.5', [System.Net.IPAddress]'10.0.1.6') }
+                [pscustomobject]@{ ZoneName = 'other.contoso.com'; ZoneType = 'Forwarder'; MasterServers = @([System.Net.IPAddress]'10.0.1.7') }
             }
+            # The first does not answer, and the second says that there is no such name.
+            function Resolve-DnsName($Name, $Type, $Server) { Record "ask $Server"; throw (New-Object System.ComponentModel.Win32Exception $(if ($Server -eq '10.0.1.5') { 1460 } else { 9003 })) }
             """;
 
-        var machine = await Machines.ReadMachineAsync(ScriptSandbox.Machine, default);
+        var machine = await Machines.ReadMachineAsync(ScriptSandbox.Machine, default, ask: ["azure.contoso.com"]);
 
         // The network that it is in, and the way to the internet, are no routes to another network.
         Assert.Equal(
@@ -196,7 +199,9 @@ public class ReadingScriptTests : ScriptTests
         ], machine.Routes);
         Assert.Equal(Ipv4Address.Parse("192.168.100.1"), machine.DefaultGateway);
         Assert.True(machine.IsDnsServer);
-        Assert.Equal(("azure.contoso.com", "10.0.1.5"), (Assert.Single(machine.Forwarders).Zone, machine.Forwarders[0].Servers[0]));
+        Assert.Equal(["azure.contoso.com: 10.0.1.5, 10.0.1.6", "other.contoso.com: 10.0.1.7"], machine.Forwarders.Select(f => $"{f.Zone}: {string.Join(", ", f.Servers)}"));
+        Assert.Equal(["ask 10.0.1.5", "ask 10.0.1.6"], _sandbox.Calls);
+        Assert.Equal(["10.0.1.5"], machine.Forwarders.SelectMany(f => f.Silent));
     }
 }
 

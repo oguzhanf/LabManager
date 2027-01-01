@@ -256,9 +256,14 @@ internal static class MachineScripts
 
     /// <summary>
     /// A lab machine: all its routes to other networks, and its conditional forwarders if it is a DNS server. A route has
-    /// the next hop 0.0.0.0 for a network that the machine is in, and for a tunnel that it ends itself.
+    /// the next hop 0.0.0.0 for a network that the machine is in, and for a tunnel that it ends itself. For the zones in
+    /// <c>ask</c>, it asks the servers of the forwarder. That there is no such name is an answer too.
     /// </summary>
     public const string ReadMachine = Head + """
+        function Test-Answer($zone, $server) {
+            try { Resolve-DnsName -Name $zone -Type SOA -Server $server -DnsOnly -QuickTimeout -ErrorAction Stop | Out-Null; $true }
+            catch { $_.Exception.NativeErrorCode -ne 1460 }
+        }
         $result = [ordered]@{ addresses = @(); gateway = $null; routes = @(); dnsServer = $false; forwarders = @() }
         $default = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue) |
             Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
@@ -277,7 +282,8 @@ internal static class MachineScripts
         if ((Get-Service -Name DNS -ErrorAction SilentlyContinue) -and (Get-Command -Name Get-DnsServerZone -ErrorAction SilentlyContinue)) {
             $result.dnsServer = $true
             $result.forwarders = @(Get-DnsServerZone -ErrorAction SilentlyContinue | Where-Object { [string]$_.ZoneType -eq 'Forwarder' } | ForEach-Object {
-                [ordered]@{ zone = [string]$_.ZoneName; servers = @($_.MasterServers | ForEach-Object { [string]$_ }) }
+                $zone = [string]$_.ZoneName; $servers = @($_.MasterServers | ForEach-Object { [string]$_ })
+                [ordered]@{ zone = $zone; servers = $servers; silent = @(if (@($Params.ask) -contains $zone) { $servers | Where-Object { -not (Test-Answer $zone $_) } }) }
             })
         }
         Write-Result $result
