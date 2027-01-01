@@ -253,6 +253,9 @@ public sealed record LabMachineFacts
     /// <summary>True when it runs the DNS Server role.</summary>
     public bool IsDnsServer { get; init; }
 
+    /// <summary>True when its DNS server does not even answer the machine itself. Only known when it was asked for a zone.</summary>
+    public bool IsDnsSilent { get; init; }
+
     public IReadOnlyList<ForwarderFacts> Forwarders { get; init; } = [];
 }
 

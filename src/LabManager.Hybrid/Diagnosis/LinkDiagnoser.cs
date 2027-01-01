@@ -676,6 +676,8 @@ public sealed class LinkDiagnoser
                 unread.Add($"'{wanted.Server.Name}' was not looked at.{Because(_facts.LabMachines.FirstOrDefault(m => m.Machine.Id == wanted.Server.Id)?.NotRead)}");
             else if (!server.IsDnsServer)
                 needsUser.Add($"'{wanted.Server.Name}' is no DNS server any more.");
+            else if (server.IsDnsSilent)
+                needsUser.Add($"The DNS server of '{wanted.Server.Name}' does not answer.");
             else if (server.Forwarders.FirstOrDefault(f => f.Zone.Equals(wanted.Zone, StringComparison.OrdinalIgnoreCase)) is not { } current)
                 problems.Add($"'{wanted.Server.Name}' does not forward names in {wanted.Zone}.");
             else if (!current.Servers.SequenceEqual(wanted.Servers.Select(s => s.ToString())))

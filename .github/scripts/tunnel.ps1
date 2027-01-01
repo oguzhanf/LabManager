@@ -326,6 +326,14 @@ try {
                 Add-DnsServerPrimaryZone -Name $Zone -ZoneFile "$Zone.dns"
                 Add-DnsServerResourceRecordA -ZoneName $Zone -Name server -IPv4Address $Address
             } $zones[$name]
+
+            # It can take commands and still not listen on the address of its machine.
+            $answers = { param($Zone, $Address) [bool](Resolve-DnsName "server.$Zone" -Type A -Server $Address -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue) }
+            if (-not (Invoke-Guest $name $answers $zones[$name])) {
+                Write-Host "::notice::The DNS server of $name did not answer after its first start, so it starts again."
+                Invoke-Guest $name { Restart-Service DNS }
+                Wait-Until "An answer from $($zones[$name][1])" 2 { Invoke-Guest $name $answers $zones[$name] }
+            }
         }
 
         Invoke-Guest azgw $becomeAzure | Out-Host

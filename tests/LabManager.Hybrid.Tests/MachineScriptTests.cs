@@ -186,7 +186,10 @@ public class ReadingScriptTests : ScriptTests
                 [pscustomobject]@{ ZoneName = 'other.contoso.com'; ZoneType = 'Forwarder'; MasterServers = @([System.Net.IPAddress]'10.0.1.7') }
             }
             # The first does not answer, and the second says that there is no such name.
-            function Resolve-DnsName($Name, $Type, $Server) { Record "ask $Server"; throw (New-Object System.ComponentModel.Win32Exception $(if ($Server -eq '10.0.1.5') { 1460 } else { 9003 })) }
+            function Resolve-DnsName($Name, $Type, $Server, [switch]$NoRecursion) {
+                Record "ask $Server$(if ($NoRecursion) { ' for what it knows' })"
+                throw (New-Object System.ComponentModel.Win32Exception $(if ($Server -eq '10.0.1.5') { 1460 } else { 9003 }))
+            }
             """;
 
         var machine = await Machines.ReadMachineAsync(ScriptSandbox.Machine, default, ask: ["azure.contoso.com"]);
@@ -200,7 +203,8 @@ public class ReadingScriptTests : ScriptTests
         Assert.Equal(Ipv4Address.Parse("192.168.100.1"), machine.DefaultGateway);
         Assert.True(machine.IsDnsServer);
         Assert.Equal(["azure.contoso.com: 10.0.1.5, 10.0.1.6", "other.contoso.com: 10.0.1.7"], machine.Forwarders.Select(f => $"{f.Zone}: {string.Join(", ", f.Servers)}"));
-        Assert.Equal(["ask 10.0.1.5", "ask 10.0.1.6"], _sandbox.Calls);
+        Assert.Equal(["ask 192.168.100.10 for what it knows", "ask 10.0.1.5", "ask 10.0.1.6"], _sandbox.Calls);
+        Assert.False(machine.IsDnsSilent);
         Assert.Equal(["10.0.1.5"], machine.Forwarders.SelectMany(f => f.Silent));
     }
 }

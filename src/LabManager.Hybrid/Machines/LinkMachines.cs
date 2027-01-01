@@ -100,6 +100,7 @@ internal sealed class LinkMachines(IGuestRunner guests)
                 .Select(r => new MachineRouteFacts(Ipv4Prefix.Parse(r.Prefix), NextHop(r.NextHop), r.Persistent, r.Metric))
                 .ToList(),
             IsDnsServer = reply.DnsServer,
+            IsDnsSilent = !reply.DnsAnswers,
             Forwarders = reply.Forwarders.Select(f => new ForwarderFacts(f.Zone, f.Servers) { Silent = f.Silent ?? [] }).ToList(),
         };
     }
@@ -387,6 +388,7 @@ internal sealed class LinkMachines(IGuestRunner guests)
         public string? Gateway { get; init; }
         public List<RouteReply> Routes { get; init; } = [];
         public bool DnsServer { get; init; }
+        public bool DnsAnswers { get; init; } = true;
         public List<ForwarderZoneReply> Forwarders { get; init; } = [];
     }
 }

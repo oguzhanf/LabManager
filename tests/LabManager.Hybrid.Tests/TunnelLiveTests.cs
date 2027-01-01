@@ -20,13 +20,6 @@ public class TunnelLiveTests(ITestOutputHelper output)
         await world.TryAsync("This host reaches the machine in Azure", async () =>
             Assert.Equal(4, (await AskHostAsync($"ping.exe -n 4 -w 3000 {AzureMachineAddress}; exit 0")).Count(l => l.Contains("TTL="))));
         await world.TryAsync("Both sides and this host find the names of the other side", () => AssertNamesAsync(world));
-        for (var round = 1; round <= 8; round++) // temporary
-            await world.TryAsync($"Names after restart {round}", async () =>
-            {
-                await AskHostAsync($"Restart-VM -Name {Machine}, {AzureMachine} -Force");
-                await Task.Delay(TimeSpan.FromSeconds(75));
-                await AssertNamesAsync(world);
-            });
         await world.TryAsync("Both ends say that all is well", () => AssertIsHealthyAsync(world));
         await world.TryAsync("How large a packet can be", () => MeasurePacketsAsync(world));
 
@@ -38,6 +31,17 @@ public class TunnelLiveTests(ITestOutputHelper output)
             await world.ApplyAsync(await world.Service.PlanRepairAsync(await world.FindLinkAsync(), null, KeySource.Generated, null, default));
             await AssertNamesAsync(world);
         });
+
+        foreach (var (machine, says) in ((string, string)[])[(AzureMachine, $"The DNS server {AzureMachineAddress} in Azure does not answer '{Machine}'."), (Machine, $"The DNS server of '{Machine}' does not answer.")])
+            await world.TryAsync($"Found: the DNS server of {machine} is stopped", async () =>
+            {
+                await world.DoAsync(machine, "Stop-Service DNS");
+                Assert.Equal(says, (await world.DiagnoseAsync()).Diagnosis.Cause?.Text);
+
+                await world.DoAsync(machine, "Start-Service DNS");
+                await AssertNamesAsync(world);
+                Assert.Null((await world.DiagnoseAsync()).Diagnosis.Cause);
+            });
 
         await world.TryAsync("Removing the link takes away what it has made", async () =>
         {

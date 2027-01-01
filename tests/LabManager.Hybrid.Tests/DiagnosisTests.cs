@@ -246,9 +246,13 @@ public class LinkDiagnoserTests
     }
 
     [Fact]
-    public void ADnsServerInAzureThatGivesNoAnswer_IsNamed_WhileTheTunnelIsUp()
+    public void ADnsServerThatGivesNoAnswer_IsNamed()
     {
         var link = Link with { Names = new NameResolution { Lab = [new LabForwarder(Dc, "azure.contoso.com", [A("10.0.1.5")])] } };
+        var stopped = Check(Healthy with { LabMachines = [DcFacts with { IsDnsSilent = true, Forwarders = [] }] }, "names", link);
+        Assert.Equal((CheckResult.Problem, LinkAspects.None, "The DNS server of 'lab1-DC1' does not answer."), (stopped.Result, stopped.Repair, stopped.Text));
+
+        // The one in Azure can only answer through the tunnel.
         var facts = Healthy with { LabMachines = [DcFacts with { Forwarders = [new ForwarderFacts("azure.contoso.com", ["10.0.1.5"]) { Silent = ["10.0.1.5"] }] }] };
 
         var check = Check(facts, "names", link);
